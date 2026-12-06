@@ -56,11 +56,11 @@ class actor_no_bind_request_echo_scenario_t
 
     void run (const loops_t &loops)
     {
-        spawn_request_streams (loops, _role, [this] (int stream) { return loop (stream); });
+        spawn_request_streams (loops, _role, [this] (int stream) { return request (stream); });
     }
 
   private:
-    fw::task_t<void> loop (int stream)
+    std::optional<request_iteration_t> request (int stream)
     {
         auto &measurement = _role.measurement;
         auto &actors = _role.service<fw::actor_client_t> ();
@@ -69,20 +69,29 @@ class actor_no_bind_request_echo_scenario_t
         auto request = measurement.request (stream, _sequences.next (stream));
         std::int64_t started = 0;
         if (!measurement.begin_operation (started))
-            co_return;
+            return std::nullopt;
         request.sent_ticks = dec (started);
+        auto pending = actors.request (actor_id, request)
+                         .timeout (measurement.call_timeout ())
+                         .async<echo_reply_t> ();
+        auto admitted = pending.admitted ();
+        return request_iteration_t{std::move (admitted),
+                                   observe_reply (std::move (pending), std::move (request), started)};
+    }
+
+    fw::task_t<void> observe_reply (fw::request_task_t<echo_reply_t> pending, echo_request_t request,
+                                    std::int64_t started)
+    {
         std::exception_ptr error;
         try {
-            const auto reply = co_await actors.request (actor_id, request)
-                                 .timeout (measurement.call_timeout ())
-                                 .async<echo_reply_t> ();
+            const auto reply = co_await pending;
             payload_pattern_t::validate_identity (request, reply);
-            measurement.pattern ().validate (reply.payload);
+            _role.measurement.pattern ().validate (reply.payload);
         }
         catch (...) {
             error = std::current_exception ();
         }
-        measurement.complete_operation (started, error);
+        _role.measurement.complete_operation (started, error);
     }
 
     role_t &_role;

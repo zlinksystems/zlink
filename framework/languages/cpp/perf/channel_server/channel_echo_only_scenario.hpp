@@ -141,31 +141,58 @@ class channel_echo_only_scenario_t
 
     void run (const loops_t &loops)
     {
-        spawn_request_streams (loops, _role, [this] (int stream) { return loop (stream); });
+        if (_role.config.mode == "send")
+            spawn_stream_loops (loops, _role, [this] (int stream) { return send (stream); });
+        else
+            spawn_request_streams (loops, _role, [this] (int stream) { return request (stream); });
     }
 
   private:
-    fw::task_t<void> loop (int stream)
+    std::optional<request_iteration_t> request (int stream)
     {
         auto &measurement = _role.measurement;
         auto &route = _role.service<fw::route_client_t> ();
         const auto &config = _role.config;
         auto request = measurement.request (stream, _sequences.next (stream));
         std::int64_t started = 0;
-        if (!measurement.begin_operation (started, config.mode == "send" ? "send" : "request"))
+        if (!measurement.begin_operation (started, "request"))
+            return std::nullopt;
+        request.sent_ticks = dec (started);
+        auto pending = route.request_to_channel (*config.channel_name, request)
+                         .timeout (measurement.call_timeout ())
+                         .async<echo_reply_t> ();
+        auto admitted = pending.admitted ();
+        return request_iteration_t{std::move (admitted),
+                                   observe_reply (std::move (pending), std::move (request), started)};
+    }
+
+    fw::task_t<void> observe_reply (fw::request_task_t<echo_reply_t> pending, echo_request_t request,
+                                    std::int64_t started)
+    {
+        std::exception_ptr error;
+        try {
+            const auto reply = co_await pending;
+            payload_pattern_t::validate_identity (request, reply);
+            _role.measurement.pattern ().validate (reply.payload);
+        }
+        catch (...) {
+            error = std::current_exception ();
+        }
+        _role.measurement.complete_operation (started, error);
+    }
+
+    fw::task_t<void> send (int stream)
+    {
+        auto &measurement = _role.measurement;
+        auto &route = _role.service<fw::route_client_t> ();
+        auto request = measurement.request (stream, _sequences.next (stream));
+        std::int64_t started = 0;
+        if (!measurement.begin_operation (started, "send"))
             co_return;
         request.sent_ticks = dec (started);
         std::exception_ptr error;
         try {
-            if (config.mode == "send")
-                co_await route.send_to_channel (*config.channel_name, request).async ();
-            else {
-                const auto reply = co_await route.request_to_channel (*config.channel_name, request)
-                                     .timeout (measurement.call_timeout ())
-                                     .async<echo_reply_t> ();
-                payload_pattern_t::validate_identity (request, reply);
-                measurement.pattern ().validate (reply.payload);
-            }
+            co_await route.send_to_channel (*_role.config.channel_name, request).async ();
         }
         catch (...) {
             error = std::current_exception ();
