@@ -809,10 +809,14 @@ jobs:
         with:
           node-version: 24
 
-      # package-source.py runs generate-service-wire-codecs.mjs --check, which loads
-      # the protocol schema tools (ajv) from this directory.
-      - name: Install protocol schema tools
-        run: npm ci --prefix framework/runtime/protocol --ignore-scripts
+      # package-source.py archives the fetched wire folder and runs its
+      # generate-service-wire-codecs.mjs --check, which loads the schema tools (ajv).
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
+      - name: Install wire schema tools
+        run: npm ci --prefix framework/runtime/wire/gen --ignore-scripts
 
       - name: Create source archive and verify the tag's recipes
         # release-check.sh --write builds the archive with
@@ -865,6 +869,10 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.cpp_release_ref }}
           fetch-depth: 0
+
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
 
       - name: Verify the checkout is the release tag commit
         shell: bash

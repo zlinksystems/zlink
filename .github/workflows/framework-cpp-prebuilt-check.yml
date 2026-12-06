@@ -88,6 +88,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
       - uses: actions/setup-node@v5
         with:
           node-version: 24

@@ -5,7 +5,7 @@
 
 #include <runtime/locations/location_repository.hpp>
 
-#include "../../../../../../runtime/protocol/generated/cpp/service_wire_constants.hpp"
+#include "../../../../../../runtime/wire/generated/cpp/service_wire_constants.hpp"
 
 #include <limits>
 #include <optional>

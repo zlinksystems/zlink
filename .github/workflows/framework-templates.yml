@@ -292,6 +292,10 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
       - name: Set the Framework version (not committed)
         shell: bash
         run: |

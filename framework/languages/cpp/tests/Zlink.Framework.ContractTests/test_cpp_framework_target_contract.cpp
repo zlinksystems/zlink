@@ -213,7 +213,7 @@ int main ()
     const auto service_wire_codec_header =
       read_text_file (root / "framework/src/runtime/protocol/service_wire_codec.hpp");
     const auto generated_service_wire_constants =
-      read_text_file (root / "../../runtime/protocol/generated/cpp/service_wire_constants.hpp");
+      read_text_file (root / "../../runtime/wire/generated/cpp/service_wire_constants.hpp");
     const auto stateful_runtime = root / "framework/src/runtime/stateful";
     const auto public_host_runtime =
       read_text_file (stateful_runtime / "public_host_runtime.cpp")

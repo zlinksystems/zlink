@@ -144,6 +144,11 @@ jobs:
       - uses: actions/checkout@v5
         if: ${{ !inputs.skip_tests }}
 
+      - name: Fetch the zlink-wire generated module
+        if: ${{ !inputs.skip_tests }}
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
       - name: Report oversized Framework C++ test sources
         if: ${{ !inputs.skip_tests }}
         run: python3 scripts/ci/framework-cpp-build-report.py test-lines
@@ -424,6 +429,10 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
 
       - name: Setup Python
         uses: actions/setup-python@v6
