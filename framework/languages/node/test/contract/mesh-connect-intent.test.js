@@ -65,6 +65,27 @@ function fixture(objectRole) {
   return { node, calls };
 }
 
+test('disconnected peer retains its last known endpoint and channel count', async () => {
+  const { node } = fixture();
+  try {
+    const intent = await node.connectPeer({ endpoint: 'inproc://configured', expectedRid: 'peer' });
+    const topology = node.runtime.topology;
+    const descriptor = {
+      ...topology.localDescriptor(),
+      nodeRoutingId: 'peer',
+      advertisedEndpoint: 'inproc://advertised',
+      channels: [{ name: 'orders', weight: 1 }]
+    };
+    assert.equal(topology.admit(descriptor, 'route:peer', undefined, undefined, M6aServiceWireCommand.admit), 'admitted');
+    assert.equal(topology.disconnect('peer', 'route:peer'), true);
+    const peer = node.peers().find((row) => row.connectionIntentId === intent);
+    assert.equal(peer?.endpoint, descriptor.advertisedEndpoint);
+    assert.equal(peer?.channelCount, descriptor.channels.length);
+  } finally {
+    await node.close();
+  }
+});
+
 for (const expectedRid of [undefined, 'peer']) {
   test(`repeated mesh configuration retains one connect intent (${expectedRid ?? 'endpoint'})`, async () => {
     const { node, calls } = fixture();
@@ -342,7 +363,7 @@ test('RouteMesh traversal matches peers() positions across mixed backend topolog
   assert.equal(orders.size, 24);
 });
 
-test('RouteMesh coordinator reuses snapshots of a mixed backend topology', async () => {
+test('RouteMesh collation-equivalent hint positions do not duplicate sequence', async () => {
   let runtime;
   let previous;
   await withMixedRouteMesh(seededRandom(), (node, stage) => {

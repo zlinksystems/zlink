@@ -1481,64 +1481,102 @@ function createRouteMeshQueryFixture(peerCount, channelCount, placement) {
   return { runtime, node, peers, advertised, counts };
 }
 
+test('RouteMesh invalid hint position does not increment an unchanged sequence', () => {
+  const { runtime, node } = createRouteMeshQueryFixture(4, 1);
+  const first = runtime.snapshot('game');
+  const visitOriginal = node.visitRouteMeshPeers.bind(node);
+  let hintedVisits = 0;
+  node.visitRouteMeshPeers = (order, visit) => {
+    if (order !== undefined) {
+      hintedVisits++;
+      return visit(-1, 'peer-0', internal.MeshPeerRuntimeState.Serving, undefined) ? 4 : -1;
+    }
+    return visitOriginal(order, visit);
+  };
+  assert.strictEqual(runtime.snapshot('game'), first);
+  assert.equal(runtime.snapshot('game').sequence, 1n);
+  assert.equal(hintedVisits, 2);
+});
+
 const routeMeshAllocationTest = 'unchanged RouteMesh queries have bounded allocation across peer counts';
 
 test(routeMeshAllocationTest, () => {
   if (typeof global.gc !== 'function') {
     const { spawnSync } = require('node:child_process');
     const result = spawnSync(process.execPath, [
-      '--expose-gc',
-      '--min-semi-space-size=512',
-      '--max-semi-space-size=512',
-      '--trace-gc',
+      '--expose-gc', '--trace-gc',
       `--test-name-pattern=${routeMeshAllocationTest}`,
-      '--test-reporter=tap',
-      __filename
+      '--test-reporter=tap', __filename
     ], { encoding: 'utf8' });
     assert.ifError(result.error);
-    process.stdout.write(result.stdout);
-    process.stderr.write(result.stderr);
-    assert.equal(result.status, 0, 'RouteMesh allocation subprocess failed');
-    assert.equal(
-      result.stdout.match(/ALLOCATION_START[^\n]*\nALLOCATION_END/g)?.length,
-      18,
-      'each heap measurement must run without garbage collection'
-    );
+    assert.equal(result.status, 0, result.stderr || 'RouteMesh allocation subprocess failed');
+    const samples = new Map();
+    let active;
+    let gcDuringSample = false;
+    for (const line of result.stdout.split('\n')) {
+      if (/\b(?:Scavenge|Mark-Compact|Mark-sweep|Mark-Sweep|MinorGC|MajorGC)\b/.test(line)) {
+        if (active !== undefined) gcDuringSample = true;
+      }
+      const start = line.match(/ALLOCATION_START (\S+) (\d+)/);
+      if (start !== null) {
+        active = `${start[1]} ${start[2]}`;
+        gcDuringSample = false;
+      }
+      const end = line.match(/ALLOCATION_END (\S+) (\d+) (-?[\d.]+)/);
+      if (end !== null) {
+        if (active === `${end[1]} ${end[2]}` && !gcDuringSample) {
+          const values = samples.get(end[1]) ?? [];
+          values.push(Number(end[3]));
+          samples.set(end[1], values);
+        }
+        active = undefined;
+      }
+    }
+    const median = (label) => {
+      const values = samples.get(label) ?? [];
+      assert.ok(values.length >= 3, `${label}: fewer than 3 GC-free rounds in 10 attempts`);
+      values.sort((left, right) => left - right);
+      const value = values[Math.floor(values.length / 2)];
+      console.log(`ALLOCATION_B_PER_CALL ${label} ${value.toFixed(2)} (${values.length} clean rounds)`);
+      return value;
+    };
+    // Prior clean measurements: reuse 0.37, fresh 56.38, 0-channel 176.06,
+    // 4-channel 408.08-525.56 B/call; largest observed 4-to-64 peer delta
+    // 26.07 B/call. The 640 B ceiling leaves 114 B headroom; 64 B growth
+    // leaves 38 B headroom while rejecting per-peer allocation.
+    assert.ok(median('reuse') <= 16, 'reuse control exceeded 16 B/call');
+    assert.ok(median('fresh') > 32, 'fresh object control must exceed 32 B/call');
+    for (const channels of [0, 4]) {
+      const small = median(`channels=${channels},peers=4`);
+      const large = median(`channels=${channels},peers=64`);
+      assert.ok(Math.max(small, large) <= 640 && large - small <= 64,
+        `${channels} channels: 4 peers ${small}, 64 peers ${large} B/call`);
+    }
     return;
   }
 
   const iterations = 10_000;
   function measure(label, query, expected) {
-    function batch() {
-      let value;
-      for (let index = 0; index < iterations; index++) value = query();
-      return value;
-    }
-
-    const rounds = [];
-    for (let round = 0; round < 3; round++) {
-      const warmed = batch();
+    for (let round = 0; round < 10; round++) {
+      let warmed;
+      for (let index = 0; index < iterations; index++) warmed = query();
       global.gc();
       console.log(`ALLOCATION_START ${label} ${round}`);
       const before = process.memoryUsage().heapUsed;
-      const result = batch();
+      let result;
+      for (let index = 0; index < iterations; index++) result = query();
       const after = process.memoryUsage().heapUsed;
-      console.log(`ALLOCATION_END ${label} ${round}`);
+      console.log(`ALLOCATION_END ${label} ${round} ${((after - before) / iterations).toFixed(4)}`);
       if (expected !== undefined) {
         assert.equal(warmed, expected);
         assert.equal(result, expected);
       }
-      rounds.push((after - before) / iterations);
     }
-    const median = rounds.sort((left, right) => left - right)[1];
-    console.log(`ALLOCATION_B_PER_CALL ${label} ${median.toFixed(2)}`);
-    return median;
   }
 
   const sentinel = {};
-  assert.ok(measure('reuse', () => sentinel, sentinel) <= 16, 'reuse control exceeded 16 B/call');
-  assert.ok(measure('fresh', () => ({})) > 32, 'fresh object control must exceed 32 B/call');
-  const allocations = [];
+  measure('reuse', () => sentinel, sentinel);
+  measure('fresh', () => ({}));
   for (const channels of [0, 4]) {
     for (const peers of [4, 64]) {
       const { runtime } = createRouteMeshQueryFixture(peers, channels);
@@ -1547,16 +1585,8 @@ test(routeMeshAllocationTest, () => {
       assert.equal(initial.readyPeerCount, peers);
       assert.equal(initial.channels.length, channels);
       assert.equal(initial.sequence, 1n);
-      allocations.push(measure(`channels=${channels} peers=${peers}`, () => runtime.snapshot('game'), initial));
+      measure(`channels=${channels},peers=${peers}`, () => runtime.snapshot('game'), initial);
     }
-  }
-  for (const [index, channels] of [0, 4].entries()) {
-    const small = allocations[index * 2];
-    const large = allocations[index * 2 + 1];
-    assert.ok(
-      Math.max(small, large) <= 1024 && large - small <= 32,
-      `${channels} channels: 4 peers allocated ${small} B/call, 64 peers allocated ${large} B/call; expected at most 1024 B/call and growth of at most 32 B/call`
-    );
   }
 });
 

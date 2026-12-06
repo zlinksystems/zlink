@@ -960,8 +960,8 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
         routingId: rid as RoutingId,
         lifecycleGeneration: known?.lifecycleGeneration ?? 0n,
         descriptorRevision: known?.descriptorRevision ?? 0n,
-        endpoint,
-        channelCount: source === RouteMeshPeerSource.Admitted ? descriptor!.channels.length : 0,
+        endpoint: known?.advertisedEndpoint ?? endpoint,
+        channelCount: known?.channels.length ?? 0,
         lastError: 0,
         lastChangedMs: BigInt(Math.trunc(performance.now()))
       };
@@ -1010,11 +1010,26 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
         currentRid, currentSource, currentIntent
       ) < 0) rank++;
     };
-    const countEarlierIntent = (intent: { readonly nodeRoutingId?: string }, id: bigint) => {
+    const disconnectedIntents: { rid: string; id: bigint }[] = [];
+    this.peerIntents.forEach((intent, id) => {
       const rid = intent.nodeRoutingId;
-      if (rid !== undefined && id < currentIntent && rid.localeCompare(currentRid) === 0 &&
-          this.isDisconnectedIntent(rid, id, firstIntent)) rank++;
-    };
+      if (rid !== undefined && this.isDisconnectedIntent(rid, id, firstIntent)) {
+        disconnectedIntents.push({ rid, id });
+      }
+    });
+    disconnectedIntents.sort((left, right) => {
+      const ridOrder = left.rid.localeCompare(right.rid);
+      return ridOrder !== 0 ? ridOrder : left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+    });
+    const disconnectedRanks = new Map<bigint, number>();
+    let previousDisconnectedRid: string | undefined;
+    let disconnectedRank = 0;
+    for (const intent of disconnectedIntents) {
+      if (previousDisconnectedRid === undefined ||
+          intent.rid.localeCompare(previousDisconnectedRid) !== 0) disconnectedRank = 0;
+      disconnectedRanks.set(intent.id, disconnectedRank++);
+      previousDisconnectedRid = intent.rid;
+    }
     const complete = this.visitRouteMeshPeerRows(firstIntent, (rid, source, descriptor, intentId) => {
       count++;
       const first = routeMeshPeerLowerBound(order, rid);
@@ -1030,7 +1045,9 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
         while (earlier < end && order[earlier]!.nodeRid !== candidate) earlier++;
         if (earlier === end) topology?.visitPeerDescriptorsByRid(candidate, countEarlierDescriptor);
       }
-      if (source === RouteMeshPeerSource.Disconnected) this.peerIntents.forEach(countEarlierIntent);
+      if (source === RouteMeshPeerSource.Disconnected) {
+        rank += disconnectedRanks.get(intentId) ?? 0;
+      }
       const position = first + rank < end ? first + rank : -1;
       const state = this.routeMeshPeerState(rid, source, descriptor);
       const channels = state === MeshPeerRuntimeState.Serving && descriptor !== undefined

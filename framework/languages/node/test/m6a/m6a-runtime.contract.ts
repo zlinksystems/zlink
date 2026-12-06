@@ -877,7 +877,7 @@ test('Object Client pairs are NotRequired only when neither side has a RouteMesh
 
   assert.equal(topology.admit(remoteClient, 'client-pair'), 'notRequired');
   assert.equal(topology.peers().length, 0);
-  assert.equal(topology.notRequiredPeers()[0]?.nodeRoutingId, 'remote-client');
+  assert.equal(topology.notRequiredPeerDescriptor('remote-client')?.nodeRoutingId, 'remote-client');
 
   const weightZeroServerMembership = {
     ...remoteClient,
@@ -893,9 +893,9 @@ test('Object Client pairs are NotRequired only when neither side has a RouteMesh
     ),
     'staleDescriptor'
   );
-  assert.equal(topology.notRequiredPeers()[0]?.descriptorRevision, remoteClient.descriptorRevision);
+  assert.equal(topology.notRequiredPeerDescriptor('remote-client')?.descriptorRevision, remoteClient.descriptorRevision);
   assert.equal(topology.admit(weightZeroServerMembership, 'weight-zero-server'), 'admitted');
-  assert.equal(topology.notRequiredPeers().length, 0);
+  assert.equal(topology.notRequiredPeerDescriptor('remote-client'), undefined);
   assert.equal(topology.peer('remote-client')?.connectionId, 'weight-zero-server');
 
   const remoteServer = {
@@ -1522,7 +1522,7 @@ test('security identity mismatch reject does not mark a peer NotRequired', async
       ),
       'infrastructure'
     );
-    assert.equal(runtime.topology.notRequiredPeers().length, 0);
+    assert.equal(runtime.topology.notRequiredPeerDescriptor('peer'), undefined);
   } finally {
     runtime.close();
   }
@@ -1554,8 +1554,8 @@ test('raw admission keeps Object Client-only pairs out of liveness and records N
       await right.pumpOne();
       await left.pumpOne();
       return (
-        left.topology.notRequiredPeers().length === 1 &&
-        right.topology.notRequiredPeers().length === 1
+        left.topology.notRequiredPeerDescriptor('client-right') !== undefined &&
+        right.topology.notRequiredPeerDescriptor('client-left') !== undefined
       );
     });
 

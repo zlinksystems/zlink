@@ -365,14 +365,6 @@ export class ServiceTopologyRegistry {
       .map(clonePeer);
   }
 
-  notRequiredPeers(): readonly ServiceNodeDescriptor[] {
-    return [...this.notRequiredByRid.values()]
-      .sort((left, right) =>
-        compareOrdinal(left.descriptor.nodeRoutingId, right.descriptor.nodeRoutingId)
-      )
-      .map((peer) => cloneDescriptor(peer.descriptor));
-  }
-
   replaceDiscoveredNotRequired(descriptors: readonly ServiceNodeDescriptor[]): void {
     const next = new Map<string, ServiceRouteAdmission>();
     for (const descriptor of descriptors) {
