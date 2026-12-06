@@ -161,7 +161,7 @@ The required and deferred techniques are all not implemented now. The start cond
 This section is checked using only the server plugin's public options, the wire v1 packets, and the client's public surface.
 
 **Adopted techniques**
-- There is a call that returns the interpolation ratio (`TryGetInterpolation`), and when the tick to draw is between two stored snapshots, it returns the ticks of the two snapshots and the ratio.
+- The frame `Advance` returns carries the interpolation ratio, and when the tick to draw is between two stored snapshots, it holds the ticks of the two snapshots and the ratio.
 - When prediction is on and a snapshot that does not match the server state is received, `RunTick(…, replay = true)` is called.
 - For an action with `view`, the server attaches the validation result, and the record lookup returns the state of two ticks and the ratio.
 - When the connection drops and reattaches, the client clears the snapshots and returns to the not-ready state.

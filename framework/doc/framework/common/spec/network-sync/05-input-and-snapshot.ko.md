@@ -95,7 +95,7 @@ wire의 `used_fallback_input`은 바꾸지 않는다. `Held`와 `Missing`이면 
 
 - 입력 중복 전송, 입력 한도를 게임이 바꾸는 방법은 정하지 않았다. 델타 스냅샷은 [12](12-delta-snapshot.ko.md), 관심 영역은 [13](13-area-of-interest.ko.md)이 제안을 적는다.
 - `InputHold`(제안)의 허용 범위(0 이상으로 할지, 상한을 둘지)와 `⌈ ⌉` 올림이 맞는지는 정하지 않았다. 기본 150밀리초는 30틱 기준 4.5틱이어서 올림하면 지금의 5틱과 같다. 60틱에서 9틱이 맞는 동작인지는 측정하지 않았다.
-- `GetMissingInput`을 `MissingInput`으로 이름을 바꾸고 선택으로 만드는 호환 영향(abstract에서 virtual)은 [공개 인터페이스 §12](11-public-interface.ko.md#12-현재-구현과의-차이제안)에 적는다. `default(TInput)`이 "아무것도 안 누름"인 게임이 대부분인지는 확인하지 않았다(미확인).
+- `GetMissingInput`을 `MissingInput`으로 이름을 바꾸고 선택으로 만든 변경(abstract에서 virtual)은 [공개 인터페이스 §12](11-public-interface.ko.md#12-현재-구현과의-차이제안)에 적는다. `default(TInput)`이 "아무것도 안 누름"인 게임이 대부분인지는 확인하지 않았다(미확인).
 - 입력 크기는 서버 플러그인이 Spot에 넘기기 전 한 곳에서 검사한다. 한도를 게임이 바꾸는 방법은 정하지 않았다.
 
 ## 7. 검증 요구

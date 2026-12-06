@@ -90,7 +90,7 @@ client는 서버 스냅샷 사이를 보간해 그릴 상태를 정한다. 스�
 
 ## 6. 검증 요구
 
-이 절은 client의 공개 표면(`Advance`, `Fire`, `EnablePrediction`)과 wire v1 패킷만으로 확인한다. `Advance`와 `Fire`는 제안이며, 구현 전에는 지금의 `SendInputAsync`, `TryGetClientTickInterval`, `TryGetInterpolation`으로 같은 내용을 확인한다.
+이 절은 client의 공개 표면(`Advance`, `Fire`, `EnablePrediction`)과 wire v1 패킷만으로 확인한다. `Advance`와 `Fire`는 제안이다.
 
 **목표 틱**
 - 같은 목표 틱이 되는 `Advance` 호출은 입력을 보내지 않는다. 같은 목표 틱을 두 번 보내지 않는다.

@@ -90,7 +90,7 @@ The prediction record keeps `⌈(lead + interpolation delay + 1,000,000 microsec
 
 ## 6. Verification requirements
 
-This section is verified with only the public surface of the client (`Advance`, `Fire`, `EnablePrediction`) and wire v1 packets. `Advance` and `Fire` are proposals; until they are implemented, the same content is checked with today's `SendInputAsync`, `TryGetClientTickInterval`, and `TryGetInterpolation`.
+This section is verified with only the public surface of the client (`Advance`, `Fire`, `EnablePrediction`) and wire v1 packets. `Advance` and `Fire` are proposals.
 
 **Target tick**
 - An `Advance` call that results in the same target tick does not send an input. The same target tick is not sent twice.
