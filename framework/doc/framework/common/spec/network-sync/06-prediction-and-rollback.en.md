@@ -58,7 +58,7 @@ The client interpolates between server snapshots to decide the state to draw. Sn
 
 ## 4. Prediction
 
-The game turns on prediction with one call, `client.EnablePrediction(predictor, maxRecordBytes)`, which registers the four callbacks (`predictor`) (decided; today `Prediction(predictor)` returns a builder and `Enable()` must be called to turn it on).
+The game turns on prediction with one call, `client.EnablePrediction(predictor, maxRecordBytes)`, which registers the four callbacks (`predictor`) (decided: 07:52 recommended decision; today `Prediction(predictor)` returns a builder and `Enable()` must be called to turn it on).
 
 - `Save`: Returns a byte array that stores the state after one tick executes. The client keeps it, so it is not reused.
 - `Restore`: Restores to the server state.
@@ -105,7 +105,7 @@ This section is verified with only the public surface of the client (`Advance`, 
 **Interpolation**
 - When the draw tick is between two stored snapshots, it returns the two ticks and the ratio.
 - When `2 × snapshot interval` has passed after the most recent snapshot, the ready state of the returned value is false.
-- `snapshot_us` of the anchor is used for the interpolation delay and the hold time. If the anchor does not have it, it is 50 milliseconds (decided).
+- `snapshot_us` of the anchor is used for the interpolation delay and the hold time. If the anchor does not have it, it is 50 milliseconds (proposal, together with the wire document revision).
 
 **Prediction**
 - When the server state is `Matches`, `RunTick` is not called again.

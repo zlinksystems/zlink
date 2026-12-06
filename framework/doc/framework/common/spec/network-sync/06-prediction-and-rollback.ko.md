@@ -58,7 +58,7 @@ client는 서버 스냅샷 사이를 보간해 그릴 상태를 정한다. 스�
 
 ## 4. 예측
 
-게임은 `client.EnablePrediction(predictor, maxRecordBytes)` 한 번의 호출로 예측을 켜면서 네 callback(`predictor`)을 등록한다(확정. 지금은 `Prediction(predictor)`가 돌려주는 builder의 `Enable()`을 불러야 켜진다).
+게임은 `client.EnablePrediction(predictor, maxRecordBytes)` 한 번의 호출로 예측을 켜면서 네 callback(`predictor`)을 등록한다(확정: 07:52 추천 결정. 지금은 `Prediction(predictor)`가 돌려주는 builder의 `Enable()`을 불러야 켜진다).
 
 - `Save`: 한 틱 실행 뒤 상태를 저장한 바이트 배열을 돌려준다. client가 보관하므로 재사용하지 않는다.
 - `Restore`: 서버 상태로 복원한다.
@@ -105,7 +105,7 @@ client는 서버 스냅샷 사이를 보간해 그릴 상태를 정한다. 스�
 **보간**
 - 그릴 틱이 보관한 두 스냅샷 사이이면 두 틱과 비율을 돌려준다.
 - 최근 스냅샷을 넘은 뒤 `2 × 스냅샷 간격`이 지나면 돌려주는 값의 준비 여부가 거짓이다.
-- 앵커의 `snapshot_us`가 보간 지연과 유지 시간에 쓰인다. 앵커에 없으면 50밀리초이다(확정).
+- 앵커의 `snapshot_us`가 보간 지연과 유지 시간에 쓰인다. 앵커에 없으면 50밀리초이다(제안, wire 문서 개정과 함께).
 
 **예측**
 - 서버 상태가 `Matches`이면 `RunTick`을 다시 부르지 않는다.
