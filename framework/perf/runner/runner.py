@@ -21,7 +21,7 @@ import uuid
 
 from environment import ROOT, collect, digest
 from launchers import Launcher, declared_framework_version, launcher
-from results import aggregate, attach_binding_comparison, null_reason, read_binding_result, write_json
+from results import aggregate, null_reason, read_binding_result, write_json
 from roles import plan_roles
 from scenarios import (BY_NAME, CLIENT, EXECUTABLES, MODE_VALUES, OPTIONS, PAYLOADS, ROLE_KINDS, TERMINAL_VALUES,
                        TOPOLOGY_VALUES, Cell, check, expand, owner_files, selected, values)
@@ -721,9 +721,8 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
             except (BrokenPipeError, OSError, subprocess.TimeoutExpired) as cleanup_error:
                 issues.append({"code": "CollectionFailure", "message": "Client shutdown: " + str(cleanup_error), "sourceFile": "cleanup.json"})
         issues.extend(owned.cleanup())
-    result = aggregate(cell, config, client_files, server_files, issues, owners, scenario.aggregation)
-    if scenario.comparison:
-        result = attach_binding_comparison(cell, result, args.binding_input)
+    result = aggregate(cell, config, client_files, server_files, issues, owners, scenario.aggregation,
+                       args.binding_input if scenario.comparison else None)
     print(f"cell={cell_id} status={result['status']} result={cell / 'result.json'}", flush=True)
     if interrupted:
         raise KeyboardInterrupt("run interrupted after the cell result was written")

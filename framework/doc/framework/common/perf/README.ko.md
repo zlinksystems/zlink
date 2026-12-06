@@ -902,7 +902,7 @@ One-way admission만 재는 Channel send는 이 request baseline과 다른 결�
 | Framework role | Channel source × 1, Channel target × 1; 기존 Channel echo 구현을 사용한다 |
 | 구성 | Manual ClientServer, Store·object role 없음 |
 | 부하 | `--mode request` 또는 `--mode send`, payload 1024/4096 bytes, source logical streams |
-| 시간 | `--warmup-seconds 2 --duration-seconds 5` |
+| 시간 | `scenarios.py`의 `STREAM_COMPARISON_WARMUP_SECONDS`와 `STREAM_COMPARISON_DURATION_SECONDS`를 각각 `--warmup-seconds`, `--duration-seconds`에 지정한다 |
 | request 완료 | public request부터 typed echo의 identity와 전체 payload 검증까지 |
 | send 완료 | public send의 admission 완료까지; target의 수신 완료를 뜻하지 않음 |
 | binding 입력 | 동일 언어·mode·payload·concurrency·시간·완료 경계의 STREAM 결과 JSON 한 개 |

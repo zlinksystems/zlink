@@ -232,14 +232,12 @@ class HarnessTests(unittest.TestCase):
             path = cell / "binding.json"
             path.write_text(json.dumps(binding))
             imported = read_binding_result(path, "node", "request", workload)
-            write_json(cell / "summary.json", {})
-            (cell / "summary.txt").write_text("framework\n")
-            result = attach_binding_comparison(cell, {"status": "valid", "baselineEligible": True,
-                                                      "metrics": {"throughput.kops": 0.96}}, imported)
+            result = attach_binding_comparison({"status": "valid", "baselineEligible": True,
+                                                "metrics": {"throughput.kops": 0.96}}, imported)
             self.assertAlmostEqual(result["bindingComparison"]["ratio"], 0.96)
-            self.assertTrue(json.loads((cell / "result.json").read_text())["bindingComparison"]["meets95Percent"])
-            diagnostic = attach_binding_comparison(cell, {"status": "valid", "baselineEligible": False,
-                                                          "metrics": {"throughput.kops": 0.96}}, imported)
+            self.assertTrue(result["bindingComparison"]["meets95Percent"])
+            diagnostic = attach_binding_comparison({"status": "valid", "baselineEligible": False,
+                                                    "metrics": {"throughput.kops": 0.96}}, imported)
             self.assertIsNone(diagnostic["bindingComparison"]["meets95Percent"])
             for key, bad in (("language", "cpp"), ("mode", "send"), ("payloadSize", 4096),
                              ("concurrency", 7), ("warmupSeconds", 1.0), ("durationSeconds", 4.0),
@@ -250,6 +248,52 @@ class HarnessTests(unittest.TestCase):
                     path.write_text(json.dumps(changed))
                     with self.assertRaises(ValueError):
                         read_binding_result(path, "node", "request", workload)
+
+    def test_binding_comparison_is_written_once_with_the_aggregate(self):
+        config = {"language": "node", "runId": "r", "cellId": "c", "configHash": "h",
+                  "scenario": "stream-clientserver-comparison", "workload": {"payloadSize": 1024},
+                  "topology": "clientserver"}
+        binding = {"observation": {"transport": "STREAM", "language": "node", "mode": "send",
+                                   "payloadSize": 1024, "concurrency": 8, "warmupSeconds": 2,
+                                   "durationSeconds": 5, "completionBoundary": "send-admission",
+                                   "unit": "operations/s", "operationsPerSecond": 1000,
+                                   "provenance": {"command": "binding benchmark", "sourceFile": "binding.log",
+                                                  "artifactSha256": "a" * 64}}, "inputSha256": "b" * 64}
+
+        def run(root, imported):
+            metrics = {"messages.sent": "1", "messages.completed": "1", "messages.failed": "0",
+                       "messages.timeout": "0", "messages.cancelled": "0", "messages.inflightAtEnd": "0",
+                       "errors.byKind": {}, "errors.harness": {}, "errors.language": {},
+                       "throughput.messagesPerSec": 0.2, "throughput.megabytesPerSec": 0.2 * 1024 / 1048576}
+            for direction in ("request", "send", "reply", "event"):
+                metrics["applicationMessages." + direction] = "1" if direction == "send" else "0"
+                metrics["applicationPayloadBytes." + direction] = "1024" if direction == "send" else "0"
+            original = {"schemaVersion": 2, "runId": "r", "cellId": "c", "configHash": "h",
+                        "role": "channel", "roleInstance": 0, "resetSeq": "1", "phase": "complete",
+                        "window": {"startTicks": "0", "endTicks": "5000000000", "measuredSeconds": 5},
+                        "metrics": metrics, "histograms": {"latencyMs": histogram({0: 1})},
+                        "nullReasons": {}, "provenance": {"pid": 100}, "clock": {}}
+            write_json(root / "server-channel-0.json", original)
+            with patch("results.write_json", wraps=write_json) as writes:
+                result = aggregate(root, config, [], ["server-channel-0.json"], [],
+                                   ["server-channel-0.json"], binding=imported)
+            self.assertEqual([call.args[0].name for call in writes.call_args_list],
+                             ["result.json", "summary.json"])
+            self.assertEqual(json.loads((root / "result.json").read_text())["bindingComparison"],
+                             result["bindingComparison"])
+            self.assertEqual(json.loads((root / "summary.json").read_text())["bindingComparison"],
+                             result["bindingComparison"])
+            self.assertEqual((root / "summary.txt").read_text().count("bindingRatio="), 1)
+            self.assertEqual(result["status"], "valid")
+            self.assertIsNotNone(result["bindingComparison"]["ratio"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            run(Path(directory), binding)
+        with tempfile.TemporaryDirectory() as directory:
+            invalid = {**binding, "observation": {**binding["observation"], "operationsPerSecond": float("nan")}}
+            with self.assertRaisesRegex(ValueError, "Out of range float"):
+                run(Path(directory), invalid)
+            self.assertFalse((Path(directory) / "summary.json").exists())
 
     def test_stream_clientserver_pilot_cells_and_rejections(self):
         for language in ("cpp", "node"):

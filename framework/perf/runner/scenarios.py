@@ -22,6 +22,8 @@ ROLE_KINDS = {
 }
 CLIENT = "Client"
 EXECUTABLES = (CLIENT, *ROLE_KINDS.values())
+STREAM_COMPARISON_WARMUP_SECONDS = 2
+STREAM_COMPARISON_DURATION_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -236,9 +238,11 @@ def check(args, matrix: bool) -> str | None:
     if any(s.comparison for s in scenarios):
         if matrix:
             return "stream-clientserver-comparison runs one matched cell at a time"
-        if args.warmup_seconds != 2 or args.duration_seconds != 5:
-            return "stream-clientserver-comparison requires warmup 2 seconds and duration 5 seconds"
-        if not matrix and args.mode is None:
+        if (args.warmup_seconds != STREAM_COMPARISON_WARMUP_SECONDS
+                or args.duration_seconds != STREAM_COMPARISON_DURATION_SECONDS):
+            return (f"stream-clientserver-comparison requires warmup {STREAM_COMPARISON_WARMUP_SECONDS} seconds "
+                    f"and duration {STREAM_COMPARISON_DURATION_SECONDS} seconds")
+        if args.mode is None:
             return "stream-clientserver-comparison requires --mode request or send"
     if matrix and args.spot_count is not None and any(s.spot_axis for s in scenarios):
         return "run_perf.sh expands --spot-count for a scenario with a SpotId axis; select one cell with run_single.sh"

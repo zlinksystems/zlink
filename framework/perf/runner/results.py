@@ -252,7 +252,7 @@ def fanout_aggregate(cell: Path, config: dict, originals: dict, owners: list[str
 
 
 def aggregate(cell: Path, config: dict, client_files: list[str], server_files: list[str], issues: list[dict], owners: list[str],
-              aggregation: str = "echo") -> dict:
+              aggregation: str = "echo", binding: dict | None = None) -> dict:
     originals = {}
     templates = {}
     for name in client_files + server_files:
@@ -381,6 +381,8 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
                        "publicStatusFile": name, **({"fanoutDelivery": delivery[name]} if name in delivery else {})}
                       for name, value in originals.items()],
     }
+    if binding is not None:
+        attach_binding_comparison(result, binding)
     write_json(cell / "result.json", result)
     summary = {key: result[key] for key in ("schemaVersion", "runId", "cellId", "scenario", "status", "baselineEligible", "reasons", "metricOwners", "ownerWindows")}
     summary.update({"payloadSize": config["workload"]["payloadSize"], "topology": config["topology"],
@@ -391,11 +393,15 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
                         "Same-host loopback includes CPU competition. Process CPU is one-core=100%.",
                         "Unobservable internal metrics and serialized byte sizes remain null with reasons in result.json."],
                     "nullReasons": {key: value for key, value in reasons.items() if key.startswith("/metrics/latency.")}})
+    if binding is not None:
+        summary["bindingComparison"] = result["bindingComparison"]
     write_json(cell / "summary.json", summary)
     head = f"{config['scenario']} payload={config['workload']['payloadSize']} topology={config['topology']} status={status} baselineEligible={result['baselineEligible']}"
     tail = (f"publishOps/s={metrics.get('fanout.publishOpsPerSec')} deliveryOps/s={metrics.get('fanout.deliveryOpsPerSec')} deliveryRatio={metrics.get('fanout.deliveryRatio')}" if ps else
             f"KOPS={metrics.get('throughput.kops')} p50/p95/p99={metrics.get('latency.p50Ms')}/{metrics.get('latency.p95Ms')}/{metrics.get('latency.p99Ms')} ms")
-    (cell / "summary.txt").write_text(f"{head} {tail}\n", encoding="utf-8")
+    comparison_text = (f" bindingRatio={result['bindingComparison']['ratio']} meets95Percent={result['bindingComparison']['meets95Percent']}"
+                       if binding is not None else "")
+    (cell / "summary.txt").write_text(f"{head} {tail}{comparison_text}\n", encoding="utf-8")
     return result
 
 
@@ -426,7 +432,7 @@ def read_binding_result(path: Path, language: str, mode: str, workload: dict) ->
     return {"observation": value, "inputSha256": hashlib.sha256(raw).hexdigest()}
 
 
-def attach_binding_comparison(cell: Path, result: dict, binding: dict) -> dict:
+def attach_binding_comparison(result: dict, binding: dict) -> dict:
     """Keep the two original rates and the 95% calculation in the cell result."""
     baseline = binding["observation"]
     framework_rate = result["metrics"].get("throughput.kops")
@@ -444,10 +450,4 @@ def attach_binding_comparison(cell: Path, result: dict, binding: dict) -> dict:
                   "conditions": {key: baseline[key] for key in
                                  ("language", "mode", "payloadSize", "concurrency", "warmupSeconds", "durationSeconds")}}
     result["bindingComparison"] = comparison
-    (cell / "result.json").write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n")
-    summary = json.loads((cell / "summary.json").read_text())
-    summary["bindingComparison"] = comparison
-    (cell / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False) + "\n")
-    with (cell / "summary.txt").open("a") as output:
-        output.write(f"bindingRatio={ratio} meets95Percent={comparison['meets95Percent']}\n")
     return result
