@@ -113,12 +113,13 @@ wire `33`에서 public `32`로, `SpotMoving`은 wire `34`에서 public `33`으�
 함께 검증한다.
 
 ```bash
-npm ci --prefix framework/runtime/protocol --ignore-scripts
-node framework/runtime/protocol/validate-service-wire-schema.mjs \
-  --self-test framework/runtime/protocol/service-wire-v1.schema.json
-node framework/runtime/protocol/generate-service-wire-codecs.mjs --write
-node framework/runtime/protocol/generate-service-wire-codecs.mjs --check
-node framework/runtime/protocol/verify-service-wire-decoder-fixtures.mjs
+# zlink-wire 저장소 루트에서 실행한다(생성기는 그쪽 gen/ 이 소유한다)
+npm ci --prefix gen --ignore-scripts
+node gen/validate-service-wire-schema.mjs \
+  --self-test schema/service-wire-v1.schema.json
+node gen/generate-service-wire-codecs.mjs --write
+node gen/generate-service-wire-codecs.mjs --check
+node gen/verify-service-wire-decoder-fixtures.mjs
 ```
 
 Durable fixture의 header는 4-byte magic, version `1`, zero flags, big-endian `u32` body length, exact body와
@@ -154,9 +155,9 @@ Page는 §8.3에 따라 연속된 항목 또는 reference를 1,024개씩 묶고,
 빈 배열입니다.
 
 ```bash
-node framework/runtime/protocol/generate-aggregate-storage-fixtures.mjs --write
-node framework/runtime/protocol/generate-aggregate-storage-fixtures.mjs --check
-node --test framework/runtime/protocol/location-contract.test.mjs
+node gen/generate-aggregate-storage-fixtures.mjs --write
+node gen/generate-aggregate-storage-fixtures.mjs --check
+node --test gen/location-contract.test.mjs
 ```
 
 Fixture 생성·검사는 `generate-service-wire-codecs.mjs --write|--check`에도 포함됩니다.

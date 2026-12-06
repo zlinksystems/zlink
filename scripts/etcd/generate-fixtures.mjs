@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const specRoot = 'framework/doc/framework/common/spec/server/05-location-relocation/';
 const etcdSpec = `${specRoot}07-location-store-etcd.ko.md`;
 main(async () => {
-  const old = JSON.parse(await readFile(resolve(root, 'framework/runtime/protocol/golden/store-record-v1.json'), 'utf8'));
+  const old = JSON.parse(await readFile(resolve(root, 'framework/runtime/wire/golden/store-record-v1.json'), 'utf8'));
   const inputKeys = old.keyDerivation.map((entry) => ({ name: entry.record, namespace: old.prefixExample,
     frameworkKeyHex: entry.preimageHex, inputRef: `store-record-v1.json#/keyDerivation/${old.keyDerivation.indexOf(entry)}/preimageHex` }));
   inputKeys.push(
@@ -67,6 +67,6 @@ main(async () => {
       { name: 'different-mod-revisions', metadataHex: '0100000000000000000000000000', payloadHex: '', metadataModRevision: '2', payloadModRevision: '3', expected: 'storeFailure' }
     ]
   };
-  await writeJson(resolve(root, 'framework/runtime/protocol/golden/location-store-etcd-v1.json'), golden);
+  await writeJson(resolve(root, 'framework/runtime/wire/golden/location-store-etcd-v1.json'), golden);
   console.log('generated golden byte vectors');
 });

@@ -138,7 +138,7 @@ focused test가 확인한다. Host 전체 drain 잔여 개수는 이 fixture의 
 `bound-session-relocation-v1.json`은 공통 relocation 동작 중 bound Session seal, 보관한 traffic,
 Message Follow와 route convergence만 Actor capability로 projection한다. Wire command와 byte
 encoding은 이 디렉터리가 아니라
-`framework/runtime/protocol/golden/session-relocation-barrier-v1.json`이 소유한다.
+`framework/runtime/wire/golden/session-relocation-barrier-v1.json`이 소유한다.
 
 `relocation-conformance-adapters-v1.json`은 C++, .NET, Java, Kotlin, Node adapter inventory와
 focused test evidence를 관리한다. `direct`는 해당 언어 test가 behavioral fixture를 읽고 실제
