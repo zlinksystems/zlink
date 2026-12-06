@@ -62,6 +62,7 @@ int main (int argc, char **argv)
         return 0;
     }
     if (argc == 2 && std::string_view (argv[1]) == "--monitor-snapshot") {
+        verify_active_actor_inventory_filter ();
         LocalPlacementIgnoresStaleStoreResult ();
         verify_observation_starts_with_weight_changed_before_subscription ();
         verify_public_runtime_surface ();

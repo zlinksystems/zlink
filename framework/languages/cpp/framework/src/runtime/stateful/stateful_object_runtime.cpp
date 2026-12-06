@@ -1666,9 +1666,34 @@ task_t<std::vector<object_inventory_t>> stateful_object_runtime_t::inventory_asy
     return _lane.run_task ([this] { return inventory_on_lane (false); });
 }
 
-task_t<std::vector<object_inventory_t>> stateful_object_runtime_t::actor_inventory () const
+task_t<std::shared_ptr<std::vector<object_inventory_t>>>
+stateful_object_runtime_t::actor_inventory () const
 {
-    return _lane.run_task ([this] { return inventory_on_lane (true); });
+    return _lane.run_task ([this] {
+        return std::make_shared<std::vector<object_inventory_t>> (inventory_on_lane (true));
+    });
+}
+
+task_t<std::size_t> stateful_object_runtime_t::actor_count_async (
+  std::function<bool (const object_ref_t &, std::string_view, object_state_t)> active) const
+{
+    return _lane.run_task ([this, active = std::move (active)] {
+        std::size_t count = 0;
+        for (const auto &[_, object] : _objects) {
+            if (is_inventory_actor_on_lane (object)
+                && active (object.reference, object.stable_type, state_on_lane (object)))
+                ++count;
+        }
+        return count;
+    });
+}
+
+bool stateful_object_runtime_t::is_inventory_actor_on_lane (
+  const object_record_t &object) const
+{
+    assert (_lane.is_on_lane ());
+    return object.reference.kind == object_kind_t::actor
+           && !finalized_relocation_source_on_lane (object);
 }
 
 std::vector<object_inventory_t>
@@ -1678,9 +1703,7 @@ stateful_object_runtime_t::inventory_on_lane (bool actors_only) const
     std::vector<object_inventory_t> result;
     result.reserve (_objects.size ());
     for (const auto &[_, object] : _objects) {
-        if (actors_only
-            && (object.reference.kind != object_kind_t::actor
-                || finalized_relocation_source_on_lane (object)))
+        if (actors_only && !is_inventory_actor_on_lane (object))
             continue;
         result.push_back ({.owner = object.reference,
                            .stable_type = object.stable_type,
