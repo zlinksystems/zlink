@@ -18,7 +18,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "runner"))
 
 from launchers import declared_framework_version, launcher
-from results import BOUNDS, MAX_U64, _validate_null_reasons, aggregate, export_latency, histogram_merge, u64, write_json
+from results import (BOUNDS, MAX_U64, _validate_null_reasons, aggregate, attach_binding_comparison,
+                     export_latency, histogram_merge, read_binding_result, u64, write_json)
 from roles import plan_roles
 from runner import (
     OwnedProcesses,
@@ -220,6 +221,108 @@ def histogram(samples, overflow=0):
 
 
 class HarnessTests(unittest.TestCase):
+    def test_binding_comparison_requires_matching_conditions_and_records_both_rates(self):
+        binding = {"transport": "STREAM", "language": "node", "mode": "request", "payloadSize": 1024,
+                   "concurrency": 8, "warmupSeconds": 2.0, "durationSeconds": 5.0,
+                   "completionBoundary": "typed-echo", "unit": "operations/s", "operationsPerSecond": 1000.0,
+                   "provenance": {"command": "binding benchmark", "sourceFile": "binding.log", "artifactSha256": "a" * 64}}
+        workload = {"payloadSize": 1024, "logicalStreams": 8, "warmupSeconds": 2.0, "durationSeconds": 5.0}
+        with tempfile.TemporaryDirectory() as folder:
+            cell = Path(folder)
+            path = cell / "binding.json"
+            path.write_text(json.dumps(binding))
+            imported = read_binding_result(path, "node", "request", workload)
+            result = attach_binding_comparison({"status": "valid", "baselineEligible": True,
+                                                "metrics": {"throughput.kops": 0.96}}, imported)
+            self.assertAlmostEqual(result["bindingComparison"]["ratio"], 0.96)
+            self.assertTrue(result["bindingComparison"]["meets95Percent"])
+            diagnostic = attach_binding_comparison({"status": "valid", "baselineEligible": False,
+                                                    "metrics": {"throughput.kops": 0.96}}, imported)
+            self.assertIsNone(diagnostic["bindingComparison"]["meets95Percent"])
+            for key, bad in (("language", "cpp"), ("mode", "send"), ("payloadSize", 4096),
+                             ("concurrency", 7), ("warmupSeconds", 1.0), ("durationSeconds", 4.0),
+                             ("completionBoundary", "send-admission"), ("operationsPerSecond", 0),
+                             ("provenance", {})):
+                with self.subTest(key=key):
+                    changed = binding | {key: bad}
+                    path.write_text(json.dumps(changed))
+                    with self.assertRaises(ValueError):
+                        read_binding_result(path, "node", "request", workload)
+
+    def test_binding_comparison_is_written_once_with_the_aggregate(self):
+        config = {"language": "node", "runId": "r", "cellId": "c", "configHash": "h",
+                  "scenario": "stream-clientserver-comparison", "workload": {"payloadSize": 1024},
+                  "topology": "clientserver"}
+        binding = {"observation": {"transport": "STREAM", "language": "node", "mode": "send",
+                                   "payloadSize": 1024, "concurrency": 8, "warmupSeconds": 2,
+                                   "durationSeconds": 5, "completionBoundary": "send-admission",
+                                   "unit": "operations/s", "operationsPerSecond": 1000,
+                                   "provenance": {"command": "binding benchmark", "sourceFile": "binding.log",
+                                                  "artifactSha256": "a" * 64}}, "inputSha256": "b" * 64}
+
+        def run(root, imported):
+            metrics = {"messages.sent": "1", "messages.completed": "1", "messages.failed": "0",
+                       "messages.timeout": "0", "messages.cancelled": "0", "messages.inflightAtEnd": "0",
+                       "errors.byKind": {}, "errors.harness": {}, "errors.language": {},
+                       "throughput.messagesPerSec": 0.2, "throughput.megabytesPerSec": 0.2 * 1024 / 1048576}
+            for direction in ("request", "send", "reply", "event"):
+                metrics["applicationMessages." + direction] = "1" if direction == "send" else "0"
+                metrics["applicationPayloadBytes." + direction] = "1024" if direction == "send" else "0"
+            original = {"schemaVersion": 2, "runId": "r", "cellId": "c", "configHash": "h",
+                        "role": "channel", "roleInstance": 0, "resetSeq": "1", "phase": "complete",
+                        "window": {"startTicks": "0", "endTicks": "5000000000", "measuredSeconds": 5},
+                        "metrics": metrics, "histograms": {"latencyMs": histogram({0: 1})},
+                        "nullReasons": {}, "provenance": {"pid": 100}, "clock": {}}
+            write_json(root / "server-channel-0.json", original)
+            with patch("results.write_json", wraps=write_json) as writes:
+                result = aggregate(root, config, [], ["server-channel-0.json"], [],
+                                   ["server-channel-0.json"], binding=imported)
+            self.assertEqual([call.args[0].name for call in writes.call_args_list],
+                             ["result.json", "summary.json"])
+            self.assertEqual(json.loads((root / "result.json").read_text())["bindingComparison"],
+                             result["bindingComparison"])
+            self.assertEqual(json.loads((root / "summary.json").read_text())["bindingComparison"],
+                             result["bindingComparison"])
+            self.assertEqual((root / "summary.txt").read_text().count("bindingRatio="), 1)
+            self.assertEqual(result["status"], "valid")
+            self.assertIsNotNone(result["bindingComparison"]["ratio"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            run(Path(directory), binding)
+        with tempfile.TemporaryDirectory() as directory:
+            invalid = {**binding, "observation": {**binding["observation"], "operationsPerSecond": float("nan")}}
+            with self.assertRaisesRegex(ValueError, "Out of range float"):
+                run(Path(directory), invalid)
+            self.assertFalse((Path(directory) / "summary.json").exists())
+
+    def test_stream_clientserver_pilot_cells_and_rejections(self):
+        for language in ("cpp", "node"):
+            for mode in ("request", "send"):
+                args = options(["single", "--scenario", "stream-clientserver-comparison", "--mode", mode,
+                                "--language", language, "--perf-dir", "/tmp/perf", "--payload-size", "1024",
+                                "--logical-streams", "8", "--warmup-seconds", "2", "--duration-seconds", "5",
+                                "--binding-result", "/tmp/binding.json"])
+                cell = expand(args, False)[0]
+                self.assertEqual((cell.mode, cell.topology, cell.payload), (mode, "clientserver", 1024))
+                self.assertEqual([role.kind for role in cell.scenario.roles], ["channel", "channel"])
+                common = {"runId": "r", "cellId": "c", "configHash": "a" * 64, "language": language,
+                          "workload": {}, "worker": None, "store": None,
+                          "diagnostics": lambda name: None, "provenance": {}}
+                planned = plan_roles(cell, {"logical_streams": 8}, common, "tcp")
+                self.assertEqual(planned[0].config["transportEndpoints"], {"clientserver": "tcp://127.0.0.1:0"})
+                self.assertEqual(planned[1].config["transportEndpoints"], {})
+                self.assertEqual(planned[1].peer_target, planned[0].name)
+        valid = ["single", "--scenario", "stream-clientserver-comparison", "--perf-dir", "/tmp/perf",
+                 "--language", "node", "--mode", "request", "--warmup-seconds", "2",
+                 "--duration-seconds", "5", "--binding-result", "/tmp/binding.json"]
+        for extra in (["--language", "dotnet"], ["--mode", "publish"], ["--language", "ruby"],
+                      ["--payload-size", "256"], ["--warmup-seconds", "1"],
+                      ["--duration-seconds", "4"], ["--channel-topology", "routemesh"]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                options([*valid, *extra])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            options(valid[:-2])  # missing binding result
+
     def test_phase_deadline_configuration(self):
         args = options(["single", "--scenario", "spot-worker-offload-echo", "--warmup-seconds", "2",
                         "--duration-seconds", "3", *COMMON])
@@ -358,8 +461,8 @@ class HarnessTests(unittest.TestCase):
             self.assertEqual({(c.terminal, c.spot_count) for c in cells_of_payload if c.scenario.name == "s2s-spot-to-channel-request-echo"},
                              {("ordinary", 1), ("ordinary", 16), ("yield", 1), ("yield", 16)})
             self.assertEqual({c.terminal for c in cells_of_payload if c.scenario.name == "spot-worker-offload-echo"}, {"ordinary", "yield"})
-        self.assertEqual({c.scenario.name for c in cells}, {s.name for s in SCENARIOS})
-        self.assertEqual(len(SCENARIOS), 13)  # §10's 11 scenarios and §11's two baselines; spot-local-echo is only a reference
+        self.assertEqual({c.scenario.name for c in cells}, {s.name for s in SCENARIOS if not s.comparison})
+        self.assertEqual(len(SCENARIOS), 14)  # §10's 11 scenarios, §11's two baselines and the comparison pilot
         self.assertEqual(BY_NAME["spot-no-await-echo"].references, ("spot-local-echo",))
 
     def test_variant_and_config_hash_follow_the_identity_format(self):
@@ -386,6 +489,8 @@ class HarnessTests(unittest.TestCase):
                   "diagnostics": lambda name: None, "provenance": {}}
         skipping = set()
         for scenario in SCENARIOS:
+            if scenario.comparison:
+                continue
             args = options(["single", "--scenario", scenario.name, *(["--subscriber-count", "3"] if scenario.uses(count="subscribers") else []), *COMMON])
             cell = expand(args, False)[0]
             for role in plan_roles(cell, {"spot_count": cell.spot_count, "connections": 4, "logical_streams": 4},
@@ -399,6 +504,8 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(len(ROLE_KINDS), 8)
         seen = set()
         for scenario in SCENARIOS:
+            if scenario.comparison:
+                continue
             args = options(["single", "--scenario", scenario.name, *(["--subscriber-count", "3"] if scenario.uses(count="subscribers") else []), *COMMON])
             cell = expand(args, False)[0]
             common = {"runId": "r", "cellId": "c", "configHash": "a" * 64, "language": "dotnet",

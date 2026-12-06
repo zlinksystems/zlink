@@ -45,6 +45,29 @@ class channel_echo_handler_t
     role_t &_role;
 };
 
+class channel_send_handler_t
+{
+  public:
+    using message_type = echo_request_t;
+    explicit channel_send_handler_t (role_t &role) : _role (role) {}
+
+    void handle (const echo_request_t &request)
+    {
+        const handler_scope_t scope (_role.measurement);
+        try {
+            _role.measurement.validate_request (request);
+            _role.measurement.record_first_send_probe (request.correlation_id);
+        }
+        catch (...) {
+            _role.measurement.record_diagnostic (std::current_exception ());
+            throw;
+        }
+    }
+
+  private:
+    role_t &_role;
+};
+
 class channel_echo_only_scenario_t
 {
   public:
@@ -86,20 +109,28 @@ class channel_echo_only_scenario_t
           "a ready Channel target");
         auto &route = _role.service<fw::route_client_t> ();
         const auto request = measurement.request (0, _sequences.next (0), true);
-        const auto reply = route.request_to_channel (*config.channel_name, request)
-                             .timeout (measurement.call_timeout ())
-                             .async<echo_reply_t> ()
-                             .result ()
-                             .value ();
-        payload_pattern_t::validate_identity (request, reply);
-        measurement.pattern ().validate (reply.payload);
-        measurement.set_setup_evidence (
-          json::array ({{{"kind", "typedProbeEcho"},
-                         {"source", "route_client_t.request_to_channel.async<PerfEchoReply>"},
-                         {"observedValue",
-                          {{"correlationId", request.correlation_id},
-                           {"receivedTicks", reply.received_ticks},
-                           {"clockDomainId", reply.clock_domain_id}}}}}));
+        if (config.mode == "send") {
+            route.send_to_channel (*config.channel_name, request).async ().result ().value ();
+            measurement.set_setup_evidence (json::array ({{{"kind", "sendAdmission"},
+                                                           {"source", "route_client_t.send_to_channel.async"},
+                                                           {"observedValue", request.correlation_id}}}));
+        }
+        else {
+            const auto reply = route.request_to_channel (*config.channel_name, request)
+                                 .timeout (measurement.call_timeout ())
+                                 .async<echo_reply_t> ()
+                                 .result ()
+                                 .value ();
+            payload_pattern_t::validate_identity (request, reply);
+            measurement.pattern ().validate (reply.payload);
+            measurement.set_setup_evidence (
+              json::array ({{{"kind", "typedProbeEcho"},
+                             {"source", "route_client_t.request_to_channel.async<PerfEchoReply>"},
+                             {"observedValue",
+                              {{"correlationId", request.correlation_id},
+                               {"receivedTicks", reply.received_ticks},
+                               {"clockDomainId", reply.clock_domain_id}}}}}));
+        }
         _role.objects->set (true, "",
                             json::array ({{{"kind", "channelTarget"},
                                            {"source", config.topology == "routemesh"
@@ -121,16 +152,20 @@ class channel_echo_only_scenario_t
         const auto &config = _role.config;
         auto request = measurement.request (stream, _sequences.next (stream));
         std::int64_t started = 0;
-        if (!measurement.begin_operation (started))
+        if (!measurement.begin_operation (started, config.mode == "send" ? "send" : "request"))
             co_return;
         request.sent_ticks = dec (started);
         std::exception_ptr error;
         try {
-            const auto reply = co_await route.request_to_channel (*config.channel_name, request)
-                                 .timeout (measurement.call_timeout ())
-                                 .async<echo_reply_t> ();
-            payload_pattern_t::validate_identity (request, reply);
-            measurement.pattern ().validate (reply.payload);
+            if (config.mode == "send")
+                co_await route.send_to_channel (*config.channel_name, request).async ();
+            else {
+                const auto reply = co_await route.request_to_channel (*config.channel_name, request)
+                                     .timeout (measurement.call_timeout ())
+                                     .async<echo_reply_t> ();
+                payload_pattern_t::validate_identity (request, reply);
+                measurement.pattern ().validate (reply.payload);
+            }
         }
         catch (...) {
             error = std::current_exception ();
