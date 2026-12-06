@@ -13,9 +13,10 @@ public enum NetworkSyncRewindFailurePolicy
 /// <summary>Match options a game sets by overriding <c>NetworkSyncSpot.Options</c> (11 spec section 3).</summary>
 public sealed record NetworkSyncOptions
 {
-    /// <summary>The only codec the wire supports today (11 spec section 3, section 10).</summary>
-    public const string JsonCodec = "application/json";
+    internal const string JsonCodec = "application/json";
 
+    // Names, not a lookup in the Framework codec registry: the wire supports only JSON today (11 spec section 10).
+    // Replace this list with a registry lookup when a second codec is supported and delete the NotSupported check.
     private static readonly string[] FrameworkCodecs = [JsonCodec, "application/x-protobuf", "application/x-msgpack"];
 
     public int TickRate { get; init; } = 30;

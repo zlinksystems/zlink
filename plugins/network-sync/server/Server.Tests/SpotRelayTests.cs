@@ -100,8 +100,10 @@ public sealed class SpotRelayTests
 
         await fixture.Disconnected.Task.WaitAsync(ct);
         Assert.Equal(1, fixture.DisconnectCount);
+        // Every Room is rewindable now, so the history is recorded each tick whether or not admission is held:
+        // by the time the test read step 9, steps 1..8 had each been captured.
         if (delayAdmission)
-            Assert.Equal(0, fixture.CaptureCount);
+            Assert.True(fixture.CaptureCount >= 8, $"CaptureRewind ran {fixture.CaptureCount} times.");
     }
 
     private static async Task CheckLateInputAsync(
@@ -481,8 +483,7 @@ public sealed class SpotRelayTests
 
         public int CaptureRewind()
         {
-            if (Fixture.EveryTickSnapshots)
-                Interlocked.Increment(ref Fixture.CaptureCount);
+            Interlocked.Increment(ref Fixture.CaptureCount);
             return _state;
         }
 

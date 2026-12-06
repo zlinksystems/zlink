@@ -13,10 +13,12 @@ public class FakeProxy : DispatchProxy
     public Dictionary<string, object?> Values { get; } = [];
     public List<object?> Sent { get; } = [];
     public List<Type> SentTypes { get; } = [];
+    public List<string> Calls { get; } = [];
 
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
         var name = method!.Name;
+        Calls.Add(name);
         if (name == "Send" && args is { Length: 1 })
         {
             Sent.Add(args[0]);
@@ -53,6 +55,8 @@ public class FakeProxy : DispatchProxy
     }
 
     public static IReadOnlyList<Type> SentTypesOf(object proxy) => ((FakeProxy)proxy).SentTypes;
+
+    public static IReadOnlyList<string> CallsOf(object proxy) => ((FakeProxy)proxy).Calls;
 
     public static IReadOnlyList<object?> SentBy(object proxy) => ((FakeProxy)proxy).Sent;
 }

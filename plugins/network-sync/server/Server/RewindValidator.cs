@@ -46,11 +46,17 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
         _youngestSentTick = tick;
     }
 
+    /// <summary>
+    /// The one rule that decides whether an input packet counts: it names this match and the current epoch.
+    /// Delta baseline acknowledgement and RTT sampling both use it.
+    /// </summary>
+    public bool Admits(long currentEpoch, string inputMatchId, long inputEpoch) =>
+        string.Equals(matchId, inputMatchId, StringComparison.Ordinal) && currentEpoch == inputEpoch;
+
     public bool Observe(long epoch, string observedMatchId, long observedEpoch, long snapshotTick, long arrivedAt)
     {
         EnsureEpoch(epoch);
-        if (!string.Equals(matchId, observedMatchId, StringComparison.Ordinal)
-            || epoch != observedEpoch
+        if (!Admits(epoch, observedMatchId, observedEpoch)
             || snapshotTick <= _lastSampleTick
             || !_sentTicks.ContainsKey(snapshotTick))
             return false;

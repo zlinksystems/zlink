@@ -228,8 +228,9 @@ public sealed class NetworkSyncSpotTests
         run.Tick(3);
         var snapshot = Assert.IsType<NetworkSyncSnapshotV1<int>>(run.Sent("a")[0]);
         Assert.Equal(50_000UL, snapshot.Anchor.SnapshotUs);
-        var json = JsonSerializer.Serialize(snapshot.Anchor);
-        Assert.Contains("\"snapshot_us\":50000", json);
+        // The wire writes u64 as a decimal string (framework-json-v1 profile).
+        var json = JsonSerializer.Serialize(snapshot.Anchor, WireJson.Options);
+        Assert.Contains("\"snapshot_us\":\"50000\"", json);
     }
 
     [Fact]
@@ -429,6 +430,183 @@ public sealed class NetworkSyncSpotTests
         Assert.Equal(77, ((NetworkSyncSnapshotV1<int>)run.Sent("b")[0]!).State);
     }
 
+    // ---- delta safety (12 section 3, section 8, 04 section 1) ----
+
+    [Fact]
+    public async Task DiffThrowingClosesTheSpotAndRethrows()
+    {
+        var spot = new DeltaSpot { State = 100_000 };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(3);
+        var first = (NetworkSyncSnapshotV1<int>)run.Sent("a")[0]!;
+        run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: first.Anchor.Tick);
+        spot.State = 100_001;
+        spot.ThrowOnDiff = true;
+
+        var error = Assert.Throws<TargetInvocationException>(() => run.Tick(3));
+        Assert.IsType<InvalidOperationException>(error.InnerException);
+        Assert.Contains("CloseAsync", FakeProxy.CallsOf(spot.Rig.Context));
+    }
+
+    [Fact]
+    public async Task DiffThrowingSendsNothingForThatTick()
+    {
+        // The failed snapshot is neither sent nor recorded as sent.
+        var spot = new DeltaSpot { State = 100_000 };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(3);
+        var first = (NetworkSyncSnapshotV1<int>)run.Sent("a")[0]!;
+        run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: first.Anchor.Tick);
+        spot.State = 100_001;
+        spot.ThrowOnDiff = true;
+        var before = run.Sent("a").Count;
+        Assert.Throws<TargetInvocationException>(() => run.Tick(3));
+        Assert.Equal(before, run.Sent("a").Count);
+    }
+
+    [Fact]
+    public async Task EpochChangeMakesTheNextDeltaPathSnapshotFull()
+    {
+        var spot = new DeltaSpot { State = 100_000 };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(3);
+        var first = (NetworkSyncSnapshotV1<int>)run.Sent("a")[0]!;
+        run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: first.Anchor.Tick);
+        spot.State = 100_001;
+        run.Tick(3);
+        Assert.Contains(run.Sent("a"), message => message is NetworkSyncDeltaSnapshotV1<int>); // a baseline works
+
+        var before = run.Sent("a").Count;
+        spot.Rig.Clock.Advance(TimeSpan.FromSeconds(30)); // overload: the match resyncs into a new epoch
+        spot.RunTimer();
+        var after = run.Sent("a").Skip(before).ToArray();
+        var snapshot = Assert.IsType<NetworkSyncSnapshotV1<int>>(Assert.Single(after));
+        Assert.True(snapshot.Anchor.Epoch > first.Anchor.Epoch);
+    }
+
+    [Fact]
+    public async Task NewSessionOfTheSameActorGetsAFullStateFirst()
+    {
+        var spot = new DeltaSpot { State = 100_000 };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(3);
+        var first = (NetworkSyncSnapshotV1<int>)run.Sent("a")[0]!;
+        run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: first.Anchor.Tick);
+        spot.State = 100_001;
+        run.Tick(3);
+        Assert.Contains(run.Sent("a"), message => message is NetworkSyncDeltaSnapshotV1<int>); // baseline confirmed
+
+        // The new connection joins before the old disconnect is reported, and has not sent any input yet.
+        spot.Rig.Sessions.Remove("a");
+        await run.Join("a");
+        spot.State = 100_002;
+        run.Tick(3);
+        Assert.IsType<NetworkSyncSnapshotV1<int>>(run.Sent("a")[0]);
+        Assert.All(run.Sent("a"), message => Assert.IsType<NetworkSyncSnapshotV1<int>>(message));
+    }
+
+    [Fact]
+    public async Task DisconnectNoticeDropsTheDeltaBaseline()
+    {
+        var spot = new DeltaSpot { State = 100_000 };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(3);
+        var first = (NetworkSyncSnapshotV1<int>)run.Sent("a")[0]!;
+        run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: first.Anchor.Tick);
+        await run.Lifecycle.OnDisconnectActorAsync(run.Actor("a"), default);
+        var before = run.Sent("a").Count;
+        spot.State = 100_001;
+        run.Tick(3);
+        Assert.All(run.Sent("a").Skip(before), message => Assert.IsType<NetworkSyncSnapshotV1<int>>(message));
+    }
+
+    [Theory]
+    [InlineData("other-match", 1UL)]
+    [InlineData("match", 7UL)]
+    public async Task RejectedInputDoesNotChangeTheDeltaBaseline(string matchId, ulong epoch)
+    {
+        var spot = new DeltaSpot { State = 100_000 };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(3);
+        var first = (NetworkSyncSnapshotV1<int>)run.Sent("a")[0]!;
+        run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: first.Anchor.Tick);
+        // A rejected input that claims to hold no snapshot must not reset the acknowledged baseline.
+        spot.Deliver(run.Actor("a"), new NetworkSyncInputV1<int, int>(
+            matchId, epoch, (ulong)run.LatestTick + 1, 1, null, 1, []));
+        spot.State = 100_001;
+        var before = run.Sent("a").Count;
+        run.Tick(3);
+        Assert.Contains(run.Sent("a").Skip(before), message => message is NetworkSyncDeltaSnapshotV1<int>);
+    }
+
+    [Fact]
+    public void DeltaEncoderForAnotherStateTypeFailsConfiguration()
+    {
+        var error = Assert.Throws<InvalidOperationException>(() => Start(new WrongDeltaStateSpot()));
+        Assert.Contains("INetworkSyncDeltaEncoder", error.Message);
+    }
+
+    [Fact]
+    public void DeltaSizeComparisonUsesTheFrameworkJsonProfileAndMeasuresEachStateOnce()
+    {
+        var state = new CountedState();
+        var delta = new SnapshotDelta<CountedState, int>(new TinyDelta());
+        var session = FakeProxy.Make<IZLinkBoundSession>();
+        var anchor = new AnchorV1("m", 1, 2, 3, 4);
+        for (var recipient = 0; recipient < 3; recipient++)
+            Assert.NotNull(delta.TrySend(session, new CountedState(), state, 1, anchor, null, null, false, null));
+        Assert.Equal(1, state.Reads);
+        delta.TrySend(session, new CountedState(), new CountedState(), 1, anchor, null, null, false, null);
+        Assert.Equal(1, state.Reads); // another instance does not touch the first
+
+        // The profile in WireJson writes the same bytes as the Framework's own payload profile.
+        var framework = (JsonSerializerOptions)typeof(IZLinkSpot).Assembly
+            .GetType("Zlink.Framework.Runtime.Messaging.ZLinkJsonSerializerOptions")!
+            .GetProperty("FrameworkPayload", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)!
+            .GetValue(null)!;
+        var snapshot = new NetworkSyncSnapshotV1<CountedState>(
+            new AnchorV1("m", 3, 4, 33_334, 5, 50_000UL), new CountedState(), 9, 8, true,
+            new FeedbackV1(7, 6, 5, -4, WireInputDisposition.Accepted));
+        Assert.Equal(JsonSerializer.Serialize(snapshot, framework), JsonSerializer.Serialize(snapshot, WireJson.Options));
+    }
+
+    [Fact]
+    public void TickInputSourceAndNetworkSyncInputSourceKeepTheSameValueOrder()
+    {
+        // NetworkSyncSpot converts one to the other with an integer cast.
+        Assert.Equal(Enum.GetNames<TickInputSource>(), Enum.GetNames<NetworkSyncInputSource>());
+        Assert.Equal(Enum.GetValues<TickInputSource>().Select(v => (int)v),
+            Enum.GetValues<NetworkSyncInputSource>().Select(v => (int)v));
+    }
+
+    [Fact]
+    public async Task RewindContentDoesNotDependOnInterestFiltering()
+    {
+        var spot = new InterestRewindSpot { Opts = new() { TickRate = 30, SnapshotRate = 30 } };
+        var run = Start(spot);
+        await run.Join("a");
+        await run.Join("b");
+        run.Tick(5);
+        var ack = (ulong)run.LatestTick;
+        var view = new ViewV1 { FromTick = 3, ToTick = 4, FractionQ16 = 100 };
+        foreach (var id in new[] { "a", "b" })
+            run.Input(id, run.LatestTick + 1, 1, lastSnapshotTick: ack, actions: [new(1, 1, view)]);
+        run.Tick(1);
+
+        var frames = spot.Steps.Last().Players.ToDictionary(p => p.ActorId, p => p.Actions.Single());
+        Assert.True(frames["a"].RewoundOk && frames["b"].RewoundOk);
+        Assert.Equal(frames["a"].Frame, frames["b"].Frame); // CaptureRewind takes no recipient
+        Assert.Equal((3L, 3, 4L, 4), (frames["a"].Frame.FromTick, frames["a"].Frame.From, frames["a"].Frame.ToTick,
+            frames["a"].Frame.To));
+        Assert.Equal(6, spot.RewindCaptures); // once per tick, not once per recipient
+    }
+
     // ---- harness ----
 
     private static Run Start(IZLinkSpot spot)
@@ -500,7 +678,8 @@ public sealed class NetworkSyncSpotTests
         public NetworkSyncAction<int>[] Raw { get; init; } = [];
     }
 
-    public record RecordedAction(ulong Id, int Payload, NetworkSyncActionValidation? Validation, bool RewoundOk);
+    public record RecordedAction(ulong Id, int Payload, NetworkSyncActionValidation? Validation, bool RewoundOk,
+        NetworkSyncRewindFrame<int> Frame = default);
 
     public abstract class GameBase(Rig rig)
         : NetworkSyncSpot<GameBase, IZLinkActor, int, int, int>(rig.Context, NullLogger.Instance, rig.SessionFor, rig.Clock),
@@ -547,7 +726,8 @@ public sealed class NetworkSyncSpotTests
                 for (var j = 0; j < raw.Length; j++)
                 {
                     raw[j] = p.Actions[j];
-                    actions[j] = new(raw[j].Id, raw[j].Payload, raw[j].Validation, raw[j].TryGetRewound<int>(out _));
+                    var rewound = raw[j].TryGetRewound<int>(out var frame);
+                    actions[j] = new(raw[j].Id, raw[j].Payload, raw[j].Validation, rewound, frame);
                 }
                 players[i] = new(p.ActorId, p.Input, p.Source, p.LastAppliedInputTick, actions) { Raw = raw };
             }
@@ -626,7 +806,43 @@ public sealed class NetworkSyncSpotTests
     public class DeltaSpot(Rig? rig = null) : GameBase(rig ?? new()), INetworkSyncDeltaEncoder<int, int>
     {
         public int? DeltaOverride;
-        public int Diff(int previous, int current) => DeltaOverride ?? current - previous;
+        public bool ThrowOnDiff;
+
+        public int Diff(int previous, int current) =>
+            ThrowOnDiff ? throw new InvalidOperationException("Diff failed.") : DeltaOverride ?? current - previous;
+    }
+
+    public sealed class WrongDeltaStateSpot(Rig? rig = null) : GameBase(rig ?? new()), INetworkSyncDeltaEncoder<string, int>
+    {
+        public int Diff(string previous, string current) => 0;
+    }
+
+    public sealed class InterestRewindSpot(Rig? rig = null)
+        : GameBase(rig ?? new()), INetworkSyncInterest<int>, INetworkSyncRewindable<int>
+    {
+        public int RewindCaptures;
+        public int CaptureFor(string recipientActorId) => recipientActorId == "a" ? 1 : 2;
+        public int CaptureRewind() => ++RewindCaptures; // the tick number: Step 1 is captured first
+    }
+
+    public sealed class CountedState
+    {
+        private int _reads;
+        [System.Text.Json.Serialization.JsonIgnore]
+        public int Reads => _reads;
+        public int Value
+        {
+            get
+            {
+                _reads++;
+                return 123_456_789;
+            }
+        }
+    }
+
+    private sealed class TinyDelta : INetworkSyncDeltaEncoder<CountedState, int>
+    {
+        public int Diff(CountedState previous, CountedState current) => 1;
     }
 
     public sealed class InterestSpot(Rig? rig = null) : GameBase(rig ?? new()), INetworkSyncInterest<int>
