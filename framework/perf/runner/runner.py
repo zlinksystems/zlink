@@ -702,8 +702,11 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
         for role in roles:
             filename = cell / f"server-{role['role']}-{role['roleInstance']}.json"
             if not filename.exists():
+                base_url = role["metrics"]["baseUrl"]
+                if base_url is None:
+                    continue
                 try:
-                    write_json(filename, get_json(role["metrics"]["baseUrl"] + "/perf/stats",
+                    write_json(filename, get_json(base_url + "/perf/stats",
                                                   config["workload"]["adminTimeoutMs"] / 1000))
                 except (OSError, ValueError) as collection_error:
                     issues.append({"code": "CollectionFailure", "message": str(collection_error), "sourceFile": filename.name})
