@@ -20,39 +20,6 @@ namespace Zlink.NetworkSync
         bool Matches(TState? server, byte[] predicted);
     }
 
-    /// <summary>Configures prediction for a NetworkSyncClient.</summary>
-    public sealed class NetworkSyncPredictionBuilder<TInput, TAction, TState>
-    {
-        private readonly NetworkSyncClient<TInput, TAction, TState> _client;
-        private readonly INetworkSyncPredictor<TInput, TState> _predictor;
-        private int? _maxRecordBytes;
-        private bool _enabled;
-
-        internal NetworkSyncPredictionBuilder(
-            NetworkSyncClient<TInput, TAction, TState> client,
-            INetworkSyncPredictor<TInput, TState> predictor)
-        {
-            _client = client;
-            _predictor = predictor;
-        }
-
-        public NetworkSyncPredictionBuilder<TInput, TAction, TState> MaxRecordBytes(int bytes)
-        {
-            if (_enabled) throw new InvalidOperationException("Prediction is already enabled.");
-            if (_maxRecordBytes.HasValue) throw new InvalidOperationException("MaxRecordBytes can only be set once.");
-            if (bytes <= 0) throw new ArgumentOutOfRangeException(nameof(bytes));
-            _maxRecordBytes = bytes;
-            return this;
-        }
-
-        public void Enable()
-        {
-            if (_enabled) throw new InvalidOperationException("Prediction is already enabled.");
-            _enabled = true;
-            _client.EnablePrediction(_predictor, _maxRecordBytes ?? NetworkSyncClient<TInput, TAction, TState>.DefaultPredictionMaxRecordBytes);
-        }
-    }
-
     internal enum PredictionReconcileResult
     {
         Matched,

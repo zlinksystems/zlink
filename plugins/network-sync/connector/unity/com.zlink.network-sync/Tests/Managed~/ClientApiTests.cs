@@ -25,7 +25,7 @@ public sealed class ClientApiTests : IDisposable
     public async Task PublicConstructorTakesNoSnapshotInterval()
     {
         Assert.Empty(typeof(NetworkSyncClient<int, int, int>).GetConstructors()
-            .Where(c => !c.IsDefined(typeof(ObsoleteAttribute), false) && c.GetParameters().Length != 0));
+            .Where(c => c.GetParameters().Length != 0));
         await Task.CompletedTask;
     }
 

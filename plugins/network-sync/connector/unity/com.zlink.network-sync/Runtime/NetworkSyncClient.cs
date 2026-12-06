@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 #nullable enable
-#pragma warning disable CS0618 // The obsolete members stay for one release and share this implementation.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -15,8 +14,7 @@ using Systems.Zlink.Stream.Connector.Contracts;
 
 namespace Zlink.NetworkSync
 {
-    [Obsolete("Use NetworkSyncFrame<TState> returned by NetworkSyncClient.Advance.")]
-    public readonly struct SnapshotPair<TState>
+    internal readonly struct SnapshotPair<TState>
     {
         public ulong FromTick { get; }
         public ulong ToTick { get; }
@@ -117,15 +115,6 @@ namespace Zlink.NetworkSync
         /// <summary>The server announces its snapshot period in the anchor (<c>snapshot_us</c>); 50 ms when absent.</summary>
         public NetworkSyncClient()
             : this(() => (ulong)((decimal)Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency))
-        {
-        }
-
-        /// <param name="snapshotInterval">Used only while the server does not announce <c>snapshot_us</c>.</param>
-        [Obsolete("The server announces the snapshot period in the anchor. Use the parameterless constructor.")]
-        public NetworkSyncClient(TimeSpan snapshotInterval)
-            : this(
-                () => (ulong)((decimal)Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency),
-                snapshotInterval)
         {
         }
 
@@ -251,9 +240,8 @@ namespace Zlink.NetworkSync
             _pendingActions.Add(action);
         }
 
-        /// <summary>Call after connector dispatch and await any idle probe send.</summary>
-        [Obsolete("Use Advance.")]
-        public ValueTask Update() => SendProbe();
+        /// <summary>Test seam: sends an idle probe when one is due. <c>Advance</c> does this itself.</summary>
+        internal ValueTask Update() => SendProbe();
 
         private ValueTask SendProbe()
         {
@@ -276,8 +264,7 @@ namespace Zlink.NetworkSync
         /// Gets the real-time interval before the next simulation tick. The simulation duration
         /// represented by each tick remains fixed. Returns false until clock synchronization is ready.
         /// </summary>
-        [Obsolete("Use Advance.")]
-        public bool TryGetClientTickInterval(ulong nextClientTick, out TimeSpan interval)
+        internal bool TryGetClientTickInterval(ulong nextClientTick, out TimeSpan interval)
         {
             interval = default;
             if (!_clock.HasSample || _clock.TickUs == 0)
@@ -286,16 +273,6 @@ namespace Zlink.NetworkSync
             _requiresResynchronization = resync;
             interval = TimeSpan.FromTicks(decimal.ToInt64(decimal.Round(intervalUs * 10m)));
             return true;
-        }
-
-        /// <summary>Starts configuring local prediction callbacks.</summary>
-        [Obsolete("Use EnablePrediction(predictor, maxRecordBytes).")]
-        public NetworkSyncPredictionBuilder<TInput, TAction, TState> Prediction(
-            INetworkSyncPredictor<TInput, TState> predictor)
-        {
-            if (_disposed) throw new ObjectDisposedException(GetType().Name);
-            if (predictor is null) throw new ArgumentNullException(nameof(predictor));
-            return new NetworkSyncPredictionBuilder<TInput, TAction, TState>(this, predictor);
         }
 
         /// <summary>Turns prediction on and registers the predictor callbacks. It can be called once.</summary>
@@ -310,9 +287,8 @@ namespace Zlink.NetworkSync
             _predictionMaxBytes = maxRecordBytes;
         }
 
-        /// <summary>Gets the next continuous simulation tick and its real-time interval.</summary>
-        [Obsolete("Use Advance.")]
-        public bool TryGetPredictionTickInterval(out ulong tick, out TimeSpan interval)
+        /// <summary>Test seam: the next continuous simulation tick and its real-time interval.</summary>
+        internal bool TryGetPredictionTickInterval(out ulong tick, out TimeSpan interval)
         {
             tick = 0;
             interval = default;
@@ -323,11 +299,10 @@ namespace Zlink.NetworkSync
         }
 
         /// <summary>
-        /// Returns true after connector send completes. Returns false while preparing or when
+        /// Test seam: sends one input without pacing. Returns true after connector send completes. Returns false while preparing or when
         /// the target tick has already been submitted. The caller may retain actions on false.
         /// </summary>
-        [Obsolete("Use Advance and Fire.")]
-        public ValueTask<bool> SendInputAsync(
+        internal ValueTask<bool> SendInputAsync(
             TInput input, IReadOnlyList<TAction>? actions = null, CancellationToken cancellationToken = default) =>
             SendInputCore(input, actions, cancellationToken);
 
@@ -391,9 +366,8 @@ namespace Zlink.NetworkSync
             return true;
         }
 
-        /// <summary>Returns false while preparing or after the hold period expires.</summary>
-        [Obsolete("Use the frame returned by Advance.")]
-        public bool TryGetInterpolation(out SnapshotPair<TState> pair) => TryInterpolate(out pair);
+        /// <summary>Test seam: returns false while preparing or after the hold period expires.</summary>
+        internal bool TryGetInterpolation(out SnapshotPair<TState> pair) => TryInterpolate(out pair);
 
         private bool TryInterpolate(out SnapshotPair<TState> pair)
         {

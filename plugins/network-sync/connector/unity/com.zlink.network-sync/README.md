@@ -61,10 +61,6 @@ If the server sends delta snapshots, register the game's decoder with
 `client.UseDeltaDecoder(decoder)` (`INetworkSyncDeltaDecoder<TState, TDelta>`). It can
 be registered once.
 
-The earlier names `SendInputAsync`, `Update`, `TryGetInterpolation`,
-`TryGetClientTickInterval`, `TryGetPredictionTickInterval`, the
-`NetworkSyncClient(TimeSpan snapshotInterval)` constructor, and
-`Prediction(...).Enable()` are `[Obsolete]` and will be removed in the next release.
 See `network-sync-fps-demo` for a complete client.
 
 For Unity EditMode tests, make `com.zlink.network-sync` testable in the consumer's
