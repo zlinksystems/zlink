@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { resolve } = require('node:path');
-const { describe, test } = require('node:test');
+const { test } = require('node:test');
 const { metrics } = require('@opentelemetry/api');
 const {
   InMemoryMetricExporter,
@@ -113,101 +113,99 @@ async function login(endpoint, token, id) {
   return tlsLogin(endpoint, request);
 }
 
-describe('STREAM connect token over TLS and WSS', { skip: nativeSkip }, () => {
-  for (const scheme of ['tls', 'wss'])
-    test(
-      `${scheme}: a token is accepted once and its bindings are enforced`,
-      { timeout: 60000 },
-      async (t) => {
-        let actorRef;
-        class Player {
-          constructor(context) {
-            this.context = context;
-          }
+for (const scheme of ['tls', 'wss'])
+  test(
+    `${scheme}: a token is accepted once and its bindings are enforced`,
+    { skip: nativeSkip, timeout: 60000 },
+    async (t) => {
+      let actorRef;
+      class Player {
+        constructor(context) {
+          this.context = context;
         }
-        class Factory {
-          async create(context) {
-            return new Player(context);
-          }
-        }
-        class Entry {
-          constructor(context) {
-            this.context = context;
-          }
-          configure() {}
-          async onJoinedActor() {}
-          async onLeaveActor() {}
-        }
-        class SessionFactory {
-          async create(context) {
-            return {
-              context,
-              async onDispatch(_dispatch, payload) {
-                const login = payload.decode();
-                const claims = context.connectTokens.tryVerify(
-                  Buffer.from(login.token, 'base64'),
-                  BigInt(login.clientId)
-                );
-                if (!claims) return context.client.reply('rejected').submit();
-                await context.actors.bindOrGet(actorRef);
-                return context.client.reply('accepted').submit();
-              }
-            };
-          }
-        }
-        const builder = nestjs
-          .zlinkFramework()
-          .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
-        builder
-          .addRouteMesh('game')
-          .listen('tcp://127.0.0.1:0')
-          .objects()
-          .server()
-          .addEntrySpot(Entry, 'player')
-          .addActorFactory('player', Factory, (f) => f.disableRelocation());
-        builder
-          .addStreamNode('gateway')
-          .bind(`${scheme}://127.0.0.1:0`)
-          .enableActorDispatch()
-          .setTlsServer(resolve(CERTS, 'server.crt'), resolve(CERTS, 'server.key'))
-          .setAuthenticationAdmission('Login')
-          .setConnectTokenVerification(settings)
-          .registerSession(SessionFactory);
-        class AppModule {}
-        Module({
-          imports: [nestjs.ZLinkModule.forRoot(builder.build())],
-          providers: [Factory, SessionFactory]
-        })(AppModule);
-        const app = await NestFactory.createApplicationContext(AppModule, {
-          logger: false,
-          abortOnError: false
-        });
-        t.after(async () => await app.close());
-        const endpoint = app
-          .get(nestjs.ZLINK_FRAMEWORK_RUNTIME)
-          .getListenerStatus('stream', 'gateway').endpoint;
-        assert.equal(new URL(endpoint).protocol, `${scheme}:`);
-        await app
-          .get(nestjs.ZLINK_ACTOR_MANAGER)
-          .getOrCreate(`token-${scheme}`, 'player')
-          .inMesh('game')
-          .submit();
-        actorRef = await app.get(nestjs.ZLINK_ACTOR_MANAGER).find(`token-${scheme}`);
-
-        const valid = issue();
-        assert.equal(await login(endpoint, valid, clientId), 'accepted');
-        assert.equal(await login(endpoint, valid, clientId), 'rejected');
-        assert.equal(await login(endpoint, issue({ id: clientId - 1n }), clientId), 'rejected');
-        assert.equal(
-          await login(endpoint, issue({ address: '127.0.0.1:40002' }), clientId),
-          'rejected'
-        );
-        assert.deepEqual(await validationCounts(), {
-          accepted: 1,
-          spent: 1,
-          wrong_client: 1,
-          wrong_server: 1
-        });
       }
-    );
-});
+      class Factory {
+        async create(context) {
+          return new Player(context);
+        }
+      }
+      class Entry {
+        constructor(context) {
+          this.context = context;
+        }
+        configure() {}
+        async onJoinedActor() {}
+        async onLeaveActor() {}
+      }
+      class SessionFactory {
+        async create(context) {
+          return {
+            context,
+            async onDispatch(_dispatch, payload) {
+              const login = payload.decode();
+              const claims = context.connectTokens.tryVerify(
+                Buffer.from(login.token, 'base64'),
+                BigInt(login.clientId)
+              );
+              if (!claims) return context.client.reply('rejected').submit();
+              await context.actors.bindOrGet(actorRef);
+              return context.client.reply('accepted').submit();
+            }
+          };
+        }
+      }
+      const builder = nestjs
+        .zlinkFramework()
+        .addLocationStore(new framework.ZLinkInMemoryProviderLocationStore());
+      builder
+        .addRouteMesh('game')
+        .listen('tcp://127.0.0.1:0')
+        .objects()
+        .server()
+        .addEntrySpot(Entry, 'player')
+        .addActorFactory('player', Factory, (f) => f.disableRelocation());
+      builder
+        .addStreamNode('gateway')
+        .bind(`${scheme}://127.0.0.1:0`)
+        .enableActorDispatch()
+        .setTlsServer(resolve(CERTS, 'server.crt'), resolve(CERTS, 'server.key'))
+        .setAuthenticationAdmission('Login')
+        .setConnectTokenVerification(settings)
+        .registerSession(SessionFactory);
+      class AppModule {}
+      Module({
+        imports: [nestjs.ZLinkModule.forRoot(builder.build())],
+        providers: [Factory, SessionFactory]
+      })(AppModule);
+      const app = await NestFactory.createApplicationContext(AppModule, {
+        logger: false,
+        abortOnError: false
+      });
+      t.after(async () => await app.close());
+      const endpoint = app
+        .get(nestjs.ZLINK_FRAMEWORK_RUNTIME)
+        .getListenerStatus('stream', 'gateway').endpoint;
+      assert.equal(new URL(endpoint).protocol, `${scheme}:`);
+      await app
+        .get(nestjs.ZLINK_ACTOR_MANAGER)
+        .getOrCreate(`token-${scheme}`, 'player')
+        .inMesh('game')
+        .submit();
+      actorRef = await app.get(nestjs.ZLINK_ACTOR_MANAGER).find(`token-${scheme}`);
+
+      const valid = issue();
+      assert.equal(await login(endpoint, valid, clientId), 'accepted');
+      assert.equal(await login(endpoint, valid, clientId), 'rejected');
+      assert.equal(await login(endpoint, issue({ id: clientId - 1n }), clientId), 'rejected');
+      assert.equal(
+        await login(endpoint, issue({ address: '127.0.0.1:40002' }), clientId),
+        'rejected'
+      );
+      assert.deepEqual(await validationCounts(), {
+        accepted: 1,
+        spent: 1,
+        wrong_client: 1,
+        wrong_server: 1
+      });
+    }
+  );

@@ -287,7 +287,7 @@ jobs:
           grep -qE "^# pass [1-9]" "${RUNNER_TEMP}/connect-token-tap.txt"
           # The real TLS and WSS end-to-end test (stream-connect-token-tls-wss.test.js) must have run.
           for scheme in tls wss; do
-            grep -qE "^ +ok [0-9]+ - ${scheme}: a token is accepted once" "${RUNNER_TEMP}/connect-token-tap.txt" \
+            grep -qE "^ *ok [0-9]+ - ${scheme}: a token is accepted once" "${RUNNER_TEMP}/connect-token-tap.txt" \
               || { echo "::error::the ${scheme} connect token test did not pass"; exit 1; }
           done
 
