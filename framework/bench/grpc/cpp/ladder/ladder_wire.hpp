@@ -53,14 +53,21 @@ inline void control (zlink::router_socket_t &socket, const zlink::routing_id_t &
     socket.send (rid).message (part).submit ();
 }
 
+// Service wire headers (L3 and the canonical peers) start with the "ZM" magic.
+// L0/L1 carry the legacy JSON header and L2 a protobuf envelope header.
+inline bool has_service_wire_magic (const zlink::message_t &part)
+{
+    const auto *magic = reinterpret_cast<const char *> (part.data ());
+    return part.size () >= 2 && magic[0] == 'Z' && magic[1] == 'M';
+}
+
 // A binding-only peer speaks the real admission/liveness protocol outside the
 // measured data path. No mesh owner/operation/handler is constructed here.
 inline bool handle_control (zlink::router_socket_t &socket, zlink::received_t &received,
                             const fw::runtime::mesh::service_node_descriptor_t &local,
                             std::atomic<bool> *admitted = nullptr)
 {
-    if (received.parts ().empty () || received.parts ()[0].size () == 0
-        || *reinterpret_cast<const char *> (received.parts ()[0].data ()) == '{')
+    if (received.parts ().empty () || !has_service_wire_magic (received.parts ()[0]))
         return false;
     const auto kind = protocol::decode_header (protocol::message_bytes (received.parts ()[0])).kind;
     if (kind == protocol::command::hello || kind == protocol::command::admit) {
@@ -142,6 +149,9 @@ inline std::vector<std::span<const std::byte>> application_views (
     if (parts.size () != 2)
         throw std::runtime_error ("ladder requires two wire parts");
     if (parts[0].size () && *reinterpret_cast<const char *> (parts[0].data ()) == '{')
+        return {parts[0].bytes (), parts[1].bytes ()};
+    // L2 keeps the raw two-part shape with a protobuf envelope header.
+    if (!has_service_wire_magic (parts[0]))
         return {parts[0].bytes (), parts[1].bytes ()};
     return protocol::decode_application_part_views (protocol::message_bytes (parts[1]), false);
 }
@@ -259,7 +269,9 @@ inline void raw_reply (zlink::received_t &received, const payload_t &payload)
     const std::string encoded = encode_bench_payload (reply);
     zlink::message_t echo = zlink::message_t::from (
       std::as_bytes (std::span<const char> (encoded.data (), encoded.size ())));
-    if (*reinterpret_cast<const char *> (received.parts ()[0].data ()) == '{') {
+    // Only canonical service-wire peers get the service reply; L0/L1/L2 clients
+    // read the raw two-part reply and do not inspect its header.
+    if (!has_service_wire_magic (received.parts ()[0])) {
         received.reply ().message (header).message (echo).submit ();
         return;
     }
