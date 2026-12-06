@@ -23,6 +23,7 @@ CHECKS = (
 # The step names select the Linux x64 main-queue checks. The workflows supply
 # their commands, arguments, working directories, environment and order.
 CPP = (
+    "Fetch the zlink-wire generated module",
     "Report oversized Framework C++ test sources",
     "Verify framework relocation conformance inventory",
     "Resolve the runner vcpkg",
