@@ -34,9 +34,6 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     private bool _perRecipientState;
     private NetworkSyncPlayerInput<TInput, TAction>[] _playerBuffer = [];
     private NetworkSyncAction<TAction>[] _actionBuffer = [];
-#pragma warning disable CS0618 // The legacy builder is passed to the obsolete ConfigureMatch.
-    private NetworkSyncMatchBuilder? _legacyBuilder;
-#pragma warning restore CS0618
 
     protected NetworkSyncSpot(IZLinkSpotContext context, ILogger logger)
         : this(context, logger, static actor => actor.Context.BoundSession, TimeProvider.System)
@@ -60,32 +57,17 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     /// <summary>Called after the base class registered its handlers and validated <see cref="Options"/>.</summary>
     protected virtual void Configure()
     {
-#pragma warning disable CS0618
-        ConfigureMatch(_legacyBuilder!);
-#pragma warning restore CS0618
     }
 
-    protected virtual ValueTask OnInitializeAsync(CancellationToken ct) =>
-#pragma warning disable CS0618
-        OnMatchInitializeAsync(ct);
-#pragma warning restore CS0618
+    protected virtual ValueTask OnInitializeAsync(CancellationToken ct) => ValueTask.CompletedTask;
 
     /// <summary>Accepts or rejects a join request. A game overrides this.</summary>
-    protected virtual ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
-        string actorId, ZLinkMessage request, CancellationToken ct) =>
-#pragma warning disable CS0618
-        AdmitPlayerAsync(actorId, request, ct);
-#pragma warning restore CS0618
+    protected abstract ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+        string actorId, ZLinkMessage request, CancellationToken ct);
 
-    protected virtual ValueTask OnJoinedActorAsync(TActor actor, CancellationToken ct) =>
-#pragma warning disable CS0618
-        OnPlayerJoinedAsync(actor, ct);
-#pragma warning restore CS0618
+    protected virtual ValueTask OnJoinedActorAsync(TActor actor, CancellationToken ct) => ValueTask.CompletedTask;
 
-    protected virtual ValueTask OnLeaveActorAsync(TActor actor, CancellationToken ct) =>
-#pragma warning disable CS0618
-        OnPlayerLeftAsync(actor, ct);
-#pragma warning restore CS0618
+    protected virtual ValueTask OnLeaveActorAsync(TActor actor, CancellationToken ct) => ValueTask.CompletedTask;
 
     /// <summary>
     /// Called when the Framework reports that the player's connection closed. The plugin keeps no timer: the
@@ -93,42 +75,16 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     /// not reported (session-actor binding section 7).
     /// </summary>
     protected virtual ValueTask OnDisconnectActorAsync(TActor actor, CancellationToken ct) =>
-#pragma warning disable CS0618
-        OnPlayerDisconnectedAsync(actor, ct);
-#pragma warning restore CS0618
+        ValueTask.CompletedTask;
 
     protected virtual ValueTask OnClosingAsync(ZLinkSpotClosingContext context, CancellationToken ct) =>
-#pragma warning disable CS0618
-        OnMatchClosingAsync(context, ct);
-#pragma warning restore CS0618
-
-    [Obsolete("Override Configure() and Options. Removed in the next release.")]
-    protected virtual void ConfigureMatch(NetworkSyncMatchBuilder match) { }
-
-    [Obsolete("Override OnInitializeAsync. Removed in the next release.")]
-    protected virtual ValueTask OnMatchInitializeAsync(CancellationToken ct) => ValueTask.CompletedTask;
-
-    [Obsolete("Override OnActorJoinAsync. Removed in the next release.")]
-    protected virtual ValueTask<ZLinkSpotActorJoinResult> AdmitPlayerAsync(
-        string actorId, ZLinkMessage request, CancellationToken ct) =>
-        throw new InvalidOperationException($"{GetType().Name} must override OnActorJoinAsync.");
-
-    [Obsolete("Override OnJoinedActorAsync. Removed in the next release.")]
-    protected virtual ValueTask OnPlayerJoinedAsync(TActor actor, CancellationToken ct) => ValueTask.CompletedTask;
-
-    [Obsolete("Override OnLeaveActorAsync. Removed in the next release.")]
-    protected virtual ValueTask OnPlayerLeftAsync(TActor actor, CancellationToken ct) => ValueTask.CompletedTask;
-
-    [Obsolete("Override OnDisconnectActorAsync. Removed in the next release.")]
-    protected virtual ValueTask OnPlayerDisconnectedAsync(TActor actor, CancellationToken ct) =>
         ValueTask.CompletedTask;
 
-    [Obsolete("Override OnClosingAsync. Removed in the next release.")]
-    protected virtual ValueTask OnMatchClosingAsync(ZLinkSpotClosingContext context, CancellationToken ct) =>
-        ValueTask.CompletedTask;
-
-    [Obsolete("Override MissingInput. Removed in the next release.")]
-    protected virtual TInput GetMissingInput(string actorId) => default!;
+    /// <summary>
+    /// The longest interpolation delay rewind validation accepts. <c>null</c> means three snapshot intervals
+    /// (two for interpolation, one for jitter). Not a public option (11 spec section 3); tests override it.
+    /// </summary>
+    internal virtual TimeSpan? MaxInterpolationDelay => null;
 
     public abstract void Step(in NetworkSyncStep<TInput, TAction> step);
 
@@ -139,10 +95,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     public virtual TState Capture() =>
         throw new InvalidOperationException("Capture() or INetworkSyncInterest is required.");
 
-    public virtual TInput MissingInput(string actorId) =>
-#pragma warning disable CS0618
-        GetMissingInput(actorId);
-#pragma warning restore CS0618
+    public virtual TInput MissingInput(string actorId) => default!;
 
     void IZLinkSpot.Configure()
     {
@@ -152,24 +105,21 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         var options = Options ?? throw new ArgumentNullException(nameof(Options));
         options.Validate(_clock.TimestampFrequency);
         ConfigureCapture();
-#pragma warning disable CS0618
-        var match = new NetworkSyncMatchBuilder(_clock.TimestampFrequency, options);
-        _legacyBuilder = match;
         Configure();
-        _legacyBuilder = null;
-        _settings = match.BuildSettings();
+        _settings = new SimulationSettings
+        {
+            TickRate = options.TickRate,
+            SnapshotRate = options.SnapshotRate,
+            LateActionPolicy = options.LateAction,
+            MaxHeldTicks = NetworkSyncOptions.HeldTicks(options.InputHold, options.TickRate),
+        };
         _settings.Validate(_clock.TimestampFrequency);
-        _maxInterpolationDelay = match.BuildMaxInterpolationDelay();
-        _rewindFailurePolicy = match.BuildRewindFailurePolicy();
-        match.InitializeRewindHistory(_settings.TickRate, _maxInterpolationDelay);
-        var legacyHistory = match.BuildRewindHistory() as INetworkSyncRewindHistory;
-#pragma warning restore CS0618
-        var rewindable = CreateRewindHistory();
-        if (legacyHistory is not null && rewindable is not null)
-            throw new InvalidOperationException(
-                "A Spot cannot use both INetworkSyncRewindable and the legacy RewindHistory builder.");
-        rewindable?.Initialize(RewindValidator.HistoryCapacity(_settings.TickRate, _maxInterpolationDelay));
-        _rewindHistory = legacyHistory ?? rewindable; // the legacy builder initialized its own history above
+        _maxInterpolationDelay = MaxInterpolationDelay ?? TimeSpan.FromSeconds(3d / options.SnapshotRate);
+        if (_maxInterpolationDelay <= TimeSpan.Zero)
+            throw new InvalidOperationException("MaxInterpolationDelay must be positive.");
+        _rewindFailurePolicy = options.RewindFailure;
+        _rewindHistory = CreateRewindHistory();
+        _rewindHistory?.Initialize(RewindValidator.HistoryCapacity(_settings.TickRate, _maxInterpolationDelay));
         _deltaTime = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / _settings.TickRate);
         _snapshotUs = (1_000_000UL + (ulong)_settings.SnapshotRate - 1) / (ulong)_settings.SnapshotRate;
         _delta = CreateDelta();

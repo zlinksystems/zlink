@@ -50,9 +50,6 @@ public readonly struct NetworkSyncPlayerInput<TInput, TAction>
     public long? LastAppliedInputTick { get; }
     public NetworkSyncInputSource Source { get; }
     public ReadOnlySpan<NetworkSyncAction<TAction>> Actions => _actions.Span;
-
-    [Obsolete("Use Source. Removed in the next release.")]
-    public bool UsedFallbackInput => Source != NetworkSyncInputSource.Received;
 }
 
 /// <summary>An action accepted into a tick and its optional view-time validation.</summary>
@@ -74,9 +71,6 @@ public readonly struct NetworkSyncAction<TAction>
 
     /// <summary><c>null</c> when the action carried no view time.</summary>
     public NetworkSyncActionValidation? Validation { get; }
-
-    [Obsolete("Use Validation. Removed in the next release.")]
-    public NetworkSyncActionValidation? ViewValidation => Validation;
 
     /// <summary>
     /// True only when the validation is Accepted or Clamped and both recorded ticks remain.

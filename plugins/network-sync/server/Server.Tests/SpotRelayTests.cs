@@ -30,14 +30,6 @@ public sealed class SpotRelayTests
     private const string PlayerType = "player";
     private const string MatchType = "network-sync-match";
 
-    [Fact]
-    public void RewindSettingsUseTheConfiguredDefaults()
-    {
-        var defaults = new NetworkSyncMatchBuilder(TimeSpan.TicksPerSecond);
-        Assert.Equal(TimeSpan.FromMilliseconds(150), defaults.BuildMaxInterpolationDelay());
-        Assert.Equal(NetworkSyncRewindFailurePolicy.Current, defaults.BuildRewindFailurePolicy());
-    }
-
     [Theory]
     [InlineData(false, NetworkSyncRewindFailurePolicy.Current, NetworkSyncActionValidationStatus.Accepted)]
     [InlineData(false, NetworkSyncRewindFailurePolicy.Reject, NetworkSyncActionValidationStatus.Rejected)]
@@ -464,19 +456,11 @@ public sealed class SpotRelayTests
             SnapshotRate = Fixture.EveryTickSnapshots ? 30 : 20,
         };
 
-        protected override void Configure()
-        {
+        protected override void Configure() =>
             Context.Handlers.AddActorPacket<BarrierHandler, Player>(nameof(InputBarrier));
-            base.Configure(); // runs the obsolete ConfigureMatch below
-        }
 
-#pragma warning disable CS0618 // MaxInterpolationDelay is no longer a public option; only the obsolete builder sets it.
-        protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
-        {
-            if (Fixture.EveryTickSnapshots)
-                match.MaxInterpolationDelay(TimeSpan.FromMilliseconds(200));
-        }
-#pragma warning restore CS0618
+        internal override TimeSpan? MaxInterpolationDelay =>
+            Fixture.EveryTickSnapshots ? TimeSpan.FromMilliseconds(200) : null;
 
         protected override ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
             string actorId, ZLinkMessage request, CancellationToken ct) =>

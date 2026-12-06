@@ -38,22 +38,26 @@ public class TestMatch(IZLinkSpotContext context, MatchSettings settings, ILogge
     private int _actions;
     private MatchSettings Settings { get; } = settings;
 
-    protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
+    protected override NetworkSyncOptions Options => new()
     {
-        match.TickRate(Settings.TickRate).SnapshotRate(MatchSettings.SnapshotRate);
+        TickRate = Settings.TickRate,
+        SnapshotRate = MatchSettings.SnapshotRate,
+    };
+
+    protected override void Configure() =>
         Context.Handlers.AddActorPacket<BarrierHandler, TestPlayer>(nameof(SpotBarrier));
-    }
-    protected override ValueTask<ZLinkSpotActorJoinResult> AdmitPlayerAsync(
+
+    protected override ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
         string actorId, ZLinkMessage request, CancellationToken ct) =>
         ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
 
-    protected override ValueTask OnPlayerJoinedAsync(TestPlayer actor, CancellationToken ct)
+    protected override ValueTask OnJoinedActorAsync(TestPlayer actor, CancellationToken ct)
     {
         Settings.Joined.TrySetResult();
         return ValueTask.CompletedTask;
     }
 
-    protected override int GetMissingInput(string actorId) => 0;
+    public override int MissingInput(string actorId) => 0;
 
     public override void Step(in NetworkSyncStep<int, int> step)
     {

@@ -2,7 +2,7 @@ using Zlink.NetworkSync.Simulation;
 
 namespace Zlink.NetworkSync.Server;
 
-/// <summary>What a rejected action view time does (07 spec). Replaces <see cref="RewindFailurePolicy"/>.</summary>
+/// <summary>What a rejected action view time does (07 spec).</summary>
 public enum NetworkSyncRewindFailurePolicy
 {
     Reject,
