@@ -32,6 +32,10 @@ bindings/framework의 cpp 언어에서만 의미가 있다(다른 언어는 pack
 Go module tag를 사용하므로
 이 자동화의 대상이 아니다). --write와 함께 쓴 --dry-run은 값을 계산해 보여주기만
 하고 파일을 바꾸지 않는다.
+
+Node 소비자 lock의 게시 뒤 동기화 여부는 새 릴리스 bump를 시작할 때 main에서
+`python3 scripts/local-package/sync-version.py --check --check-node-locks`로 별도 확인한다.
+이 검사는 게시 뒤 lock 재생성을 확인하므로 릴리스 준비 PR의 기본 사전 검사에는 포함하지 않는다.
 EOF
 }
 
