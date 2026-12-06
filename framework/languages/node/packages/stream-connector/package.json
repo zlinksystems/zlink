@@ -1,6 +1,6 @@
 {
   "name": "@zlink-systems/stream-connector",
-  "version": "0.35.0",
+  "version": "0.35.1",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -22,6 +22,6 @@
     }
   },
   "dependencies": {
-    "@zlink-systems/stream-wire": "0.35.0"
+    "@zlink-systems/stream-wire": "0.35.1"
   }
 }

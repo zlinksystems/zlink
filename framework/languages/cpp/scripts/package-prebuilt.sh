@@ -120,7 +120,7 @@ if (( ! update_lock )); then
   # Core does not ship zlink_udp_issuer, so these platforms take it from an
   # install of core/udp (-DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl).
   case "$platform" in
-    linux-x64) issuer_file=lib/libzlink_udp_issuer.so ;;
+    linux-x64|linux-arm64) issuer_file=lib/libzlink_udp_issuer.so ;;
     windows-x64) issuer_file=bin/zlink_udp_issuer.dll ;;
     *) issuer_file="" ;;
   esac

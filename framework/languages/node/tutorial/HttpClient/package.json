@@ -7,7 +7,7 @@
     "start": "node dist/main.js"
   },
   "dependencies": {
-    "@zlink-systems/http-client": "0.35.0"
+    "@zlink-systems/http-client": "0.35.1"
   },
   "devDependencies": {
     "typescript": "5.8.3",

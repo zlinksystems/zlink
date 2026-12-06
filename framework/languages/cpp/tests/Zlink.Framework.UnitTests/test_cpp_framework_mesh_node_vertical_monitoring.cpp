@@ -62,6 +62,18 @@ struct route_mesh_runtime_service_test_access_t
 };
 } // namespace zlink::framework::runtime
 
+namespace zlink::framework::detail
+{
+struct spot_node_runtime_test_access_t
+{
+    static void filter (const spot_node_builder_state_t &state,
+                        std::vector<runtime::stateful::object_inventory_t> &inventory)
+    {
+        spot_node_runtime_t::filter_local_actor_inventory_on_lane (state, inventory);
+    }
+};
+} // namespace zlink::framework::detail
+
 using namespace std::chrono_literals;
 
 namespace
@@ -608,3 +620,56 @@ void verify_slow_observer_does_not_block_stop ()
     node->stop ();
 }
 } // namespace framework_mesh_node_vertical_tests
+
+namespace framework_mesh_node_vertical_tests
+{
+void verify_active_actor_inventory_filter ()
+{
+    namespace fw = zlink::framework;
+    namespace stateful = fw::runtime::stateful;
+    auto registration = make_node ("tcp://127.0.0.1:0", "active-actor-filter");
+    auto node = std::make_shared<fw::detail::mesh_node_runtime_t> (registration);
+    node->start ().result ().value ();
+    auto state = registration->spot_state;
+    state->lane.run ([state] {
+        const auto local_rid = fw::detail::effective_spot_node_rid (state->snapshot);
+        const auto actor = [&] (std::string id, std::string node_id,
+                                stateful::object_state_t status) {
+            return stateful::object_inventory_t{
+              .owner = {.kind = stateful::object_kind_t::actor,
+                        .key = std::move (id),
+                        .node_id = std::move (node_id)},
+              .stable_type = "vertical.actor", .state = status};
+        };
+        state->actor_instances.emplace ("vertical.actor:ready", std::make_shared<int> (1));
+        state->actor_instances.emplace ("vertical.actor:moving", std::make_shared<int> (1));
+        state->actor_instances.emplace ("vertical.actor:other-node", std::make_shared<int> (1));
+        state->actor_instances.emplace ("vertical.actor:creating", std::make_shared<int> (1));
+        state->actor_instances.emplace ("vertical.actor:recovering", std::make_shared<int> (1));
+        state->actor_instances.emplace ("vertical.actor:null-instance", std::shared_ptr<void>{});
+        std::vector<stateful::object_inventory_t> inventory;
+        inventory.push_back (actor ("ready", local_rid, stateful::object_state_t::ready));
+        inventory.push_back (actor ("moving", local_rid, stateful::object_state_t::moving));
+        inventory.push_back (actor ("other-node", "different-rid", stateful::object_state_t::ready));
+        inventory.push_back (actor ("creating", local_rid, stateful::object_state_t::creating));
+        inventory.push_back (actor ("recovering", local_rid, stateful::object_state_t::recovering));
+        inventory.push_back (actor ("missing", local_rid, stateful::object_state_t::ready));
+        inventory.push_back (actor ("null-instance", local_rid, stateful::object_state_t::ready));
+        fw::detail::spot_node_runtime_test_access_t::filter (*state, inventory);
+        assert (inventory.size () == 2);
+        assert (inventory[0].owner.key == "ready");
+        assert (inventory[1].owner.key == "moving");
+    }).get ();
+    assert (node->active_actor_count () == 0);
+    const auto created =
+      node->create_application_actor ("vertical.actor", "transition", std::nullopt, 5s);
+    assert (created);
+    state->lane.run ([state] {
+        state->actor_instances.emplace ("vertical.actor:transition", std::make_shared<int> (1));
+    }).get ();
+    assert (node->active_actor_count () == 1);
+    state->lane.run ([state] { state->actor_instances.erase ("vertical.actor:transition"); }).get ();
+    assert (node->active_actor_count () == 0);
+    node->stop ();
+}
+}

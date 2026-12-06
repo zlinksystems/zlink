@@ -1,11 +1,11 @@
 name: Build the UDP issuer
 description: >-
-  Builds and installs the shared core/udp zlink_udp_issuer for linux-x64 or windows-x64
+  Builds and installs the shared core/udp zlink_udp_issuer for linux-x64, linux-arm64 or windows-x64
   (Windows links OpenSSL statically, x64-windows-static-md, and fails when the DLL imports
   libcrypto or libssl). The install prefix is returned as the issuer_prefix output.
 inputs:
   platform:
-    description: linux-x64 or windows-x64
+    description: linux-x64, linux-arm64 or windows-x64
     required: true
 outputs:
   issuer_prefix:

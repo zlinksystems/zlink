@@ -14,10 +14,10 @@
     "@nestjs/common": "^10.4.22",
     "@nestjs/config": "^4.0.4",
     "@nestjs/core": "^10.4.22",
-    "@zlink-systems/framework": "0.35.0",
-    "@zlink-systems/framework-locations-redis": "0.35.0",
-    "@zlink-systems/nestjs": "0.35.0",
-    "@zlink-systems/stream-connector": "0.35.0",
+    "@zlink-systems/framework": "0.35.1",
+    "@zlink-systems/framework-locations-redis": "0.35.1",
+    "@zlink-systems/nestjs": "0.35.1",
+    "@zlink-systems/stream-connector": "0.35.1",
     "reflect-metadata": "^0.2.2"
   },
   "devDependencies": {

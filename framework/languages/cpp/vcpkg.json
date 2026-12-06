@@ -1,6 +1,6 @@
 {
   "name": "zlink-framework-cpp",
-  "version-string": "0.35.0",
+  "version-string": "0.35.1",
   "builtin-baseline": "98d7375b79be7551ac3db6fbe668a08da9b1cac5",
   "vcpkg-configuration": {
     "registries": [

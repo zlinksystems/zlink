@@ -2887,19 +2887,50 @@ std::vector<actor_ref_t> spot_node_runtime_t::local_actor_refs () const
     return refs;
 }
 
+std::size_t spot_node_runtime_t::local_actor_count () const
+{
+    return local_actor_count_async ().result ().value ();
+}
+
+task_t<std::size_t> spot_node_runtime_t::local_actor_count_async () const
+{
+    const auto state = _state;
+    const auto native =
+      co_await state->lane.run_task ([state] { return state->native_node.lock (); });
+    if (!native)
+        co_return 0;
+    /* actor_instances is a std::map, so the copied keys stay sorted for binary_search. */
+    auto active_keys = co_await state->lane.run_task ([state] {
+        auto keys = std::make_shared<std::vector<std::string>> ();
+        keys->reserve (state->actor_instances.size ());
+        for (const auto &[key, instance] : state->actor_instances) {
+            if (instance)
+                keys->push_back (key);
+        }
+        return std::pair{detail::effective_spot_node_rid (state->snapshot), std::move (keys)};
+    });
+    co_return co_await native->objects ().actor_count_async (
+      [node_rid = std::move (active_keys.first), keys = std::move (active_keys.second)] (
+        const runtime::stateful::object_ref_t &owner, std::string_view stable_type,
+        runtime::stateful::object_state_t status) {
+          return is_active_local_actor (node_rid, owner, status, [&] {
+              return std::binary_search (keys->begin (), keys->end (),
+                                         actor_key (stable_type, owner.key));
+          });
+    });
+}
+
 void spot_node_runtime_t::filter_local_actor_inventory_on_lane (
   const spot_node_builder_state_t &state,
   std::vector<runtime::stateful::object_inventory_t> &inventory)
 {
     const auto node_rid = detail::effective_spot_node_rid (state.snapshot);
     std::erase_if (inventory, [&] (const auto &actor) {
-        if (actor.owner.node_id != node_rid
-            || (actor.state != runtime::stateful::object_state_t::ready
-                && actor.state != runtime::stateful::object_state_t::moving))
-            return true;
-        const auto instance =
-          state.actor_instances.find (actor_key (actor.stable_type, actor.owner.key));
-        return instance == state.actor_instances.end () || !instance->second;
+        return !is_active_local_actor (node_rid, actor.owner, actor.state, [&] {
+            const auto instance =
+              state.actor_instances.find (actor_key (actor.stable_type, actor.owner.key));
+            return instance != state.actor_instances.end () && instance->second;
+        });
     });
 }
 task_t<std::vector<runtime::stateful::object_inventory_t>>
@@ -2911,9 +2942,9 @@ spot_node_runtime_t::local_actor_inventory_async () const
     if (!native)
         co_return std::vector<runtime::stateful::object_inventory_t>{};
     auto inventory = co_await native->objects ().actor_inventory ();
-    co_return co_await state->lane.run_task ([state, inventory = std::move (inventory)] () mutable {
-        filter_local_actor_inventory_on_lane (*state, inventory);
-        return std::move (inventory);
+    co_return co_await state->lane.run_task ([state, inventory = std::move (inventory)] {
+        filter_local_actor_inventory_on_lane (*state, *inventory);
+        return std::move (*inventory);
     });
 }
 

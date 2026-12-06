@@ -1,6 +1,6 @@
 {
   "name": "zlink-sample-deliverydispatch",
-  "version-string": "0.35.0",
+  "version-string": "0.35.1",
   "dependencies": [
     "zlink",
     "zlink-framework"

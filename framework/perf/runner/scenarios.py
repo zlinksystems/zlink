@@ -22,6 +22,8 @@ ROLE_KINDS = {
 }
 CLIENT = "Client"
 EXECUTABLES = (CLIENT, *ROLE_KINDS.values())
+STREAM_COMPARISON_WARMUP_SECONDS = 2
+STREAM_COMPARISON_DURATION_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -67,6 +69,8 @@ class Scenario:
     references: tuple[str, ...] = ()  # names that point at this cell but are not scenarios (§11.3)
     owner_kinds: tuple[str, ...] = ()  # role kinds whose originals are the primary owners (§15.4); empty = clients or the source role
     aggregation: str = "echo"  # echo | fanout-sequences: how the owners' originals combine into the result (§15.4)
+    languages: tuple[str, ...] = ()  # empty = all languages; pilot cells name their implemented roles
+    comparison: bool = False
 
     def uses(self, **fields) -> bool:
         return any(all(getattr(role, key) == value for key, value in fields.items()) for role in self.roles)
@@ -97,7 +101,7 @@ OPTIONS = {
 }
 # Choice options: option key -> Scenario field holding the accepted values (empty = not applicable).
 CHOICES = {"mode": "modes", "terminal": "terminals", "channel_topology": "topologies"}
-MODE_VALUES = ("request", "send-send", "no-await", "worker-offload", "publish")
+MODE_VALUES = ("request", "send", "send-send", "no-await", "worker-offload", "publish")
 TERMINAL_VALUES = ("ordinary", "yield")
 TOPOLOGY_VALUES = ("routemesh", "clientserver")
 PAYLOADS = (1024, 4096)
@@ -153,9 +157,14 @@ SCENARIOS = (
              (RoleUse("channel", instance=1, listens=(TOPOLOGY,)),
               RoleUse("channel", source=True, listens=(Listen("mesh", "routemesh"),), peer=True)),
              4096, ("request",), False, "manual", "Framework default", topologies=TOPOLOGY_VALUES, channel=True),
+    Scenario("stream-clientserver-comparison", "Baseline", "11.4", "source",
+             (RoleUse("channel", instance=1, listens=(TOPOLOGY,)),
+              RoleUse("channel", source=True, peer=True)),
+             1024, ("request", "send"), False, "manual", "Framework default",
+             topologies=("clientserver",), channel=True, languages=("cpp", "node"), comparison=True),
 )
 BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
-assert len(BY_NAME) == len(SCENARIOS) == 13
+assert len(BY_NAME) == len(SCENARIOS) == 14
 assert all(role.kind in ROLE_KINDS for scenario in SCENARIOS for role in scenario.roles)
 
 
@@ -197,7 +206,7 @@ class Cell:
 
 
 def selected(args) -> list[Scenario]:
-    return [BY_NAME[args.scenario]] if args.scenario else list(SCENARIOS)
+    return [BY_NAME[args.scenario]] if args.scenario else [s for s in SCENARIOS if not s.comparison]
 
 
 def values(scenario: Scenario, args) -> dict:
@@ -209,6 +218,8 @@ def values(scenario: Scenario, args) -> dict:
 def check(args, matrix: bool) -> str | None:
     """The first preflight problem in the explicitly given options (§5), or None."""
     scenarios = selected(args)
+    if args.scenario and scenarios[0].languages and args.language not in scenarios[0].languages:
+        return f"{args.language} has no {scenarios[0].name} role implementation"
     flag = lambda key: "--" + key.replace("_", "-")  # noqa: E731
     for key, option in OPTIONS.items():
         if getattr(args, key) is not None and not any(option.consumed_by(s) for s in scenarios):
@@ -224,6 +235,15 @@ def check(args, matrix: bool) -> str | None:
         accepted = getattr(scenarios[0], field)
         if value not in accepted:
             return f"{flag(key)} {value} is not accepted by {scenarios[0].name}: {', '.join(accepted) or 'not applicable'}"
+    if any(s.comparison for s in scenarios):
+        if matrix:
+            return "stream-clientserver-comparison runs one matched cell at a time"
+        if (args.warmup_seconds != STREAM_COMPARISON_WARMUP_SECONDS
+                or args.duration_seconds != STREAM_COMPARISON_DURATION_SECONDS):
+            return (f"stream-clientserver-comparison requires warmup {STREAM_COMPARISON_WARMUP_SECONDS} seconds "
+                    f"and duration {STREAM_COMPARISON_DURATION_SECONDS} seconds")
+        if args.mode is None:
+            return "stream-clientserver-comparison requires --mode request or send"
     if matrix and args.spot_count is not None and any(s.spot_axis for s in scenarios):
         return "run_perf.sh expands --spot-count for a scenario with a SpotId axis; select one cell with run_single.sh"
     return None
@@ -239,6 +259,7 @@ def expand(args, matrix: bool) -> list[Cell]:
         topologies = ([None] if not scenario.topologies else
                       scenario.topologies if matrix else [args.channel_topology or scenario.topologies[0]])
         spots = scenario.spot_axis if matrix and scenario.spot_axis else [consumed.get("spot_count")]
-        for payload, terminal, topology, spot in itertools.product(payloads, terminals, topologies, spots):
-            cells.append(Cell(scenario, payload, scenario.modes[0], terminal, topology, spot, consumed.get("subscriber_count")))
+        modes = scenario.modes if matrix else [args.mode or scenario.modes[0]]
+        for payload, mode, terminal, topology, spot in itertools.product(payloads, modes, terminals, topologies, spots):
+            cells.append(Cell(scenario, payload, mode, terminal, topology, spot, consumed.get("subscriber_count")))
     return cells

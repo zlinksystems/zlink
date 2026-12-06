@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -251,7 +252,7 @@ def fanout_aggregate(cell: Path, config: dict, originals: dict, owners: list[str
 
 
 def aggregate(cell: Path, config: dict, client_files: list[str], server_files: list[str], issues: list[dict], owners: list[str],
-              aggregation: str = "echo") -> dict:
+              aggregation: str = "echo", binding: dict | None = None) -> dict:
     originals = {}
     templates = {}
     for name in client_files + server_files:
@@ -380,6 +381,8 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
                        "publicStatusFile": name, **({"fanoutDelivery": delivery[name]} if name in delivery else {})}
                       for name, value in originals.items()],
     }
+    if binding is not None:
+        attach_binding_comparison(result, binding)
     write_json(cell / "result.json", result)
     summary = {key: result[key] for key in ("schemaVersion", "runId", "cellId", "scenario", "status", "baselineEligible", "reasons", "metricOwners", "ownerWindows")}
     summary.update({"payloadSize": config["workload"]["payloadSize"], "topology": config["topology"],
@@ -390,9 +393,61 @@ def aggregate(cell: Path, config: dict, client_files: list[str], server_files: l
                         "Same-host loopback includes CPU competition. Process CPU is one-core=100%.",
                         "Unobservable internal metrics and serialized byte sizes remain null with reasons in result.json."],
                     "nullReasons": {key: value for key, value in reasons.items() if key.startswith("/metrics/latency.")}})
+    if binding is not None:
+        summary["bindingComparison"] = result["bindingComparison"]
     write_json(cell / "summary.json", summary)
     head = f"{config['scenario']} payload={config['workload']['payloadSize']} topology={config['topology']} status={status} baselineEligible={result['baselineEligible']}"
     tail = (f"publishOps/s={metrics.get('fanout.publishOpsPerSec')} deliveryOps/s={metrics.get('fanout.deliveryOpsPerSec')} deliveryRatio={metrics.get('fanout.deliveryRatio')}" if ps else
             f"KOPS={metrics.get('throughput.kops')} p50/p95/p99={metrics.get('latency.p50Ms')}/{metrics.get('latency.p95Ms')}/{metrics.get('latency.p99Ms')} ms")
-    (cell / "summary.txt").write_text(f"{head} {tail}\n", encoding="utf-8")
+    comparison_text = (f" bindingRatio={result['bindingComparison']['ratio']} meets95Percent={result['bindingComparison']['meets95Percent']}"
+                       if binding is not None else "")
+    (cell / "summary.txt").write_text(f"{head} {tail}{comparison_text}\n", encoding="utf-8")
+    return result
+
+
+def read_binding_result(path: Path, language: str, mode: str, workload: dict) -> dict:
+    """Accept one binding STREAM observation only when its comparison conditions and source are explicit."""
+    raw = path.read_bytes()
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("binding result must be an object")
+    expected = {"transport": "STREAM", "language": language, "mode": mode,
+                "payloadSize": workload["payloadSize"], "concurrency": workload["logicalStreams"],
+                "warmupSeconds": workload["warmupSeconds"], "durationSeconds": workload["durationSeconds"],
+                "completionBoundary": "send-admission" if mode == "send" else "typed-echo",
+                "unit": "operations/s"}
+    for key, wanted in expected.items():
+        observed = value.get(key)
+        same_type = (type(observed) in (int, float) and math.isfinite(observed)
+                     if type(wanted) in (int, float) else type(observed) is type(wanted))
+        if not same_type or observed != wanted:
+            raise ValueError(f"binding result {key} must equal {wanted!r}")
+    rate = value.get("operationsPerSecond")
+    if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+        raise ValueError("binding result operationsPerSecond must be finite and positive")
+    provenance = value.get("provenance")
+    if not isinstance(provenance, dict) or any(not isinstance(provenance.get(key), str) or not provenance[key]
+                                               for key in ("command", "sourceFile", "artifactSha256")):
+        raise ValueError("binding result requires command, sourceFile and artifactSha256 provenance")
+    return {"observation": value, "inputSha256": hashlib.sha256(raw).hexdigest()}
+
+
+def attach_binding_comparison(result: dict, binding: dict) -> dict:
+    """Keep the two original rates and the 95% calculation in the cell result."""
+    baseline = binding["observation"]
+    framework_rate = result["metrics"].get("throughput.kops")
+    ratio = (framework_rate * 1000 / baseline["operationsPerSecond"]
+             if result["status"] == "valid" and result["baselineEligible"]
+             and type(framework_rate) in (int, float) else None)
+    comparison = {"binding": {"transport": "STREAM", "operationsPerSecond": baseline["operationsPerSecond"],
+                               "unit": baseline["unit"], "provenance": baseline["provenance"],
+                               "inputSha256": binding["inputSha256"]},
+                  "framework": {"topology": "clientserver",
+                                "operationsPerSecond": framework_rate * 1000 if ratio is not None else None,
+                                "unit": "operations/s", "resultFile": "result.json"},
+                  "ratio": ratio, "meets95Percent": ratio >= 0.95 if ratio is not None else None,
+                  "completionBoundary": baseline["completionBoundary"],
+                  "conditions": {key: baseline[key] for key in
+                                 ("language", "mode", "payloadSize", "concurrency", "warmupSeconds", "durationSeconds")}}
+    result["bindingComparison"] = comparison
     return result

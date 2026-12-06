@@ -179,7 +179,7 @@ std::int32_t mesh_node_runtime_t::spot_limit () const
 
 std::uint64_t mesh_node_runtime_t::active_actor_count () const
 {
-    return spot_node_runtime_t (_state->spot_state).local_actor_refs ().size ();
+    return spot_node_runtime_t (_state->spot_state).local_actor_count ();
 }
 
 std::uint64_t mesh_node_runtime_t::active_spot_count () const
