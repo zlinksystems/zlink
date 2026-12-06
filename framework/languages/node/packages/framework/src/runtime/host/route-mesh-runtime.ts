@@ -684,7 +684,6 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
     current: ZLinkRouteMeshStatus
   ): ZLinkRouteMeshStatus {
     const published = state.lastSnapshot;
-    if (published !== undefined && samePublicRouteMeshStatus(published, current)) return published;
     const next = { ...current, sequence: (published?.sequence ?? 0n) + 1n, observedAt: new Date() };
     state.lastSnapshot = next;
     for (const observer of [...state.observers]) this.publishStatus(meshName, observer, next);
@@ -748,34 +747,6 @@ function terminalSnapshot(
       unavailableReason: ZLinkTopologyReason.RuntimeNotReady
     }
   };
-}
-
-function samePublicRouteMeshStatus(
-  left: ZLinkRouteMeshStatus,
-  right: ZLinkRouteMeshStatus
-): boolean {
-  return (
-    left.meshName === right.meshName &&
-    left.state === right.state &&
-    left.isReady === right.isReady &&
-    left.readyPeerCount === right.readyPeerCount &&
-    left.placement.isAvailable === right.placement.isAvailable &&
-    left.placement.activeActorCount === right.placement.activeActorCount &&
-    left.placement.activeSpotCount === right.placement.activeSpotCount &&
-    left.placement.unavailableReason === right.placement.unavailableReason &&
-    left.channels.length === right.channels.length &&
-    left.channels.every((channel, index) => {
-      const other = right.channels[index]!;
-      return channel.channelName === other.channelName && channel.isReady === other.isReady &&
-        channel.readyTargetCount === other.readyTargetCount;
-    }) &&
-    left.peers.length === right.peers.length &&
-    left.peers.every((peer, index) => {
-      const other = right.peers[index]!;
-      return peer.nodeRid === other.nodeRid && peer.state === other.state &&
-        peer.unavailableReason === other.unavailableReason;
-    })
-  );
 }
 
 function placementUnavailableReason(

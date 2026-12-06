@@ -1481,23 +1481,6 @@ function createRouteMeshQueryFixture(peerCount, channelCount, placement) {
   return { runtime, node, peers, advertised, counts };
 }
 
-test('RouteMesh invalid hint position does not increment an unchanged sequence', () => {
-  const { runtime, node } = createRouteMeshQueryFixture(4, 1);
-  const first = runtime.snapshot('game');
-  const visitOriginal = node.visitRouteMeshPeers.bind(node);
-  let hintedVisits = 0;
-  node.visitRouteMeshPeers = (order, visit) => {
-    if (order !== undefined) {
-      hintedVisits++;
-      return visit(-1, 'peer-0', internal.MeshPeerRuntimeState.Serving, undefined) ? 4 : -1;
-    }
-    return visitOriginal(order, visit);
-  };
-  assert.strictEqual(runtime.snapshot('game'), first);
-  assert.equal(runtime.snapshot('game').sequence, 1n);
-  assert.equal(hintedVisits, 2);
-});
-
 const routeMeshAllocationTest = 'unchanged RouteMesh queries have bounded allocation across peer counts';
 
 test(routeMeshAllocationTest, () => {

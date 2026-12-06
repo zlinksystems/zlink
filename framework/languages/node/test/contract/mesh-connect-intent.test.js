@@ -275,13 +275,16 @@ async function withMixedRouteMesh(random, check) {
   const connect = (rid, endpoint) =>
     node.connectPeer({ expectedRid: rid, endpoint: `inproc://${endpoint}` });
   let offlineIntent;
+  let duplicateIntent;
   const actions = [
     () => admit(composedRid),
     () => admit(decomposedRid),
     () => admit('omega'),
     () => admit(notRequiredRid, 'client'),
     () => connect(composedRid, 'duplicate-a'),
-    () => connect(composedRid, 'duplicate-b'),
+    async () => {
+      duplicateIntent = await connect(composedRid, 'duplicate-b');
+    },
     () => connect(decomposedRid, 'duplicate-c'),
     async () => {
       offlineIntent = await connect('offline', 'offline');
@@ -324,6 +327,12 @@ async function withMixedRouteMesh(random, check) {
       [0, 0]
     );
     check(node, `after disconnecting the composed RID, order ${order}`);
+
+    admit(composedRid);
+    check(node, `after reconnecting the composed RID, order ${order}`);
+
+    node.removePeerConnection(duplicateIntent);
+    check(node, `after removing one of two same-RID intents, order ${order}`);
     return order.join(',');
   } finally {
     await node.close();
@@ -361,6 +370,34 @@ test('RouteMesh traversal matches peers() positions across mixed backend topolog
     }));
   }
   assert.equal(orders.size, 24);
+});
+
+test('RouteMesh producer hints detect exactly the changes since the previous peer rows', async () => {
+  const random = seededRandom();
+  for (let trial = 0; trial < 24; trial++) {
+    let previous;
+    await withMixedRouteMesh(random, (node, stage) => {
+      const current = node.peers().map((peer) => ({
+        nodeRid: String(peer.routingId), state: peer.state
+      }));
+      for (const prior of [current, previous].filter(Boolean)) {
+        let changedAtHint = prior.length !== current.length;
+        let visits = 0;
+        const count = node.visitRouteMeshPeers(prior, (index, rid, state) => {
+          visits++;
+          if (index < 0 || prior[index].nodeRid !== rid || prior[index].state !== state) {
+            changedAtHint = true;
+          }
+          return true;
+        });
+        assert.equal(count, current.length, stage);
+        assert.equal(visits, current.length, stage);
+        assert.equal(changedAtHint, !require('node:util').isDeepStrictEqual(prior, current),
+          `${stage}: hint must report exactly the public peer changes`);
+      }
+      previous = current;
+    });
+  }
 });
 
 test('RouteMesh collation-equivalent hint positions do not duplicate sequence', async () => {
