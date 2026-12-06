@@ -49,6 +49,10 @@ public readonly struct NetworkSyncPlayerInput<TInput, TAction>
     public TInput Input { get; }
     public long? LastAppliedInputTick { get; }
     public NetworkSyncInputSource Source { get; }
+    /// <summary>
+    /// This player's actions for the tick. The memory is a buffer the server reuses on the next tick: read it
+    /// inside <c>Step</c> only and copy what must outlive the call (11 spec section 4.1).
+    /// </summary>
     public ReadOnlySpan<NetworkSyncAction<TAction>> Actions => _actions.Span;
 }
 

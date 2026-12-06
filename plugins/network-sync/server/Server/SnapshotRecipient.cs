@@ -7,9 +7,10 @@ namespace Zlink.NetworkSync.Server;
 internal readonly record struct InputSample(ulong TargetTick, ulong T1Us, long ReceivedAt, InputFeedback Result);
 
 internal sealed class SnapshotRecipient<TState>(
-    string actorId, IZLinkBoundSession session, ILogger logger, RewindValidator rewind, ulong snapshotUs,
+    string actorId, IZLinkBoundSession initialSession, ILogger logger, RewindValidator rewind, ulong snapshotUs,
     ISnapshotDelta<TState>? delta, long retainTicks)
 {
+    private IZLinkBoundSession _session = initialSession;
     private Task? _admission;
     private PendingSnapshot? _pending;
     // Snapshots already sent, kept for the delta baseline (12 spec section 2).
@@ -36,7 +37,17 @@ internal sealed class SnapshotRecipient<TState>(
         ClearBaseline();
     }
 
-    private void ClearBaseline()
+    /// <summary>
+    /// The Actor reconnected (a new session, or a disconnect notice): the new client holds no snapshot, so the
+    /// old baseline is dropped and the next snapshot is full (12 spec section 3, section 8).
+    /// </summary>
+    public void Rebind(IZLinkBoundSession session)
+    {
+        _session = session;
+        ClearBaseline();
+    }
+
+    public void ClearBaseline()
     {
         _sent.Clear();
         _ackedTick = null;
@@ -69,12 +80,9 @@ internal sealed class SnapshotRecipient<TState>(
         if (!IsAvailable() || _pending is not { } snapshot)
             return;
 
-        _pending = null;
         var now = clock.GetTimestamp();
         var tick = snapshot.Tick;
-        Rewind.RecordSent(tick.Epoch, tick.Tick, now);
         var feedback = Feedback is { } sample ? ToWireFeedback(sample, now, clock) : (FeedbackV1?)null;
-        Feedback = null;
         var anchor = Anchor(matchId, tick, tickUs, snapshotUs, now, clock);
 
         if (_sentEpoch != tick.Epoch)
@@ -83,13 +91,18 @@ internal sealed class SnapshotRecipient<TState>(
             _sentEpoch = tick.Epoch;
         }
 
+        // Diff may throw (a game callback). Nothing below changes state until the send call exists, so the
+        // caller's close-and-rethrow path (04 spec section 1) loses no snapshot bookkeeping.
         IZLinkBoundSessionSendCall? call = null;
         if (delta is not null && _ackedTick is { } baseTick && Find(baseTick) is { } baseline)
-            call = delta.TrySend(session, baseline.State, snapshot.State, (ulong)baseTick, anchor, snapshot.LastActionId,
+            call = delta.TrySend(_session, baseline.State, snapshot.State, (ulong)baseTick, anchor, snapshot.LastActionId,
                 snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback);
-        call ??= session.Send(new NetworkSyncSnapshotV1<TState>(anchor, snapshot.State, snapshot.LastActionId,
+        call ??= _session.Send(new NetworkSyncSnapshotV1<TState>(anchor, snapshot.State, snapshot.LastActionId,
             snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback));
 
+        _pending = null;
+        Rewind.RecordSent(tick.Epoch, tick.Tick, now);
+        Feedback = null;
         if (delta is not null)
             Retain(tick.Tick, snapshot.State);
         Begin(call);
@@ -118,7 +131,7 @@ internal sealed class SnapshotRecipient<TState>(
             return;
 
         var now = clock.GetTimestamp();
-        Begin(session.Send(new NetworkSyncPongV1(
+        Begin(_session.Send(new NetworkSyncPongV1(
             Anchor(ping.MatchId, tick, tickUs, snapshotUs, now, clock), ping.ProbeId, ping.T1Us,
             ElapsedUs(clock, receivedAt, now))));
     }

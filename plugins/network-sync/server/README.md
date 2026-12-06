@@ -17,7 +17,7 @@
 Implement `INetworkSyncRewindable<TRewind>` on the Spot. The plugin calls `CaptureRewind()` after every simulation tick. In `Step`, ask each action for its rewound view and judge against the interpolated view when it is available; otherwise use the current state (`action.Validation` tells `Rejected` from `Current`):
 
 ```csharp
-public int CaptureRewind() => CapturePositions();
+public Positions CaptureRewind() => CapturePositions();
 
 public override void Step(in NetworkSyncStep<Input, Action> step)
 {

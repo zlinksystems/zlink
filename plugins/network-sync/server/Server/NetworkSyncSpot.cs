@@ -160,9 +160,12 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
 
     private ISnapshotDelta<TState>? CreateDelta()
     {
-        if (SingleInterfaceArgument(typeof(INetworkSyncDeltaEncoder<,>),
-                arguments => arguments[0] == typeof(TState), out var arguments) is null)
+        if (SingleInterfaceArgument(typeof(INetworkSyncDeltaEncoder<,>), _ => true, out var arguments) is null)
             return null;
+        // A delta encoder for another state type would never be used: fail instead of silently sending full states.
+        if (arguments[0] != typeof(TState))
+            throw new InvalidOperationException(
+                $"{GetType().Name} implements INetworkSyncDeltaEncoder<{arguments[0].Name}, ...> but its state type is {typeof(TState).Name}.");
         return (ISnapshotDelta<TState>)typeof(NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>)
             .GetMethod(nameof(NewDelta), BindingFlags.NonPublic | BindingFlags.Instance)!
             .MakeGenericMethod(arguments[1]).Invoke(this, null)!;
@@ -191,6 +194,10 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
             _recipients.Add(actorId, new(actorId, _boundSession(actor), _logger,
                 new(Context.SpotId, _clock.TimestampFrequency, _settings.TickRate, _maxInterpolationDelay),
                 _snapshotUs, _delta, RewindValidator.HistoryCapacity(_settings.TickRate, _maxInterpolationDelay)));
+        else if (_recipients.TryGetValue(actorId, out var existing))
+            // The same Actor joined again on a new connection, possibly before the old disconnect was reported
+            // (session-actor binding section 7): the new client has no baseline.
+            existing.Rebind(_boundSession(actor));
 
         return OnJoinedActorAsync(actor, cancellationToken);
     }
@@ -206,8 +213,13 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     }
 
     ValueTask IZLinkSpotActorMembershipLifecycle<TActor>.OnDisconnectActorAsync(
-        TActor actor, CancellationToken cancellationToken) =>
-        OnDisconnectActorAsync(actor, cancellationToken);
+        TActor actor, CancellationToken cancellationToken)
+    {
+        // A client that reconnects has lost its baseline; the next snapshot is full (12 spec section 8).
+        if (_recipients.TryGetValue(actor.Context.ActorId, out var recipient))
+            recipient.ClearBaseline();
+        return OnDisconnectActorAsync(actor, cancellationToken);
+    }
 
     ValueTask IZLinkSpot.OnClosingAsync(ZLinkSpotClosingContext context, CancellationToken cleanupCancellationToken)
     {
@@ -237,6 +249,10 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
                     recipient.Replace(result.LatestTick, state, _match.GetLastActionId(actorId));
                 }
             }
+
+            // Flush calls the game's delta encoder, so it is inside the same guard as Step and Capture.
+            foreach (var recipient in _recipients.Values)
+                recipient.Flush(Context.SpotId, TickUs, _clock);
         }
         catch
         {
@@ -244,9 +260,6 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
             _ = ObserveCloseAsync(Context, _logger);
             throw;
         }
-
-        foreach (var recipient in _recipients.Values)
-            recipient.Flush(Context.SpotId, TickUs, _clock);
     }
 
     private static async Task ObserveCloseAsync(IZLinkSpotContext context, ILogger logger)
@@ -268,9 +281,15 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
             return;
 
         var arrivedAt = _clock.GetTimestamp();
-        recipient.Acknowledge(unchecked((long)message.Epoch), message.LastSnapshotTick);
+        var currentEpoch = _match.LatestTick.Epoch;
+        var inputEpoch = unchecked((long)message.Epoch);
+        // One admission rule for both the delta baseline and the RTT sample (12 spec section 2).
+        if (recipient.Rewind.Admits(currentEpoch, message.MatchId, inputEpoch))
+        {
+            recipient.Acknowledge(inputEpoch, message.LastSnapshotTick);
+            recipient.Rewind.ObserveInput(message, currentEpoch, arrivedAt);
+        }
         var arrivalTick = _match.LatestTick.Tick;
-        recipient.Rewind.ObserveInput(message, _match.LatestTick.Epoch, arrivedAt);
         var convertedActions = message.Actions.Length == 0
             ? Array.Empty<SimulationAction<TAction>>()
             : new SimulationAction<TAction>[message.Actions.Length];
