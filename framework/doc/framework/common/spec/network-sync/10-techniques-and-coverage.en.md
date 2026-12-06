@@ -8,6 +8,8 @@ title: "Techniques and coverage"
 
 > This document defines the verdict (adopted, excluded, or deferred) and the reason for each technique that network sync covers, the implementation location and current status, the start condition of each deferred technique, and the distinction between the lower layer and the upper layer. The behavior of each technique is owned by the corresponding document.
 
+> Items marked "(proposal)" are the parts that the interface redesign changes, and they are not implemented yet. Content without the mark is the same as the current implementation.
+
 ## 1. Verdict summary
 
 Product-scope features (per-engine clients, matchmaking, and so on) are not covered by this document.
@@ -23,11 +25,11 @@ There are four verdicts. Adopted means this package defined and implemented it. 
 | Reconnect | Adopted | Implemented and tested (server has only the disconnect hook) | [§3.5](#35-reconnect) |
 | Deterministic lockstep | Excluded | None | [§4.1](#41-deterministic-lockstep) |
 | Built-in physics engine | Excluded | None | [§4.2](#42-built-in-physics-engine) |
-| Delta snapshot | Required | None (full snapshot only) | [§5.1](#51-delta-snapshot) |
+| Delta snapshot | Required | None (full snapshot only; optional interface proposed) | [§5.1](#51-delta-snapshot) |
 | State definition code generation | Deferred | None | [§5.2](#52-state-definition-code-generation) |
 | Server physics integration | Deferred | None | [§5.3](#53-server-physics-integration) |
 | UDP unreliable transport | Deferred | None | [§5.4](#54-udp-unreliable-transport) |
-| Area of interest | Required | None | [§5.5](#55-area-of-interest) |
+| Area of interest | Required | None (optional interface proposed) | [§5.5](#55-area-of-interest) |
 | Desync checksum | Required | None | [§5.6](#56-desync-checksum) |
 | Network condition simulator | Required | None | [§5.7](#57-network-condition-simulator) |
 | Common types and quantization | Not decided | Partial (quantization only in `fraction_q16`) | [§6](#6-techniques-with-no-verdict) |
@@ -66,15 +68,15 @@ There are four verdicts. Adopted means this package defined and implemented it. 
 ### 3.4 Hitbox record
 
 - Definition: A pattern that records the state of the judged targets every tick for use in lag compensation judgment.
-- Verdict: The server plugin handles record keeping, and the game registers only the function (capture) that produces the value to record every tick. The game decides which shapes to record. Whether to separately provide a shape recording pattern as an upper layer convenience feature is not decided.
-- Implementation: [`NetworkSyncRewindHistory`](../../../../../../plugins/network-sync/server/Server/NetworkSyncRewindHistory.cs) and the builder's `RewindHistory`. The test is in [`RewindHistoryTests`](../../../../../../plugins/network-sync/server/Server.Tests/RewindHistoryTests.cs).
+- Verdict: The server plugin handles record keeping, and the game registers only the function (capture) that produces the value to record every tick. The game decides which shapes to record. Whether to separately provide a shape recording pattern as an upper layer convenience feature is not decided. In the redesign this function becomes `INetworkSyncRewindable.CaptureRewind()` (proposal).
+- Implementation: [`NetworkSyncRewindHistory`](../../../../../../plugins/network-sync/server/Server/NetworkSyncRewindHistory.cs) and the builder's `RewindHistory` (in the redesign, the game implements `INetworkSyncRewindable` instead, [Public interface §3](11-public-interface.en.md#3-server-match-options)). The test is in [`RewindHistoryTests`](../../../../../../plugins/network-sync/server/Server.Tests/RewindHistoryTests.cs).
 - Behavior document: [Lag compensation §3](07-lag-compensation.en.md#3-past-state-record)
 
 ### 3.5 Reconnect
 
 - Definition: If the connection drops and reattaches during a match, it restarts from the server's full snapshot.
 - Reason: It keeps the inputs of a finished match or a replaced connection from being mixed in. Messages sent during the reconnect are not kept by the connector (owned by [Stream Connector](../stream-connector/README.en.md)), and the client plugin does not gather inputs from before the disconnect and resend them.
-- Implementation: The only reconnect-specific behavior of the server plugin is the hook that reports the disconnect (`OnPlayerDisconnectedAsync`); it follows the Framework's session and Actor contract for the rest. The client's `NetworkSyncClient` rebuilds the timeline from the beginning when the connection state returns. The tests are in [`ReconnectLifecycleTests`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Tests/Managed~/ReconnectLifecycleTests.cs) and [`ReconnectTests`](../../../../../../plugins/network-sync/tests/stream/ReconnectTests.cs).
+- Implementation: The only reconnect-specific behavior of the server plugin is the hook that reports the disconnect (`OnPlayerDisconnectedAsync`, named `OnDisconnectActorAsync` in the redesign); it follows the Framework's session and Actor contract for the rest. The client's `NetworkSyncClient` rebuilds the timeline from the beginning when the connection state returns. The tests are in [`ReconnectLifecycleTests`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Tests/Managed~/ReconnectLifecycleTests.cs) and [`ReconnectTests`](../../../../../../plugins/network-sync/tests/stream/ReconnectTests.cs).
 - Behavior document: [Reconnect](08-reconnect.en.md)
 
 ## 4. Excluded techniques
@@ -93,20 +95,20 @@ There are four verdicts. Adopted means this package defined and implemented it. 
 
 ## 5. Techniques not implemented and start conditions
 
-The required and deferred techniques are all not implemented now. The start conditions are proposals. Each technique is a large independent task, so its priority and start time are decided separately outside the phase.
+The required and deferred techniques are all not implemented now. The start conditions are proposals. For the delta snapshot and the area of interest, optional interfaces that the game implements to opt in are proposed ([Public interface §8](11-public-interface.en.md#8-optional-interfaces-proposal)). A game that does not implement them receives the same full state as today. Each technique is a large independent task, so its priority and start time are decided separately outside the phase.
 
 ### 5.1 Delta snapshot
 
 - Definition: A method that sends only the changed state.
-- Verdict: Required.
+- Verdict: Required. This package provides the feature, and the game opts in by implementing the optional interface `INetworkSyncDelta<TState, TDelta>` (proposal).
 - Reason: A delta can be resolved only when there is a base snapshot that the client has confirmed receiving. The snapshot number, base number, receipt confirmation, base retention, and full resend request must be decided together.
-- Current status: The server sends the same single full state to all receivers. There is no delta field in the wire.
+- Current status: The server sends the same single full state to all receivers. There is no delta field in the wire. The public interface (proposal) is in [Public interface §8](11-public-interface.en.md#8-optional-interfaces-proposal) and in the Korean-only draft 12, Delta snapshot.
 - Start condition (proposal): When the send volume budget cannot be met with full snapshots.
 
 ### 5.2 State definition code generation
 
 - Definition: An upper layer feature in which, when the game defines the state, code for save and restore, comparison that extracts only the changed fields (delta), and serialization is generated per language.
-- Reason: The upper layer is optional, so it does not have to be used. It only builds callbacks that already exist on its behalf.
+- Reason: The upper layer is optional, so it does not have to be used. It only builds callbacks that already exist on its behalf. The generated code can build the implementation of the optional interface `INetworkSyncDelta` (proposal) on the game's behalf for delta comparison and application.
 - Current status: No implementation. The game decides the state serialization.
 - Start condition (proposal): Same as [Delta snapshot](#51-delta-snapshot).
 
@@ -126,9 +128,9 @@ The required and deferred techniques are all not implemented now. The start cond
 ### 5.5 Area of interest
 
 - Definition: A filter that sends only the objects near the player.
-- Verdict: Required.
-- Current status: No implementation. The server sends the same single full state to all receivers without a filter. Sending a different state to each receiver requires changing this structure.
-- Start condition (proposal): The same as [delta snapshot](#51-delta-snapshot). Whether it belongs to the lower layer or the upper layer is not decided ([§7](#7-undecided)).
+- Verdict: Required. This package provides the feature, and the game opts in by implementing the optional interface `INetworkSyncInterest<TState>` (proposal).
+- Current status: No implementation. The server sends the same single full state to all receivers without a filter. Sending a different state to each receiver requires changing this structure. The public interface (proposal) is in [Public interface §8](11-public-interface.en.md#8-optional-interfaces-proposal) and in the Korean-only draft 13, Area of interest.
+- Start condition (proposal): The same as [delta snapshot](#51-delta-snapshot). The interface that takes a per-receiver state belongs to the lower layer (plugin) (proposal). Whether the area judgment helper (grid, distance) belongs to the lower layer or the upper layer is not decided ([§7](#7-undecided)).
 
 ### 5.6 Desync checksum
 
@@ -150,12 +152,13 @@ The required and deferred techniques are all not implemented now. The start cond
 ## 7. Undecided
 
 - Adoption, exclusion, requirement, or deferral of common types and quantization, and their start conditions
-- Whether area of interest belongs to the lower layer or the upper layer
-- Whether to separately provide the upper layer's hitbox record pattern, or whether the current capture registration method fills that role
+- Whether the area judgment helper of area of interest belongs to the lower layer or the upper layer
+- When to implement the optional interfaces (proposal) for delta snapshot and area of interest. Until then the verdict stays "Required".
+- Whether to separately provide the upper layer's hitbox record pattern, or whether the current capture registration method (`INetworkSyncRewindable` in the proposal) fills that role
 
 ## 8. Verification requirements
 
-This section is checked using only the server plugin's public builder, the wire v1 packets, and the client's public surface.
+This section is checked using only the server plugin's public options, the wire v1 packets, and the client's public surface.
 
 **Adopted techniques**
 - There is a call that returns the interpolation ratio (`TryGetInterpolation`), and when the tick to draw is between two stored snapshots, it returns the ticks of the two snapshots and the ratio.
@@ -164,6 +167,6 @@ This section is checked using only the server plugin's public builder, the wire 
 - When the connection drops and reattaches, the client clears the snapshots and returns to the not-ready state.
 
 **Deferred techniques**
-- The server sends the same `state` to all receivers at a single snapshot time. A receiver whose previous send has not finished skips that snapshot and gets the latest one at the next time.
+- When the game has not implemented an optional interface, the server sends the same `state` to all receivers at a single snapshot time. A receiver whose previous send has not finished skips that snapshot and gets the latest one at the next time.
 - There is no field representing a delta in wire v1.
 - All packets of this package are sent through STREAM.
