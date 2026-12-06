@@ -639,6 +639,7 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
         )
         {
             var header = ZLinkClientCallCodec.CreateEnvelope(
+                TimeProvider.System,
                 isRequest ? ZLinkMessageKind.Request : ZLinkMessageKind.Command,
                 "bench",
                 "BenchPayload",
