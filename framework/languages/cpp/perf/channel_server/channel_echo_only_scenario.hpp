@@ -56,11 +56,7 @@ class channel_send_handler_t
         const handler_scope_t scope (_role.measurement);
         try {
             _role.measurement.validate_request (request);
-            if (_role.measurement.phase () == "setup")
-                _role.measurement.set_setup_evidence (json::array (
-                  {{{"kind", "typedProbeSend"},
-                    {"source", "channel_send_handler_t (echo_request_t)"},
-                    {"observedValue", request.correlation_id}}}));
+            _role.measurement.record_first_send_probe (request.correlation_id);
         }
         catch (...) {
             _role.measurement.record_diagnostic (std::current_exception ());

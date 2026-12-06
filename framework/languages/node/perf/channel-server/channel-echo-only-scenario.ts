@@ -143,9 +143,7 @@ export class ChannelSendHandler implements ZLinkSendHandler<PerfEchoRequest> {
     this.measurement.handlerEnter();
     try {
       this.measurement.validateRequest(request);
-      if (this.measurement.phase === 'setup')
-        this.measurement.setupEvidence = [{ kind: 'typedProbeSend',
-          source: 'ZLinkSendHandler<PerfEchoRequest>', observedValue: request.correlationId }];
+      this.measurement.recordFirstSendProbe(request.correlationId);
     } catch (error) {
       this.measurement.recordDiagnostic(error);
       throw error;
