@@ -1066,12 +1066,6 @@ class CompletionOwner:
 
     def submit_request(self, target, payload, timeout_ms):
         loop = asyncio.get_running_loop()
-        if _native_extension is not None:
-            outcome, entry = _native_extension.start_request(
-                self, target, payload, timeout_ms, loop
-            )
-            result = self._finish_initial_submit(entry, payload, outcome)
-            return result, entry.admitted, entry.future
         with self._lock:
             if self._shutdown:
                 raise SubmitError(
