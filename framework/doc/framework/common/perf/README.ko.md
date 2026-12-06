@@ -915,6 +915,8 @@ One-way admission만 재는 Channel send는 이 request baseline과 다른 결�
 `bindingComparison`으로 기록한다. Binding 원본의 완료 경계와 Framework 완료 경계가 같다는
 근거는 binding 측 측정 절차에서 확인해야 한다.
 
+파일럿 한계: C++ role은 빌드까지만 확인했고 실행 검증은 미완이다(ClientServer 진단이 peer target 준비에서 멈춤, 원인 조사 중).
+
 ## 12. 메시지 계약
 
 - **Framework message는 기본 typed JSON serializer로 전달한다.** 언어별 byte-array 기본
