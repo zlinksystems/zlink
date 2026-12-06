@@ -1,15 +1,16 @@
 name: Build the UDP issuer
 description: >-
-  Builds and installs the shared core/udp zlink_udp_issuer for linux-x64, linux-arm64 or windows-x64
-  (Windows links OpenSSL statically, x64-windows-static-md, and fails when the DLL imports
-  libcrypto or libssl). The install prefix is returned as the issuer_prefix output.
+  Builds and installs the shared core/udp zlink_udp_issuer for linux-x64, linux-arm64, macos-arm64 or
+  windows-x64 (Windows links OpenSSL statically, x64-windows-static-md, and fails when the DLL
+  imports libcrypto or libssl; macOS builds the vendored libsodium backend and fails when the
+  dylib references OpenSSL). The install prefix is returned as the issuer_prefix output.
 inputs:
   platform:
-    description: linux-x64, linux-arm64 or windows-x64
+    description: linux-x64, linux-arm64, macos-arm64 or windows-x64
     required: true
 outputs:
   issuer_prefix:
-    description: Install prefix holding the issuer (lib/ on Linux, bin/ on Windows)
+    description: Install prefix holding the issuer (lib/ on Linux and macOS, bin/ on Windows)
     value: ${{ steps.build.outputs.issuer_prefix }}
 runs:
   using: composite
@@ -28,17 +29,24 @@ runs:
         fi
         issuer_prefix="${runner_temp}/udp-issuer-prefix"
         crypto_args=()
+        crypto_backend=openssl
         if [ "${ZLINK_PLATFORM}" = windows-x64 ]; then
           "${VCPKG_INSTALLATION_ROOT}/vcpkg.exe" install openssl:x64-windows-static-md
           crypto_args=(
             "-DCMAKE_TOOLCHAIN_FILE=$(cygpath -m "${VCPKG_INSTALLATION_ROOT}")/scripts/buildsystems/vcpkg.cmake"
             -DVCPKG_TARGET_TRIPLET=x64-windows-static-md)
+        elif [ "${ZLINK_PLATFORM}" = macos-arm64 ]; then
+          # The sodium backend keeps the dylib free of OpenSSL references, which
+          # package-prebuilt.sh would reject as non-relocatable. The @loader_path install
+          # name lets the Framework library find the issuer next to it.
+          crypto_backend=sodium
+          crypto_args=(-DCMAKE_INSTALL_NAME_DIR=@loader_path)
         else
           sudo apt-get update
           sudo apt-get install -y libssl-dev
         fi
         cmake -S core/udp -B "${runner_temp}/udp-issuer-build" -G Ninja \
-          -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl \
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO="${crypto_backend}" \
           -DCMAKE_INSTALL_PREFIX="${issuer_prefix}" "${crypto_args[@]}"
         cmake --build "${runner_temp}/udp-issuer-build" --target zlink_udp_issuer
         cmake --install "${runner_temp}/udp-issuer-build"
@@ -56,6 +64,14 @@ runs:
           echo "${imports}"
           if echo "${imports}" | grep -Eiq 'libcrypto|libssl'; then
             echo "zlink_udp_issuer.dll must not import OpenSSL DLLs" >&2
+            exit 1
+          fi
+        fi
+        if [ "${ZLINK_PLATFORM}" = macos-arm64 ]; then
+          references="$(otool -L "${issuer_prefix}/lib/libzlink_udp_issuer.dylib")"
+          echo "${references}"
+          if echo "${references}" | grep -Eiq 'libcrypto|libssl|openssl'; then
+            echo "libzlink_udp_issuer.dylib must not reference OpenSSL" >&2
             exit 1
           fi
         fi

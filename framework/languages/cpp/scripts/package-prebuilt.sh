@@ -118,9 +118,10 @@ if (( ! update_lock )); then
   [[ -d "$core_input" ]] || { echo "Core prefix not found: $core_input" >&2; exit 1; }
   [[ -d "$cpp_input" ]] || { echo "zlink-cpp prefix not found: $cpp_input" >&2; exit 1; }
   # Core does not ship zlink_udp_issuer, so these platforms take it from an
-  # install of core/udp (-DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl).
+  # install of core/udp (-DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl, or sodium on macOS).
   case "$platform" in
     linux-x64|linux-arm64) issuer_file=lib/libzlink_udp_issuer.so ;;
+    macos-arm64) issuer_file=lib/libzlink_udp_issuer.dylib ;;
     windows-x64) issuer_file=bin/zlink_udp_issuer.dll ;;
     *) issuer_file="" ;;
   esac
@@ -557,6 +558,12 @@ case "$platform" in
         esac
       done < <(otool -L "$binary" | tail -n +2 | sed 's/^[[:space:]]*//' | cut -d ' ' -f1)
     done < <(find "$prefix/lib" -maxdepth 1 -type f -name '*.dylib' -print)
+    if [[ -n "${issuer_file:-}" ]]; then
+      otool -L "$(find "$prefix/lib" -maxdepth 1 -type f -name 'libzlink_framework.*dylib' | head -n1)" |
+        grep -Fq 'libzlink_udp_issuer.dylib' || {
+        echo "libzlink_framework.dylib does not link libzlink_udp_issuer.dylib" >&2; exit 1;
+      }
+    fi
     ;;
   windows-x64)
     for library in "${libraries[@]}"; do
