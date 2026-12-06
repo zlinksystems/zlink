@@ -35,6 +35,13 @@ public sealed class NetworkSyncSpotTests
         Assert.Throws<ArgumentOutOfRangeException>(() => Start(new GameSpot { Opts = new() { TickRate = 0 } }));
 
     [Fact]
+    public void TickRateAboveTheMaximumAndSnapshotRateZeroFailConfiguration()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Start(new GameSpot { Opts = new() { TickRate = 1_000_001 } }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Start(new GameSpot { Opts = new() { SnapshotRate = 0 } }));
+    }
+
+    [Fact]
     public void SnapshotRateAboveTickRateFailsConfiguration() =>
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             Start(new GameSpot { Opts = new() { TickRate = 10, SnapshotRate = 11 } }));
