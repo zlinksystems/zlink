@@ -4,7 +4,7 @@ class ladder_driver_t final : public driver_t
 {
   public:
     ladder_driver_t (const options_t &options, int window, bool command, int level) :
-        driver_t (options, window, command), _level (level),
+        driver_t (options, window, command), _level (level == 1 ? 0 : level),
         _target (zlink::routing_id_t::from (options.ladder_target_rid))
     {
         const auto rid = zlink::routing_id_t::from ("bench-ladder-" + std::to_string (::getpid ()));

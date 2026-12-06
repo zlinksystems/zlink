@@ -151,9 +151,12 @@ class raw_mesh_node_owner_t
 
     void start ();
 #ifdef ZLINK_CPP_ABLATION_LADDER
-    void ablation_start ();
+    void ablation_start (bool receive_application = false);
+    std::optional<zlink::poll_event_flag_t> ablation_wait (std::chrono::milliseconds timeout,
+                                                           bool receive_application);
     void ablation_receive (std::atomic<bool> &stop,
-                           void (*handler) (void *, zlink::received_t &), void *state);
+                           void (*handler) (void *, zlink::received_t &),
+                           void *state);
     zlink::router_socket_t &ablation_socket () noexcept;
     zlink::poller_t &ablation_poller () noexcept;
 #endif

@@ -252,6 +252,10 @@ class raw_route_port_t
              std::shared_ptr<task_completion_source_t<void>> admitted = {});
     std::optional<zlink::poll_event_flag_t> poll (std::chrono::milliseconds timeout,
                                                   bool accept_application_receive = true);
+#ifdef ZLINK_CPP_ABLATION_LADDER
+    std::optional<zlink::poll_event_flag_t> ablation_poll (std::chrono::milliseconds timeout,
+                                                           bool accept_application_receive);
+#endif
     void signal_activity () noexcept;
     bool receive_if_ready (zlink::received_t &record, zlink::poll_event_flag_t revents);
     std::optional<raw_received_t> receive_if_ready (zlink::poll_event_flag_t revents);
@@ -267,6 +271,11 @@ class raw_route_port_t
     void close ();
 
   private:
+    std::optional<zlink::poll_event_flag_t>
+    poll_with_events (std::chrono::milliseconds timeout,
+                      bool accept_application_receive,
+                      zlink::poll_event_flag_t receive_events,
+                      zlink::poll_event_flag_t completion_events);
     template <typename Parts>
     raw_send_submission_t submit_send_impl (std::span<const std::uint8_t> target_routing_id,
                                             Parts parts,

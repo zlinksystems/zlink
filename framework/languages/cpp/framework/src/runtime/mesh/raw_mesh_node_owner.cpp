@@ -604,13 +604,20 @@ void raw_mesh_node_owner_t::start ()
         std::rethrow_exception (failure);
 }
 #ifdef ZLINK_CPP_ABLATION_LADDER
-// L0 starts the owner normally and configures its existing poller for binding completion.
-void raw_mesh_node_owner_t::ablation_start ()
+void raw_mesh_node_owner_t::ablation_start (bool receive_application)
 {
     start ();
-    _lane.run_sync_result ([this] {
-        _ingress_poller->modify (*_router, zlink::poll_event_flag_t::pollcompletion);
+    _lane.run_sync_result ([this, receive_application] {
+        const auto ordinary =
+          receive_application ? zlink::poll_event_flag_t::pollin : zlink::poll_event_flag_t::none;
+        _ingress_poller->modify (*_router, ordinary | zlink::poll_event_flag_t::pollcompletion);
     });
+}
+
+std::optional<zlink::poll_event_flag_t>
+raw_mesh_node_owner_t::ablation_wait (std::chrono::milliseconds timeout, bool receive_application)
+{
+    return _port->ablation_poll (timeout, receive_application);
 }
 
 // The L0 source and target control callback use the ROUTER opened by start().
@@ -626,8 +633,9 @@ zlink::poller_t &raw_mesh_node_owner_t::ablation_poller () noexcept
 }
 
 // The L0 target runs the binding receive loop and invokes its fixed callback directly.
-void raw_mesh_node_owner_t::ablation_receive (
-  std::atomic<bool> &stop, void (*handler) (void *, zlink::received_t &), void *state)
+void raw_mesh_node_owner_t::ablation_receive (std::atomic<bool> &stop,
+                                              void (*handler) (void *, zlink::received_t &),
+                                              void *state)
 {
     zlink::received_t received;
     while (!stop.load ()) {

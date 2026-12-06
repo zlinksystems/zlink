@@ -418,17 +418,34 @@ void raw_route_port_t::request_impl (
 std::optional<zlink::poll_event_flag_t> raw_route_port_t::poll (std::chrono::milliseconds timeout,
                                                                 bool accept_application_receive)
 {
+    return poll_with_events (timeout, accept_application_receive, _receive_events,
+                             zlink::poll_event_flag_t::pollout
+                               | zlink::poll_event_flag_t::pollcompletion);
+}
+
+#ifdef ZLINK_CPP_ABLATION_LADDER
+std::optional<zlink::poll_event_flag_t>
+raw_route_port_t::ablation_poll (std::chrono::milliseconds timeout, bool accept_application_receive)
+{
+    return poll_with_events (timeout, accept_application_receive, zlink::poll_event_flag_t::pollin,
+                             zlink::poll_event_flag_t::pollcompletion);
+}
+#endif
+
+std::optional<zlink::poll_event_flag_t>
+raw_route_port_t::poll_with_events (std::chrono::milliseconds timeout,
+                                    bool accept_application_receive,
+                                    zlink::poll_event_flag_t receive_events,
+                                    zlink::poll_event_flag_t completion_events)
+{
     std::lock_guard lock (_poller_mutex);
     if (_socket == nullptr)
         return std::nullopt;
     zlink::poll_event_t events[3];
-    const auto completion_events =
-      zlink::poll_event_flag_t::pollout | zlink::poll_event_flag_t::pollcompletion;
     // Without a supply permit only ordinary receive (pollin) is withheld;
     // route observation and completion progress stay armed.
     const auto armed_without_receive = static_cast<zlink::poll_event_flag_t> (
-      static_cast<short> (_receive_events)
-      & ~static_cast<short> (zlink::poll_event_flag_t::pollin));
+      static_cast<short> (receive_events) & ~static_cast<short> (zlink::poll_event_flag_t::pollin));
     if (!accept_application_receive)
         _poller->modify (*_socket, armed_without_receive | completion_events);
     std::size_t count;
@@ -437,11 +454,11 @@ std::optional<zlink::poll_event_flag_t> raw_route_port_t::poll (std::chrono::mil
     }
     catch (...) {
         if (!accept_application_receive)
-            _poller->modify (*_socket, _receive_events | completion_events);
+            _poller->modify (*_socket, receive_events | completion_events);
         throw;
     }
     if (!accept_application_receive)
-        _poller->modify (*_socket, _receive_events | completion_events);
+        _poller->modify (*_socket, receive_events | completion_events);
     auto readiness = zlink::poll_event_flag_t::none;
     bool wake = false;
     for (int index = 0; index < count; ++index) {
@@ -452,8 +469,7 @@ std::optional<zlink::poll_event_flag_t> raw_route_port_t::poll (std::chrono::mil
             readiness = static_cast<zlink::poll_event_flag_t> (
               static_cast<short> (readiness)
               | (static_cast<short> (events[index].revents)
-                 & static_cast<short> (_receive_events
-                                       | zlink::poll_event_flag_t::pollcompletion)));
+                 & static_cast<short> (receive_events | zlink::poll_event_flag_t::pollcompletion)));
         } else {
             // Other shared-poller sources wake management;
             // their owner drains them without claiming ordinary records.

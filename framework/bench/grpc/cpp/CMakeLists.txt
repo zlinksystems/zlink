@@ -196,7 +196,16 @@ target_compile_definitions(bench_cpp_game_json_test PRIVATE
 add_test(NAME bench_cpp_game_json_fixture COMMAND bench_cpp_game_json_test)
 
 if(ZLINK_CPP_ABLATION_LADDER)
-  foreach(target IN ITEMS bench_cpp_framework_server bench_cpp_client bench_cpp_submit_threads_test)
+  add_executable(bench_cpp_ablation_permit_test tests/ablation_permit_test.cpp ${BENCH_PROTO_CC})
+  target_include_directories(bench_cpp_ablation_permit_test PRIVATE ${BENCH_PROTO_GEN_DIR})
+  target_link_libraries(bench_cpp_ablation_permit_test PRIVATE zlink::framework_codec_protobuf)
+  bench_target(bench_cpp_ablation_permit_test)
+  add_test(NAME bench_cpp_ablation_permit COMMAND bench_cpp_ablation_permit_test)
+  set_tests_properties(bench_cpp_ablation_permit PROPERTIES
+    TIMEOUT 15 ENVIRONMENT "ZLINK_CPP_LADDER_LEVEL=1")
+
+  foreach(target IN ITEMS bench_cpp_framework_server bench_cpp_client
+      bench_cpp_submit_threads_test bench_cpp_ablation_permit_test)
     target_include_directories(${target} PRIVATE
       "${BENCH_REPO_ROOT}/framework/languages/cpp/framework/src"
       "${BENCH_REPO_ROOT}/framework/runtime/protocol/generated/cpp")

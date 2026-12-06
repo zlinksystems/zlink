@@ -3,7 +3,7 @@
 #include "../common/bench_common.hpp"
 #include <zlink/codecs/protobuf.hpp>
 #include "ablation_ladder.hpp"
-#include "runtime/dispatch/application_job_queue.hpp"
+#include "runtime/dispatch/application_job_queue_capacity.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
@@ -214,7 +214,7 @@ template <typename Metrics> struct fixed_handler_t
     Metrics &metrics;
     int level;
     decltype (serializer ()) codec = serializer ();
-    payload_t handle (zlink::received_t &received)
+    payload_t decode (zlink::received_t &received)
     {
         const auto &parts = received.parts ();
         if (parts.size () != 2 || parts[0].size () == 0)
@@ -236,8 +236,12 @@ template <typename Metrics> struct fixed_handler_t
         } else if (!payload.ParseFromArray (views[1].data (), static_cast<int> (views[1].size ()))) {
             throw std::runtime_error ("invalid raw protobuf payload");
         }
-        metrics.record (payload.body ().data (), payload.body ().size ());
         return payload;
+    }
+
+    void handle (const payload_t &payload)
+    {
+        metrics.record (payload.body ().data (), payload.body ().size ());
     }
 };
 
@@ -275,6 +279,40 @@ inline void raw_reply (zlink::received_t &received, const payload_t &payload)
     received.reply ().message (service_header).message (service_body).submit ();
 }
 
+template <typename Dispatch>
+void receive_with_permit (fw::runtime::mesh::raw_mesh_node_owner_t &owner,
+                          std::shared_ptr<fw::runtime::application_job_queue_t> queue,
+                          const std::atomic<bool> &stop, Dispatch dispatch)
+{
+    fw::runtime::application_supply_slot_t supply (std::move (queue), [&owner] {
+        owner.wake_activity_waiter ();
+    });
+    constexpr auto stop_check = std::chrono::milliseconds (50);
+    zlink::received_t received;
+    while (!stop.load ()) {
+        const auto ready = owner.ablation_wait (stop_check, true);
+        if (!ready || (static_cast<short> (*ready)
+                       & static_cast<short> (zlink::poll_event_flag_t::pollin))
+                        == 0)
+            continue;
+
+        supply.ensure_waiter ();
+        auto permit = supply.take ();
+        while (!permit && !stop.load ()) {
+            // The transport masks ordinary receive and still services binding completion.
+            if (owner.ablation_wait (stop_check, false))
+                permit = supply.take ();
+        }
+        if (permit && !stop.load ()
+            && owner.ablation_socket ().recv (received, zlink::recv_flags_t::dontwait) == 0) {
+            dispatch (received, [&] {
+                permit->mark_queued ();
+                permit->release_for_handler_entry ();
+            });
+        }
+    }
+}
+
 template <typename Metrics>
 int direct_server (const std::string &endpoint, Metrics &metrics, std::atomic<bool> &stop,
                    int level, bool raw_mesh)
@@ -297,7 +335,8 @@ int direct_server (const std::string &endpoint, Metrics &metrics, std::atomic<bo
             while (socket.recv (received, zlink::recv_flags_t::dontwait) == 0) {
                 if (handle_control (socket, received, local))
                     continue;
-                auto payload = handler.handle (received);
+                auto payload = handler.decode (received);
+                handler.handle (payload);
                 if (received.reply_token ())
                     raw_reply (received, payload);
             }
@@ -306,21 +345,30 @@ int direct_server (const std::string &endpoint, Metrics &metrics, std::atomic<bo
     }
     fw::runtime::mesh::raw_mesh_node_owner_t owner (
       owner_options (zlink::routing_id_t::from ("bench-server"), endpoint));
-    owner.ablation_start ();
+    const bool restore_permit = level == 1;
+    owner.ablation_start (restore_permit);
     std::fprintf (stderr, "#4350 target L%d: real raw_mesh_node_owner_t; fixed handler\n", level);
-    struct state_t {
-        fw::runtime::mesh::raw_mesh_node_owner_t &owner;
-        fixed_handler_t<Metrics> handler;
-    } state{owner, {metrics, level}};
-    owner.ablation_receive (stop, [] (void *opaque, zlink::received_t &received) {
-        auto &state = *static_cast<state_t *> (opaque);
-        if (handle_control (state.owner.ablation_socket (), received, state.owner.startup_descriptor ()))
+    fixed_handler_t<Metrics> handler{metrics, level};
+    auto dispatch = [&] (zlink::received_t &received, auto before_handler) {
+        if (handle_control (owner.ablation_socket (), received, owner.startup_descriptor ()))
             return;
-        // L6: one handler, constructed outside the receive loop, called directly.
-        auto payload = state.handler.handle (received);
+        auto payload = handler.decode (received);
+        before_handler ();
+        handler.handle (payload);
         if (received.reply_token ())
             raw_reply (received, payload);
-    }, &state);
+    };
+    if (restore_permit) {
+        auto queue = std::make_shared<fw::runtime::application_job_queue_t> (
+          fw::runtime::resolve_application_job_queue_configuration (
+            fw::application_job_queue_profile_t::balanced, std::nullopt,
+            fw::runtime::detect_application_job_queue_processor_limits ()));
+        receive_with_permit (owner, std::move (queue), stop, dispatch);
+    } else {
+        owner.ablation_receive (stop, [] (void *opaque, zlink::received_t &received) {
+            (*static_cast<decltype (dispatch) *> (opaque)) (received, [] {});
+        }, &dispatch);
+    }
     return 0;
 }
 }
