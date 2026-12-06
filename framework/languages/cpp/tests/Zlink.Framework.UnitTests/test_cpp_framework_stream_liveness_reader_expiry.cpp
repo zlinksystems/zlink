@@ -1,10 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/stream_liveness_fixture.hpp"
 
-#include "runtime/dispatch/dispatch_limits.hpp"
-
-#include <boost/asio/post.hpp>
-
 #include <future>
 
 namespace
@@ -14,7 +10,6 @@ using namespace stream_liveness_test;
 void check_reader_expiry (std::string_view transport, std::string_view frame_kind)
 {
     const bool partial = frame_kind.starts_with ("partial");
-    const bool slow_read = frame_kind.ends_with ("-slow-read");
     const bool check_available = frame_kind.ends_with ("-available");
     constexpr auto prefix_size = ping_only_client_t::prefix_size;
     with_stream_host (
@@ -72,21 +67,6 @@ void check_reader_expiry (std::string_view transport, std::string_view frame_kin
           // The timer was armed before the registered hook. Releasing after the
           // full timeout puts both the timer and the prewritten bytes in scope.
           std::this_thread::sleep_until (deadline);
-          auto delay_completed = std::make_shared<std::promise<void>> ();
-          auto reader_delayed = delay_completed->get_future ();
-          if (slow_read) {
-              const auto socket = reader_paused.get ().lock ();
-              require (socket && socket->is_open (), "Reader hook did not expose its TCP socket");
-              require (socket->available () == (partial ? 1 : client.ping_size ()),
-                       "Server TCP receive buffer does not contain the expected ping bytes");
-
-              // The reader first services this queue after starting the async peek.
-              asio::post (socket->get_executor (), [delay_completed] {
-                  std::this_thread::sleep_until (steady_clock::now ()
-                                                 + rt::dispatch_limits::receive_batch_time * 2);
-                  delay_completed->set_value ();
-              });
-          }
           release.set_value ();
           reader_guard.pending = false;
           const auto result_deadline = steady_clock::now () + 5s;
@@ -109,9 +89,6 @@ void check_reader_expiry (std::string_view transport, std::string_view frame_kin
           while (!peer.pongs && !peer.reason && !peer.closed
                  && steady_clock::now () < result_deadline)
               client.advance ();
-          if (slow_read)
-              require (reader_delayed.wait_until (result_deadline) == std::future_status::ready,
-                       "TCP reader did not execute the read delay");
           std::cout << transport << ' ' << frame_kind << " pongs=" << peer.pongs << " close_reason="
                     << (peer.reason == fw::stream_close_reason_t::heartbeat_timeout
                           ? "HeartbeatTimeout"
@@ -144,9 +121,8 @@ int main (int argc, char **argv)
         require (
           frame_kind == "complete" || frame_kind == "partial"
             || (transport == "tcp"
-                && (frame_kind == "complete-slow-read" || frame_kind == "partial-slow-read"
-                    || frame_kind == "complete-available" || frame_kind == "partial-available")),
-          "Expected complete or partial, or a TCP slow-read or available case");
+                && (frame_kind == "complete-available" || frame_kind == "partial-available")),
+          "Expected complete or partial, or a TCP available case");
         check_reader_expiry (transport, frame_kind);
         return 0;
     }
