@@ -5,6 +5,8 @@
 
 Every defined field is required. `?` allows an explicit `null`; omitting the field is not allowed. Fields listed under `optional` in `wire-v1.json` may be omitted; when present they follow their type (an optional field is not nullable unless its type ends with `?`). A reader that does not know an optional field ignores it, so adding one does not change the wire version. Unknown fields are ignored, and duplicate fields are rejected in every object. Strings are case sensitive. `json` is a JSON payload owned by the game; its structure and nullability are defined by the game DTO. Byte sequences use the padded base64 string of the default profile.
 
+Optional fields (proposal): as an extension rule of wire v1, a field that `wire-v1.json` declares optional may be omitted, and the receiver then uses the default stated for that field; this is the only exception to the rule above, and every other defined field stays required. The anchor field `snapshot_us` (`u64`, optional, proposal) is the interval in microseconds at which the server sends snapshots, `⌈1,000,000 / snapshots per second⌉`; when it is omitted the client uses 50000 (50 milliseconds). See [Timeline anchor §1](../../../framework/doc/framework/common/spec/network-sync/03-timeline-anchor.en.md#1-anchor). `wire-v1.json` and the fixtures do not carry it yet and change together with this proposal.
+
 | Definition type | Representation and range |
 |---|---|
 | `u64` | Decimal string without sign or leading zeros, 0..18446744073709551615 |
