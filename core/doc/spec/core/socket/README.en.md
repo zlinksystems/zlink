@@ -1172,10 +1172,10 @@ with `errno == EINVAL`. `completion_id_out_` is optional; when non-NULL it is se
 other validation. `user_context_` may be non-NULL only under `DONTWAIT`; a non-NULL context under
 `NONE` returns `ZLINK_SUBMIT_INVALID_ARGUMENT` with `errno == EINVAL`. Core neither reads nor
 frees the context pointer. The caller keeps its pointee alive until it receives
-and closes the completion or discards the socket. If a `DONTWAIT` submission fails and both
+and closes the completion or discards the socket. If a `DONTWAIT` SEND submission fails and both
 `user_context_` and `completion_id_out_` are NULL, Core registers no wait token: the call still returns
 `ZLINK_SUBMIT_BACKPRESSURED` with `errno == EAGAIN`, makes no completion reservation, and produces
-no WRITABLE record.
+no WRITABLE record. A REQUEST keeps its wait token and WRITABLE record in the same situation.
 
 | Call result | Submit return | Completion ID | Later completion |
 |---|---|---:|---|
