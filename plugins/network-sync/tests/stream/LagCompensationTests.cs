@@ -268,27 +268,27 @@ public sealed class LagCompensationTests
             _history = match.RewindHistory<ShotFrame>(() => new(new Dictionary<string, double>(_positions)));
         }
 
-        protected override void Step(long epoch, long tick, NetworkSyncInputs<int, int> inputs)
+        public override void Step(in NetworkSyncStep<int, int> step)
         {
             foreach (var actorId in _positions.Keys.ToArray())
                 _positions[actorId] += 20;
-            for (var playerIndex = 0; playerIndex < inputs.Count; playerIndex++)
+            for (var playerIndex = 0; playerIndex < step.Players.Length; playerIndex++)
             {
-                var player = inputs[playerIndex];
+                var player = step.Players[playerIndex];
                 var targetId = _positions.ContainsKey("target") ? "target" : player.ActorId;
                 var currentPosition = _positions[targetId];
-                for (var i = 0; i < player.ActionCount; i++)
+                for (var i = 0; i < player.Actions.Length; i++)
                 {
-                    var action = player.GetAction(i);
-                    var status = action.ViewValidation?.Status ?? NetworkSyncActionValidationStatus.Current;
+                    var action = player.Actions[i];
+                    var status = action.Validation?.Status ?? NetworkSyncActionValidationStatus.Current;
                     if (status == NetworkSyncActionValidationStatus.Rejected)
                     {
-                        _shots.Add(new(player.ActorId, status, action.ViewValidation?.FromTick ?? -1,
-                            action.ViewValidation?.Fraction ?? 0,
+                        _shots.Add(new(player.ActorId, status, action.Validation?.FromTick ?? -1,
+                            action.Validation?.Fraction ?? 0,
                             false, false, false, false));
                         continue;
                     }
-                    var rewind = _history.TryGet(action.ViewValidation, out var frame);
+                    var rewind = _history.TryGet(action.Validation, out var frame);
                     var position = currentPosition;
                     if (rewind && frame.From.Positions.TryGetValue(targetId, out var from)
                         && frame.To.Positions.TryGetValue(targetId, out var to))
@@ -297,13 +297,13 @@ public sealed class LagCompensationTests
                         rewind = false;
                     var hit = Math.Abs(action.Payload - position) <= 10;
                     var currentHit = Math.Abs(action.Payload - currentPosition) <= 10;
-                    _shots.Add(new(player.ActorId, status, action.ViewValidation?.FromTick ?? -1,
-                        action.ViewValidation?.Fraction ?? 0,
+                    _shots.Add(new(player.ActorId, status, action.Validation?.FromTick ?? -1,
+                        action.Validation?.Fraction ?? 0,
                         true, rewind, hit, currentHit));
                 }
             }
         }
 
-        protected override int CaptureSnapshot() => (int)_positions[_positions.ContainsKey("target") ? "target" : _positions.Keys.First()];
+        public override int Capture() => (int)_positions[_positions.ContainsKey("target") ? "target" : _positions.Keys.First()];
     }
 }

@@ -3,24 +3,33 @@ using Zlink.NetworkSync.Simulation;
 namespace Zlink.NetworkSync.Server;
 
 /// <summary>Configures the simulation and rewind behavior for a network sync match.</summary>
+[Obsolete("Override NetworkSyncSpot.Options instead (NetworkSyncOptions). Removed in the next release.")]
 public sealed class NetworkSyncMatchBuilder
 {
     private readonly long _timestampFrequency;
-    private SimulationSettings _defaults = new();
+    private readonly NetworkSyncOptions _options;
+    private SimulationSettings _defaults;
     private int _configured;
     private int _tickRate;
     private int _snapshotRate;
     private TimeSpan? _wakeupBudget;
     private TimeSpan? _maxInterpolationDelay;
-    internal const RewindFailurePolicy DefaultRewindFailurePolicy = global::Zlink.NetworkSync.Server.RewindFailurePolicy.Current;
-    private RewindFailurePolicy _rewindFailurePolicy = DefaultRewindFailurePolicy;
+        private RewindFailurePolicy _rewindFailurePolicy;
     private object? _rewindHistory;
 
-    internal NetworkSyncMatchBuilder(long timestampFrequency)
+    internal NetworkSyncMatchBuilder(long timestampFrequency) : this(timestampFrequency, new NetworkSyncOptions())
+    {
+    }
+
+    /// <summary>Starts from the values of <paramref name="options"/>; builder calls override them.</summary>
+    internal NetworkSyncMatchBuilder(long timestampFrequency, NetworkSyncOptions options)
     {
         _timestampFrequency = timestampFrequency;
-        _tickRate = _defaults.TickRate;
-        _snapshotRate = _defaults.SnapshotRate;
+        _options = options;
+        _tickRate = options.TickRate;
+        _snapshotRate = options.SnapshotRate;
+        _rewindFailurePolicy = (RewindFailurePolicy)(int)options.RewindFailure;
+        _defaults = new SimulationSettings { LateActionPolicy = options.LateAction };
     }
 
     /// <summary>Sets the simulation tick rate.</summary>
@@ -108,13 +117,15 @@ public sealed class NetworkSyncMatchBuilder
         TickRate = _tickRate,
         SnapshotRate = _snapshotRate,
         WakeupBudget = _wakeupBudget,
+        MaxHeldTicks = NetworkSyncOptions.HeldTicks(_options.InputHold, _tickRate),
     };
 
     /// <summary>Default: three snapshot intervals (two for interpolation, one for jitter; 01-network-sync §7.2, §9).</summary>
     internal TimeSpan BuildMaxInterpolationDelay() =>
         _maxInterpolationDelay ?? TimeSpan.FromSeconds(3d / _snapshotRate);
 
-    internal RewindFailurePolicy BuildRewindFailurePolicy() => _rewindFailurePolicy;
+    internal NetworkSyncRewindFailurePolicy BuildRewindFailurePolicy() =>
+        (NetworkSyncRewindFailurePolicy)(int)_rewindFailurePolicy;
 
     internal object? BuildRewindHistory() => _rewindHistory;
 
@@ -132,6 +143,7 @@ public sealed class NetworkSyncMatchBuilder
 
 internal interface INetworkSyncRewindHistory
 {
+    bool TryGetFrame<T>(NetworkSyncActionValidation? validation, out NetworkSyncRewindFrame<T> frame);
     void Initialize(int capacity);
     void Capture(long tick);
     void ResetEpoch();

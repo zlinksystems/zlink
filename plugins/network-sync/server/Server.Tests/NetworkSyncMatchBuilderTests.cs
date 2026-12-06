@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // The legacy builder is under test until it is removed.
 using Xunit;
 using Zlink.NetworkSync.Simulation;
 
@@ -45,7 +46,7 @@ public sealed class NetworkSyncMatchBuilderTests
         Assert.Equal(20, builder.BuildSettings().SnapshotRate);
         Assert.Null(builder.BuildSettings().WakeupBudget);
         Assert.Equal(TimeSpan.FromMilliseconds(150), builder.BuildMaxInterpolationDelay());
-        Assert.Equal(RewindFailurePolicy.Current, builder.BuildRewindFailurePolicy());
+        Assert.Equal(NetworkSyncRewindFailurePolicy.Current, builder.BuildRewindFailurePolicy());
         Assert.Equal(NetworkSyncOverloadPolicy.Resync, builder.BuildSettings().OverloadPolicy);
         Assert.Equal(NetworkSyncLateActionPolicy.Drop, builder.BuildSettings().LateActionPolicy);
     }
@@ -67,7 +68,7 @@ public sealed class NetworkSyncMatchBuilderTests
         Assert.Equal(NetworkSyncOverloadPolicy.Resync, settings.OverloadPolicy);
         Assert.Equal(NetworkSyncLateActionPolicy.NextTick, settings.LateActionPolicy);
         Assert.Equal(delay, builder.BuildMaxInterpolationDelay());
-        Assert.Equal(RewindFailurePolicy.Reject, builder.BuildRewindFailurePolicy());
+        Assert.Equal(NetworkSyncRewindFailurePolicy.Reject, builder.BuildRewindFailurePolicy());
 
         var validator = new RewindValidator("match", 1_000_000, settings.TickRate, builder.BuildMaxInterpolationDelay());
         validator.RecordSent(1, 9, 100);

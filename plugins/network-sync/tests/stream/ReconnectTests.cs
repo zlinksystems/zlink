@@ -748,16 +748,16 @@ public sealed class ReconnectTests
 
         protected override int GetMissingInput(string actorId) => 0;
 
-        protected override void Step(long epoch, long tick, NetworkSyncInputs<int, int> inputs)
+        public override void Step(in NetworkSyncStep<int, int> step)
         {
-            for (var i = 0; i < inputs.Count; i++)
+            for (var i = 0; i < step.Players.Length; i++)
             {
-                var player = inputs[i];
+                var player = step.Players[i];
                 _state += player.Input;
             }
         }
 
-        protected override int CaptureSnapshot() => _state;
+        public override int Capture() => _state;
     }
 
     public sealed class ReconnectBarrierHandler(ReconnectFixture fixture)

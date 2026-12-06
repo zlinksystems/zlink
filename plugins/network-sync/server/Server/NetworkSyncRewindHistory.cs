@@ -33,6 +33,17 @@ public sealed class NetworkSyncRewindHistory<TRewind> : INetworkSyncRewindHistor
 
     internal void ResetEpoch() => Array.Clear(_entries);
 
+    bool INetworkSyncRewindHistory.TryGetFrame<T>(NetworkSyncActionValidation? validation,
+        out NetworkSyncRewindFrame<T> frame)
+    {
+        if (typeof(T) != typeof(TRewind))
+            throw new InvalidOperationException(
+                $"TryGetRewound<{typeof(T)}> does not match the rewind type {typeof(TRewind)} of this Spot.");
+        var found = TryGet(validation, out var typed);
+        frame = found ? (NetworkSyncRewindFrame<T>)(object)typed : default;
+        return found;
+    }
+
     /// <summary>Gets the recorded states surrounding an accepted or clamped action view time.</summary>
     public bool TryGet(NetworkSyncActionValidation? validation, out NetworkSyncRewindFrame<TRewind> frame)
     {

@@ -5,41 +5,35 @@
 
 ## 사용
 
-- 매치 Spot은 `NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>`를 상속하고 `AdmitPlayerAsync`, `GetMissingInput`, `Step`, `CaptureSnapshot`을 구현합니다. 등록할 때 SpotWide 실행과 relocation 끔을 지정합니다.
-- **Session dispatch에서 `NetworkSyncSession.TryRelayAsync`를 반드시 거칩니다.** 입력 byte 상한은 Session ingress에서 원래 payload 길이로만 검사합니다(typed Spot handler는 원래 바이트를 받지 못합니다). 이 호출을 거치지 않고 입력을 Actor로 넘기면 크기 검사가 빠집니다.
-- 수신자마다 진행 중인 send admission 하나와 아직 보내지 않은 최신 full snapshot 하나만 둡니다. 틱은 admission을 기다리지 않으므로 느린 client가 Spot을 막지 않습니다.
-- 시뮬레이션(`Step`·`CaptureSnapshot`)이 예외를 던지면 timer를 멈추고 Spot을 닫습니다.
-- `match.OverloadPolicy(NetworkSyncOverloadPolicy.Resync)`가 기본값입니다. 다른 과부하 방식이 지원될 때만 바꾸십시오.
-- `match.LateActionPolicy(NetworkSyncLateActionPolicy.Drop)`가 기본값입니다. 협동·퍼즐 게임처럼 늦은 일회성 행동도 실행해야 하면 `NextTick`을 고르십시오.
+- 매치 Spot은 `NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>`를 상속하고 `OnActorJoinAsync`, `Step(in NetworkSyncStep)`, `Capture()`를 재정의합니다(`Capture()` 대신 `INetworkSyncInterest<TState>`를 구현해도 됩니다). `Options`를 재정의해 `NetworkSyncOptions`(틱·스냅샷 속도, `InputHold`, 늦은 행동·되감기 실패 정책, 코덱)를 정합니다. Framework 생명주기 이름(`Configure`, `OnInitializeAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync`)은 protected virtual이며 기반 클래스의 처리 뒤에 불립니다. SpotWide 실행 방식과 재배치 끄기로 등록합니다.
+- 옛 이름(`ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync`, `GetMissingInput`, `NetworkSyncMatchBuilder` 메서드, `UsedFallbackInput`)은 한 릴리스 동안 `[Obsolete]`이며, 새 이름의 기본 구현이 옛 이름을 부릅니다.
+- `Options.Codec`은 `application/json`만 지원합니다. 다른 Framework 코덱은 구성 단계에서 `NotSupportedException`입니다.
+- **Session dispatch는 반드시 `NetworkSyncSession.TryRelayAsync`를 거쳐야 합니다.** 입력 바이트 한도는 typed Spot handler가 원본 바이트를 받지 못하므로 Session 입구에서 원본 payload 길이로만 검사합니다. 이 호출 없이 Actor로 넘긴 입력은 크기 검사를 건너뜁니다.
+- 수신자마다 진행 중인 send admission 하나와 아직 보내지 않은 최신 스냅샷 하나만 보관합니다. 틱은 admission을 기다리지 않으므로 느린 client가 Spot을 막지 않습니다.
+- 시뮬레이션(`Step`·`Capture`)이 예외를 던지면 timer를 멈추고 Spot을 닫습니다.
+- Spot이 `INetworkSyncDeltaEncoder<TState, TDelta>`를 구현하면 client가 `last_snapshot_tick`으로 확인한 스냅샷을 기준으로 델타를 보냅니다. 첫 스냅샷, 기준이 없거나 모르는 경우, 새 epoch, 전체 상태보다 작지 않은 델타는 전체 상태로 보냅니다.
 
-### 행동 뷰 되감기
+### 행동 보기 시각 되감기
 
-히트 판정에 필요한 불변 게임 상태를 `ConfigureMatch`에서 한 번 등록합니다. plugin은 시뮬레이션 틱마다 상태를 캡처합니다. `Step`에서는 각 행동의 시점 검증 결과를 조회해, 두 레코드가 모두 있으면 보간한 뷰로 판정하고 그렇지 않으면 현재 상태로 판정합니다:
+Spot에서 `INetworkSyncRewindable<TRewind>`를 구현합니다. plugin이 시뮬레이션 틱마다 `CaptureRewind()`를 부릅니다. `Step`에서 행동마다 `TryGetRewound`로 되감은 상태를 물어 있으면 보간한 상태로, 없으면 현재 상태로 판정합니다(`action.Validation`으로 `Rejected`와 `Current`를 구분).
 
 ```csharp
-protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
-{
-    _history = match.RewindHistory(() => CapturePositions());
-}
+public int CaptureRewind() => CapturePositions();
 
-protected override void Step(long epoch, long tick, NetworkSyncInputs<Input, Action> inputs)
+public override void Step(in NetworkSyncStep<Input, Action> step)
 {
-    for (var index = 0; index < inputs.Count; index++)
-    {
-        var actions = inputs[index];
-        for (var actionIndex = 0; actionIndex < actions.ActionCount; actionIndex++)
+    foreach (var player in step.Players)
+        foreach (var action in player.Actions)
         {
-            var action = actions.GetAction(actionIndex);
-            if (_history.TryGet(action.ViewValidation, out var f))
+            if (action.TryGetRewound<Positions>(out var f))
                 Hit(Lerp(f.From, f.To, f.Fraction));
             else
                 Hit(current);
         }
-    }
 }
 ```
 
-게임은 캡처할 상태와 보간 방법을 선택합니다. plugin은 틱 이력을 제한된 크기로 유지하고 검증된 인접 레코드를 반환합니다.
+어떤 상태를 기록하고 어떻게 보간할지는 게임이 정합니다. 틱 기록의 크기 제한과 검증된 인접 기록 반환은 plugin이 맡습니다.
 
 ## Metrics
 

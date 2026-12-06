@@ -5,37 +5,31 @@
 
 ## Usage
 
-- A match Spot derives from `NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>` and implements `AdmitPlayerAsync`, `GetMissingInput`, `Step` and `CaptureSnapshot`. Register it with SpotWide execution and relocation disabled.
+- A match Spot derives from `NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>` and overrides `OnActorJoinAsync`, `Step(in NetworkSyncStep)` and `Capture()` (or implements `INetworkSyncInterest<TState>` instead of `Capture()`). Override `Options` to set `NetworkSyncOptions` (tick rate, snapshot rate, `InputHold`, late-action and rewind-failure policies, codec). The Framework lifecycle names (`Configure`, `OnInitializeAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync`) are protected virtual and run after the base class's own work. Register the Spot with SpotWide execution and relocation disabled.
+- The old names (`ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync`, `GetMissingInput`, the `NetworkSyncMatchBuilder` methods, `UsedFallbackInput`) are `[Obsolete]` for one release; each new name's default calls the old one.
+- Only `application/json` is supported as `Options.Codec`; the other Framework codecs fail at configuration with `NotSupportedException`.
 - **Session dispatch must go through `NetworkSyncSession.TryRelayAsync`.** The input byte limit is checked only at the Session ingress against the original payload length, because the typed Spot handler does not receive the original bytes. Input forwarded to the Actor without this call skips the size check.
-- Each recipient holds at most one send admission in progress and the newest full snapshot not yet sent. Ticks never wait for an admission, so a slow client does not block the Spot.
-- If the simulation (`Step` or `CaptureSnapshot`) throws, the timer stops and the Spot closes.
-- `match.OverloadPolicy(NetworkSyncOverloadPolicy.Resync)` is the default; keep it unless the game defines another supported overload mode.
-- `match.LateActionPolicy(NetworkSyncLateActionPolicy.Drop)` is the default; choose `NextTick` when late one-time actions should still run, such as in cooperative or puzzle games.
+- Each recipient holds at most one send admission in progress and the newest snapshot not yet sent. Ticks never wait for an admission, so a slow client does not block the Spot.
+- If the simulation (`Step` or `Capture`) throws, the timer stops and the Spot closes.
+- Implement `INetworkSyncDeltaEncoder<TState, TDelta>` on the Spot to send deltas against the snapshot a client acknowledged with `last_snapshot_tick`; the first snapshot, a missing or unknown baseline, a new epoch and a delta not smaller than the full state are sent as full state.
 
 ### Rewinding action views
 
-Register the immutable game state needed for hit checks once in `ConfigureMatch`. The plugin captures it after every simulation tick. In `Step`, query each action's validation and judge against the interpolated view when both records are available; otherwise use the current state:
+Implement `INetworkSyncRewindable<TRewind>` on the Spot. The plugin calls `CaptureRewind()` after every simulation tick. In `Step`, ask each action for its rewound view and judge against the interpolated view when it is available; otherwise use the current state (`action.Validation` tells `Rejected` from `Current`):
 
 ```csharp
-protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
-{
-    _history = match.RewindHistory(() => CapturePositions());
-}
+public int CaptureRewind() => CapturePositions();
 
-protected override void Step(long epoch, long tick, NetworkSyncInputs<Input, Action> inputs)
+public override void Step(in NetworkSyncStep<Input, Action> step)
 {
-    for (var index = 0; index < inputs.Count; index++)
-    {
-        var actions = inputs[index];
-        for (var actionIndex = 0; actionIndex < actions.ActionCount; actionIndex++)
+    foreach (var player in step.Players)
+        foreach (var action in player.Actions)
         {
-            var action = actions.GetAction(actionIndex);
-            if (_history.TryGet(action.ViewValidation, out var f))
+            if (action.TryGetRewound<Positions>(out var f))
                 Hit(Lerp(f.From, f.To, f.Fraction));
             else
                 Hit(current);
         }
-    }
 }
 ```
 

@@ -163,15 +163,14 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
                 var hasPending = player.Pending.TryGetValue(tick.Tick, out var pending);
                 if (hasPending && pending.HasInput)
                 {
-                    _tickInputs.Add(new(actorId, pending.Input, pending.Actions, tick.Tick, false));
+                    _tickInputs.Add(new(actorId, pending.Input, pending.Actions, tick.Tick, TickInputSource.Received));
                     continue;
                 }
 
-                var input = player.LastAppliedTick is { } applied && tick.Tick - applied <= settings.MaxHeldTicks
-                    ? player.LastInput
-                    : simulation.GetMissingInput(actorId);
+                var held = player.LastAppliedTick is { } applied && tick.Tick - applied <= settings.MaxHeldTicks;
+                var input = held ? player.LastInput : simulation.GetMissingInput(actorId);
                 _tickInputs.Add(new(actorId, input, hasPending ? pending.Actions : default,
-                    player.LastAppliedTick, true));
+                    player.LastAppliedTick, held ? TickInputSource.Held : TickInputSource.Missing));
             }
 
             simulation.Step(tick, CollectionsMarshal.AsSpan(_tickInputs));

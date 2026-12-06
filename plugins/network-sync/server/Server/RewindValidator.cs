@@ -2,6 +2,7 @@ using Zlink.NetworkSync.Simulation;
 
 namespace Zlink.NetworkSync.Server;
 
+[Obsolete("Use NetworkSyncOptions.RewindFailure (NetworkSyncRewindFailurePolicy). Removed in the next release.")]
 public enum RewindFailurePolicy
 {
     Reject,
@@ -74,7 +75,7 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
         && Observe(currentEpoch, input.MatchId, unchecked((long)input.Epoch), unchecked((long)tick), arrivedAt);
 
     public NetworkSyncActionValidation Validate(long epoch, long arrivalTick, long claimedTick, long nextTick,
-        double fraction, long now, RewindFailurePolicy policy)
+        double fraction, long now, NetworkSyncRewindFailurePolicy policy)
     {
         EnsureEpoch(epoch);
         PruneSent(now, ToTimestampUnits(MaximumRewind + maxInterpolationDelay));
@@ -105,11 +106,11 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
 
         return policy switch
         {
-            RewindFailurePolicy.Reject => new(NetworkSyncActionValidationStatus.Rejected, arrivalTick, arrivalTick, 0),
-            RewindFailurePolicy.Current => new(NetworkSyncActionValidationStatus.Current, arrivalTick, arrivalTick, 0),
-            RewindFailurePolicy.Clamp when sampleRtt != long.MaxValue && youngestSent >= 0 =>
+            NetworkSyncRewindFailurePolicy.Reject => new(NetworkSyncActionValidationStatus.Rejected, arrivalTick, arrivalTick, 0),
+            NetworkSyncRewindFailurePolicy.Current => new(NetworkSyncActionValidationStatus.Current, arrivalTick, arrivalTick, 0),
+            NetworkSyncRewindFailurePolicy.Clamp when sampleRtt != long.MaxValue && youngestSent >= 0 =>
                 Clamp(claim, Math.Max(oldestSent, (long)Math.Ceiling(earliest)), Math.Min(arrivalTick - 1, youngestSent), arrivalTick),
-            RewindFailurePolicy.Clamp => new(NetworkSyncActionValidationStatus.Clamped, arrivalTick, arrivalTick, 0),
+            NetworkSyncRewindFailurePolicy.Clamp => new(NetworkSyncActionValidationStatus.Clamped, arrivalTick, arrivalTick, 0),
             _ => throw new ArgumentOutOfRangeException(nameof(policy))
         };
     }

@@ -195,6 +195,9 @@ public sealed class InputAcceptanceTests
 
         Assert.Equal(new[] { 2, 2, 2, 0 }, game.Inputs.Select(input => input.Input));
         Assert.Equal(new[] { false, true, true, true }, game.Inputs.Select(input => input.UsedFallbackInput));
+        // Received on the target tick, Held while within MaxHeldTicks (2), Missing after that.
+        Assert.Equal(new[] { TickInputSource.Received, TickInputSource.Held, TickInputSource.Held, TickInputSource.Missing },
+            game.Inputs.Select(input => input.Source));
         Assert.All(game.Inputs, input => Assert.Equal(1L, input.LastAppliedInputTick));
         Assert.Equal(9, game.State);
     }

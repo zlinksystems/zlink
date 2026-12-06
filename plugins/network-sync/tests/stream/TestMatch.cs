@@ -55,17 +55,17 @@ public class TestMatch(IZLinkSpotContext context, MatchSettings settings, ILogge
 
     protected override int GetMissingInput(string actorId) => 0;
 
-    protected override void Step(long epoch, long tick, NetworkSyncInputs<int, int> inputs)
+    public override void Step(in NetworkSyncStep<int, int> step)
     {
-        for (var i = 0; i < inputs.Count; i++)
+        for (var i = 0; i < step.Players.Length; i++)
         {
-            var input = inputs[i];
-            for (var j = 0; j < input.ActionCount; j++)
-                _actions += input.GetAction(j).Payload;
+            var input = step.Players[i];
+            for (var j = 0; j < input.Actions.Length; j++)
+                _actions += input.Actions[j].Payload;
         }
     }
 
-    protected override int CaptureSnapshot() => _actions;
+    public override int Capture() => _actions;
 
     public sealed class BarrierHandler : IZLinkSpotActorSendHandler<TestMatch, TestPlayer, SpotBarrier>
     {

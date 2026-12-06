@@ -4,15 +4,18 @@ using Zlink.NetworkSync.Simulation;
 
 namespace Zlink.NetworkSync.Server;
 
-internal readonly record struct FullSnapshot<TState>(TickContext Tick, TState State);
-
 internal readonly record struct InputSample(ulong TargetTick, ulong T1Us, long ReceivedAt, InputFeedback Result);
 
 internal sealed class SnapshotRecipient<TState>(
-    string actorId, IZLinkBoundSession session, ILogger logger, RewindValidator rewind)
+    string actorId, IZLinkBoundSession session, ILogger logger, RewindValidator rewind, ulong snapshotUs,
+    ISnapshotDelta<TState>? delta, long retainTicks)
 {
     private Task? _admission;
     private PendingSnapshot? _pending;
+    // Snapshots already sent, kept for the delta baseline (12 spec section 2).
+    private readonly List<(long Tick, TState State)> _sent = [];
+    private long _sentEpoch = long.MinValue;
+    private long? _ackedTick;
 
     public ulong? LastAppliedInputTick { get; private set; }
     public bool UsedFallbackInput { get; private set; }
@@ -30,10 +33,36 @@ internal sealed class SnapshotRecipient<TState>(
         Rewind.ResetEpoch(epoch);
         RecordAppliedInput(null, false);
         Feedback = null;
+        ClearBaseline();
     }
 
-    public void Replace(FullSnapshot<TState> snapshot, ulong? lastActionId) =>
-        _pending = new(snapshot, lastActionId, LastAppliedInputTick, UsedFallbackInput);
+    private void ClearBaseline()
+    {
+        _sent.Clear();
+        _ackedTick = null;
+    }
+
+    /// <summary>
+    /// Records the client's <c>last_snapshot_tick</c> as the delta baseline (12 spec section 2). A baseline the
+    /// server no longer holds, another epoch, or no snapshot at all means the next snapshot is full.
+    /// </summary>
+    public void Acknowledge(long epoch, ulong? lastSnapshotTick)
+    {
+        _ackedTick = null;
+        if (lastSnapshotTick is not { } tick || epoch != _sentEpoch || tick > long.MaxValue)
+            return;
+        foreach (var (sentTick, _) in _sent)
+        {
+            if (sentTick == (long)tick)
+            {
+                _ackedTick = sentTick;
+                return;
+            }
+        }
+    }
+
+    public void Replace(TickContext tick, TState state, ulong? lastActionId) =>
+        _pending = new(tick, state, lastActionId, LastAppliedInputTick, UsedFallbackInput);
 
     public void Flush(string matchId, ulong tickUs, TimeProvider clock)
     {
@@ -42,13 +71,44 @@ internal sealed class SnapshotRecipient<TState>(
 
         _pending = null;
         var now = clock.GetTimestamp();
-        Rewind.RecordSent(snapshot.Full.Tick.Epoch, snapshot.Full.Tick.Tick, now);
+        var tick = snapshot.Tick;
+        Rewind.RecordSent(tick.Epoch, tick.Tick, now);
         var feedback = Feedback is { } sample ? ToWireFeedback(sample, now, clock) : (FeedbackV1?)null;
         Feedback = null;
-        Begin(session.Send(new NetworkSyncSnapshotV1<TState>(
-            Anchor(matchId, snapshot.Full.Tick, tickUs, now, clock),
-            snapshot.Full.State, snapshot.LastActionId, snapshot.LastAppliedInputTick,
-            snapshot.UsedFallbackInput, feedback)));
+        var anchor = Anchor(matchId, tick, tickUs, snapshotUs, now, clock);
+
+        if (_sentEpoch != tick.Epoch)
+        {
+            ClearBaseline();
+            _sentEpoch = tick.Epoch;
+        }
+
+        IZLinkBoundSessionSendCall? call = null;
+        if (delta is not null && _ackedTick is { } baseTick && Find(baseTick) is { } baseline)
+            call = delta.TrySend(session, baseline.State, snapshot.State, (ulong)baseTick, anchor, snapshot.LastActionId,
+                snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback);
+        call ??= session.Send(new NetworkSyncSnapshotV1<TState>(anchor, snapshot.State, snapshot.LastActionId,
+            snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback));
+
+        if (delta is not null)
+            Retain(tick.Tick, snapshot.State);
+        Begin(call);
+    }
+
+    private (long Tick, TState State)? Find(long tick)
+    {
+        foreach (var entry in _sent)
+            if (entry.Tick == tick)
+                return entry;
+        return null;
+    }
+
+    private void Retain(long tick, TState state)
+    {
+        _sent.RemoveAll(entry => entry.Tick <= tick - retainTicks);
+        if (_ackedTick is { } acked && acked <= tick - retainTicks)
+            _ackedTick = null;
+        _sent.Add((tick, state));
     }
 
     public void ReplyToPing(NetworkSyncPingV1 ping, TickContext tick, ulong tickUs,
@@ -59,7 +119,7 @@ internal sealed class SnapshotRecipient<TState>(
 
         var now = clock.GetTimestamp();
         Begin(session.Send(new NetworkSyncPongV1(
-            Anchor(ping.MatchId, tick, tickUs, now, clock), ping.ProbeId, ping.T1Us,
+            Anchor(ping.MatchId, tick, tickUs, snapshotUs, now, clock), ping.ProbeId, ping.T1Us,
             ElapsedUs(clock, receivedAt, now))));
     }
 
@@ -93,10 +153,12 @@ internal sealed class SnapshotRecipient<TState>(
     }
 
     private readonly record struct PendingSnapshot(
-        FullSnapshot<TState> Full, ulong? LastActionId, ulong? LastAppliedInputTick, bool UsedFallbackInput);
+        TickContext Tick, TState State, ulong? LastActionId, ulong? LastAppliedInputTick, bool UsedFallbackInput);
 
-    private static AnchorV1 Anchor(string matchId, TickContext tick, ulong tickUs, long now, TimeProvider clock) =>
-        new(matchId, (ulong)tick.Epoch, (ulong)tick.Tick, tickUs, ElapsedUs(clock, tick.LogicalStartTimestamp, now));
+    private static AnchorV1 Anchor(string matchId, TickContext tick, ulong tickUs, ulong snapshotUs, long now,
+        TimeProvider clock) =>
+        new(matchId, (ulong)tick.Epoch, (ulong)tick.Tick, tickUs, ElapsedUs(clock, tick.LogicalStartTimestamp, now),
+            snapshotUs);
 
     private static ulong ElapsedUs(TimeProvider clock, long start, long end) =>
         (ulong)(clock.GetElapsedTime(start, end).Ticks / TimeSpan.TicksPerMicrosecond);
