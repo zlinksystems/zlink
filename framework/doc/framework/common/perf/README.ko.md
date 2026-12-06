@@ -894,7 +894,7 @@ One-way admission만 재는 Channel send는 이 request baseline과 다른 결�
 ### 11.4 `stream-clientserver-comparison` 파일럿
 
 이 셀은 binding STREAM과 Framework ClientServer Channel의 처리량을 같은 조건으로 기록한다.
-현재 공통 runner에서 선택할 수 있는 언어는 C++과 Node.js다. §11.2의 Channel baseline과
+현재 공통 runner에서 선택할 수 있는 언어는 C++, .NET, Java, Kotlin, Node.js다. §11.2의 Channel baseline과
 별도 결과를 만들며, 한 실행에서 언어 하나와 mode 하나를 선택한다.
 
 | 항목 | 조건 |

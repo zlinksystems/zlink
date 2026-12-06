@@ -296,7 +296,7 @@ class HarnessTests(unittest.TestCase):
             self.assertFalse((Path(directory) / "summary.json").exists())
 
     def test_stream_clientserver_pilot_cells_and_rejections(self):
-        for language in ("cpp", "node"):
+        for language in ("cpp", "node", "dotnet", "java", "kotlin"):
             for mode in ("request", "send"):
                 args = options(["single", "--scenario", "stream-clientserver-comparison", "--mode", mode,
                                 "--language", language, "--perf-dir", "/tmp/perf", "--payload-size", "1024",
@@ -315,7 +315,7 @@ class HarnessTests(unittest.TestCase):
         valid = ["single", "--scenario", "stream-clientserver-comparison", "--perf-dir", "/tmp/perf",
                  "--language", "node", "--mode", "request", "--warmup-seconds", "2",
                  "--duration-seconds", "5", "--binding-result", "/tmp/binding.json"]
-        for extra in (["--language", "dotnet"], ["--mode", "publish"], ["--language", "ruby"],
+        for extra in (["--mode", "publish"], ["--language", "ruby"],
                       ["--payload-size", "256"], ["--warmup-seconds", "1"],
                       ["--duration-seconds", "4"], ["--channel-topology", "routemesh"]):
             with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
