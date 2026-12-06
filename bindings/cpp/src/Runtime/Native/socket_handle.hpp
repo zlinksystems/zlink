@@ -121,6 +121,13 @@ inline socket_handle_t &submit_handle (const std::shared_ptr<socket_handle_t> &s
     return *socket_;
 }
 
+inline void *submit_native_handle (const std::shared_ptr<socket_handle_t> &socket_)
+{
+    auto &owner = submit_handle (socket_);
+    require_submit_open (owner.valid ());
+    return native_handle (owner);
+}
+
 // The caller retains the socket member, operation handle, or runtime/completion
 // owner until this borrowed reservation releases the native lifetime.
 class socket_call_t

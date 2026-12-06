@@ -315,10 +315,11 @@ socket_t::socket_t (context_t &ctx_, socket_type type_) :
 
 int socket_t::send (message_t &part_, send_flags_t flags_)
 {
-    detail::socket_call_t call (detail::submit_handle (_socket));
+    const auto owner = _socket;
+    void *const handle = detail::submit_native_handle (owner);
     return detail::submit_borrowed_message_part (
       part_, [&] (zlink_msg_t *parts_, size_t part_count_) {
-          return zlink_send (call.handle (), parts_, part_count_,
+          return zlink_send (handle, parts_, part_count_,
                              static_cast<zlink_send_flags_t> (static_cast<int> (flags_)),
                              nullptr, nullptr);
       });
@@ -326,10 +327,11 @@ int socket_t::send (message_t &part_, send_flags_t flags_)
 
 int socket_t::send (std::vector<message_t> &parts_, send_flags_t flags_)
 {
-    detail::socket_call_t call (detail::submit_handle (_socket));
+    const auto owner = _socket;
+    void *const handle = detail::submit_native_handle (owner);
     return detail::submit_message_parts (
       parts_, [&] (zlink_msg_t *native_parts_, size_t part_count_) {
-          return zlink_send (call.handle (), native_parts_, part_count_,
+          return zlink_send (handle, native_parts_, part_count_,
                              static_cast<zlink_send_flags_t> (static_cast<int> (flags_)),
                              nullptr, nullptr);
       });
@@ -337,11 +339,12 @@ int socket_t::send (std::vector<message_t> &parts_, send_flags_t flags_)
 
 int socket_t::send (const routing_id_t &target_rid_, message_t &part_, send_flags_t flags_)
 {
-    detail::socket_call_t call (detail::submit_handle (_socket));
+    const auto owner = _socket;
+    void *const handle = detail::submit_native_handle (owner);
     const zlink_routing_id_t target_rid = zlink::detail::routing_id_native_value (target_rid_);
     return detail::submit_borrowed_message_part (
       part_, [&] (zlink_msg_t *parts_, size_t part_count_) {
-          return zlink_send_rid (call.handle (), &target_rid, parts_, part_count_,
+          return zlink_send_rid (handle, &target_rid, parts_, part_count_,
             static_cast<zlink_send_flags_t> (static_cast<int> (flags_)), nullptr, nullptr);
       });
 }
@@ -350,11 +353,12 @@ int socket_t::send (const routing_id_t &target_rid_,
                     std::vector<message_t> &parts_,
                     send_flags_t flags_)
 {
-    detail::socket_call_t call (detail::submit_handle (_socket));
+    const auto owner = _socket;
+    void *const handle = detail::submit_native_handle (owner);
     const zlink_routing_id_t target_rid = zlink::detail::routing_id_native_value (target_rid_);
     return detail::submit_message_parts (
       parts_, [&] (zlink_msg_t *native_parts_, size_t part_count_) {
-          return zlink_send_rid (call.handle (), &target_rid, native_parts_, part_count_,
+          return zlink_send_rid (handle, &target_rid, native_parts_, part_count_,
             static_cast<zlink_send_flags_t> (static_cast<int> (flags_)), nullptr, nullptr);
       });
 }
@@ -416,11 +420,12 @@ int socket_t::receive_impl (
 
 int socket_t::publish (const std::string &topic_id_, message_t &part_, send_flags_t flags_)
 {
-    detail::socket_call_t call (detail::submit_handle (_socket));
+    const auto owner = _socket;
+    void *const handle = detail::submit_native_handle (owner);
     detail::validate_no_embedded_null (topic_id_, "topic");
     return detail::submit_borrowed_message_part (
       part_, [&] (zlink_msg_t *parts_, size_t part_count_) {
-          return zlink_publish (call.handle (), topic_id_.c_str (), parts_,
+          return zlink_publish (handle, topic_id_.c_str (), parts_,
                                 part_count_, static_cast<zlink_send_flags_t> (
                                                static_cast<int> (flags_)));
       });
@@ -430,11 +435,12 @@ int socket_t::publish (const std::string &topic_id_,
                        std::vector<message_t> &parts_,
                        send_flags_t flags_)
 {
-    detail::socket_call_t call (detail::submit_handle (_socket));
+    const auto owner = _socket;
+    void *const handle = detail::submit_native_handle (owner);
     detail::validate_no_embedded_null (topic_id_, "topic");
     return detail::submit_message_parts (
       parts_, [&] (zlink_msg_t *native_parts_, size_t part_count_) {
-          return zlink_publish (call.handle (), topic_id_.c_str (), native_parts_,
+          return zlink_publish (handle, topic_id_.c_str (), native_parts_,
                                 part_count_, static_cast<zlink_send_flags_t> (
                                                static_cast<int> (flags_)));
       });
