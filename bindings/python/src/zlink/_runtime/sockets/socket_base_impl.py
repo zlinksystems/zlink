@@ -394,6 +394,7 @@ class _ReplyOp:
 
 
 _managed_send_op = getattr(_native_extension, "managed_send_op", _ManagedSendOp)
+_managed_reply_op = getattr(_native_extension, "managed_reply_op", None)
 
 
 if _native_extension is not None:
@@ -498,6 +499,8 @@ class RouterSocket(
     def reply(self, routing_id, token):
         if not _reply_token_owner_matches(token, self._reply_owner):
             raise SubmitError(SubmitResult.INVALID_ARGUMENT, errno.EINVAL)
+        if _managed_reply_op is not None:
+            return _managed_reply_op(self, routing_id, token)
         return _ReplyOp(lambda parts: self._reply_payload(routing_id, token, parts))
 
     def _reply_payload(self, routing_id, token, payload):
