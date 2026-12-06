@@ -17,7 +17,7 @@
 Spot에서 `INetworkSyncRewindable<TRewind>`를 구현합니다. plugin이 시뮬레이션 틱마다 `CaptureRewind()`를 부릅니다. `Step`에서 행동마다 `TryGetRewound`로 되감은 상태를 물어 있으면 보간한 상태로, 없으면 현재 상태로 판정합니다(`action.Validation`으로 `Rejected`와 `Current`를 구분).
 
 ```csharp
-public int CaptureRewind() => CapturePositions();
+public Positions CaptureRewind() => CapturePositions();
 
 public override void Step(in NetworkSyncStep<Input, Action> step)
 {
