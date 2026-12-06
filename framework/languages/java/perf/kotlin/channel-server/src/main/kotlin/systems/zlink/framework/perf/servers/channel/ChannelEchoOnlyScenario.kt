@@ -150,7 +150,7 @@ internal class KotlinChannelEchoOnlyScenario(
                     while (measurement.canIssue()) {
                         val request =
                             measurement.request(stream, sequences.incrementAndGet(stream), false)
-                        val started = measurement.beginOperation()
+                        val started = measurement.beginOperation(if (config.mode() == "send") "send" else "request")
                         if (started < 0) break
                         try {
 

@@ -21,7 +21,6 @@ import systems.zlink.framework.perf.PerfValidationException
 import systems.zlink.framework.perf.PayloadPattern
 import systems.zlink.framework.perf.RoleConfig
 import systems.zlink.framework.perf.SendSendCorrelation
-import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val BASELINE_GROUP = "perf-kotlin-channel-baseline"
 internal const val COMPARISON_SEND_GROUP = "perf-kotlin-channel-comparison-send"
@@ -60,15 +59,12 @@ class KotlinChannelEchoHandler(private val measurement: Measurement) :
 
 @ZLinkHandlerGroup(COMPARISON_SEND_GROUP)
 class KotlinChannelSendHandler(private val measurement: Measurement) : ZLinkSuspendingSendHandler<PerfEchoRequest> {
-    private val firstReception = AtomicBoolean()
 
     override suspend fun handle(message: PerfEchoRequest, context: ZLinkMessageContext) {
         measurement.handlerEnter()
         try {
             measurement.validateRequest(message)
-            if (!firstReception.get() && firstReception.compareAndSet(false, true)) {
-                measurement.setupEvidence(listOf(Evidence.of("typedProbeSend", "Kotlin suspending Channel send handler", message.correlationId())))
-            }
+            measurement.recordFirstSendProbe(message.correlationId())
         } catch (error: RuntimeException) {
             measurement.recordDiagnostic(error)
             throw error

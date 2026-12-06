@@ -220,7 +220,7 @@ public final class ChannelEchoOnlyScenario {
         }
         PerfEchoRequest request =
                 measurement.request(stream, sequences.incrementAndGet(stream), false);
-        long started = measurement.beginOperation();
+        long started = measurement.beginOperation("send".equals(config.mode()) ? "send" : "request");
         if (started < 0) {
             return Optional.empty();
         }

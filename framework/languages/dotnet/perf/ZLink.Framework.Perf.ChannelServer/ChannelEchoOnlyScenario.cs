@@ -112,7 +112,7 @@ public sealed class ChannelEchoOnlyScenario(
 
     private async Task LoopAsync(int stream)
     {
-        if (!measurement.BeginOperation(out var started))
+        if (!measurement.BeginOperation(out var started, config.mode == "send" ? "send" : "request"))
             return;
         var request = measurement.Request(
             stream,
@@ -145,18 +145,13 @@ public sealed class ChannelEchoOnlyScenario(
 
 public sealed class ChannelSendHandler(Measurement measurement) : IZLinkSendHandler<PerfEchoRequest>
 {
-    private int firstReception;
-
     public ValueTask HandleAsync(PerfEchoRequest request, IZLinkMessageContext context, CancellationToken cancellationToken)
     {
         measurement.HandlerEnter();
         try
         {
             measurement.ValidateRequest(request);
-            if (Volatile.Read(ref firstReception) == 0 && Interlocked.CompareExchange(ref firstReception, 1, 0) == 0)
-            {
-                measurement.SetupEvidence = [new { kind = "typedProbeSend", source = "IZLinkSendHandler<PerfEchoRequest>", observedValue = request.correlationId }];
-            }
+            measurement.RecordFirstSendProbe(request.correlationId);
             return ValueTask.CompletedTask;
         }
         catch (Exception error)
