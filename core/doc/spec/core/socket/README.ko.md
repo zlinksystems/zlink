@@ -1103,9 +1103,9 @@ record를 동시에 제출할 수 있다(미완성 record 상태가 없으므로
 `0`으로 초기화한다. `user_context_`는 `DONTWAIT`에서만 non-NULL을 허용한다. `NONE`의 non-NULL
 context는 `ZLINK_SUBMIT_INVALID_ARGUMENT`, `errno == EINVAL`이다. Core는 context pointer를 읽거나
 해제하지 않으며 caller는 completion을 receive·close하거나 socket을 폐기할 때까지 pointee의
-수명을 유지한다. `DONTWAIT` 제출이 실패해도 `user_context_`와 `completion_id_out_`이 모두 NULL이면
+수명을 유지한다. `DONTWAIT` SEND 제출이 실패해도 `user_context_`와 `completion_id_out_`이 모두 NULL이면
 Core는 대기 토큰을 등록하지 않는다. 호출은 그대로 `ZLINK_SUBMIT_BACKPRESSURED`, `errno == EAGAIN`을
-반환하며 완료 예약과 WRITABLE record는 만들어지지 않는다.
+반환하며 완료 예약과 WRITABLE record는 만들어지지 않는다. REQUEST는 같은 상황에서도 대기 토큰과 WRITABLE record를 유지한다.
 
 | 호출 결과 | submit 반환 | 완료 ID | 후속 completion |
 |---|---|---:|---|
