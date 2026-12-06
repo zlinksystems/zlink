@@ -24,7 +24,7 @@ For each action that has `view`, the server decides the following and passes it 
 **Evidence**
 - The server records the tick and send time of the snapshots it sent for each receiver. It keeps the record for `200 milliseconds + allowed interpolation delay` and discards older records.
 - The server builds RTT samples. Only when the snapshot that the `last_snapshot_tick` of the input the client sent points to is one actually sent to this receiver in this epoch, and is greater than the snapshot tick of the previous sample, does it use `input arrival time − send time of that snapshot` as a sample. If it is less than 0, it is set to 0. Only the tick of a sent record the server still keeps becomes a sample. A repeat of the same tick does not add a sample. Only samples within 200 milliseconds are used, and the smallest among them is the minimum RTT the server measured.
-- The default allowed interpolation delay is 3 times the snapshot interval. The game can change it with the builder, and it must be greater than 0.
+- The default allowed interpolation delay is 3 times the snapshot interval. It is an internal value the game cannot change (proposal, [Public interface §3](11-public-interface.en.md#3-server-match-options)).
 
 **Acceptance conditions**
 
@@ -38,7 +38,7 @@ Let `A` be the server's last executed tick at the time the action arrived. If al
 
 **Failure policy**
 
-If any acceptance condition is not satisfied, it follows the failure policy the game chose with the builder. The default is `Current`.
+If any acceptance condition is not satisfied, it follows the failure policy the game chose with the option `RewindFailure` ([Public interface §3](11-public-interface.en.md#3-server-match-options)). The default is `Current`.
 
 - `Reject`: The result is `Rejected`. The time is `A`, with ratio 0.
 - `Current`: The result is `Current`. The time is `A`, with ratio 0. The game decides with the current state.
@@ -48,12 +48,12 @@ An action without `view` is not validated and has no validation result.
 
 ## 3. Past state record
 
-The game can register once in the builder a function (capture) that stores the state for each tick.
+The game can implement `INetworkSyncRewindable<TRewind>` on the match Spot and provide `CaptureRewind()`, which returns the state for each tick (proposal; today a capture is registered once in the builder).
 
-- Each time the server executes a tick, it stores the state of that tick with `capture`. The number of ticks kept is `⌈(200 milliseconds + allowed interpolation delay) × ticks per second⌉ + 1`. Older ticks are overwritten in the same slot.
-- The game queries the record by passing the validation result of an action. Only when the result is `Accepted` or `Clamped` and the records of both `from_tick` and `to_tick` exist does it return the two states and the ratio. Otherwise the query fails.
+- Each time the server executes a tick, it stores the state of that tick with `CaptureRewind()`. The number of ticks kept is `⌈(200 milliseconds + allowed interpolation delay) × ticks per second⌉ + 1`. Older ticks are overwritten in the same slot.
+- The game queries the record with `TryGetRewound` of the action (proposal; the validation result is visible as `NetworkSyncAction.Validation`; for the relation see [Public interface §4.2](11-public-interface.en.md#42-rewind-query)). Only when the result is `Accepted` or `Clamped` and the records of both `from_tick` and `to_tick` exist does it return the two states and the ratio. Otherwise the query fails.
 - When the time axis is realigned, all records are cleared.
-- The game must include in capture any object that affects validation, such as a moving wall or door. The server does not decide which objects those are.
+- The game must include in the value `CaptureRewind()` returns any object that affects validation, such as a moving wall or door. The server does not decide which objects those are.
 
 ## 4. Limits
 
@@ -66,7 +66,7 @@ The game can register once in the builder a function (capture) that stores the s
 
 ## 6. Verification requirements
 
-This section is verified with only the input packets of wire v1, the builder of the server plugin, and the validation result query.
+This section is verified with only the input packets of wire v1, the options (`NetworkSyncOptions`) of the server plugin, and the validation result query.
 
 **Display time**
 - An input that carries a `view` whose `from_tick` is `to_tick` or more is not accepted.
