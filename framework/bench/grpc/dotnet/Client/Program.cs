@@ -180,6 +180,9 @@ internal static class BenchTransport
 {
     public static async Task<IBenchTransport> CreateAsync(BenchOptions options)
     {
+#if ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
+        var ladderLevel = Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL");
+#endif
         IBenchTransport transport = options.Implementation switch
         {
             "grpc-dotnet" => new GrpcBenchTransport(
@@ -195,9 +198,11 @@ internal static class BenchTransport
             "zlink-framework-dotnet" => new RawBenchTransport(options, frameworkTarget: true),
 #elif ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
             "zlink-framework-dotnet"
-                when Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_CLIENT") == "raw"
-                    && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_LEVEL") is not "L5_7" =>
-                new RawBenchTransport(options, frameworkTarget: true),
+                when ladderLevel == "L1"
+                    || (
+                        ladderLevel != "L5_7"
+                        && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_CLIENT") == "raw"
+                    ) => new RawBenchTransport(options, frameworkTarget: true),
 #endif
             "zlink-dotnet-json" => new RawBenchTransport(options),
 #if !ZLINK_DOTNET_LADDER_L0
@@ -628,7 +633,7 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
 
     private Message CreateSendHeader(bool isRequest, TimeSpan? timeout = null)
     {
-#if ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
+#if ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
         if (
             encodeEnvelopeHeaders
         )

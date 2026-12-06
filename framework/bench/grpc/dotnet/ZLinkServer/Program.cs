@@ -283,7 +283,7 @@ static async Task RunL1Owner(
             if (!router.Recv(received, RecvFlags.None))
                 continue;
 
-#if ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
+#if ZLINK_DOTNET_LADDER_L2
             ZLinkEnvelopeHeader? requestHeader = null;
             if (decodeEnvelope && !decodeServiceWire)
                 requestHeader = ZLinkEnvelopeCodec.DecodeHeader(received.FirstPart());
@@ -303,10 +303,12 @@ static async Task RunL1Owner(
             }
 #endif
 
-            if (received.ReplyToken is not null)
+            var payload = PayloadPart(received);
+            var isRequest = received.ReplyToken is not null;
+            await permit.ReleaseForHandlerStartAsync();
+            if (isRequest)
             {
-                await permit.ReleaseForHandlerStartAsync();
-                using var replyBody = handler.HandleRequest(PayloadPart(received));
+                using var replyBody = handler.HandleRequest(payload);
 #if ZLINK_DOTNET_LADDER_L2
                 if (decodeEnvelope)
                 {
@@ -319,8 +321,7 @@ static async Task RunL1Owner(
             }
             else
             {
-                await permit.ReleaseForHandlerStartAsync();
-                handler.HandleSend(PayloadPart(received));
+                handler.HandleSend(payload);
             }
         }
         catch (ZlinkRecvException ex)
