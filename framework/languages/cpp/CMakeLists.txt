@@ -1997,7 +1997,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_shutdown_seal.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_source_id.cpp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_mesh_node_vertical_startup.cpp
-    tests/support/mesh_node_vertical_transport_fixture.cpp)
+    tests/support/mesh_node_vertical_transport_fixture.cpp
+    tests/support/allocation_counter.cpp)
   target_include_directories(zlink_cpp_framework_mesh_node_vertical_test PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
@@ -2022,6 +2023,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     NAME zlink_cpp_framework_mesh_node_vertical_test
     COMMAND zlink_cpp_framework_mesh_node_vertical_test
     LABELS "framework-unit;framework-zlink;framework-zlink-channel;framework-zlink-spot;framework-zlink-actor-gateway"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_mesh_snapshot_allocations
+    COMMAND zlink_cpp_framework_mesh_node_vertical_test --monitor-snapshot-allocations
+    LABELS "framework-unit;framework-regression;resource"
+    TIMEOUT 30)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_mesh_snapshot_semantics
+    COMMAND zlink_cpp_framework_mesh_node_vertical_test --monitor-snapshot
+    LABELS "framework-unit;framework-regression"
     TIMEOUT 30)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_application_terminal_capture_lifetime

@@ -61,10 +61,17 @@ int main (int argc, char **argv)
         LocalPlacementIgnoresStaleStoreResult ();
         return 0;
     }
+    if (argc == 2 && std::string_view (argv[1]) == "--monitor-snapshot-allocations") {
+        verify_unchanged_snapshot_allocations ();
+        return 0;
+    }
     if (argc == 2 && std::string_view (argv[1]) == "--monitor-snapshot") {
         verify_active_actor_inventory_filter ();
         LocalPlacementIgnoresStaleStoreResult ();
         verify_observation_starts_with_weight_changed_before_subscription ();
+        verify_snapshot_peer_changes ();
+        verify_snapshot_location_order ();
+        verify_snapshot_activation_counts ();
         verify_public_runtime_surface ();
         verify_manual_peer_public_status ();
         verify_location_store_blocks_placement ();
