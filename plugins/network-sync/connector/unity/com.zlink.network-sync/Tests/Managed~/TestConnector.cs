@@ -18,6 +18,8 @@ public class TestConnector : DispatchProxy
     public int Subscriptions => _handlers.Count;
     /// <summary>When set, the next input send throws this exception instead of being recorded.</summary>
     public Exception? FailNextInputSend { get; set; }
+    /// <summary>Connection state reported to the client; a real connector throws on send unless Connected.</summary>
+    public ZlinkStreamConnectionState State { get; set; } = ZlinkStreamConnectionState.Connected;
     private ZlinkStreamConnectorOptions Options { get; } = new() { Endpoint = new Uri("tcp://localhost:1") };
 
     public static (IZlinkStreamConnector Connector, TestConnector Transport) Create()
@@ -50,6 +52,8 @@ public class TestConnector : DispatchProxy
         {
             case "get_Options":
                 return Options;
+            case "get_State":
+                return State;
             case "Send":
                 return new SendCall(this, (ZlinkStreamEncodedPayload)args![0]!);
             case "On":

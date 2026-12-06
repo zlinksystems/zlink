@@ -61,6 +61,7 @@ namespace Zlink.NetworkSync
     {
         private TState? _state;
         private JsonElement _delta;
+        private ulong? _baseTick;
 
         [JsonRequired, JsonPropertyName("anchor")]
         public MatchTimelineAnchor Anchor { get; set; } = null!;
@@ -82,7 +83,11 @@ namespace Zlink.NetworkSync
 
         /// <summary>Tick of the baseline the delta applies to. Present only with <see cref="Delta"/>.</summary>
         [JsonPropertyName("base_tick"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public ulong? BaseTick { get; set; }
+        public ulong? BaseTick
+        {
+            get => _baseTick;
+            set => _baseTick = value ?? throw new JsonException("base_tick must not be null.");
+        }
 
         [JsonPropertyName("delta"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public JsonElement Delta
@@ -199,7 +204,12 @@ namespace Zlink.NetworkSync
         public ulong? SnapshotUs
         {
             get => _snapshotUs;
-            set => _snapshotUs = value is 0 ? throw new JsonException("snapshot_us must be positive.") : value;
+            set => _snapshotUs = value switch
+            {
+                null => throw new JsonException("snapshot_us must not be null."),
+                0 => throw new JsonException("snapshot_us must be positive."),
+                _ => value,
+            };
         }
     }
 

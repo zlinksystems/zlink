@@ -18,6 +18,8 @@ namespace Zlink.NetworkSync.FpsDemo
         private Point? queuedShot;
         private Point? origin;
         private Vector2? aimOrigin;
+        // Frame time not yet passed to the client because the previous update was still running.
+        private float pendingDelta;
 
         private static Rect PlayArea => new(12, 168, Mathf.Min(Screen.width - 24, 640), Screen.height - 180);
 
@@ -27,6 +29,7 @@ namespace Zlink.NetworkSync.FpsDemo
         {
             if (client is null || failure is not null)
                 return;
+            pendingDelta += Time.unscaledDeltaTime;
             if (Input.GetMouseButtonDown(0) && aimOrigin is { } position)
             {
                 var cursor = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
@@ -42,7 +45,9 @@ namespace Zlink.NetworkSync.FpsDemo
             var move = new Point(Axis(KeyCode.D, KeyCode.A), 0, Axis(KeyCode.W, KeyCode.S));
             var shot = queuedShot;
             queuedShot = null;
-            operation = ObserveAsync(client.UpdateAsync(move, shot, TimeSpan.FromSeconds(Time.unscaledDeltaTime), lifetime.Token));
+            var elapsed = TimeSpan.FromSeconds(pendingDelta);
+            pendingDelta = 0;
+            operation = ObserveAsync(client.UpdateAsync(move, shot, elapsed, lifetime.Token));
         }
 
         private static int Axis(KeyCode positive, KeyCode negative) =>

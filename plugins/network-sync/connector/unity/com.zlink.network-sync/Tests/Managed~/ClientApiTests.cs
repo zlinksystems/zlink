@@ -143,7 +143,8 @@ public sealed class ClientApiTests : IDisposable
         var actions = input["actions"]!.AsArray();
         Assert.Equal(new[] { 11, 12 }, actions.Select(a => (int)a!["payload"]!).ToArray());
         Assert.Equal(new[] { "0", "1" }, actions.Select(a => (string)a!["action_id"]!).ToArray());
-        Assert.NotNull(actions[0]!["view"]);
+        // Fired before ready: there was nothing drawn, so no view.
+        Assert.Null(actions[0]!["view"]);
         Assert.Equal(0, _client.PendingActionCount);
 
         _now = 140_000;
@@ -152,11 +153,26 @@ public sealed class ClientApiTests : IDisposable
     }
 
     [Fact]
+    public async Task FireKeepsTheViewOfTheMomentItWasFired()
+    {
+        await PrepareAsync();
+        _now = 124_000;
+        _client.Fire(5);                       // drawn between ticks 42 and 47 at ratio 0.5
+        _now = 150_000;                        // later, the draw point has moved on
+        await _client.Advance(TimeSpan.FromMilliseconds(40), 1);
+        var view = Assert.Single(SentInputs())["actions"]![0]!["view"]!;
+        Assert.Equal("42", (string)view["from_tick"]!);
+        Assert.Equal("47", (string)view["to_tick"]!);
+        Assert.Equal("32768", (string)view["fraction_q16"]!);
+    }
+
+    [Fact]
     public async Task FireIsResentAfterFailedSend()
     {
         await PrepareAsync();
         _now = 124_000;
         _client.Fire(5);
+        Assert.Equal(0UL, FiredIds().Single());
         _transport.FailNextInputSend = new IOException("down");
         await Assert.ThrowsAsync<IOException>(async () => await _client.Advance(TimeSpan.FromMilliseconds(16), 1));
         Assert.Equal(1, _client.PendingActionCount);
@@ -166,7 +182,79 @@ public sealed class ClientApiTests : IDisposable
         await _client.Advance(TimeSpan.FromMilliseconds(40), 1);
         var input = Assert.Single(SentInputs());
         Assert.Equal(5, (int)input["actions"]![0]!["payload"]!);
+        Assert.Equal("0", (string)input["actions"]![0]!["action_id"]!);   // same action_id as when it was fired
         Assert.Equal(0, _client.PendingActionCount);
+    }
+
+    [Fact]
+    public async Task ResettingTheTimelineDropsKeptActions()
+    {
+        await PrepareAsync();
+        _client.Fire(5);
+        Assert.Equal(1, _client.PendingActionCount);
+        await _transport.ChangeConnectionState(
+            ZlinkStreamConnectionState.Reconnecting, ZlinkStreamConnectionState.Connected);
+        Assert.Equal(0, _client.PendingActionCount);
+    }
+
+    [Fact]
+    public async Task EpochChangeDropsKeptActions()
+    {
+        await PrepareAsync();
+        _client.Fire(5);
+        var snapshot = Fixture("snapshot-null");
+        SetAnchor(snapshot, 50, null);
+        snapshot["anchor"]!["epoch"] = "2";
+        await _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString());
+        Assert.Equal(0, _client.PendingActionCount);
+    }
+
+    [Fact]
+    public async Task UnsentActionTakesIdsAfterTheServerLastActionId()
+    {
+        await PrepareAsync();
+        _client.Fire(5);   // got id 0 before the server said it had accepted up to 9
+        var snapshot = Fixture("snapshot-null");
+        SetAnchor(snapshot, 50, null);
+        snapshot["last_action_id"] = "9";
+        await _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString());
+        _now = 124_000;
+        await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
+        Assert.Equal("10", (string)Assert.Single(SentInputs())["actions"]![0]!["action_id"]!);
+    }
+
+    [Fact]
+    public async Task AdvanceToTheSameTargetTickDoesNotSendAnInput()
+    {
+        await PrepareAsync();
+        _now = 124_000;
+        await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
+        Assert.Single(SentInputs());
+
+        // Plenty of accumulated time, but the clock did not move, so the target tick is the same.
+        await _client.Advance(TimeSpan.FromSeconds(1), 2);
+        await _client.Advance(TimeSpan.FromSeconds(1), 3);
+        Assert.Single(SentInputs());
+    }
+
+    [Fact]
+    public async Task AdvanceOnADisconnectedConnectorSendsNothingAndHasNoState()
+    {
+        _transport.State = ZlinkStreamConnectionState.Disconnected;
+        var frame = await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
+        Assert.False(frame.HasState);
+        Assert.Empty(_transport.Sent);
+
+        // Ready, then the connection drops: no ping and no input, and kept actions stay.
+        _transport.State = ZlinkStreamConnectionState.Connected;
+        await PrepareAsync();
+        _client.Fire(7);
+        _transport.State = ZlinkStreamConnectionState.Reconnecting;
+        var sent = _transport.Sent.Count;
+        _now = 700_000;
+        await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
+        Assert.Equal(sent, _transport.Sent.Count);
+        Assert.Equal(1, _client.PendingActionCount);
     }
 
     [Fact]
@@ -177,15 +265,11 @@ public sealed class ClientApiTests : IDisposable
         await StateSnapshotAsync(50, """{"hp":10,"x":1}""");
         await DeltaSnapshotAsync(55, baseTick: 50, delta: """{"x":9}""");
 
-        _now = 1000 + 300_000;
-        var frame = await _client.Advance(TimeSpan.Zero, 0);
         Assert.False(_client.FullSnapshotRequired);
         // The newest retained snapshot (tick 55) is the delta applied on tick 50's state.
-        _now = 1000 + 1_000;
-        var state = LatestState();
-        Assert.Equal(10, (int)state!["hp"]!);
-        Assert.Equal(9, (int)state["x"]!);
-        _ = frame;
+        var frame = await HoldingFrameAsync(55);
+        Assert.Equal(10, (int)frame.To!["hp"]!);
+        Assert.Equal(9, (int)frame.To["x"]!);
     }
 
     [Fact]
@@ -199,11 +283,54 @@ public sealed class ClientApiTests : IDisposable
 
         Assert.Equal(new[] { 49UL }, missing);
         Assert.True(_client.FullSnapshotRequired);
-        Assert.Equal(47UL, LatestTick());   // the dropped delta was not stored
+        Assert.Equal(47UL, (await HoldingFrameAsync(47)).ToTick);   // the dropped delta was not stored
 
         await StateSnapshotAsync(60, """{"hp":1}""");
         Assert.False(_client.FullSnapshotRequired);
-        Assert.Equal(60UL, LatestTick());
+        Assert.Equal(60UL, (await HoldingFrameAsync(60)).ToTick);
+    }
+
+    [Fact]
+    public async Task ThrowingDecoderDropsOneSnapshotAndStillReportsFeedbackAndReady()
+    {
+        _client.UseDeltaDecoder(new ThrowingDecoder());
+        var missing = new List<ulong>();
+        var errors = new List<Exception>();
+        _client.BaselineMissing += missing.Add;
+        _client.SnapshotRejected += errors.Add;
+        await PrepareAsync();
+        await StateSnapshotAsync(50, """{"hp":10}""");
+
+        // Does not throw into the connector dispatch; the snapshot is dropped and the signals are raised.
+        await DeltaSnapshotAsync(55, baseTick: 50, delta: """{"x":9}""");
+        Assert.Equal(new[] { 50UL }, missing);
+        Assert.Single(errors);
+        Assert.True(_client.FullSnapshotRequired);
+        Assert.Equal(50UL, (await HoldingFrameAsync(50)).ToTick);
+
+        // Later snapshots are still accepted.
+        await StateSnapshotAsync(60, """{"hp":1}""");
+        Assert.False(_client.FullSnapshotRequired);
+        Assert.Equal(60UL, (await HoldingFrameAsync(60)).ToTick);
+    }
+
+    [Theory]
+    [InlineData("base_tick")]
+    [InlineData("snapshot_us")]
+    public async Task ExplicitNullIsRejectedForOptionalNumbers(string field)
+    {
+        var snapshot = Fixture("snapshot-null");
+        SetAnchor(snapshot, 42, null);
+        if (field == "base_tick")
+        {
+            snapshot.AsObject().Remove("state");
+            snapshot["delta"] = JsonNode.Parse("{}");
+            snapshot["base_tick"] = null;
+        }
+        else
+            snapshot["anchor"]!["snapshot_us"] = null;
+        await Assert.ThrowsAnyAsync<System.Text.Json.JsonException>(async () =>
+            await _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString()));
     }
 
     [Fact]
@@ -213,7 +340,7 @@ public sealed class ClientApiTests : IDisposable
         await StateSnapshotAsync(50, """{"hp":10}""");
         await DeltaSnapshotAsync(55, baseTick: 50, delta: """{"x":9}""");
         Assert.True(_client.FullSnapshotRequired);
-        Assert.Equal(50UL, LatestTick());
+        Assert.Equal(50UL, (await HoldingFrameAsync(50)).ToTick);
     }
 
     [Fact]
@@ -267,23 +394,18 @@ public sealed class ClientApiTests : IDisposable
         .Select(sent => sent.Payload.FromJson<JsonNode>()!)
         .ToList();
 
-    private ulong LatestTick() => ulong.Parse(
-        (string)Peek()["anchor"]!["tick"]!);
+    private IReadOnlyList<ulong> FiredIds() => _client.PendingActionIds;
 
-    private JsonNode? LatestState() => Peek()["state"];
-
-    // Reads the newest retained snapshot through a throwaway interpolation at a late target.
-    private JsonNode Peek()
+    // Moves the clock so the render target is just past the newest snapshot: Advance then holds on it,
+    // and frame.To is that snapshot's state. This reads the retained snapshot through the public frame.
+    // The render target is TickAt(now) minus the 100 ms hold delay (about 10 ticks), clock anchored at tick 42 at 1000 us.
+    private async Task<NetworkSyncFrame<JsonNode>> HoldingFrameAsync(ulong latestTick)
     {
-        var field = typeof(NetworkSyncClient<int, int, JsonNode>).GetField(
-            "_snapshots", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
-        var list = (List<NetworkSyncSnapshotV1<JsonNode>>)field.GetValue(_client)!;
-        var latest = list[^1];
-        return new JsonObject
-        {
-            ["anchor"] = new JsonObject { ["tick"] = latest.Anchor.Tick.ToString() },
-            ["state"] = latest.State?.DeepClone(),
-        };
+        _now = 1000 + (latestTick + 15 - 42) * 10_000;
+        var frame = await _client.Advance(TimeSpan.Zero, 0);
+        Assert.True(frame.HasState);
+        Assert.True(frame.IsHolding);
+        return frame;
     }
 
     private async Task PrepareAsync(ulong? snapshotUs = null)
@@ -355,6 +477,11 @@ public sealed class ClientApiTests : IDisposable
                 result[key] = value?.DeepClone();
             return result;
         }
+    }
+
+    private sealed class ThrowingDecoder : INetworkSyncDeltaDecoder<JsonNode, JsonNode>
+    {
+        public JsonNode Apply(JsonNode baseline, JsonNode delta) => throw new InvalidOperationException("bad delta");
     }
 
     private sealed class NoopPredictor : INetworkSyncPredictor<int, JsonNode>
