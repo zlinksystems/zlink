@@ -384,7 +384,7 @@ reply의 연결 정보를 원래 ClientServer request의 값으로 바꾸지 않
 
 ### 5.3 Application record 계약
 
-ClientServer application record의 header frame은 `framework/runtime/protocol/channel-header-v1.proto`의
+ClientServer application record의 header frame은 `framework/runtime/wire/schema/channel-header-v1.proto`의
 `ChannelHeader` message를 protobuf로 encoding한 bytes다. 네 runtime의 header codec은 이 `.proto`에서 공식
 protobuf 생성기로 만든다([wire protocol §1](06-wire-protocol.ko.md#1-schema와-생성-경계)). Header의 `metadata`
 field는 [application metadata](02-channel-messaging.ko.md#9-metadata와-관측)를 `MetadataEntry`(key, value)

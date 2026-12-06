@@ -341,7 +341,7 @@ verifies with the store record golden fixture. Each item leads to one test.
 - A payload's Redis key follows the `{prefix}:{zlink-relocation-v1}:blob:{reference}` format and
   is stored as a raw-bytes `STRING` using `PSETEX` or `SET`'s `PX` option — this vector is provided
   by the store record golden fixture
-  (`framework/runtime/protocol/golden/store-record-v1.json`).
+  (`framework/runtime/wire/golden/store-record-v1.json`).
 - An unrecognized payload format fails explicitly, and there's no backward-compatible path that
   reads the old key format and converts it to the new `zlink-relocation-v1` format.
 
