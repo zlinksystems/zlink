@@ -215,6 +215,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/execution/state_lane.cpp
   framework/src/runtime/messaging/call_facade_runtime.cpp
   framework/src/runtime/messaging/logical_multicast_runtime.cpp
+  framework/src/runtime/diagnostics/diagnostic_event_sink.cpp
   framework/src/runtime/diagnostics/process_telemetry_delivery.cpp
   framework/src/runtime/diagnostics/runtime_observation.cpp
   framework/src/runtime/diagnostics/logging.cpp
