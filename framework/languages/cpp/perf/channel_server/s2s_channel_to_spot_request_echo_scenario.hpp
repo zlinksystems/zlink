@@ -70,12 +70,18 @@ class s2s_channel_to_spot_request_echo_scenario_t
         if (!measurement.begin_operation (started))
             return std::nullopt;
         request.sent_ticks = dec (started);
-        auto pending = route.request_to_spot (spot_id, request)
-                         .timeout (measurement.call_timeout ())
-                         .async<echo_reply_t> ();
-        auto admitted = pending.admitted ();
-        return request_iteration_t{std::move (admitted),
-                                   observe_reply (std::move (pending), std::move (request), started)};
+        try {
+            auto pending = route.request_to_spot (spot_id, request)
+                             .timeout (measurement.call_timeout ())
+                             .async<echo_reply_t> ();
+            auto admitted = pending.admitted ();
+            return request_iteration_t{std::move (admitted),
+                                       observe_reply (std::move (pending), std::move (request), started)};
+        }
+        catch (...) {
+            measurement.complete_operation (started, std::current_exception ());
+            return std::nullopt;
+        }
     }
 
     fw::task_t<void> observe_reply (fw::request_task_t<echo_reply_t> pending, echo_request_t request,
