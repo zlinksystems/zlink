@@ -745,6 +745,10 @@ class CompletionOwner:
         if entry.releasable:
             self._unregister(entry)
 
+    def _discard_failed_request(self, entry):
+        entry.detach()
+        self._abandon(entry)
+
     def _dispatch_retry(self, entry):
         if entry.settled:
             return
@@ -1081,8 +1085,18 @@ class CompletionOwner:
         except BaseException:
             entry._release_payload()
             raise
-        outcome = self._attempt_request(entry)
-        result = self._finish_initial_submit(entry, payload, outcome)
+        try:
+            outcome = self._attempt_request(entry)
+        except BaseException:
+            self._discard_failed_request(entry)
+            raise
+        try:
+            result = self._finish_initial_submit(entry, payload, outcome)
+        except SubmitError:
+            raise
+        except BaseException:
+            self._discard_failed_request(entry)
+            raise
         return result, entry.admitted, entry.future
 
     def submit_request_sync(self, target, payload, timeout_ms):
