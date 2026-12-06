@@ -161,7 +161,7 @@ class channel_host_service_t::server_loop_t
         options.transport_poller = &_poller;
         options.transport_poller_slot = 1;
         options.runtime_failures = _runtime.runtime_failures ();
-        _source = std::make_shared<client_server::raw_client_server_server_t> (
+        _source = std::make_unique<client_server::raw_client_server_server_t> (
           std::move (options), _context, &_runtime.state_executor ());
         _source->start (*_router);
         _source->mailbox ().bind_application_dispatch ({}, [this] (const std::string &owner) {
@@ -210,7 +210,7 @@ class channel_host_service_t::server_loop_t
               listener_kind_t::client_server, _channel_name,
               transport::advertised_tcp_endpoint (_router->options ().last_endpoint (),
                                                   std::move (advertise_host), "ClientServer"),
-              _source);
+              [source = _source.get ()] { return source->descriptor (); });
     }
 
     ~server_loop_t () { stop (); }
@@ -303,6 +303,11 @@ class channel_host_service_t::server_loop_t
     void stop ()
     {
         runtime_failure_collector_t failures;
+        // Removal waits for an in-flight descriptor provider on the registry lane.
+        // The source and its borrowed poller remain owned by this loop throughout.
+        if (_listener_statuses)
+            failures.capture (
+              [&] { _listener_statuses->remove (listener_kind_t::client_server, _channel_name); });
         if (_source)
             failures.capture ([&] { _source->mailbox ().close (); });
         if (_handler_executor)
@@ -319,9 +324,6 @@ class channel_host_service_t::server_loop_t
                 _router->close ();
                 _router.reset ();
             });
-        if (_listener_statuses)
-            failures.capture (
-              [&] { _listener_statuses->remove (listener_kind_t::client_server, _channel_name); });
         failures.rethrow_if_failed ();
     }
 
@@ -620,7 +622,7 @@ class channel_host_service_t::server_loop_t
     zlink::received_t _received;
     zlink::socket_monitor_t _monitor;
     zlink::poller_t _poller;
-    std::shared_ptr<client_server::raw_client_server_server_t> _source;
+    std::unique_ptr<client_server::raw_client_server_server_t> _source;
     std::set<std::string> _pending_handshake_remotes;
     std::optional<int> _applied_peer_weight;
     std::unique_ptr<offload_executor_t> _handler_executor;

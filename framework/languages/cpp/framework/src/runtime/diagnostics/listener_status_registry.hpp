@@ -5,8 +5,10 @@
 
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/state_lane.hpp"
+#include "runtime/protocol/service_wire_codec.hpp"
 
 #include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -15,17 +17,15 @@
 
 namespace zlink::framework::runtime
 {
-namespace client_server
-{
-class raw_client_server_server_t;
-}
-
 class listener_status_registry_t final
 {
   public:
+    using client_server_descriptor_provider_t =
+      std::function<protocol::client_server_server_admission_t ()>;
+
     void update (
       listener_kind_t kind, std::string name, std::string endpoint,
-      std::weak_ptr<client_server::raw_client_server_server_t> client_server_owner = {})
+      client_server_descriptor_provider_t client_server_descriptor = {})
     {
         if (name.empty () || endpoint.empty ())
             return;
@@ -34,7 +34,7 @@ class listener_status_registry_t final
               listener_status_t status{kind, name, std::move (endpoint),
                                        std::chrono::system_clock::now ()};
               _listeners[kind].insert_or_assign (
-                std::move (name), entry_t{std::move (status), std::move (client_server_owner)});
+                std::move (name), entry_t{std::move (status), std::move (client_server_descriptor)});
           })
           .get ();
     }
@@ -70,18 +70,18 @@ class listener_status_registry_t final
           .get ();
     }
 
-    std::shared_ptr<client_server::raw_client_server_server_t>
-    client_server_owner (const std::string &name) const
+    std::optional<protocol::client_server_server_admission_t>
+    client_server_descriptor (const std::string &name) const
     {
         return _lane
-          .run ([&] {
+          .run ([&] () -> std::optional<protocol::client_server_server_admission_t> {
               const auto kind = _listeners.find (listener_kind_t::client_server);
               if (kind == _listeners.end ())
-                  return std::shared_ptr<client_server::raw_client_server_server_t>{};
+                  return std::nullopt;
               const auto found = kind->second.find (name);
-              return found == kind->second.end ()
-                       ? std::shared_ptr<client_server::raw_client_server_server_t>{}
-                       : found->second.client_server_owner.lock ();
+              if (found == kind->second.end () || !found->second.client_server_descriptor)
+                  return std::nullopt;
+              return found->second.client_server_descriptor ();
           })
           .get ();
     }
@@ -105,7 +105,7 @@ class listener_status_registry_t final
     struct entry_t
     {
         listener_status_t status;
-        std::weak_ptr<client_server::raw_client_server_server_t> client_server_owner;
+        client_server_descriptor_provider_t client_server_descriptor;
     };
 
     mutable runtime::state_lane_t _lane;

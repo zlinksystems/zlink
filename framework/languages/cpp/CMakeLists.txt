@@ -2513,6 +2513,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-client-server;framework-monitoring"
     TIMEOUT 60)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot_stop
+    COMMAND test_cpp_framework_client_server_runtime --manual-server-snapshot-stop
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 5)
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_same_owner_channel
     COMMAND test_cpp_framework_client_server_runtime --same-owner-regression
     LABELS "framework-contract;execution"

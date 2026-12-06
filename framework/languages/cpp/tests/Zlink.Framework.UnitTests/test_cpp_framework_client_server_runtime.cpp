@@ -2166,6 +2166,51 @@ void verify_manual_client_server_listener_snapshot ()
     assert (exit_code.load (std::memory_order_acquire) == 0);
 }
 
+void verify_manual_client_server_snapshot_during_stop ()
+{
+    for (int repetition = 0; repetition < 8; ++repetition) {
+        auto app = zlink::framework::app_t::create ();
+        app.add_zlink_framework ([] (zlink::framework::zlink_framework_options_t &options) {
+            options.handlers ().group ("manual-snapshot-stop").add_send<network_probe_handler_t> ();
+            options.add_client_server_channel ("manual-snapshot-stop")
+              .server ()
+              .listen ()
+              .add_handler_group ("manual-snapshot-stop");
+        });
+        auto provider = app.advanced ().services ().build_provider ();
+        const auto &runtime = provider.get_required<zlink::framework::client_server_runtime_t> ();
+        char program[] = "manual-client-server-snapshot-stop";
+        char *arguments[] = {program, nullptr};
+        std::atomic_int exit_code{-1};
+        std::thread app_thread (
+          [&] { exit_code.store (app.run (1, arguments), std::memory_order_release); });
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!app.is_ready () && std::chrono::steady_clock::now () < deadline)
+            std::this_thread::sleep_for (1ms);
+        assert (app.is_ready ());
+        std::atomic_bool finished{false};
+        std::atomic_int snapshots{0};
+        std::thread snapshot_thread ([&] {
+            while (!finished.load (std::memory_order_acquire)) {
+                (void) runtime.snapshot ("manual-snapshot-stop");
+                snapshots.fetch_add (1, std::memory_order_release);
+            }
+        });
+        while (snapshots.load (std::memory_order_acquire) == 0
+               && std::chrono::steady_clock::now () < deadline)
+            std::this_thread::yield ();
+        assert (snapshots.load (std::memory_order_acquire) > 0);
+        app.request_stop ();
+        app_thread.join ();
+        finished.store (true, std::memory_order_release);
+        snapshot_thread.join ();
+        assert (std::chrono::steady_clock::now () < deadline);
+        assert (exit_code.load (std::memory_order_acquire) == 0);
+        std::printf ("snapshot-stop repetition=%d snapshots=%d\n", repetition + 1,
+                     snapshots.load (std::memory_order_acquire));
+    }
+}
+
 void verify_network_defaults_are_deferred_until_apply ()
 {
     zlink::framework::service_collection_t services;
@@ -2917,6 +2962,10 @@ int main (int argc, char **argv)
     zlink::framework::completion_owner_t completion_owner;
     if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot") {
         verify_manual_client_server_listener_snapshot ();
+        return 0;
+    }
+    if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot-stop") {
+        verify_manual_client_server_snapshot_during_stop ();
         return 0;
     }
     if (argc == 2 && std::string (argv[1]) == "--owner-gate-and-budget") {
