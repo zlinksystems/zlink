@@ -64,6 +64,31 @@ TEST (AuthorityAggregateRelocation, StandaloneActorInventoryMatchesAggregateStor
                expected.at ("digestSha256").get<std::string> ());
 }
 
+TEST (AuthorityAggregateRelocation, SingletonSpotRootMatchesCanonicalWireRegression)
+{
+    const auto path = std::filesystem::path (ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH)
+                        .parent_path ()
+                      / "canonical-wire-regressions-v1.json";
+    std::ifstream input (path);
+    ASSERT_TRUE (input.good ()) << "fixture open failed: " << path;
+    const auto vector = nlohmann::json::parse (input).at ("E");
+    const auto &participant = vector.at ("input");
+    std::vector<aggregate_participant_t> entries;
+    entries.push_back ({{participant.at ("authorityKey").get<std::string> ()},
+                       participant.at ("expectedStoreVersion").get<std::string> (),
+                       authority_generation_transition_t::preserve,
+                       zlink::framework::tests::from_hex (
+                         participant.at ("authorityPayloadHex").get<std::string> ()),
+                       zlink::framework::tests::from_hex (
+                         participant.at ("membershipMutationHex").get<std::string> ())});
+    const auto tree = aggregate_inventory::build_tree (entries);
+    const auto &expected = vector.at ("expected");
+    EXPECT_EQ (tree.root.at ("digestSha256").get<std::string> (),
+               expected.at ("digestSha256").get<std::string> ());
+    EXPECT_EQ (tree.root.at ("digestSha256").get<std::string> (),
+               expected.at ("sourceInventorySha256").get<std::string> ());
+}
+
 TEST (AuthorityAggregateRelocation, OwnerLocationProjectionMatchesAggregateStorageGolden)
 {
     const auto fixture = storage_golden ();
