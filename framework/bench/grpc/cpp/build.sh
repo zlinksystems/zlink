@@ -69,5 +69,8 @@ if [[ -f "${CMAKE_CACHE_FILE}" ]]; then
   fi
 fi
 
+if [[ -n "${ZLINK_CPP_ABLATION_LADDER:-}" ]]; then
+  CMAKE_ARGS+=(-DZLINK_CPP_ABLATION_LADDER="${ZLINK_CPP_ABLATION_LADDER}")
+fi
 cmake "${CMAKE_ARGS[@]}"
 cmake --build "${BUILD_DIR}" --parallel "${BUILD_PARALLEL:-2}"
