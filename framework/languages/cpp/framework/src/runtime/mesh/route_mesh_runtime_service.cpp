@@ -4,6 +4,7 @@
 #include "runtime/diagnostics/topology_projection.hpp"
 #include <runtime/locations/location_repository.hpp>
 #include "runtime/mesh/route_mesh_connection_policy.hpp"
+#include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/diagnostics/runtime_observation.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 
@@ -12,7 +13,6 @@
 #include <algorithm>
 #include <array>
 #include <condition_variable>
-#include <limits>
 #include <numeric>
 #include <span>
 #include <stdexcept>
@@ -65,11 +65,9 @@ class location_descriptor_publication_t
     explicit location_descriptor_publication_t (std::vector<mesh_node_descriptor_t> items) :
         descriptors (std::move (items))
     {
-        if (descriptors.size () > std::numeric_limits<std::uint32_t>::max ())
-            throw std::length_error ("Too many MeshNode location descriptors");
         _by_rid.resize (descriptors.size ());
         _first_visible.resize (descriptors.size ());
-        std::iota (_by_rid.begin (), _by_rid.end (), std::uint32_t{0});
+        std::iota (_by_rid.begin (), _by_rid.end (), std::size_t{0});
         // Keep Store order within each RID. The first descriptor informs an admitted
         // peer's status, while the first visible descriptor represents a location-only peer.
         std::sort (_by_rid.begin (), _by_rid.end (), [&] (auto left, auto right) {
@@ -113,7 +111,8 @@ class location_descriptor_publication_t
     }
 
     static constexpr mesh::raw_mesh_byte_vector_less_t less{};
-    std::vector<std::uint32_t> _by_rid;
+    // Match vector::size_type so the RID index has no separate 32-bit limit.
+    std::vector<std::size_t> _by_rid;
     std::vector<bool> _first_visible;
 };
 
@@ -558,11 +557,8 @@ void route_mesh_runtime_service_t::stop () noexcept
 bool channel_has_weight (const std::vector<mesh::service_channel_descriptor_t> &channels,
                          const std::string &name)
 {
-    const auto channel = std::lower_bound (channels.begin (), channels.end (), name,
-                                            [] (const auto &entry, const std::string &key) {
-                                                return entry.name < key;
-                                            });
-    return channel != channels.end () && channel->name == name && channel->weight > 0;
+    const auto *channel = mesh::find_service_channel_in (channels, name);
+    return channel != nullptr && channel->weight > 0;
 }
 
 mesh_peer_snapshot_t project_unavailable_peer (const zlink::routing_id_t &rid,
@@ -648,8 +644,9 @@ project_snapshot (snapshot_builder_t &output,
     }
     const auto node_rid = zlink::routing_id_t::from (descriptor.node_routing_id);
     // Accumulate targets while each admitted peer's location is in hand.
-    // Keep the common case inline. Scratch storage depends only on channel count.
-    std::array<std::uint64_t, 16> inline_targets{};
+    // Reserve 128 stack bytes for up to 16 channel counters; larger sets use a vector.
+    constexpr std::size_t inline_target_capacity = 16;
+    std::array<std::uint64_t, inline_target_capacity> inline_targets{};
     std::vector<std::uint64_t> large_targets;
     std::span<std::uint64_t> ready_targets = inline_targets;
     if (output.channel_count () > inline_targets.size ()) {
@@ -789,16 +786,14 @@ build_snapshot (const route_mesh_runtime_service_t::state_t &state,
     if (auto snapshot = project_host_snapshot (state, hub, mesh_name, output, previous))
         return std::move (*snapshot);
     auto &topology = hub.node->native_node ().transport ().topology ();
-    const auto descriptor = topology.read_local_descriptor ();
-    const auto peers = topology.read_peers ();
-    const auto not_required = topology.read_not_required_peers ();
+    const auto inputs = topology.monitoring_snapshot ();
     hub.node->visit_channel_names ([&] (const auto &name) { output.add_channel_name (name); });
     const auto actor_limit = hub.node->actor_limit ();
     const auto spot_limit = hub.node->spot_limit ();
     const auto actor_count = hub.node->active_actor_count ();
     const auto spot_count = hub.node->active_spot_count ();
-    return project_snapshot (output, state, hub, mesh_name, *descriptor, *peers, *not_required,
-                             actor_limit, spot_limit, actor_count, spot_count);
+    return project_snapshot (output, state, hub, mesh_name, *inputs.local, *inputs.peers,
+                             *inputs.not_required, actor_limit, spot_limit, actor_count, spot_count);
 }
 
 task_t<route_mesh_snapshot_projection_t>
@@ -816,8 +811,9 @@ build_snapshot_async (std::shared_ptr<route_mesh_runtime_service_t::state_t> sta
     for (const auto &name : names)
         output.add_channel_name (name);
     auto [actor_count, spot_count] = co_await hub->node->monitoring_counts_async ();
-    co_return project_snapshot (output, *state, *hub, mesh_name, inputs->local, inputs->peers,
-                                inputs->not_required, actor_limit, spot_limit, actor_count, spot_count);
+    co_return project_snapshot (output, *state, *hub, mesh_name, *inputs.local, *inputs.peers,
+                                *inputs.not_required, actor_limit, spot_limit, actor_count,
+                                spot_count);
 }
 
 mesh_node_snapshot_t route_mesh_runtime_service_t::snapshot (std::string mesh_name) const

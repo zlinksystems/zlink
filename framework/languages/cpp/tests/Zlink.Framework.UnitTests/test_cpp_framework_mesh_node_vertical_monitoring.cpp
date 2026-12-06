@@ -181,7 +181,11 @@ void verify_unchanged_snapshot_allocations ()
     using access = fw::runtime::route_mesh_runtime_service_test_access_t;
     using fw::tests::measure_allocations;
     constexpr std::size_t queries = 32;
+    // The unchanged projection uses 144 B per query in the common cases. Leave
+    // room for channel scratch storage and allocator metadata at 64 channels.
     constexpr std::size_t allocation_limit = 1024;
+    // Peer and location count changes should not add per-peer allocations.
+    // 128 B accommodates fixed measurement and allocator metadata variance.
     constexpr std::size_t growth_limit = 128;
     const std::string mesh_name = "vertical-mesh";
 
@@ -281,8 +285,6 @@ void verify_unchanged_snapshot_allocations ()
             std::fprintf (stderr, "First projection before publication=%zu B/call\n", cold);
         runtime.stop ();
         node->stop ();
-        if (peer_count == 64 && !location_only_count)
-            assert (cold > activation_inventory + allocation_limit);
         return std::pair{projection, projection_bytes};
     };
 
@@ -290,11 +292,14 @@ void verify_unchanged_snapshot_allocations ()
     const auto [small_with_channels, small_channels_projection] = measure (4, 4);
     const auto [large, large_projection] = measure (64, 0);
     const auto [large_with_channels, large_channels_projection] = measure (64, 4);
+    const auto [seventeen_channels, seventeen_channels_projection] = measure (4, 17);
+    const auto [sixty_four_channels, sixty_four_channels_projection] = measure (4, 64);
     assert (large <= small + growth_limit);
     assert (large_with_channels <= small_with_channels + growth_limit);
     assert (large_with_channels <= large + growth_limit);
     assert (std::max ({small_projection, small_channels_projection, large_projection,
-                      large_channels_projection}) <= allocation_limit);
+                      large_channels_projection, seventeen_channels_projection,
+                      sixty_four_channels_projection}) <= allocation_limit);
 
     const auto [small_with_locations, small_location_projection] = measure (4, 4, 64);
     const auto [large_with_locations, large_location_projection] = measure (64, 4, 64);

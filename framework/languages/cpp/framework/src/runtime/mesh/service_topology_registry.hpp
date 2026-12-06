@@ -128,6 +128,8 @@ bool route_mesh_connection_not_required (const service_node_descriptor_t &local,
 
 class service_topology_registry_t
 {
+    struct topology_state_t;
+
   public:
     // The caller owns the lane; an injected liveness registry shares that owner.
     explicit service_topology_registry_t (runtime::state_lane_t &lane,
@@ -150,13 +152,14 @@ class service_topology_registry_t
     using not_required_peers_t =
       std::map<std::vector<std::uint8_t>, service_node_descriptor_t, raw_mesh_byte_vector_less_t>;
 
-    // Monitoring retains immutable publications at the same read boundaries as
-    // the value getters. Not-required peers are sampled on the registry lane.
-    std::shared_ptr<const service_node_descriptor_t> read_local_descriptor () const;
-    std::shared_ptr<const peers_t> read_peers () const;
-    std::shared_ptr<const not_required_peers_t> read_not_required_peers () const;
-    struct topology_state_t;
-    task_t<std::shared_ptr<const topology_state_t>> monitoring_snapshot_async () const;
+    struct monitoring_view_t
+    {
+        std::shared_ptr<const service_node_descriptor_t> local;
+        std::shared_ptr<const peers_t> peers;
+        std::shared_ptr<const not_required_peers_t> not_required;
+    };
+    monitoring_view_t monitoring_snapshot () const;
+    task_t<monitoring_view_t> monitoring_snapshot_async () const;
     void set_change_handler (std::function<void ()> handler);
 
     struct peer_observation_t
@@ -244,7 +247,7 @@ class service_topology_registry_t
 
     runtime::state_lane_t &_lane;
 
-  public:
+  private:
     struct topology_state_t
     {
         service_node_descriptor_t local;
@@ -257,9 +260,9 @@ class service_topology_registry_t
         not_required_peers_t not_required;
     };
 
-  private:
+    monitoring_view_t monitoring_snapshot_on_lane () const;
     // The registry publishes its sole descriptor/peer state at mutation turns.
-    // Readers retain the immutable publication without entering the state lane.
+    // Monitoring samples on the lane, then retains the immutable publication.
     metric_provider_t _metric_provider;
     std::shared_ptr<std::shared_ptr<const topology_state_t>> _topology;
     service_liveness_registry_t *const _liveness_owner;

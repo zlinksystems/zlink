@@ -355,43 +355,29 @@ void service_topology_registry_t::set_change_handler (std::function<void ()> han
 
 service_node_descriptor_t service_topology_registry_t::local_descriptor () const
 {
-    return *read_local_descriptor ();
+    auto topology = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+    return topology->local;
 }
 
-std::shared_ptr<const service_node_descriptor_t>
-service_topology_registry_t::read_local_descriptor () const
+service_topology_registry_t::monitoring_view_t
+service_topology_registry_t::monitoring_snapshot_on_lane () const
 {
     auto topology = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
-    const auto *local = &topology->local;
-    return {std::move (topology), local};
+    return {{topology, &topology->local},
+            {topology, &topology->peers},
+            {topology, &topology->not_required}};
 }
 
-std::shared_ptr<const service_topology_registry_t::peers_t>
-service_topology_registry_t::read_peers () const
+service_topology_registry_t::monitoring_view_t
+service_topology_registry_t::monitoring_snapshot () const
 {
-    return _lane.run_sync_result ([this] {
-        auto topology = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
-        const auto *peers = &topology->peers;
-        return std::shared_ptr<const peers_t>{std::move (topology), peers};
-    });
+    return _lane.run_sync_result ([this] { return monitoring_snapshot_on_lane (); });
 }
 
-std::shared_ptr<const service_topology_registry_t::not_required_peers_t>
-service_topology_registry_t::read_not_required_peers () const
-{
-    return _lane.run_sync_result ([this] {
-        auto topology = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
-        const auto *not_required = &topology->not_required;
-        return std::shared_ptr<const not_required_peers_t>{std::move (topology), not_required};
-    });
-}
-
-task_t<std::shared_ptr<const service_topology_registry_t::topology_state_t>>
+task_t<service_topology_registry_t::monitoring_view_t>
 service_topology_registry_t::monitoring_snapshot_async () const
 {
-    return _lane.run_task ([this] {
-        return std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
-    });
+    return _lane.run_task ([this] { return monitoring_snapshot_on_lane (); });
 }
 
 peer_admission_result_t
