@@ -14,7 +14,7 @@ client는 일회성 행동을 보낼 때, 그 행동을 한 순간에 화면에 
 
 - `view`는 `from_tick`, `to_tick`, `fraction_q16`이다. 화면은 두 스냅샷 `from_tick`과 `to_tick` 사이를 보간해 그렸고, 그 사이의 비율이 `fraction_q16 / 65536`이다.
 - `from_tick`은 `to_tick`보다 작아야 한다. `fraction_q16`은 0에서 65,535이다. client는 비율에 65,536을 곱해 내림하고 0에서 65,535 사이로 자른다. 비율이 1이면 65,535를 보낸다. 표기는 [wire v1](../../../../../../plugins/network-sync/protocol/README.md)이 정한다.
-- client는 행동이 있고 그릴 두 스냅샷이 서로 다른 틱일 때만 `view`를 담는다. 같은 입력 패킷의 모든 행동은 같은 `view`를 쓴다. 그릴 두 스냅샷이 없으면 `view` 없이 보낸다.
+- client는 행동마다 `Fire`를 부른 순간에 그리던 시점을 자기 `view`로 보관해 그 행동에 담는다(제안). 서버로 가지 못해 다시 보내는 행동도 처음 보관한 `view`를 쓴다. 한 입력 패킷의 행동들이 서로 다른 `view`를 가질 수 있다. 준비 전에 부른 `Fire`나 그릴 두 스냅샷이 서로 다른 틱이 아닐 때 부른 `Fire`는 `view` 없이 보낸다. wire에는 이미 행동마다 `view`(`actions[].view`, 선택)가 있어 wire 변경은 없다([wire v1](../../../../../../plugins/network-sync/protocol/README.md)). 지금 구현은 한 입력 패킷의 모든 행동이 보낼 때의 같은 `view`를 쓴다.
 - 서버는 `view`의 값이 필드 범위를 벗어나거나 `from_tick`이 `to_tick` 이상이면 그 패킷을 받아들이지 않는다.
 
 ## 2. 서버의 검증

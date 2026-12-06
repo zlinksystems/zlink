@@ -40,6 +40,7 @@ client가 입력을 보낼 때 정하는 목표 틱은 아래와 같다.
 지금 게임은 프레임마다 `Update`, `SendInputAsync`, `TryGetClientTickInterval`, `TryGetInterpolation`(예측을 켰으면 `TryGetPredictionTickInterval`도)을 순서에 맞춰 부르고 틱 간격 대기와 보낸 행동의 보관을 직접 한다. 제안은 이를 `Advance(deltaTime, input)` 하나로 합친다([공개 인터페이스 §6](11-public-interface.ko.md#6-클라이언트)).
 
 - `Advance`는 프레임마다 connector의 dispatch를 처리한 뒤 한 번 부른다. 안에서 보낼 때가 된 ping을 보내고(시간 동기화), 위 §2의 기다리는 시간을 구하고, `deltaTime`을 누적한 값이 기다리는 시간 이상이면 `input`을 위 §1의 목표 틱으로 한 번 보내고, §3의 보간 결과를 돌려준다.
+- 첫 입력과 시간축(epoch) 재설정 직후의 입력은 누적 시간과 관계없이 바로 보낸다(제안. client 구현 규칙).
 - 한 번 부를 때 보내는 입력은 최대 하나이다. 입력을 보내지 않는 프레임에서는 `input`을 쓰지 않으므로 게임은 매 프레임 지금의 입력을 넘기면 된다.
 - 일회성 행동은 `Fire(action)`으로 낸다. 서버로 가지 못한 행동은 client가 보관하고 다음에 보내는 입력에 싣는다. `action_id`는 지금처럼 client가 붙이고 번호가 커지는 순서를 지킨다([입력과 스냅샷 §2](05-input-and-snapshot.ko.md#2-입력의-수용)).
 - 예측을 켰으면 입력을 보내기 전에 목표 틱을 `RunTick(…, replay = false)`로 먼저 실행하는 규칙(§1)도 `Advance` 안에서 지킨다. 게임이 예측 틱 간격을 따로 구하지 않는다.

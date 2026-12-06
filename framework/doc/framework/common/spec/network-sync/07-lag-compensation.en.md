@@ -14,7 +14,7 @@ When the client sends a one-shot action, it puts in `view` the display time that
 
 - `view` is `from_tick`, `to_tick`, and `fraction_q16`. The screen was drawn by interpolating between the two snapshots `from_tick` and `to_tick`, and the ratio between them is `fraction_q16 / 65536`.
 - `from_tick` must be smaller than `to_tick`. `fraction_q16` is 0 to 65,535. The client multiplies the ratio by 65,536, rounds down, and clamps to between 0 and 65,535. If the ratio is 1, it sends 65,535. [wire v1](../../../../../../plugins/network-sync/protocol/README.md) defines the notation.
-- The client puts in `view` only when there is an action and the two snapshots to draw are of different ticks. All actions in the same input packet use the same `view`. If there are no two snapshots to draw, it sends without `view`.
+- For each action, the client keeps the display time that was drawn at the moment it called `Fire` as that action's own `view` and puts it in the action (proposal). An action that is resent because it did not reach the server uses the `view` kept the first time. Actions in one input packet can have different `view` values. A `Fire` called before ready, or when the two snapshots to draw are not of different ticks, is sent without `view`. The wire already has a `view` per action (`actions[].view`, optional), so there is no wire change ([wire v1](../../../../../../plugins/network-sync/protocol/README.md)). The current implementation has all actions in one input packet use the same `view` taken at send time.
 - If a value of `view` is outside the field range or `from_tick` is `to_tick` or more, the server does not accept that packet.
 
 ## 2. Server validation

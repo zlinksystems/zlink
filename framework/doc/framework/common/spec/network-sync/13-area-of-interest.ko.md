@@ -21,7 +21,7 @@ title: "관심 영역"
 
 ## 3. 호출(제안)
 
-- 게임은 매치 Spot에서 `INetworkSyncInterest<TState>`를 구현하고 수신자별 상태를 만드는 `TState CaptureFor(string recipientActorId)`를 준다. 인자 없는 `INetworkSyncGame.Capture()`와 이름을 달리해 오버로드를 피했다(확정: 07:52 추천 결정). `Capture()`는 이 인터페이스를 구현하지 않은 게임에서 모든 수신자가 같은 상태를 받는 기본 동작으로 남는다. 인터페이스를 구현하면 서버는 `Capture()`를 부르지 않고, 기반 클래스에서 `Capture()`가 `virtual`이므로 게임은 `Capture()`를 구현하지 않아도 된다(확정: 07:08 승인). 인터페이스도 `Capture()` 재정의도 없는 Spot은 구성 단계에서 `InvalidOperationException`("Capture() 또는 INetworkSyncInterest 중 하나가 필요")으로 거부한다(PM 결정, 대표님 확인 필요. [공개 인터페이스 §2.1](11-public-interface.ko.md#21-callback-호출-시점과-계약)).
+- 게임은 매치 Spot에서 `INetworkSyncInterest<TState>`를 구현하고 수신자별 상태를 만드는 `TState CaptureFor(string recipientActorId)`를 준다. 인자 없는 `INetworkSyncGame.Capture()`와 이름을 달리해 오버로드를 피했다(확정: 07:52 추천 결정). `Capture()`는 이 인터페이스를 구현하지 않은 게임에서 모든 수신자가 같은 상태를 받는 기본 동작으로 남는다. 인터페이스를 구현하면 서버는 `Capture()`를 부르지 않고, 기반 클래스에서 `Capture()`가 `virtual`이므로 게임은 `Capture()`를 구현하지 않아도 된다(확정: 07:08 승인). 인터페이스도 `Capture()` 재정의도 없는 Spot은 구성 단계에서 `InvalidOperationException`("Capture() 또는 INetworkSyncInterest 중 하나가 필요")으로 거부한다(확정: 대표님 추천안 승인 08:48. [공개 인터페이스 §2.1](11-public-interface.ko.md#21-callback-호출-시점과-계약)).
 - 서버는 스냅샷 시점마다 수신자마다 `CaptureFor`를 한 번씩 부른다. 호출 수는 수신자 수에 비례한다.
 - `CaptureFor`의 반환 값은 캡처한 뒤 바뀌지 않는 값이어야 한다([공개 인터페이스 §2.1](11-public-interface.ko.md#21-callback-호출-시점과-계약)와 같다).
 
