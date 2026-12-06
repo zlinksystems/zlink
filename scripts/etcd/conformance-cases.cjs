@@ -13,7 +13,7 @@ const {
   logRoot,
 } = require("./conformance-harness.cjs");
 const inventory = require("../../framework/runtime/conformance/location-store-provider-v1.json");
-const golden = require("../../framework/runtime/protocol/golden/location-store-etcd-v1.json");
+const golden = require("../../framework/runtime/wire/golden/location-store-etcd-v1.json");
 
 const putRequest = (subject, bytes = Buffer.from("marker")) => ({
   conditions: [],
