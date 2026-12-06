@@ -2131,6 +2131,41 @@ void verify_client_server_readiness_counts_local_ready_servers ()
     }
 }
 
+void verify_manual_client_server_listener_snapshot ()
+{
+    auto app = zlink::framework::app_t::create ();
+    app.add_zlink_framework ([] (zlink::framework::zlink_framework_options_t &options) {
+        options.handlers ().group ("manual-snapshot").add_send<network_probe_handler_t> ();
+        options.add_client_server_channel ("manual-snapshot")
+          .server ()
+          .listen ()
+          .add_handler_group ("manual-snapshot");
+    });
+    auto provider = app.advanced ().services ().build_provider ();
+    const auto &runtime = provider.get_required<zlink::framework::client_server_runtime_t> ();
+    assert (runtime.snapshot ("manual-snapshot").targets.empty ());
+
+    char program[] = "manual-client-server-snapshot";
+    char *arguments[] = {program, nullptr};
+    std::atomic_int exit_code{-1};
+    std::thread app_thread (
+      [&] { exit_code.store (app.run (1, arguments), std::memory_order_release); });
+    const auto deadline = std::chrono::steady_clock::now () + 5s;
+    while (!app.is_ready () && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (1ms);
+    assert (app.runtime_state () == zlink::framework::framework_runtime_state_t::serving);
+    const auto snapshot = runtime.snapshot ("manual-snapshot");
+    assert (snapshot.local_role == zlink::framework::client_server_role_t::server);
+    assert (snapshot.targets.size () == 1);
+    assert (snapshot.ready_target_count == 1);
+    assert (snapshot.is_ready);
+    assert (runtime.is_ready ("manual-snapshot"));
+
+    app.request_stop ();
+    app_thread.join ();
+    assert (exit_code.load (std::memory_order_acquire) == 0);
+}
+
 void verify_network_defaults_are_deferred_until_apply ()
 {
     zlink::framework::service_collection_t services;
@@ -2880,6 +2915,10 @@ void verify_fanout_first_observation_is_complete ()
 int main (int argc, char **argv)
 {
     zlink::framework::completion_owner_t completion_owner;
+    if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot") {
+        verify_manual_client_server_listener_snapshot ();
+        return 0;
+    }
     if (argc == 2 && std::string (argv[1]) == "--owner-gate-and-budget") {
         verify_client_server_owner_gate_and_budget ();
         return 0;
