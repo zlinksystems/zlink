@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #nullable enable
+#pragma warning disable CS0618 // The obsolete members stay for one release and share this implementation.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Systems.Zlink.Stream.Connector;
@@ -13,6 +15,7 @@ using Systems.Zlink.Stream.Connector.Contracts;
 
 namespace Zlink.NetworkSync
 {
+    [Obsolete("Use NetworkSyncFrame<TState> returned by NetworkSyncClient.Advance.")]
     public readonly struct SnapshotPair<TState>
     {
         public ulong FromTick { get; }
@@ -32,6 +35,41 @@ namespace Zlink.NetworkSync
         }
     }
 
+    /// <summary>One frame to draw, returned by <c>NetworkSyncClient.Advance</c>.</summary>
+    public readonly struct NetworkSyncFrame<TState>
+    {
+        /// <summary>False while preparing or after the hold period ended. The other state values are unusable then.</summary>
+        public bool HasState { get; }
+        public ulong FromTick { get; }
+        public ulong ToTick { get; }
+        public TState From { get; }
+        public TState To { get; }
+        public double Ratio { get; }
+        /// <summary>True when the last snapshot is shown unchanged (<see cref="FromTick"/> equals <see cref="ToTick"/>).</summary>
+        public bool IsHolding { get; }
+        /// <summary>True when the client tick lead is too far from the target and the match must restart.</summary>
+        public bool RequiresResynchronization { get; }
+
+        internal NetworkSyncFrame(
+            bool hasState, ulong fromTick, TState from, ulong toTick, TState to, double ratio, bool resync)
+        {
+            HasState = hasState;
+            FromTick = fromTick;
+            From = from;
+            ToTick = toTick;
+            To = to;
+            Ratio = ratio;
+            IsHolding = hasState && fromTick == toTick;
+            RequiresResynchronization = resync;
+        }
+    }
+
+    /// <summary>Applies a game-defined delta to a baseline state (client side of delta snapshots).</summary>
+    public interface INetworkSyncDeltaDecoder<TState, TDelta>
+    {
+        TState Apply(TState baseline, TDelta delta);
+    }
+
     /// <summary>
     /// Owns the clock and snapshots for one joined Actor on a Manual-dispatch connection.
     /// Call from the same thread that pumps the connector.
@@ -45,7 +83,12 @@ namespace Zlink.NetworkSync
         internal const int DefaultPredictionMaxRecordBytes = 1024 * 1024;
 
         private readonly Func<ulong> _now;
-        private readonly decimal _snapshotIntervalUs;
+        private const ulong DefaultSnapshotUs = 50_000;
+        private readonly decimal _defaultSnapshotUs;
+        private ulong? _announcedSnapshotUs;
+        private decimal _tickWaitUs;
+        private readonly List<TAction> _pendingActions = new();
+        private Func<TState, JsonElement, TState>? _applyDelta;
         private readonly MatchClock _clock = new();
         private NetworkSyncPrediction<TInput, TState>? _prediction;
         private INetworkSyncPredictor<TInput, TState>? _predictionCallbacks;
@@ -71,8 +114,15 @@ namespace Zlink.NetworkSync
         /// <summary>True when the client tick lead is too far from the target and the match must restart.</summary>
         public bool RequiresResynchronization => _requiresResynchronization;
 
-        /// <param name="snapshotInterval">The server's snapshot period. Defaults to 50 ms.</param>
-        public NetworkSyncClient(TimeSpan? snapshotInterval = null)
+        /// <summary>The server announces its snapshot period in the anchor (<c>snapshot_us</c>); 50 ms when absent.</summary>
+        public NetworkSyncClient()
+            : this(() => (ulong)((decimal)Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency))
+        {
+        }
+
+        /// <param name="snapshotInterval">Used only while the server does not announce <c>snapshot_us</c>.</param>
+        [Obsolete("The server announces the snapshot period in the anchor. Use the parameterless constructor.")]
+        public NetworkSyncClient(TimeSpan snapshotInterval)
             : this(
                 () => (ulong)((decimal)Stopwatch.GetTimestamp() * 1_000_000 / Stopwatch.Frequency),
                 snapshotInterval)
@@ -85,7 +135,32 @@ namespace Zlink.NetworkSync
             var period = snapshotInterval ?? TimeSpan.FromMilliseconds(50);
             if (period <= TimeSpan.Zero)
                 throw new ArgumentOutOfRangeException(nameof(snapshotInterval));
-            _snapshotIntervalUs = period.Ticks / 10m;
+            _defaultSnapshotUs = period.Ticks / 10m;
+        }
+
+        private decimal SnapshotIntervalUs => _announcedSnapshotUs ?? _defaultSnapshotUs;
+
+        /// <summary>Raised with the missing base tick when a delta snapshot is dropped for lack of a baseline.</summary>
+        internal event Action<ulong>? BaselineMissing;
+
+        /// <summary>True from a dropped delta until the next full-state snapshot. A full re-request is not implemented.</summary>
+        internal bool FullSnapshotRequired { get; private set; }
+
+        /// <summary>Number of actions kept for the next input.</summary>
+        internal int PendingActionCount => _pendingActions.Count;
+
+        /// <summary>
+        /// Registers the game's delta decoder (the registration call name is not decided in the spec; temporary).
+        /// Snapshots that carry <c>delta</c> and <c>base_tick</c> are applied to the retained baseline.
+        /// </summary>
+        public void UseDeltaDecoder<TDelta>(INetworkSyncDeltaDecoder<TState, TDelta> decoder)
+        {
+            if (_disposed) throw new ObjectDisposedException(GetType().Name);
+            if (decoder is null) throw new ArgumentNullException(nameof(decoder));
+            if (_applyDelta is not null) throw new InvalidOperationException("A delta decoder is already registered.");
+            _applyDelta = (baseline, element) => decoder.Apply(
+                baseline,
+                JsonSerializer.Deserialize<TDelta>(element.GetRawText(), ZlinkStreamJsonCodec.SerializerOptions)!);
         }
 
         /// <summary>Registers match push handlers and observes connector state changes.</summary>
@@ -125,8 +200,62 @@ namespace Zlink.NetworkSync
             _connector = connector;
         }
 
+        /// <summary>
+        /// Call once per frame after the connector dispatch. Sends a due ping, paces the tick rate, sends
+        /// <paramref name="input"/> when a tick is due, and returns the state to draw.
+        /// </summary>
+        public async ValueTask<NetworkSyncFrame<TState>> Advance(
+            TimeSpan deltaTime, TInput input, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (deltaTime < TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(deltaTime));
+            if (_connector is null)
+                return default;
+
+            await SendProbe().ConfigureAwait(false);
+            if (_connector is not null && _readyAt is not null)
+            {
+                var now = _now();
+                var target = GetPredictionTarget(now, _snapshots[_snapshots.Count - 1].Anchor.Tick);
+                if (target <= ulong.MaxValue)
+                {
+                    var interval = _clock.ClientTickInterval(now, (ulong)target, out var resync);
+                    _requiresResynchronization = resync;
+                    _tickWaitUs = Math.Min(_tickWaitUs + deltaTime.Ticks / 10m, interval);
+                    var due = _lastTargetTick is null || _tickWaitUs >= interval;
+                    if (due && !(target <= _lastTargetTick))
+                    {
+                        _tickWaitUs = _lastTargetTick is null ? 0 : _tickWaitUs - interval;
+                        var count = _pendingActions.Count;
+                        await SendInputCore(input, count == 0 ? null : _pendingActions.ToArray(), cancellationToken)
+                            .ConfigureAwait(false);
+                        _pendingActions.RemoveRange(0, Math.Min(count, _pendingActions.Count));
+                    }
+                }
+            }
+
+            return TryInterpolate(out var pair)
+                ? new NetworkSyncFrame<TState>(
+                    true, pair.FromTick, pair.From, pair.ToTick, pair.To, pair.Ratio, _requiresResynchronization)
+                : new NetworkSyncFrame<TState>(
+                    false, 0, default!, 0, default!, 0, _requiresResynchronization);
+        }
+
+        /// <summary>
+        /// Fires a one-shot action. It rides on the next input; an action that could not be sent is kept and resent.
+        /// </summary>
+        public void Fire(TAction action)
+        {
+            if (_disposed) throw new ObjectDisposedException(GetType().Name);
+            _pendingActions.Add(action);
+        }
+
         /// <summary>Call after connector dispatch and await any idle probe send.</summary>
-        public ValueTask Update()
+        [Obsolete("Use Advance.")]
+        public ValueTask Update() => SendProbe();
+
+        private ValueTask SendProbe()
         {
             if (_connector is not { } connector)
                 return default;
@@ -147,6 +276,7 @@ namespace Zlink.NetworkSync
         /// Gets the real-time interval before the next simulation tick. The simulation duration
         /// represented by each tick remains fixed. Returns false until clock synchronization is ready.
         /// </summary>
+        [Obsolete("Use Advance.")]
         public bool TryGetClientTickInterval(ulong nextClientTick, out TimeSpan interval)
         {
             interval = default;
@@ -159,6 +289,7 @@ namespace Zlink.NetworkSync
         }
 
         /// <summary>Starts configuring local prediction callbacks.</summary>
+        [Obsolete("Use EnablePrediction(predictor, maxRecordBytes).")]
         public NetworkSyncPredictionBuilder<TInput, TAction, TState> Prediction(
             INetworkSyncPredictor<TInput, TState> predictor)
         {
@@ -167,15 +298,20 @@ namespace Zlink.NetworkSync
             return new NetworkSyncPredictionBuilder<TInput, TAction, TState>(this, predictor);
         }
 
-        internal void EnablePrediction(INetworkSyncPredictor<TInput, TState> predictor, int maxBytes)
+        /// <summary>Turns prediction on and registers the predictor callbacks. It can be called once.</summary>
+        public void EnablePrediction(
+            INetworkSyncPredictor<TInput, TState> predictor, int maxRecordBytes = DefaultPredictionMaxRecordBytes)
         {
             if (_disposed) throw new ObjectDisposedException(GetType().Name);
+            if (predictor is null) throw new ArgumentNullException(nameof(predictor));
+            if (maxRecordBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxRecordBytes));
             if (_predictionCallbacks is not null) throw new InvalidOperationException("Prediction is already enabled.");
             _predictionCallbacks = predictor;
-            _predictionMaxBytes = maxBytes;
+            _predictionMaxBytes = maxRecordBytes;
         }
 
         /// <summary>Gets the next continuous simulation tick and its real-time interval.</summary>
+        [Obsolete("Use Advance.")]
         public bool TryGetPredictionTickInterval(out ulong tick, out TimeSpan interval)
         {
             tick = 0;
@@ -190,8 +326,13 @@ namespace Zlink.NetworkSync
         /// Returns true after connector send completes. Returns false while preparing or when
         /// the target tick has already been submitted. The caller may retain actions on false.
         /// </summary>
-        public async ValueTask<bool> SendInputAsync(
-            TInput input, IReadOnlyList<TAction>? actions = null, CancellationToken cancellationToken = default)
+        [Obsolete("Use Advance and Fire.")]
+        public ValueTask<bool> SendInputAsync(
+            TInput input, IReadOnlyList<TAction>? actions = null, CancellationToken cancellationToken = default) =>
+            SendInputCore(input, actions, cancellationToken);
+
+        private async ValueTask<bool> SendInputCore(
+            TInput input, IReadOnlyList<TAction>? actions, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (_connector is not { } connector || _readyAt is null)
@@ -212,7 +353,7 @@ namespace Zlink.NetworkSync
             var lastActionId = count != 0 ? checked(firstActionId + (ulong)(count - 1)) : _lastActionId;
             var entries = count == 0 ? Array.Empty<NetworkSyncAction<TAction>>() : new NetworkSyncAction<TAction>[count];
             NetworkSyncView? view = null;
-            if (count != 0 && TryGetInterpolation(out var pair) && pair.FromTick < pair.ToTick)
+            if (count != 0 && TryInterpolate(out var pair) && pair.FromTick < pair.ToTick)
             {
                 var fractionQ16 = (ushort)Math.Min(ushort.MaxValue, Math.Max(0, Math.Floor(pair.Ratio * 65536d)));
                 view = new NetworkSyncView
@@ -251,14 +392,17 @@ namespace Zlink.NetworkSync
         }
 
         /// <summary>Returns false while preparing or after the hold period expires.</summary>
-        public bool TryGetInterpolation(out SnapshotPair<TState> pair)
+        [Obsolete("Use the frame returned by Advance.")]
+        public bool TryGetInterpolation(out SnapshotPair<TState> pair) => TryInterpolate(out pair);
+
+        private bool TryInterpolate(out SnapshotPair<TState> pair)
         {
             pair = default;
             if (_readyAt is not { } readyAt)
                 return false;
 
             var now = _now();
-            var holdUs = 2 * _snapshotIntervalUs;
+            var holdUs = 2 * SnapshotIntervalUs;
             var delayUs = holdUs + _clock.DownlinkUs + _clock.JitterUs;
             var tick = _clock.TickAt(now) - delayUs / _clock.TickUs;
             var latest = _snapshots[_snapshots.Count - 1];
@@ -299,6 +443,8 @@ namespace Zlink.NetworkSync
             _snapshotHandler = null;
             _connector = null;
             _predictionCallbacks = null;
+            _applyDelta = null;
+            _pendingActions.Clear();
             _prediction = null;
             _matchId = null;
             _readyAt = null;
@@ -315,6 +461,7 @@ namespace Zlink.NetworkSync
                 TryEcho(true, pong.ProbeId, pong.T1Us, pong.HoldUs, now, out var rtt))
             {
                 EnterEpoch(pong.Anchor);
+                AdoptAnchor(pong.Anchor);
                 _clock.Observe(pong.Anchor, now, rtt, null);
                 MarkReady(now);
             }
@@ -341,14 +488,22 @@ namespace Zlink.NetworkSync
                 return default;
 
             EnterEpoch(snapshot.Anchor);
+            AdoptAnchor(snapshot.Anchor);
+            var fullState = snapshot.HasState;
+            var usable = fullState || TryApplyDelta(snapshot);
+            if (fullState)
+                FullSnapshotRequired = false;
             if (snapshot.LastActionId is { } actionId && (_lastActionId is null || actionId > _lastActionId))
                 _lastActionId = actionId;
-            UpdatePrediction(snapshot);
-            if (_snapshots.Count == 0 || snapshot.Anchor.Tick > _snapshots[_snapshots.Count - 1].Anchor.Tick)
+            if (usable)
             {
-                if (_snapshots.Count == SnapshotCapacity)
-                    _snapshots.RemoveAt(0);
-                _snapshots.Add(snapshot);
+                UpdatePrediction(snapshot);
+                if (_snapshots.Count == 0 || snapshot.Anchor.Tick > _snapshots[_snapshots.Count - 1].Anchor.Tick)
+                {
+                    if (_snapshots.Count == SnapshotCapacity)
+                        _snapshots.RemoveAt(0);
+                    _snapshots.Add(snapshot);
+                }
             }
 
             if (snapshot.InputFeedback is { } feedback &&
@@ -357,6 +512,33 @@ namespace Zlink.NetworkSync
 
             MarkReady(now);
             return default;
+        }
+
+        private void AdoptAnchor(MatchTimelineAnchor anchor)
+        {
+            if (anchor.SnapshotUs is { } snapshotUs)
+                _announcedSnapshotUs = snapshotUs;
+        }
+
+        // Applies the delta to the retained baseline. Without a baseline the delta is dropped and the
+        // missing-baseline signal is raised (the full re-request packet is not defined yet, spec 12 section 5).
+        private bool TryApplyDelta(NetworkSyncSnapshotV1<TState> snapshot)
+        {
+            var baseTick = snapshot.BaseTick!.Value;
+            NetworkSyncSnapshotV1<TState>? baseline = null;
+            for (var i = _snapshots.Count - 1; i >= 0 && baseline is null; i--)
+                if (_snapshots[i].Anchor.Tick == baseTick)
+                    baseline = _snapshots[i];
+
+            if (baseline is null || _applyDelta is null)
+            {
+                FullSnapshotRequired = true;
+                BaselineMissing?.Invoke(baseTick);
+                return false;
+            }
+
+            snapshot.State = _applyDelta(baseline.State!, snapshot.Delta);
+            return true;
         }
 
         private bool Matches(MatchTimelineAnchor anchor) =>
@@ -373,7 +555,7 @@ namespace Zlink.NetworkSync
             if (_prediction is null)
             {
                 var interpolationUs = (ulong)decimal.Ceiling(
-                    2 * _snapshotIntervalUs + _clock.DownlinkUs + _clock.JitterUs);
+                    2 * SnapshotIntervalUs + _clock.DownlinkUs + _clock.JitterUs);
                 _prediction = new NetworkSyncPrediction<TInput, TState>(
                     anchor.TickUs,
                     (ulong)decimal.Ceiling(_clock.LeadUs),
@@ -386,7 +568,7 @@ namespace Zlink.NetworkSync
             }
 
             var currentInterpolationUs = (ulong)decimal.Ceiling(
-                2 * _snapshotIntervalUs + _clock.DownlinkUs + _clock.JitterUs);
+                2 * SnapshotIntervalUs + _clock.DownlinkUs + _clock.JitterUs);
             _prediction.UpdateRetention((ulong)decimal.Ceiling(_clock.LeadUs), currentInterpolationUs);
             if (_lastPredictionSnapshotTick is { } last && anchor.Tick <= last)
                 return;
@@ -440,6 +622,9 @@ namespace Zlink.NetworkSync
             _readyAt = null;
             _clock.Reset(tickUs);
             _requiresResynchronization = false;
+            _announcedSnapshotUs = null;
+            _tickWaitUs = 0;
+            FullSnapshotRequired = false;
         }
 
         private void MarkReady(ulong now)
