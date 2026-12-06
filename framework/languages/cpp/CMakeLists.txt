@@ -3649,6 +3649,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_typed_reply.cpp
     "framework-unit;framework-contract;stream;reply"
     unit)
+  add_zlink_framework_test(
+    test_cpp_framework_stream_core_path_threads
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_core_path_threads.cpp
+    "framework-integration;framework-contract;stream;stream-session"
+    contract)
   add_zlink_framework_test(test_cpp_framework_admission_ticket
     tests/Zlink.Framework.UnitTests/test_cpp_framework_admission_ticket.cpp
     "framework-unit;framework-contract;stream;admission" contract)
@@ -3942,6 +3947,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   foreach(_liveness_transport IN ITEMS tcp websocket core)
     foreach(_liveness_case IN ITEMS
         unsaturated below_timeout at_timeout above_timeout silent_after_release idle_after_release)
+      # Plain TCP runs on the Core path; its silent_after_release assertions are the core
+      # variant's, and the partial-frame form of them is the websocket variant's.
+      if(_liveness_transport STREQUAL "tcp" AND _liveness_case STREQUAL "silent_after_release")
+        continue()
+      endif()
       zlink_framework_cpp_add_test(
         NAME test_cpp_framework_stream_liveness_under_ingress_pressure_${_liveness_transport}_${_liveness_case}
         COMMAND test_cpp_framework_stream_liveness_under_ingress_pressure ${_liveness_transport} ${_liveness_case}
@@ -3961,9 +3971,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       zlink::framework opentelemetry-cpp::metrics)
     foreach(_reader_transport IN ITEMS tcp websocket core)
       set(_reader_frames complete partial)
-      if(_reader_transport STREQUAL "tcp")
-        list(APPEND _reader_frames complete-slow-read partial-slow-read)
-      endif()
       foreach(_reader_frame IN LISTS _reader_frames)
         zlink_framework_cpp_add_test(
           NAME test_cpp_framework_stream_liveness_reader_expiry_${_reader_transport}_${_reader_frame}

@@ -762,9 +762,6 @@ void stream_host_service_t::listener_t::handle_boost_accept (
 #else
         close_connection (connection->socket);
 #endif
-    } else {
-        const std::lock_guard<std::mutex> lock (_workers_mutex);
-        _workers.emplace_back ([this, connection] { handle_connection (connection); });
     }
     start_boost_accept ();
 }
@@ -1560,14 +1557,6 @@ void stream_host_service_t::listener_t::handle_websocket_connection (
         return;
     }
     handle_stream_connection (owner, connection, &connection->next_layer (), owner->io);
-}
-
-void stream_host_service_t::listener_t::handle_connection (
-  std::shared_ptr<tcp_connection_t> connection)
-{
-    handle_stream_connection (connection,
-                              std::shared_ptr<tcp::socket> (connection, &connection->socket),
-                              &connection->socket, connection->io);
 }
 
 } // namespace zlink::framework::runtime
