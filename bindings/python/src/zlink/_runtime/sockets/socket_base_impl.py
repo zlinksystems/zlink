@@ -362,6 +362,10 @@ class _RequestOp:
         )
 
 
+if _native_extension is not None:
+    _native_extension.install_request_op(_RequestOp)
+
+
 class _ReplyOp:
     """Own the fluent state for one raw ROUTER reply."""
 

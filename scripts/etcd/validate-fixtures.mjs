@@ -11,7 +11,7 @@ const decode = (hex) => {
   return Buffer.from(hex, 'hex');
 };
 export async function validateEtcdFixtures(options = {}) {
-  const golden = await readJson(options['golden-file'] ?? resolve(root, 'framework/runtime/protocol/golden/location-store-etcd-v1.json'));
+  const golden = await readJson(options['golden-file'] ?? resolve(root, 'framework/runtime/wire/golden/location-store-etcd-v1.json'));
   assert.equal(golden.format, 'location-store-etcd-v1'); assert.equal(golden.version, 1);
   assert.ok(golden.keyVectors.length >= 9);
   for (const entry of golden.keyVectors) {
@@ -26,7 +26,7 @@ export async function validateEtcdFixtures(options = {}) {
     assert.equal(entry.clockKeyHex, namespace.toString('hex') + '0063');
     if (entry.inputRef) {
       const [file, pointer] = entry.inputRef.split('#/');
-      const source = await readJson(resolve(root, 'framework/runtime/protocol/golden', file));
+      const source = await readJson(resolve(root, 'framework/runtime/wire/golden', file));
       assert.equal(pointer.split('/').reduce((value, key) => value[key], source), entry.frameworkKeyHex);
     }
   }
