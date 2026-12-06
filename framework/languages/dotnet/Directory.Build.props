@@ -4,6 +4,7 @@
         <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L0'">$(DefineConstants);ZLINK_DOTNET_LADDER_L0</DefineConstants>
         <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L1'">$(DefineConstants);ZLINK_DOTNET_LADDER_L1</DefineConstants>
         <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L2'">$(DefineConstants);ZLINK_DOTNET_LADDER_L2</DefineConstants>
+        <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L2P'">$(DefineConstants);ZLINK_DOTNET_LADDER_L2;ZLINK_DOTNET_LADDER_L2P</DefineConstants>
         <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L3'">$(DefineConstants);ZLINK_DOTNET_LADDER_L3</DefineConstants>
         <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L4'">$(DefineConstants);ZLINK_DOTNET_LADDER_L4</DefineConstants>
         <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L5_7'">$(DefineConstants);ZLINK_DOTNET_LADDER_L1;ZLINK_DOTNET_LADDER_L2;ZLINK_DOTNET_LADDER_L3;ZLINK_DOTNET_LADDER_L4;ZLINK_DOTNET_LADDER_L5_7</DefineConstants>

@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <!-- #4350 L2 header-cost microbenchmark. Assembly name must be WithGrpcBench.Client (InternalsVisibleTo
+         under the ladder defines). Not part of WithGrpcBench.sln; build with -p:ZLinkDotnetLadderLevel=L2P. -->
+    <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net8.0</TargetFramework>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <LangVersion>12.0</LangVersion>
+        <IsPackable>false</IsPackable>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <NoWarn>$(NoWarn);NU1604;NU1507</NoWarn>
+    </PropertyGroup>
+    <ItemGroup>
+        <Compile Include="../Client/L2PreparedHeaders.cs" Link="L2PreparedHeaders.cs"/>
+        <PackageReference Include="Zlink"/>
+        <PackageReference Include="BenchmarkDotNet" VersionOverride="0.14.0"/>
+    </ItemGroup>
+</Project>

@@ -634,6 +634,12 @@ internal sealed class RawBenchTransport : IBenchTransport, IBenchGameJsonTranspo
     private Message CreateSendHeader(bool isRequest, TimeSpan? timeout = null)
     {
 #if ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
+#if ZLINK_DOTNET_LADDER_L2P
+        if (encodeEnvelopeHeaders)
+            return isRequest
+                ? L2PreparedHeaders.Request(TimeProvider.System, timeout)
+                : L2PreparedHeaders.Command();
+#endif
         if (
             encodeEnvelopeHeaders
         )
