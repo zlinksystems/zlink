@@ -70,7 +70,7 @@ wire의 `used_fallback_input`은 바꾸지 않는다. `Held`와 `Missing`이면 
 
 ## 4. 스냅샷
 
-서버는 스냅샷을 보낼 때가 되면 게임이 만든 상태 전체를 한 번 만들고, 같은 상태를 모든 수신자에게 보낸다. 델타는 보내지 않는다. 이것은 게임이 선택 인터페이스를 구현하지 않았을 때의 동작이다. 게임이 수신자별 상태(`INetworkSyncInterest`, [관심 영역](13-area-of-interest.ko.md))나 델타(`INetworkSyncDelta`, [델타 스냅샷](12-delta-snapshot.ko.md))를 구현하면 그 문서가 정한 대로 달라진다(제안). 스냅샷(`NetworkSyncSnapshotV1`)에는 아래가 들어 있다.
+서버는 스냅샷을 보낼 때가 되면 게임이 만든 상태 전체를 한 번 만들고, 같은 상태를 모든 수신자에게 보낸다. 델타는 보내지 않는다. 이것은 게임이 선택 인터페이스를 구현하지 않았을 때의 동작이다. 게임이 수신자별 상태(`INetworkSyncInterest`, [관심 영역](13-area-of-interest.ko.md))나 델타(`INetworkSyncDeltaEncoder`·`INetworkSyncDeltaDecoder`, [델타 스냅샷](12-delta-snapshot.ko.md))를 구현하면 그 문서가 정한 대로 달라진다(제안). 스냅샷(`NetworkSyncSnapshotV1`)에는 아래가 들어 있다.
 
 - `anchor`: [타임라인 앵커](03-timeline-anchor.ko.md)가 정한 기준점이다. `tick`은 이 스냅샷이 담은 상태의 틱이다.
 - `state`: 게임이 만든 상태이다.

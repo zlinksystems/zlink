@@ -8,11 +8,11 @@ title: "Public interface"
 
 > This document defines the signature, call timing, return value, and errors of the public declarations that a game uses directly from the server plugin and the Unity connector. The rules of each behavior are owned by the corresponding document; this document defines only the names and shapes through which the game reaches those rules. The techniques that [Techniques and coverage](10-techniques-and-coverage.en.md) marks "Required" are not implemented yet. For the delta snapshot and the area of interest, only optional interfaces that the game implements to opt in are proposed (§8).
 
-> Items marked "(proposal)" are the parts that the interface redesign changes, and they are not implemented yet. Content without the mark is the same as the current implementation. The list of changes is in [§12](#12-differences-from-the-current-implementation-proposal). The redesign does not change the Framework.
+> Items marked "(proposal)" are the parts that the interface redesign changes, and they are not implemented yet. Content without the mark is the same as the current implementation. The list of changes is in [§12](#12-differences-from-the-current-implementation-proposal). The redesign does not change the Framework. The design decisions in this document are decided, and only what could not be decided is in [§10](#10-undecided). Points without an implementation are marked "(proposal)".
 
 ## 1. Scope and namespaces
 
-- The public declarations of the server plugin are in the namespaces `Zlink.NetworkSync.Server` and `Zlink.NetworkSync.Simulation`. The validation result types (`NetworkSyncActionValidation`, `NetworkSyncActionValidationStatus`) and the policy enum `NetworkSyncLateActionPolicy` are today in `Zlink.NetworkSync.Simulation`, and the rest (including the game contract `INetworkSyncGame`, the input view `NetworkSyncStep`, the options `NetworkSyncOptions`, the input source `NetworkSyncInputSource`, the rewind contract `INetworkSyncRewindable`, and the optional interface `INetworkSyncInterest`) goes in `Zlink.NetworkSync.Server` (proposal). The namespace of the new types and whether existing types move are not decided (§10). `NetworkSyncOverloadPolicy` is not public (proposal, §3). `INetworkSyncDelta` is used by both the server and the client, so its namespace and location are not decided (§10).
+- The public declarations of the server plugin are in the namespaces `Zlink.NetworkSync.Server` and `Zlink.NetworkSync.Simulation`. The namespaces stay as they are today (decided). The validation result types (`NetworkSyncActionValidation`, `NetworkSyncActionValidationStatus`) and the policy enum `NetworkSyncLateActionPolicy` stay in `Zlink.NetworkSync.Simulation`, and the validation result types are public types (§4.2). The new types (the game contract `INetworkSyncGame`, the input view `NetworkSyncStep`, the options `NetworkSyncOptions`, the input source `NetworkSyncInputSource`, the rewind contract `INetworkSyncRewindable`, and the optional interfaces `INetworkSyncInterest` and `INetworkSyncDeltaEncoder`) go in `Zlink.NetworkSync.Server` (proposal). `INetworkSyncDeltaDecoder`, which the client uses, goes in the client namespace `Zlink.NetworkSync` (proposal). `NetworkSyncOverloadPolicy` is not public (proposal, §3).
 - The public declarations of the Unity connector (client) are in the namespace `Zlink.NetworkSync`.
 - Types and members that are not in this document (the wire v1 packet classes, the tick core, the clock, and the sample storage structures) are not public interface. The game does not use them directly. [wire v1](../../../../../../plugins/network-sync/protocol/README.md) owns wire v1.
 - Code examples are C#.
@@ -66,13 +66,14 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
 
     // INetworkSyncGame
     public abstract void Step(in NetworkSyncStep<TInput, TAction> step);
-    public abstract TState Capture();
+    // Not called when the game implements INetworkSyncInterest, so it need not be implemented. §2.1, §8
+    public virtual TState Capture();
     public virtual TInput MissingInput(string actorId);
 }
 ```
 
-- Type arguments: `TSpot` is the Spot the game creates by inheriting, `TActor` is the game's Actor type, `TInput` is the input sent every tick, `TAction` is a one-shot action, and `TState` is the full state carried in a snapshot. The three types are serialized as wire v1 JSON. `TSpot` stays because the Framework checks that the type of a Spot connection such as a timer handler is exactly the actual type of the Spot (`framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotDescriptorFactory.cs:223,261`, on origin/main).
-- What the base class does on the game's behalf: registering the `network-sync-tick` timer, registering the input and ping handlers, observing membership, creating and cleaning up the snapshot receivers, and the connection that passes input packets to the Spot. There is no second lifecycle vocabulary for this. The game overrides the Framework Spot names (`Configure`, `OnInitializeAsync`, `OnActorJoinAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync`), and the base class does its own handling and then calls that virtual (proposal; today they are `ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, and `OnMatchClosingAsync`).
+- Type arguments: `TSpot` is the Spot the game creates by inheriting, `TActor` is the game's Actor type, `TInput` is the input sent every tick, `TAction` is a one-shot action, and `TState` is the full state carried in a snapshot. The three types are serialized with a Framework codec (the option `Codec`, §3). Today only JSON is implemented. `TSpot` stays because the Framework checks that the type of a Spot connection such as a timer handler is exactly the actual type of the Spot (`framework/languages/dotnet/src/Zlink.Framework/Runtime/Spots/ZLinkSpotDescriptorFactory.cs:223,261`, on origin/main).
+- What the base class does on the game's behalf: registering the `network-sync-tick` timer, registering the input and ping handlers, observing membership, creating and cleaning up the snapshot receivers, and the connection that passes input packets to the Spot. There is no second lifecycle vocabulary for this. The game overrides the Framework Spot names (`Configure`, `OnInitializeAsync`, `OnActorJoinAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync`), and the base class does its own handling and then calls that virtual (decided; if this call order does not fit the Framework in the implementation, only the call order changes and the names stay. Today they are `ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, and `OnMatchClosingAsync`).
 - Registration: register the match Spot with SpotWide execution and disable relocation. The plugin does not check this ([Tick loop §5](04-tick-loop.en.md#5-spot-registration)). The game's session handler calling `NetworkSyncSession.TryRelayAsync` is also the same as today (§5).
 - The constructor takes the `IZLinkSpotContext` and the logger that the Framework passes. Through `Context`, the game uses the Spot identifier (`SpotId`), timers, handler registration, and closing. `SpotId` is the `match_id` of wire v1.
 
@@ -89,7 +90,7 @@ Every callback runs one at a time on the Spot handler queue. A callback may chan
 - `OnClosingAsync(context, ct)`: called when the Spot closes. The server cleans up all receivers before this callback. Today it is `OnMatchClosingAsync`.
 - `MissingInput(actorId)`: returns the value to use as the input of a tick when a player has no input and there is no previous input to hold. The game does not have to implement it, and if it does not, it returns `default(TInput)` (proposal; today it is `GetMissingInput`, which is `abstract` and must be implemented). Override it only when a per-player value (such as an AI proxy input) is needed. [Input and snapshot §3](05-input-and-snapshot.en.md#3-deciding-the-input-used-for-a-tick) owns the rule.
 - `Step(in step)`: runs one simulation tick. It is a synchronous call and does not wait inside ([Tick loop §4](04-tick-loop.en.md#4-simulation-calls)). `step` is valid only during this call and is not stored elsewhere (§4). Today it is `Step(epoch, tick, inputs)`.
-- `Capture()`: called once when it is time to send a snapshot and there is at least one receiver, and the same value goes to all receivers. The value must be immutable after capture. It returns the full state. Delta and per-receiver filtering are not in the default behavior, and the game uses them by implementing an optional interface (proposal, §8; [Techniques and coverage §5](10-techniques-and-coverage.en.md#5-techniques-not-implemented-and-start-conditions)). Today it is `CaptureSnapshot()`.
+- `Capture()`: called once when it is time to send a snapshot and there is at least one receiver, and the same value goes to all receivers. The value must be immutable after capture. It returns the full state. It is `virtual` in the base class, and when the game implements `INetworkSyncInterest<TState>` the server does not call this `Capture()`, so it need not be implemented (decided, §8). The game uses delta by implementing an optional interface (proposal, §8; [Techniques and coverage §5](10-techniques-and-coverage.en.md#5-techniques-not-implemented-and-start-conditions)). What the default implementation does in a game that neither implements the interface nor overrides `Capture()` is not decided (§10). Today it is `CaptureSnapshot()`.
 - Errors: when an unhandled exception occurs during tick processing such as `Step` or `Capture`, the server requests the Spot to close and rethrows the exception. It does not wait for the close to finish ([Tick loop §1](04-tick-loop.en.md#1-ownership-of-the-tick-number)).
 
 ## 3. Server: match options
@@ -106,6 +107,7 @@ public sealed record NetworkSyncOptions
     public TimeSpan InputHold { get; init; } = TimeSpan.FromMilliseconds(150);
     public NetworkSyncLateActionPolicy LateAction { get; init; } = NetworkSyncLateActionPolicy.Drop;
     public NetworkSyncRewindFailurePolicy RewindFailure { get; init; } = NetworkSyncRewindFailurePolicy.Current;
+    public string Codec { get; init; } = "application/json";
 }
 
 public enum NetworkSyncRewindFailurePolicy { Reject, Current, Clamp }
@@ -117,14 +119,17 @@ public enum NetworkSyncRewindFailurePolicy { Reject, Current, Clamp }
 - `InputHold`: how long to hold the previous input when input stops arriving. Default 150 milliseconds. It must be 0 or more (proposal). The server holds for up to `⌈InputHold / tick length⌉` ticks. This replaces the fixed 5 ticks of today with a time. [Input and snapshot §3](05-input-and-snapshot.en.md#3-deciding-the-input-used-for-a-tick) owns the rule.
 - `LateAction`: the policy for a one-shot action that arrives after its target tick. The values are `Drop` and `NextTick`, and the default is `Drop`. [Overload and late actions §2](09-overload-and-late-actions.en.md#2-late-one-shot-actions) owns it.
 - `RewindFailure`: the policy when the view-time validation of an action fails. The values are `Reject`, `Current`, and `Clamp`, and the default is `Current`. [Lag compensation](07-lag-compensation.en.md) owns the meaning of the values. It matters only to a game that implements the rewind contract (`INetworkSyncRewindable`).
+- `Codec` (proposal): the content type string of the Framework codec that serializes `TInput`, `TAction`, `TState` (and the delta `TDelta`). The default is JSON (`application/json`). The codecs the Framework provides are JSON, Protobuf (`application/x-protobuf`, `ZLinkProtobufCodec`), and MessagePack (`application/x-msgpack`, `ZLinkMessagePackCodec`), and the codec registry finds a codec by the content type string (`framework/languages/dotnet/src/Zlink.Framework/Runtime/Codecs/ZLinkCodecRegistryBuilder.cs`, `framework/languages/dotnet/src/Zlink.Framework.Codecs.Protobuf/ZLinkProtobufCodec.cs`, `framework/languages/dotnet/src/Zlink.Framework.Codecs.MessagePack/ZLinkMessagePackCodec.cs`, on origin/main). Supporting all three codecs is the goal (decided). In the configuration step the server rejects a string that is not a registered codec with an `ArgumentException` (proposal). The client must use the same codec as the server (decided). Today is different. Wire v1 encodes every packet with the default `framework-json-v1` profile and the game-owned `input`, `payload`, and `state` are JSON as well ([wire v1](../../../../../../plugins/network-sync/protocol/README.md), lines 4 and 6), and the Unity client rejects a connector with a non-default `PayloadCodec` with an `ArgumentException` (`plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/NetworkSyncClient.cs:103`). So using a codec other than JSON needs a change to the wire and the client (proposal), and its shape is not decided (§10). The codec enum of the Unity connector has `Json`, `MessagePack`, and `Protobuf` (`framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/ZlinkStreamEnums.cs:11`). Whether the Unity client can use those codecs has not been checked (unverified).
 - When it is read: the server reads `Options` only once in the configuration step and checks all of its values (proposal). A change in what `Options` returns after it is read is not reflected. An undefined enum value or an out-of-range value is an `ArgumentOutOfRangeException`, and the same exception is passed out of Spot configuration. If `Options` returns `null`, it is an `ArgumentNullException`.
 - There is no rule of setting each option only once, and there is no builder.
+- The options object is used by reading `Options` once in the configuration step. The Spot sets `Options` by overriding it (decided).
 
 **Values that are not public (proposal)**
 - `WakeupBudget` (half of one tick length), `MaxInterpolationDelay` (three times the snapshot interval, `3 / snapshots per second` seconds), and `OverloadPolicy` (only `Resync`) stay as internal values at today's defaults, and the game cannot change them. They have a single value or are tied to the internal implementation, so there is nothing for the game to choose. Calls that used these values go away (§12).
 
 **Rewind record (proposal)**
 - A game that wants lag compensation also implements `INetworkSyncRewindable<TRewind>` on the match Spot. Right after running one simulation tick, the server calls `CaptureRewind()` and keeps the record of that tick. The returned value must be immutable afterward. The record is a fixed-size ring indexed by tick number, and it is cleared when the timeline is re-aligned ([Lag compensation](07-lag-compensation.en.md)).
+- The server decides `TRewind` in the configuration step by reading the `T` of `INetworkSyncRewindable<T>` that the Spot implements (decided). If the `T` of `TryGetRewound<T>` of an action differs from this value, the server throws an exception in the configuration step (decided; the exception type is not decided, §10). If one Spot implements `INetworkSyncRewindable` with two different `T`, which `T` is used is not decided (§10).
 - A game that does not implement it keeps no record, and `TryGetRewound` is always `false`. The steps of today, receiving a record object from the builder, keeping it in a Spot field, and checking `null` before registration, go away. The exception rules (a `null` capture and registering twice) go away with them.
 
 ```csharp
@@ -143,6 +148,7 @@ The `NetworkSyncStep<TInput, TAction>` that `Step` receives is a read-only view 
 ```csharp
 public readonly ref struct NetworkSyncStep<TInput, TAction>
 {
+    public long Epoch { get; }
     public long Tick { get; }
     public TimeSpan DeltaTime { get; }
     public ReadOnlySpan<NetworkSyncPlayerInput<TInput, TAction>> Players { get; }
@@ -152,6 +158,7 @@ public readonly struct NetworkSyncPlayerInput<TInput, TAction>
 {
     public string ActorId { get; }
     public TInput Input { get; }
+    public long? LastAppliedInputTick { get; }
     public NetworkSyncInputSource Source { get; }
     public ReadOnlySpan<NetworkSyncAction<TAction>> Actions { get; }
 }
@@ -162,15 +169,16 @@ public readonly struct NetworkSyncAction<TAction>
 {
     public ulong Id { get; }
     public TAction Payload { get; }
+    public NetworkSyncActionValidation? Validation { get; }
     public bool TryGetRewound<TRewind>(out NetworkSyncRewindFrame<TRewind> frame);
 }
 ```
 
-- `Tick` is the tick number the server counts. The timeline number `epoch` and the per-player `LastAppliedInputTick` are not in the input view (proposal, §10).
-- `Players` are the players whose input was decided for this tick. An element of a `ReadOnlySpan` cannot be a `ref struct`, so `NetworkSyncPlayerInput` is written as a `readonly struct` (§10).
+- `Epoch` is the timeline number and `Tick` is the tick number the server counts. `LastAppliedInputTick` is the tick at which that player's input was last applied, and it is `null` if there is none yet. Both put the values of the current implementation back into the input view (decided). Today they are the argument of `Step(epoch, tick, inputs)` and `NetworkSyncPlayerInput.LastAppliedInputTick`.
+- `Players` are the players whose input was decided for this tick. An element of a `ReadOnlySpan` cannot be a `ref struct`, so `NetworkSyncPlayerInput` is a `readonly struct` and `Players` is a `ReadOnlySpan` (decided).
 - `DeltaTime` is the length of one tick and is `1 / TickRate` seconds (proposal). The game uses it to compute movement and does not have to know `TickRate` separately. [Tick loop §6](04-tick-loop.en.md#6-undecided) records the rounding rule.
 - `Input` is one of the input received on this tick, the held previous input, or the value `MissingInput` produced. `Source` (`Received`, `Held`, `Missing`) tells which (proposal; `Source` replaces today's `UsedFallbackInput`). The wire's `used_fallback_input` is true for `Held` and `Missing`. [Input and snapshot §3](05-input-and-snapshot.en.md#3-deciding-the-input-used-for-a-tick) owns the rule.
-- The `Id` in `Actions` is the `action_id` the client attached. The rewind query for an action that carries a view time is done with `TryGetRewound` of §4.2.
+- The `Id` in `Actions` is the `action_id` the client attached. `Validation` is `null` for an action without a view time, and otherwise it is the server's validation result. The rewind query for an action that carries a view time is done with `TryGetRewound` of §4.2.
 
 ### 4.2 Rewind query
 
@@ -180,7 +188,8 @@ public readonly record struct NetworkSyncRewindFrame<TRewind>(
 ```
 
 - `action.TryGetRewound(out frame)` (proposal) returns `true`, and fills `frame` with the two records and the fraction, only when the action carried a view time, the server's validation result is accepted (`Accepted`) or adjusted (`Clamped`), and the records of both its `FromTick` and `ToTick` remain. Otherwise (no view time, `Rejected`, `Current`, the rewind contract not implemented, or the record was pushed out) it is `false` and `frame` is the default value. It does not throw. The option `RewindFailure` decides what to do when validation fails. [Lag compensation](07-lag-compensation.en.md) owns the decision rules.
-- Today `NetworkSyncAction` carries the validation result (`ViewValidation`) and the game calls `TryGet(validation, out frame)` of the record object. In the proposal the two steps become one `TryGetRewound`. When it is `false`, the game cannot tell `Rejected` from `Current` (§10).
+- `NetworkSyncActionValidation` (`Status`, `FromTick`, `ToTick`, `Fraction`) is a public type and is exposed as `NetworkSyncAction.Validation` (decided). When `TryGetRewound` is `false`, the game tells `Rejected` from `Current` by `Status` of `Validation`. The relation is this. `Validation` is the judgment the server made, and `TryGetRewound` is a convenience call that adds the record lookup to that judgment. Even when `Validation.Status` is `Accepted` or `Clamped`, `TryGetRewound` is `false` if the record was pushed out, and `Validation` stays as it was. If `Validation` is `null`, the action has no view time.
+- Today `NetworkSyncAction` carries the validation result (`ViewValidation`) and the game calls `TryGet(validation, out frame)` of the record object. In the proposal `ViewValidation` is renamed `Validation` and the record lookup becomes one `TryGetRewound`.
 
 ## 5. Server: session connection
 
@@ -210,8 +219,8 @@ public sealed class NetworkSyncClient<TInput, TAction, TState> : IDisposable
     public ValueTask<NetworkSyncFrame<TState>> Advance(
         TimeSpan deltaTime, TInput input, CancellationToken cancellationToken = default);
     public void Fire(TAction action);
-    public NetworkSyncPredictionBuilder<TInput, TAction, TState> Prediction(
-        INetworkSyncPredictor<TInput, TState> predictor);
+    public void EnablePrediction(
+        INetworkSyncPredictor<TInput, TState> predictor, int maxRecordBytes = 1_048_576);
     public void Dispose();
 }
 
@@ -228,9 +237,9 @@ public readonly struct NetworkSyncFrame<TState>
 }
 ```
 
-- The constructor does not take the snapshot interval (proposal). The server announces the snapshot interval through `snapshot_us` of the anchor ([Timeline anchor §1](03-timeline-anchor.en.md#1-anchor)). Changing the server's `SnapshotRate` does not require matching the client. Today it is the constructor argument `snapshotInterval` (default 50 milliseconds).
+- The constructor does not take the snapshot interval (decided). The server announces the snapshot interval through the optional field `snapshot_us` of the anchor, and an old server that does not send it makes the client use 50 milliseconds ([Timeline anchor §1](03-timeline-anchor.en.md#1-anchor)). Changing the server's `SnapshotRate` does not require matching the client. Today it is the constructor argument `snapshotInterval` (default 50 milliseconds).
 - `Attach(connector, matchId)`: registers the match's pong and snapshot handlers and observes connection state changes. The connector must use manual dispatch (`ZlinkStreamDispatchMode.Manual`) and the default JSON codec. The errors are `InvalidOperationException` when already attached, `ArgumentNullException` when `connector` is `null`, `ArgumentException` when `matchId` is empty or the connector options do not fit, and `ObjectDisposedException` when already disposed. `matchId` must equal the `SpotId` of the server Spot. Do not call it again on reconnect. The client handles connection state changes by itself ([Reconnect §2](08-reconnect.en.md#2-when-reattaching)).
-- `Advance(deltaTime, input, ct)` (proposal): call it once per frame after the connector's dispatch is processed. It merges today's `Update`, `SendInputAsync`, `TryGetClientTickInterval`, `TryGetInterpolation`, and `TryGetPredictionTickInterval`. Inside, it sends a ping that is due, adjusts the tick rate, sends `input` as an input packet when it is time, and returns the snapshot to draw now. [Prediction and rollback §2.1](06-prediction-and-rollback.en.md#21-frame-call-advance-proposal) owns the rule.
+- `Advance(deltaTime, input, ct)` (proposal): call it once per frame after the connector's dispatch is processed. It merges today's `Update`, `SendInputAsync`, `TryGetClientTickInterval`, `TryGetInterpolation`, and `TryGetPredictionTickInterval`. Inside, it sends a ping that is due, adjusts the tick rate, sends `input` as an input packet when it is time, and returns the snapshot to draw now. [Prediction and rollback §2.1](06-prediction-and-rollback.en.md#21-frame-call-advance-proposal) owns the rule. `Advance` stays a `ValueTask` (decided), and the game calls the connector's dispatch before `Advance` as it does today (decided; example in §7).
   - When it is not attached or not ready ([Time synchronization §7](02-time-synchronization.en.md#7-ready-state)), it does not send an input and `HasState` is `false`.
   - When the target tick is at or below the target tick already sent, it does not send an input.
   - If `ct` is already canceled, it throws `OperationCanceledException`. [Input and snapshot](05-input-and-snapshot.en.md) owns the target tick, the `action_id` assignment, and the rule for attaching a view time.
@@ -249,16 +258,10 @@ public interface INetworkSyncPredictor<TInput, TState>
     void RunTick(ulong tick, TInput input, bool replay);
     bool Matches(TState? server, byte[] predicted);
 }
-
-public sealed class NetworkSyncPredictionBuilder<TInput, TAction, TState>
-{
-    public NetworkSyncPredictionBuilder<TInput, TAction, TState> MaxRecordBytes(int bytes);
-    public void Enable();
-}
 ```
 
-- `client.Prediction(predictor)` returns a builder, and prediction turns on only when `Enable()` is called. A `null` `predictor` throws `ArgumentNullException`. If already enabled, `Enable()` throws `InvalidOperationException`.
-- `MaxRecordBytes(bytes)`: the maximum bytes the prediction record uses. The default is 1 MiB (1,048,576). A value of 0 or less throws `ArgumentOutOfRangeException`, and calling it twice or after enabling throws `InvalidOperationException`.
+- `client.EnablePrediction(predictor, maxRecordBytes)` turns prediction on with one call (decided). It replaces the builder that today's `Prediction(predictor)` returns and its `Enable()`. If `predictor` is `null`, it is an `ArgumentNullException`, and if prediction is already on, it is an `InvalidOperationException`.
+- `maxRecordBytes`: the maximum bytes the prediction record uses. The default is 1 MiB (1,048,576). A value of 0 or less is an `ArgumentOutOfRangeException`. It replaces today's `MaxRecordBytes(bytes)`.
 - `Save()`: returns the state after running a tick as a byte array. The plugin keeps that array, so the same array must not be reused.
 - `Restore(server)`: restores the game state to the state the server confirmed.
 - `RunTick(tick, input, replay)`: runs one simulation tick. When `replay` is true, it is running again to correct a mismatch with the server.
@@ -347,28 +350,42 @@ The game opts in to the delta snapshot and the area of interest by implementing 
 ```csharp
 public interface INetworkSyncInterest<TState>
 {
-    TState Capture(string recipientActorId);
+    TState CaptureFor(string recipientActorId);
 }
 
-public interface INetworkSyncDelta<TState, TDelta>
+// for the server
+public interface INetworkSyncDeltaEncoder<TState, TDelta>
 {
     TDelta Diff(TState previous, TState current);
+}
+
+// for the client
+public interface INetworkSyncDeltaDecoder<TState, TDelta>
+{
     TState Apply(TState baseline, TDelta delta);
 }
 ```
 
-- `INetworkSyncInterest<TState>.Capture(recipientActorId)`: returns a different state for each receiver. When the game implements this interface on the match Spot, the server calls it once per receiver at each snapshot time. The returned value must be immutable after capture. When this interface is implemented, the server does not call the argument-less `Capture()`. Because `Capture()` is `abstract`, it still has to be implemented (§10).
-- `INetworkSyncDelta<TState, TDelta>.Diff(previous, current)`: used by the server. It returns the difference between two states as `TDelta`. `Apply(baseline, delta)` is used by the client. It returns the full state made by applying the delta to the base state. The applied result must equal the full state of the same tick.
-- The server decides whether to use them by whether the game's match Spot implements the interface (proposal). The client registers an object that implements the same interface (the name and order of the registration call are not decided, §10). `TDelta` is also serialized as wire v1 JSON.
+- `INetworkSyncInterest<TState>.CaptureFor(recipientActorId)`: returns a different state for each receiver. When the game implements this interface on the match Spot, the server calls it once per receiver at each snapshot time. The returned value must be immutable after capture. The name differs from `Capture` to avoid an overload (decided). When this interface is implemented, the server does not call the argument-less `Capture()`, and because `Capture()` is `virtual` in the base class, the game is exempt from implementing `Capture()` (decided).
+- `INetworkSyncDeltaEncoder<TState, TDelta>.Diff(previous, current)`: used by the server. It returns the difference between two states as `TDelta`. `INetworkSyncDeltaDecoder<TState, TDelta>.Apply(baseline, delta)`: used by the client. It returns the full state made by applying the delta to the base state. The applied result must equal the full state of the same tick. They are split in two so that the server and the client do not share one interface (decided). One class may implement both.
+- The server decides whether to use them by whether the game's match Spot implements `INetworkSyncDeltaEncoder` (proposal). The client registers an object that implements `INetworkSyncDeltaDecoder` (the name and order of the registration call are not decided, §10). `TDelta` is also serialized with the option `Codec`.
 - When both interfaces are implemented, the base of the delta differs for each receiver.
 
 ## 9. Not in the public interface
 
-The techniques that [Techniques and coverage](10-techniques-and-coverage.en.md) lists as "Required" or "Deferred" (delta snapshot, area of interest, desync checksum, network condition simulator, state definition code generation, server physics integration, and UDP transport) have no implementation. Of these, the delta snapshot and the area of interest have only the optional interfaces of §8 proposed, and the rest have no public interface. Common types and quantization have no verdict, and quantization is used only for the view-time fraction of the wire (`fraction_q16`).
+Of the techniques that [Techniques and coverage](10-techniques-and-coverage.en.md) lists as "Required" or "Deferred", the delta snapshot and the area of interest have only the optional interfaces of §8 proposed. The following are later features, and their public interfaces are not defined.
+
+- desync checksum
+- network condition simulator
+- state definition code generation
+- server physics integration
+- UDP transport
+
+Reason: these features do not change the contract of `Step` and `Capture` (the input view and the work of producing state), so leaving their public interfaces undefined now does not affect the contract of this document. Common types and quantization have no verdict, and quantization is used only for the view-time fraction of the wire (`fraction_q16`).
 
 ### 9.1 Later work: the path where the game implements only the interface
 
-A path where the game does not inherit the base class, implements only `INetworkSyncGame`, and registers it with one line (for example `UseNetworkSync`) is outside this scope. It needs the following in the Framework, which does not exist today or has not been checked (unverified). This paragraph is not an implementation plan, and a Framework change is a separate decision.
+A path where the game does not inherit the base class, implements only `INetworkSyncGame`, and registers it with one line (for example `UseNetworkSync`) is outside this scope. It needs the following in the Framework, which does not exist today or has not been checked (unverified). This paragraph is not an implementation plan. The four items below are kept only as a list, and using any of them is a Framework change, so it needs separate approval.
 
 - A Spot membership subscription point: a way to observe join, leave, and disconnect from outside the Spot's implementation
 - One-line session handler registration: a way to remove the wiring where the game's session handler calls `TryRelayAsync`
@@ -377,21 +394,17 @@ A path where the game does not inherit the base class, implements only `INetwork
 
 ## 10. Undecided
 
-- The range of serialization formats usable for the public type arguments (`TInput`, `TAction`, `TState`) of the server and the client (codecs other than JSON) is not decided. Today the client accepts only the default JSON codec.
-- The options are set by one way: the game overrides `protected virtual NetworkSyncOptions Options => new();`. The alternatives are passing the options object through a registration call in the configuration step (for example a call inside `Configure()`) and putting an options attribute on the Spot class. Because the property may create a new object on each read, it is written that the server reads it only once (§3). The alternatives were not adopted and not compared.
-- It is assumed that the base class exposes the Framework names (`Configure` and so on) as `protected virtual` and handles the Framework's `IZLinkSpot` members as explicit implementations. Whether the Framework can call an explicit implementation, and whether the game must call `base` in an override, has not been checked (unverified).
-- How the server finds out `TRewind` of `INetworkSyncRewindable<TRewind>` (by reading the type argument of the interface the Spot implements), and the error when it differs from the `TRewind` of `NetworkSyncAction.TryGetRewound<TRewind>`, are not decided.
-- When `TryGetRewound` is `false`, the game cannot tell `Rejected` from `Current`. If it needs to, the validation result (`NetworkSyncActionValidation`) has to stay on `NetworkSyncAction`. Whether to keep it and whether to leave that type public are not decided.
-- An element of `ReadOnlySpan<T>` cannot be a `ref struct`, so `NetworkSyncPlayerInput` and `NetworkSyncAction` are written as `readonly struct`. Writing them as `ref struct` does not compile. The final shape (including whether to change `Players` to an array or an indexer) is not decided.
-- `epoch` and `LastAppliedInputTick` were removed from the input view. Whether any game uses these values has not been checked (unverified). If one does, they go back in.
-- The namespaces of the new and existing types (§1) and whether the `NetworkSyncActionValidation` family stays public are not decided.
-- Whether to keep the seven renamed lifecycle callbacks, `GetMissingInput`, the builder methods (`TickRate(...)` and so on), and `UsedFallbackInput` for one release as `[Obsolete]` is not decided.
-- `INetworkSyncDelta<TState, TDelta>` is one interface although the server uses only `Diff` and the client only `Apply`. Whether the server and the client should share one implementation, whether to split it in two, the package and namespace that hold this interface, and the name and order of the client's registration call (for example `UseDelta`; before or after `Attach`) are not decided. The interface name and method names are proposals.
-- `INetworkSyncInterest.Capture(recipientActorId)` and `INetworkSyncGame.Capture()` are overloads with the same name and different parameters. Whether to give them different names, or to exempt the implementation of `Capture()` when the interface is implemented (making it `virtual` in the base class), is not decided.
-- `Advance` is written as an asynchronous call that returns `ValueTask`, because the connector's send is asynchronous, and whether it can become a synchronous call has not been checked (unverified). Whether `Advance` calls the connector's dispatch on the game's behalf is also not decided ([Prediction and rollback §5](06-prediction-and-rollback.en.md#5-undecided)).
-- The compatibility rule for the wire field that lets the server announce the snapshot rate to the client (`snapshot_us`) is written in [Timeline anchor §5](03-timeline-anchor.en.md#5-undecided) and is not decided.
-- The shape of the prediction setup (`Prediction(predictor)` and `Enable()`) is not changed. Whether to merge it into one call (for example `EnablePrediction`) is not decided.
-- [Lag compensation](07-lag-compensation.en.md) and [Overload and late actions](09-overload-and-late-actions.en.md) have sentences that point to the builder options and the capture registration (`MaxInterpolationDelay`, `OverloadPolicy`, rejecting an option set twice, registering the capture on the builder). This redesign does not change those two documents, so a separate edit is needed to align them with the options object and `INetworkSyncRewindable`.
+This section holds only what could not be decided. Other design decisions are decided in the body above.
+
+- The wire shape when a codec other than JSON (Protobuf, MessagePack) is used through the option `Codec`: wire v1 encodes packets as `framework-json-v1` and `input`, `payload`, and `state` are JSON. Whether to turn only these three fields into bytes encoded by the codec, whether to change the whole packet to the codec, and whether to raise the wire version are not decided.
+- How the client and the server agree on the codec: whether the server announces the codec through the anchor or a handshake or the client specifies it (including whether through a connector option or an argument of `NetworkSyncClient`), how a mismatch is reported and rejected, and compatibility with old clients and servers are not decided. Today the Unity client rejects a non-default `PayloadCodec`.
+- Whether the Unity client can use the Protobuf and MessagePack codecs (unverified).
+- The exception type thrown when the `T` of `TryGetRewound<T>` differs from the `TRewind` read in the configuration step, and the handling when one Spot implements `INetworkSyncRewindable` with two or more different `T`.
+- The name and order (before or after `Attach`) of the call that registers the delta interface on the client. The interface names and methods are decided.
+- What the default `Capture()` does in a game with neither the area-of-interest interface nor a `Capture()` override (including whether the configuration step rejects it).
+- Whether `Advance` can become a synchronous call (unverified), and the final form of whether `Advance` calls the connector's dispatch itself ([Prediction and rollback §5](06-prediction-and-rollback.en.md#5-undecided)). Today it is a `ValueTask` and the game calls dispatch (decided).
+- Whether to ignore an anchor with a different `snapshot_us` in the same `epoch`, and how to write an omittable field in the wire ([Timeline anchor §5](03-timeline-anchor.en.md#5-undecided)).
+- The rewind record rule per receiver when one Spot uses `INetworkSyncRewindable` together with area of interest or delta (Korean-only draft 13, Area of interest, §4).
 
 ## 11. Verification requirements
 
@@ -403,16 +416,19 @@ This section is checked only through the public options and callbacks of the ser
 - If `Options` is not overridden, the values are the defaults (30, 20, 150 milliseconds, `Drop`, `Current`) (proposal).
 - `Options` is read only once, in the configuration step (proposal).
 - In a game that does not implement `INetworkSyncRewindable`, `TryGetRewound` is always `false` (proposal).
+- If `Options.Codec` is not a registered content type, the configuration step throws an `ArgumentException` (proposal).
+- If the `T` of `TryGetRewound<T>` differs from the `T` of `INetworkSyncRewindable<T>` the Spot implements, the configuration step throws an exception (proposal).
 
 **Server callbacks**
 - The value from a player who sent input appears in that player's `Step` input, and `Source` is `Received`. On a tick with no input, `Source` is `Held` within the hold time and `Missing` after it (proposal).
 - The `Missing` input of a game that does not implement `MissingInput` is `default(TInput)` (proposal).
 - `DeltaTime` of the `Step` input view is `1 / TickRate` seconds (proposal).
 - The base class passes `OnActorJoinAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, and `OnClosingAsync` to the game after its own handling (proposal).
-- `TryGetRewound` returns `false` for a `Rejected` or `Current` validation result.
+- `TryGetRewound` returns `false` for a `Rejected` or `Current` validation result, and `Validation.Status` of the same action tells `Rejected` from `Current` (proposal).
+- `Epoch` and the per-player `LastAppliedInputTick` of the input view equal the server's values (proposal).
 
 **Optional interfaces (proposal, when implemented)**
-- A game that implements neither `INetworkSyncInterest` nor `INetworkSyncDelta` receives the same full state for every receiver.
+- A game that implements neither `INetworkSyncInterest` nor `INetworkSyncDeltaEncoder` receives the same full state for every receiver.
 - The remaining checks are defined by the Korean-only drafts 12, Delta snapshot (§8), and 13, Area of interest (§6).
 
 **Session connection**
@@ -422,27 +438,38 @@ This section is checked only through the public options and callbacks of the ser
 **Client**
 - Before ready, `Advance` does not send an input and `HasState` is `false` (proposal).
 - An action of `Fire` that did not reach the server goes in the next input (proposal).
+- When the anchor has no `snapshot_us`, the client uses 50 milliseconds (proposal).
 - Attaching a connector that is not manual dispatch throws `ArgumentException`.
 - Calling `Attach` twice throws `InvalidOperationException`.
-- Calling `Enable()` of the prediction builder twice throws `InvalidOperationException`.
+- Calling `EnablePrediction` twice throws `InvalidOperationException` (proposal).
 
 ## 12. Differences from the current implementation (proposal)
 
-This section gathers only the points where the proposal above differs from the current implementation. What the proposal does not change: the Framework (no Framework API such as a subscription point, session registration, or reading of the execution mode is added), the `NetworkSyncSpot` base class and the `TSpot` type argument, `NetworkSyncSession`, the prediction callbacks, and `Attach` of the client.
+This section collects only the points where the proposal above differs from the current implementation. What the proposal does not change: the Framework (no Framework API such as a subscription point, session registration, or reading the execution mode is added), the `NetworkSyncSpot` base class and the `TSpot` type argument, `NetworkSyncSession`, the prediction callbacks, `Attach` of the client, and the namespaces.
+
+**Handling of old names (decided): keep them as `[Obsolete]` for one release.** This plugin has already been released (evidence below), so they are not removed at once. The targets are the seven renamed lifecycle callbacks (`ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync`), `GetMissingInput`, the builder methods (`TickRate(...)` and so on), and `UsedFallbackInput`. They are removed in the release after that. Had it not been released, they would have been removed at once.
+
+Release investigation (git records, on origin/main):
+- The server NuGet package `Zlink.NetworkSync.Server` (`IsPackable`, `PackageId`) is in `plugins/network-sync/server/Server/Zlink.NetworkSync.Server.csproj`, and both that file and `.github/workflows/release-dotnet.yml`, which packs it (`dotnet pack ... Zlink.NetworkSync.Server.csproj` and a check of `lib/net8.0/Zlink.NetworkSync.Server.dll`), are in the tag `framework-dotnet/v0.35.0` (commit `991d77bbff`, #3774).
+- The release note `doc/building/release-notes/framework-dotnet-0.35.0.md`, line 92, announces "NetworkSync is optional" (#3774, #5783).
+- The `package.json` version of the Unity UPM package `com.zlink.network-sync` is 0.35.0 at the tag `framework-dotnet/v0.35.0` and 0.35.1 at the tag `framework-dotnet/v0.35.1` (commit `d50acba58d`, 2026-12-06).
+- Whether it was actually uploaded to nuget.org and whether an external game uses it have not been checked (unverified). The evidence stops at the tags and the release workflow.
 
 | Area | Today | Proposal | Compatibility impact |
 |---|---|---|---|
-| Core contract | `abstract` `Step(epoch, tick, inputs)` and `CaptureSnapshot()` of `NetworkSyncSpot` | `Step(in step)` and `Capture()` of `INetworkSyncGame`, implemented by the base class and overridden by the game | The override signatures change and become compile errors |
-| Lifecycle names | `ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync` | The Framework names `Configure`, `OnInitializeAsync`, `OnActorJoinAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync` | The callbacks that were overridden become compile errors. Whether to keep them as `[Obsolete]` is undecided |
-| Options | 8 builder methods (`TickRate` and so on), once each | Override `protected virtual NetworkSyncOptions Options` | Builder method calls become compile errors |
-| Values not public | The game can change `WakeupBudget`, `MaxInterpolationDelay`, and `OverloadPolicy` | Internal values | A game that changed them loses the values. Whether any game changes them has not been checked (unverified) |
-| Input hold | Fixed 5 ticks | `InputHold` 150 milliseconds (`⌈InputHold / tick length⌉` ticks) | Same at 30 ticks per second, 9 ticks at 60 |
-| Missing input | `GetMissingInput` is `abstract` | `MissingInput`, `virtual`, default `default(TInput)` | The name changes, so an existing override becomes a compile error. A newly written game that forgets to implement it gets no compile error and `default(TInput)` is used. If `TInput` is a reference type it becomes `null`, and `Step` may throw a `NullReferenceException` |
-| Input view | `NetworkSyncInputs` (`Count`, indexer), the `epoch` argument of `Step`, `LastAppliedInputTick` | `NetworkSyncStep` (`Tick`, `DeltaTime`, `Players`), no `epoch` or `LastAppliedInputTick` | Code that read them becomes a compile error. Whether any game uses them has not been checked (unverified) |
-| Input source | `UsedFallbackInput` (bool) | `Source` (`Received`, `Held`, `Missing`) | Code that read the property becomes a compile error. The wire's `used_fallback_input` stays the same |
-| Tick length | The game has to know `TickRate` separately | `DeltaTime` of the input view | An addition, so no impact |
-| Lag compensation | The record object that `RewindHistory(capture)` of the builder returns is kept in a Spot field and queried with `NetworkSyncAction.ViewValidation` and `TryGet` | Implement `INetworkSyncRewindable<TRewind>.CaptureRewind()` and use `NetworkSyncAction.TryGetRewound` | The record object and the registration step go away. Code that used them becomes a compile error. `RewindFailurePolicy` is renamed `NetworkSyncRewindFailurePolicy` |
-| Client constructor | `snapshotInterval` argument | No argument; the server announces `snapshot_us` in the anchor | Code that passed the argument becomes a compile error. A server that does not send `snapshot_us` (an old server) uses 50 milliseconds |
-| Client frame call | `Update`, `SendInputAsync`, `TryGetInterpolation`, `TryGetClientTickInterval`, `TryGetPredictionTickInterval`, `RequiresResynchronization` | `Advance`, `Fire`, `NetworkSyncFrame` | Five calls go away. The game's tick-interval waiting and sent-action keeping code is removed |
-| Delta and area of interest | None | Optional interfaces `INetworkSyncDelta`, `INetworkSyncInterest` | No impact if not implemented |
-| Wire | No `snapshot_us` in the anchor | Optional field `snapshot_us` in the anchor (snapshot delta is in the Korean-only draft 12) | A decision is needed to match the required-field rule of wire v1 ([Timeline anchor §5](03-timeline-anchor.en.md#5-undecided)) |
+| Core contract | `abstract` `Step(epoch, tick, inputs)` and `CaptureSnapshot()` of `NetworkSyncSpot` | The base class implements `Step(in step)` and `Capture()` (`virtual`) of `INetworkSyncGame`, and the game overrides them | The override signature changes and becomes a compile error |
+| Lifecycle names | `ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync` | Framework names `Configure`, `OnInitializeAsync`, `OnActorJoinAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync` | The old names stay as `[Obsolete]` for one release and are removed in the next |
+| Options | 8 builder methods (`TickRate` and so on), once each | Override `protected virtual NetworkSyncOptions Options`, read once in the configuration step | The builder methods are `[Obsolete]` for one release and removed in the next |
+| Codec | JSON fixed for both server and client | The option `Codec` (default JSON, supporting Protobuf and MessagePack is the goal) | The default is JSON, so existing games are not affected. The wire and client changes are undecided (§10) |
+| Values made non-public | The game can change `WakeupBudget`, `MaxInterpolationDelay`, and `OverloadPolicy` | Internal values | A game that changed them loses the value. Whether any game changes these has not been checked (unverified) |
+| Input hold | Fixed at 5 ticks | `InputHold` 150 milliseconds (`⌈InputHold / tick length⌉` ticks) | Same at 30 ticks per second, 9 ticks at 60 |
+| Missing input | `GetMissingInput` is `abstract` | `MissingInput`, `virtual`, default `default(TInput)` | The old name is `[Obsolete]`. A newly written game that forgets to implement it gets no compile error and `default(TInput)` is used. If `TInput` is a reference type it becomes `null` and `Step` may throw `NullReferenceException` |
+| Input view | `NetworkSyncInputs` (`Count`, indexer), the `epoch` argument of `Step`, `LastAppliedInputTick` | `NetworkSyncStep` (`Epoch`, `Tick`, `DeltaTime`, `Players`), per-player `LastAppliedInputTick` kept | Code that read it becomes a compile error. The `epoch` and `LastAppliedInputTick` values remain |
+| Input source | `UsedFallbackInput` (bool) | `Source` (`Received`, `Held`, `Missing`) | The old property is `[Obsolete]` for one release. The wire `used_fallback_input` stays |
+| Tick length | The game must know `TickRate` separately | `DeltaTime` of the input view | An addition, so no impact |
+| Lag compensation | The record object returned by `RewindHistory(capture)` of the builder is kept in a Spot field and queried with `NetworkSyncAction.ViewValidation` and `TryGet` | Implement `INetworkSyncRewindable<TRewind>.CaptureRewind()`, then `NetworkSyncAction.Validation` (public `NetworkSyncActionValidation`) and `TryGetRewound` | The record object and the registration step go away. `ViewValidation` is renamed `Validation`. `RewindFailurePolicy` becomes `NetworkSyncRewindFailurePolicy` |
+| Client constructor | `snapshotInterval` argument | No argument, the server announces it with `snapshot_us` of the anchor | Code that passed the argument becomes a compile error. An old server that does not send `snapshot_us` makes the client use 50 milliseconds |
+| Client frame calls | `Update`, `SendInputAsync`, `TryGetInterpolation`, `TryGetClientTickInterval`, `TryGetPredictionTickInterval`, `RequiresResynchronization` | `Advance` (`ValueTask`), `Fire`, `NetworkSyncFrame`. The game calls connector dispatch | Five calls go away. The game's tick-interval wait and sent-action keeping code is removed |
+| Turning on prediction | `MaxRecordBytes` and `Enable()` on the builder `Prediction(predictor)` returns | One call `EnablePrediction(predictor, maxRecordBytes)` | The old calls are `[Obsolete]` for one release |
+| Delta and area of interest | None | Optional interfaces `INetworkSyncDeltaEncoder`, `INetworkSyncDeltaDecoder`, `INetworkSyncInterest` | No impact if not implemented |
+| Wire | No `snapshot_us` in the anchor | Optional field `snapshot_us` in the anchor (the snapshot delta is Korean-only draft 12) | Wire v1 has no rule for writing an omittable field, so it is decided when the wire is changed ([Timeline anchor §5](03-timeline-anchor.en.md#5-undecided)) |

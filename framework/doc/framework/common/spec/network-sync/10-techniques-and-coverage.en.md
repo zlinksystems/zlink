@@ -100,7 +100,7 @@ The required and deferred techniques are all not implemented now. The start cond
 ### 5.1 Delta snapshot
 
 - Definition: A method that sends only the changed state.
-- Verdict: Required. This package provides the feature, and the game opts in by implementing the optional interface `INetworkSyncDelta<TState, TDelta>` (proposal).
+- Verdict: Required. This package provides the feature, and the game opts in by implementing the optional interfaces `INetworkSyncDeltaEncoder<TState, TDelta>` (server) and `INetworkSyncDeltaDecoder<TState, TDelta>` (client) (proposal).
 - Reason: A delta can be resolved only when there is a base snapshot that the client has confirmed receiving. The snapshot number, base number, receipt confirmation, base retention, and full resend request must be decided together.
 - Current status: The server sends the same single full state to all receivers. There is no delta field in the wire. The public interface (proposal) is in [Public interface §8](11-public-interface.en.md#8-optional-interfaces-proposal) and in the Korean-only draft 12, Delta snapshot.
 - Start condition (proposal): When the send volume budget cannot be met with full snapshots.
@@ -108,7 +108,7 @@ The required and deferred techniques are all not implemented now. The start cond
 ### 5.2 State definition code generation
 
 - Definition: An upper layer feature in which, when the game defines the state, code for save and restore, comparison that extracts only the changed fields (delta), and serialization is generated per language.
-- Reason: The upper layer is optional, so it does not have to be used. It only builds callbacks that already exist on its behalf. The generated code can build the implementation of the optional interface `INetworkSyncDelta` (proposal) on the game's behalf for delta comparison and application.
+- Reason: The upper layer is optional, so it does not have to be used. It only builds callbacks that already exist on its behalf. The generated code can build the implementation of the optional interfaces `INetworkSyncDeltaEncoder` and `INetworkSyncDeltaDecoder` (proposal) on the game's behalf for delta comparison and application.
 - Current status: No implementation. The game decides the state serialization.
 - Start condition (proposal): Same as [Delta snapshot](#51-delta-snapshot).
 

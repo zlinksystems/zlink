@@ -70,7 +70,7 @@ When the late action policy is `NextTick`, there are ticks where the input is dr
 
 ## 4. Snapshot
 
-When it is time to send a snapshot, the server builds the whole game-made state once and sends the same state to all receivers. It does not send deltas. This is the behavior when the game has not implemented an optional interface. When the game implements a per-receiver state (`INetworkSyncInterest`, area of interest) or a delta (`INetworkSyncDelta`, delta snapshot), the behavior changes as the proposals for those features define (proposal; the delta snapshot and area of interest drafts exist in Korean only). The snapshot (`NetworkSyncSnapshotV1`) contains the following.
+When it is time to send a snapshot, the server builds the whole game-made state once and sends the same state to all receivers. It does not send deltas. This is the behavior when the game has not implemented an optional interface. When the game implements a per-receiver state (`INetworkSyncInterest`, area of interest) or a delta (`INetworkSyncDeltaEncoder` and `INetworkSyncDeltaDecoder`, delta snapshot), the behavior changes as the proposals for those features define (proposal; the delta snapshot and area of interest drafts exist in Korean only). The snapshot (`NetworkSyncSnapshotV1`) contains the following.
 
 - `anchor`: The reference point that [Timeline anchor](03-timeline-anchor.en.md) defines. `tick` is the tick of the state this snapshot carries.
 - `state`: The state the game built.

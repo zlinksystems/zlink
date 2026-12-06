@@ -6,7 +6,7 @@ title: "델타 스냅샷"
 
 # 델타 스냅샷
 
-> 이 문서는 서버가 바뀐 상태만 보내는 델타 스냅샷의 설계를 정한다. 지금은 구현이 없다([기법과 적용 범위 §5.1](10-techniques-and-coverage.ko.md#51-델타-스냅샷)). 이 문서의 내용은 구현 전에 정한 제안이며, 구현이 생기면 동작은 이 문서가 소유한다. 게임은 선택 인터페이스 `INetworkSyncDelta<TState, TDelta>`([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안))를 구현해서 델타를 고른다. 구현하지 않는 게임은 지금처럼 전체 상태를 받는다.
+> 이 문서는 서버가 바뀐 상태만 보내는 델타 스냅샷의 설계를 정한다. 지금은 구현이 없다([기법과 적용 범위 §5.1](10-techniques-and-coverage.ko.md#51-델타-스냅샷)). 이 문서의 내용은 구현 전에 정한 제안이며, 구현이 생기면 동작은 이 문서가 소유한다. 게임은 선택 인터페이스 `INetworkSyncDeltaEncoder<TState, TDelta>`(서버)와 `INetworkSyncDeltaDecoder<TState, TDelta>`(client)([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안))를 구현해서 델타를 고른다. 구현하지 않는 게임은 지금처럼 전체 상태를 받는다.
 
 ## 1. 현재 동작과 한계
 
@@ -44,14 +44,14 @@ title: "델타 스냅샷"
 
 ## 6. 공개 인터페이스(제안)
 
-- 델타를 계산하고 적용하는 규칙은 게임의 상태 형식에 달려 있으므로 게임이 구현한다. 인터페이스는 `INetworkSyncDelta<TState, TDelta>`이며([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안)) 서버는 `TDelta Diff(TState previous, TState current)`, client는 `TState Apply(TState baseline, TDelta delta)`를 쓴다.
-- 게임의 매치 Spot이 이 인터페이스를 구현하면 서버가 델타를 쓴다. 구현하지 않으면 §3의 전체 스냅샷만 보낸다. 모든 수신자가 기준을 잃어도 전체 스냅샷으로 돌아갈 수 있으므로 델타는 선택이다.
-- client는 같은 인터페이스를 구현한 객체를 등록한다. 등록 호출의 이름과 순서, 서버와 client가 한 구현을 공유하는지는 정하지 않았다([공개 인터페이스 §10](11-public-interface.ko.md#10-미정)).
+- 델타를 계산하고 적용하는 규칙은 게임의 상태 형식에 달려 있으므로 게임이 구현한다. 인터페이스는 서버용 `INetworkSyncDeltaEncoder<TState, TDelta>`의 `TDelta Diff(TState previous, TState current)`와 client용 `INetworkSyncDeltaDecoder<TState, TDelta>`의 `TState Apply(TState baseline, TDelta delta)` 둘로 나눈다([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안)). 서버는 `Diff`만, client는 `Apply`만 쓰므로 한쪽 패키지가 다른 쪽 함수를 갖지 않는다. 인터페이스 이름·메서드 이름은 확정이다.
+- 게임의 매치 Spot이 `INetworkSyncDeltaEncoder`를 구현하면 서버가 델타를 쓴다. 구현하지 않으면 §3의 전체 스냅샷만 보낸다. 모든 수신자가 기준을 잃어도 전체 스냅샷으로 돌아갈 수 있으므로 델타는 선택이다.
+- client는 `INetworkSyncDeltaDecoder`를 구현한 객체를 등록한다. 등록 호출의 이름과 순서(`Attach` 앞뒤)는 정하지 않았다([공개 인터페이스 §10](11-public-interface.ko.md#10-미정)). 서버와 client가 한 클래스로 두 인터페이스를 함께 구현해 공유하는 것은 막지 않는다.
 - 상태 정의 코드 생성([기법과 적용 범위 §5.2](10-techniques-and-coverage.ko.md#52-상태-정의-코드-생성))이 생기면 이 구현을 대신 만들어 줄 수 있으나, 이 문서는 구현이 있다고만 가정한다.
 
 ## 7. 다른 기능과의 관계
 
-- 지연 보상 기록(`INetworkSyncRewindable.CaptureRewind()`, 지금은 builder의 `RewindHistory`)은 게임이 정한 상태를 틱마다 기록하는 것이므로([공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)) 스냅샷 델타와 관계없다.
+- 지연 보상 기록(`INetworkSyncRewindable<TRewind>.CaptureRewind()`, 지금은 builder의 `RewindHistory`)은 게임이 정한 상태를 틱마다 기록하는 것이므로([공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)) 스냅샷 델타와 관계없다.
 - 관심 영역([13. 관심 영역](13-area-of-interest.ko.md))을 쓰면 수신자마다 `state`가 달라 기준과 델타도 수신자별로 정해야 한다.
 - 예측과 롤백([06](06-prediction-and-rollback.ko.md))은 델타를 적용해 만든 전체 상태로 비교한다.
 
@@ -59,11 +59,11 @@ title: "델타 스냅샷"
 
 **미정**
 - wire 호환(협상 또는 버전 올림), 전체 재요청 패킷, 보존 범위의 정확한 값
-- `INetworkSyncDelta`의 이름 공간과 client 등록 방식, 서버용 `Diff`와 client용 `Apply`를 한 인터페이스로 둘지([공개 인터페이스 §10](11-public-interface.ko.md#10-미정))
+- client의 `INetworkSyncDeltaDecoder` 등록 호출의 이름과 순서([공개 인터페이스 §10](11-public-interface.ko.md#10-미정))
 - 델타 필드 이름(`base_tick`, `delta`)과 전체 재요청은 wire 제안이다. 앵커의 선택 필드 `snapshot_us`와 같은 wire 호환 규칙이 필요하다([타임라인 앵커 §5](03-timeline-anchor.ko.md#5-미정))
 
 **검증 요구(구현 시)**
-- `INetworkSyncDelta`를 구현하지 않은 게임은 모든 스냅샷이 전체이다.
+- `INetworkSyncDeltaEncoder`를 구현하지 않은 게임은 모든 스냅샷이 전체이다.
 - 확인된 기준이 있는 수신자에게는 `delta`가 가고 `state`는 가지 않는다.
 - 첫 스냅샷, 재접속, epoch 변경 뒤 첫 스냅샷은 전체이다.
 - 델타를 적용한 상태가 같은 틱의 전체 상태와 같다.

@@ -21,9 +21,9 @@ title: "관심 영역"
 
 ## 3. 호출(제안)
 
-- 게임은 매치 Spot에서 `INetworkSyncInterest<TState>`를 구현하고 수신자별 상태를 만드는 `TState Capture(string recipientActorId)`를 준다. `INetworkSyncGame`의 인자 없는 `Capture()`는 이 인터페이스를 구현하지 않은 게임에서 모든 수신자가 같은 상태를 받는 기본 동작으로 남긴다. 인터페이스를 구현하면 서버는 인자 없는 `Capture()`를 부르지 않는다. `Capture()`가 `abstract`라서 구현은 해야 하며, 이 요구를 없앨지는 정하지 않았다([공개 인터페이스 §10](11-public-interface.ko.md#10-미정)).
-- 서버는 스냅샷 시점마다 수신자마다 `Capture`를 한 번씩 부른다. 호출 수는 수신자 수에 비례한다.
-- `Capture`의 반환 값은 캡처한 뒤 바뀌지 않는 값이어야 한다([공개 인터페이스 §2.1](11-public-interface.ko.md#21-callback-호출-시점과-계약)와 같다).
+- 게임은 매치 Spot에서 `INetworkSyncInterest<TState>`를 구현하고 수신자별 상태를 만드는 `TState CaptureFor(string recipientActorId)`를 준다. 인자 없는 `INetworkSyncGame.Capture()`와 이름을 달리해 오버로드를 피했다(확정). `Capture()`는 이 인터페이스를 구현하지 않은 게임에서 모든 수신자가 같은 상태를 받는 기본 동작으로 남는다. 인터페이스를 구현하면 서버는 `Capture()`를 부르지 않고, 기반 클래스에서 `Capture()`가 `virtual`이므로 게임은 `Capture()`를 구현하지 않아도 된다(확정). `Capture()`의 기본 구현이 무엇을 하는지(인터페이스도 `Capture()` 재정의도 없는 게임을 구성 단계에서 거부할지 포함)는 정하지 않았다([공개 인터페이스 §10](11-public-interface.ko.md#10-미정)).
+- 서버는 스냅샷 시점마다 수신자마다 `CaptureFor`를 한 번씩 부른다. 호출 수는 수신자 수에 비례한다.
+- `CaptureFor`의 반환 값은 캡처한 뒤 바뀌지 않는 값이어야 한다([공개 인터페이스 §2.1](11-public-interface.ko.md#21-callback-호출-시점과-계약)와 같다).
 
 ## 4. client가 보는 상태
 
@@ -39,7 +39,7 @@ title: "관심 영역"
 
 **미정**
 - 영역 판정 보조(격자·거리)를 아래층(플러그인)과 위층(게임 보조 기능) 중 어디에 둘지, 제공할지([기법과 적용 범위 §7](10-techniques-and-coverage.ko.md#7-미정)). 수신자별 상태를 받는 인터페이스 자체는 아래층에 둔다(제안)
-- `Capture(recipientActorId)`와 인자 없는 `Capture()`의 오버로드와 `Capture()` 구현 요구([공개 인터페이스 §10](11-public-interface.ko.md#10-미정))
+- 인터페이스도 `Capture()` 재정의도 없는 게임에서 `Capture()` 기본 구현의 동작([공개 인터페이스 §10](11-public-interface.ko.md#10-미정))
 - 영역을 드나드는 객체의 보간 규칙
 
 **검증 요구(구현 시)**

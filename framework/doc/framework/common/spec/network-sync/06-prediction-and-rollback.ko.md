@@ -49,7 +49,7 @@ client가 입력을 보낼 때 정하는 목표 틱은 아래와 같다.
 
 client는 서버 스냅샷 사이를 보간해 그릴 상태를 정한다. 스냅샷은 틱 번호가 늘어날 때만 128개까지 보관한다.
 
-- 보간 지연은 `2 × 스냅샷 간격 + 하행 지연 + 지터`이다. 스냅샷 간격은 서버가 앵커의 `snapshot_us`로 알린다([타임라인 앵커 §1](03-timeline-anchor.ko.md#1-앵커), 제안). 앵커에 없으면 50밀리초이다. client 생성자는 스냅샷 간격을 받지 않는다(제안. 지금은 생성자 인자이고 서버의 초당 스냅샷 수와 손으로 맞춘다).
+- 보간 지연은 `2 × 스냅샷 간격 + 하행 지연 + 지터`이다. 스냅샷 간격은 서버가 앵커의 `snapshot_us`로 알린다([타임라인 앵커 §1](03-timeline-anchor.ko.md#1-앵커), 확정). 앵커에 없으면 50밀리초이다. client 생성자는 스냅샷 간격을 받지 않는다(제안. 지금은 생성자 인자이고 서버의 초당 스냅샷 수와 손으로 맞춘다).
 - 그릴 틱은 `추정 서버 틱 − 보간 지연 / tick_us`이다.
 - 그릴 틱이 보관한 스냅샷 두 개 사이에 있으면 두 스냅샷의 틱과 둘 사이의 비율을 돌려준다.
 - 그릴 틱이 가장 최근 스냅샷보다 뒤이면 마지막 스냅샷을 비율 0으로 돌려준다. 이 유지는 그릴 틱이 최근 스냅샷을 넘은 때부터 `2 × 스냅샷 간격`까지만 이어진다. 그 뒤에는 돌려줄 값이 없다.
@@ -58,14 +58,14 @@ client는 서버 스냅샷 사이를 보간해 그릴 상태를 정한다. 스�
 
 ## 4. 예측
 
-게임은 예측을 켜면서 네 callback을 등록한다.
+게임은 `client.EnablePrediction(predictor, maxRecordBytes)` 한 번의 호출로 예측을 켜면서 네 callback(`predictor`)을 등록한다(확정. 지금은 `Prediction(predictor)`가 돌려주는 builder의 `Enable()`을 불러야 켜진다).
 
 - `Save`: 한 틱 실행 뒤 상태를 저장한 바이트 배열을 돌려준다. client가 보관하므로 재사용하지 않는다.
 - `Restore`: 서버 상태로 복원한다.
 - `RunTick(tick, input, replay)`: 한 틱을 실행한다. 서버와 맞추려고 다시 실행하는 틱이면 `replay`가 참이다.
 - `Matches(server, predicted)`: 서버 상태와 저장한 예측 상태가 같은지 게임이 정한 허용 오차로 판정한다.
 
-예측 기록의 최대 바이트는 한 번만 설정할 수 있고 기본은 1 MiB이다. 0 이하이면 거부한다. 예측은 한 번만 켤 수 있다.
+예측 기록의 최대 바이트는 `EnablePrediction`의 선택 인자 `maxRecordBytes`로 정하고 기본은 1 MiB이다. 0 이하이면 `ArgumentOutOfRangeException`이다. 지금의 `MaxRecordBytes(bytes)`를 대신한다. 예측은 한 번만 켤 수 있고 다시 부르면 `InvalidOperationException`이다.
 
 예측은 client가 첫 스냅샷을 받을 때 시작한다. 이때 서버 상태로 복원하고 기록을 비운다. 서버 상태와 맞춤은 아래와 같다.
 
@@ -90,7 +90,7 @@ client는 서버 스냅샷 사이를 보간해 그릴 상태를 정한다. 스�
 
 ## 6. 검증 요구
 
-이 절은 client의 공개 표면(`Advance`, `Fire`, `Prediction` builder)과 wire v1 패킷만으로 확인한다. `Advance`와 `Fire`는 제안이며, 구현 전에는 지금의 `SendInputAsync`, `TryGetClientTickInterval`, `TryGetInterpolation`으로 같은 내용을 확인한다.
+이 절은 client의 공개 표면(`Advance`, `Fire`, `EnablePrediction`)과 wire v1 패킷만으로 확인한다. `Advance`와 `Fire`는 제안이며, 구현 전에는 지금의 `SendInputAsync`, `TryGetClientTickInterval`, `TryGetInterpolation`으로 같은 내용을 확인한다.
 
 **목표 틱**
 - 같은 목표 틱이 되는 `Advance` 호출은 입력을 보내지 않는다. 같은 목표 틱을 두 번 보내지 않는다.
@@ -105,10 +105,11 @@ client는 서버 스냅샷 사이를 보간해 그릴 상태를 정한다. 스�
 **보간**
 - 그릴 틱이 보관한 두 스냅샷 사이이면 두 틱과 비율을 돌려준다.
 - 최근 스냅샷을 넘은 뒤 `2 × 스냅샷 간격`이 지나면 돌려주는 값의 준비 여부가 거짓이다.
-- 앵커의 `snapshot_us`가 보간 지연과 유지 시간에 쓰인다. 앵커에 없으면 50밀리초이다(제안).
+- 앵커의 `snapshot_us`가 보간 지연과 유지 시간에 쓰인다. 앵커에 없으면 50밀리초이다(확정).
 
 **예측**
 - 서버 상태가 `Matches`이면 `RunTick`을 다시 부르지 않는다.
 - 서버 상태가 맞지 않고 다시 실행할 틱이 10개이면 다시 실행하고 11개이면 복원만 한다.
 - `replay`가 참인 `RunTick`은 맞춤 중에만 불린다.
-- 예측 기록 최대 바이트를 두 번 설정하거나 켠 뒤에 설정하면 거부한다.
+- `EnablePrediction(predictor)`을 이미 켠 client에 다시 부르면 `InvalidOperationException`이다(제안).
+- `EnablePrediction`에 `predictor`가 `null`이면 `ArgumentNullException`이고, 예측 기록 최대 바이트가 0 이하이면 `ArgumentOutOfRangeException`이다(제안).

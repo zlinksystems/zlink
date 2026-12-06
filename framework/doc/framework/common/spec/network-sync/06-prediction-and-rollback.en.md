@@ -49,7 +49,7 @@ Today the game calls `Update`, `SendInputAsync`, `TryGetClientTickInterval`, and
 
 The client interpolates between server snapshots to decide the state to draw. Snapshots are stored up to 128, only when the tick number increases.
 
-- The interpolation delay is `2 × snapshot interval + downlink delay + jitter`. The server announces the snapshot interval through `snapshot_us` of the anchor ([Timeline anchor §1](03-timeline-anchor.en.md#1-anchor), proposal). If the anchor does not have it, it is 50 milliseconds. The client constructor does not take the snapshot interval (proposal; today it is a constructor argument that must be matched by hand with the server's snapshots per second).
+- The interpolation delay is `2 × snapshot interval + downlink delay + jitter`. The server announces the snapshot interval through `snapshot_us` of the anchor ([Timeline anchor §1](03-timeline-anchor.en.md#1-anchor), decided). If the anchor does not have it, it is 50 milliseconds. The client constructor does not take the snapshot interval (proposal; today it is a constructor argument that must be matched by hand with the server's snapshots per second).
 - The draw tick is `estimated server tick − interpolation delay / tick_us`.
 - If the draw tick is between two stored snapshots, it returns the ticks of the two snapshots and the ratio between them.
 - If the draw tick is after the most recent snapshot, it returns the last snapshot with ratio 0. This hold lasts only up to `2 × snapshot interval` from when the draw tick passed the most recent snapshot. After that there is no value to return.
@@ -58,14 +58,14 @@ The client interpolates between server snapshots to decide the state to draw. Sn
 
 ## 4. Prediction
 
-When the game turns on prediction, it registers four callbacks.
+The game turns on prediction with one call, `client.EnablePrediction(predictor, maxRecordBytes)`, which registers the four callbacks (`predictor`) (decided; today `Prediction(predictor)` returns a builder and `Enable()` must be called to turn it on).
 
 - `Save`: Returns a byte array that stores the state after one tick executes. The client keeps it, so it is not reused.
 - `Restore`: Restores to the server state.
 - `RunTick(tick, input, replay)`: Executes one tick. `replay` is true when the tick is executed again to align with the server.
 - `Matches(server, predicted)`: Decides whether the server state and the stored predicted state are the same, using a tolerance the game defines.
 
-The maximum bytes of the prediction record can be set only once and default to 1 MiB. A value of 0 or less is rejected. Prediction can be turned on only once.
+The maximum bytes of the prediction record are set by the optional argument `maxRecordBytes` of `EnablePrediction` and default to 1 MiB. A value of 0 or less throws `ArgumentOutOfRangeException`. It replaces today's `MaxRecordBytes(bytes)`. Prediction can be turned on only once; calling it again throws `InvalidOperationException`.
 
 Prediction starts when the client receives the first snapshot. At this point it restores to the server state and clears the record. Alignment with the server state is as follows.
 
@@ -90,7 +90,7 @@ The prediction record keeps `⌈(lead + interpolation delay + 1,000,000 microsec
 
 ## 6. Verification requirements
 
-This section is verified with only the public surface of the client (`Advance`, `Fire`, the `Prediction` builder) and wire v1 packets. `Advance` and `Fire` are proposals; until they are implemented, the same content is checked with today's `SendInputAsync`, `TryGetClientTickInterval`, and `TryGetInterpolation`.
+This section is verified with only the public surface of the client (`Advance`, `Fire`, `EnablePrediction`) and wire v1 packets. `Advance` and `Fire` are proposals; until they are implemented, the same content is checked with today's `SendInputAsync`, `TryGetClientTickInterval`, and `TryGetInterpolation`.
 
 **Target tick**
 - An `Advance` call that results in the same target tick does not send an input. The same target tick is not sent twice.
@@ -105,10 +105,11 @@ This section is verified with only the public surface of the client (`Advance`, 
 **Interpolation**
 - When the draw tick is between two stored snapshots, it returns the two ticks and the ratio.
 - When `2 × snapshot interval` has passed after the most recent snapshot, the ready state of the returned value is false.
-- `snapshot_us` of the anchor is used for the interpolation delay and the hold time. If the anchor does not have it, it is 50 milliseconds (proposal).
+- `snapshot_us` of the anchor is used for the interpolation delay and the hold time. If the anchor does not have it, it is 50 milliseconds (decided).
 
 **Prediction**
 - When the server state is `Matches`, `RunTick` is not called again.
 - When the server state does not match and there are 10 ticks to re-execute, it re-executes, and when there are 11, it only restores.
 - `RunTick` with `replay` true is called only during alignment.
-- Setting the maximum bytes of the prediction record twice, or setting it after turning prediction on, is rejected.
+- Calling `EnablePrediction(predictor)` again on a client that already turned prediction on throws `InvalidOperationException` (proposal).
+- `EnablePrediction` throws `ArgumentNullException` when `predictor` is `null`, and `ArgumentOutOfRangeException` when the maximum record bytes is 0 or less (proposal).
