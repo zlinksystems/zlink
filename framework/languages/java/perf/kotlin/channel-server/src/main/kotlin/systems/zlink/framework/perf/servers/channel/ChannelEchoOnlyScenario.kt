@@ -1,6 +1,8 @@
 package systems.zlink.framework.perf.servers.channel
 
 import java.net.URI
+import java.util.Optional
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionStage
 import java.util.concurrent.atomic.AtomicLongArray
 import kotlinx.coroutines.CancellationException
@@ -13,6 +15,7 @@ import systems.zlink.framework.kotlin.kotlin
 import systems.zlink.framework.kotlin.requestToChannel
 import systems.zlink.framework.monitoring.ZLinkClientServerRuntime
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime
+import systems.zlink.framework.perf.CompletionLoop
 import systems.zlink.framework.perf.Evidence
 import systems.zlink.framework.perf.Measurement
 import systems.zlink.framework.perf.ObjectsReadiness
@@ -21,6 +24,7 @@ import systems.zlink.framework.perf.PerfEchoReply
 import systems.zlink.framework.perf.Polling
 import systems.zlink.framework.perf.RoleConfig
 import systems.zlink.framework.perf.ServerApplication
+import systems.zlink.framework.perf.Streams
 import systems.zlink.framework.perf.kotlin.completionStage
 
 internal class KotlinChannelEchoOnlyScenario(
@@ -143,26 +147,47 @@ internal class KotlinChannelEchoOnlyScenario(
         )
     }
 
-    fun run(): CompletionStage<Void> = completionStage {
+    fun run(): CompletionStage<Void> =
+        if (config.scenario() == "stream-clientserver-comparison" && config.mode() == "send") runSends()
+        else Streams.launchRequests(config, measurement, this::issue)
+
+    private fun issue(stream: Int): Optional<CompletionLoop.Iteration<PerfEchoReply>> {
+        if (!measurement.canIssue()) return Optional.empty()
+        val request = measurement.request(stream, sequences.incrementAndGet(stream), false)
+        val started = measurement.beginOperation("request")
+        if (started < 0) return Optional.empty()
+        val sent = request.withSentTicks(started)
+        val call: CompletionStage<PerfEchoReply> = try {
+            client.kotlin().requestToChannel<PerfEchoReply>(config.channelName(), sent)
+                .timeout(measurement.callTimeout()).submit()
+        } catch (error: RuntimeException) {
+            CompletableFuture.failedFuture(error)
+        }
+        return Optional.of(CompletionLoop.Iteration(call) { reply, error ->
+            if (error == null) {
+                try {
+                    PayloadPattern.validateIdentity(sent, reply)
+                    measurement.pattern().validate(reply.payload())
+                    measurement.completeOperation(started)
+                } catch (invalid: RuntimeException) {
+                    measurement.completeOperation(started, invalid)
+                }
+            } else measurement.completeOperation(started, error)
+        })
+    }
+
+    private fun runSends(): CompletionStage<Void> = completionStage {
         coroutineScope {
             repeat(config.workload().logicalStreams()) { stream ->
                 launch(Dispatchers.IO) {
                     while (measurement.canIssue()) {
                         val request =
                             measurement.request(stream, sequences.incrementAndGet(stream), false)
-                        val started = measurement.beginOperation(if (config.mode() == "send") "send" else "request")
+                        val started = measurement.beginOperation("send")
                         if (started < 0) break
                         try {
-
                             val sent = request.withSentTicks(started)
-                            if (config.scenario() == "stream-clientserver-comparison" && config.mode() == "send")
-                                client.kotlin().sendToChannel(config.channelName(), sent).await()
-                            else {
-                                val reply = client.kotlin().requestToChannel<PerfEchoReply>(config.channelName(), sent)
-                                    .timeout(measurement.callTimeout()).await()
-                                PayloadPattern.validateIdentity(sent, reply)
-                                measurement.pattern().validate(reply.payload())
-                            }
+                            client.kotlin().sendToChannel(config.channelName(), sent).await()
                             measurement.completeOperation(started)
                         } catch (error: Exception) {
                             measurement.completeOperation(started, error)

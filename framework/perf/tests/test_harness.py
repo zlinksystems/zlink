@@ -37,6 +37,23 @@ from store import RunStore
 
 
 class DiagnosticEnvironmentTests(unittest.TestCase):
+    def test_cpp_request_construction_is_accounted_after_begin(self):
+        root = Path(__file__).resolve().parents[2] / "languages" / "cpp" / "perf"
+        sites = (
+            ("actor_caller_server/actor_no_bind_request_echo_scenario.hpp", "actors.request ("),
+            ("channel_server/s2s_channel_to_spot_request_echo_scenario.hpp", "route.request_to_spot ("),
+            ("channel_server/channel_echo_only_scenario.hpp", "route.request_to_channel ("),
+        )
+        for relative, call in sites:
+            with self.subTest(relative=relative):
+                source = (root / relative).read_text()
+                method = source[source.index("std::optional<request_iteration_t> request (int stream)"):]
+                begin = method.index("begin_operation (started")
+                creation = method.index(call, begin)
+                self.assertLess(method.index("try {", begin), creation)
+                self.assertLess(creation, method.index("catch (...) {", creation))
+                self.assertIn("complete_operation (started, std::current_exception ())", method)
+
     def test_cpp_diagnostic_enables_the_framework_mesh_trace(self):
         with tempfile.TemporaryDirectory() as folder:
             cell = Path(folder)

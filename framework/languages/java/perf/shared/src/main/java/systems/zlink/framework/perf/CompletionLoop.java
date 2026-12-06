@@ -10,6 +10,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 import java.util.function.IntFunction;
 import java.util.function.Supplier;
+import systems.zlink.framework.channels.ZLinkRequestStage;
 
 /**
  * Runs sequential asynchronous operations; a stage that is already complete continues the loop
@@ -20,9 +21,16 @@ public final class CompletionLoop {
 
     /** One operation and the recording its scenario does when the operation completes. */
     public record Iteration<T>(
-            CompletionStage<T> stage, BiConsumer<? super T, ? super Throwable> completed) {
+            CompletionStage<T> stage,
+            CompletionStage<?> admitted,
+            BiConsumer<? super T, ? super Throwable> completed) {
+        public Iteration(CompletionStage<T> stage, BiConsumer<? super T, ? super Throwable> completed) {
+            this(stage, stage instanceof ZLinkRequestStage<?> request ? request.admitted() : stage, completed);
+        }
+
         public Iteration {
             Objects.requireNonNull(stage);
+            Objects.requireNonNull(admitted);
             Objects.requireNonNull(completed);
         }
     }
@@ -83,6 +91,10 @@ public final class CompletionLoop {
                                                                 }
                                                             }
                                                         });
+                                        current.admitted()
+                                                .handle((ignored, error) -> null)
+                                                .toCompletableFuture()
+                                                .join();
                                         if (++stream == streams) {
                                             stream = 0;
                                             Thread.yield();
