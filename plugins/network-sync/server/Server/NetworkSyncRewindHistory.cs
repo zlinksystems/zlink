@@ -6,8 +6,16 @@ namespace Zlink.NetworkSync.Server;
 public readonly record struct NetworkSyncRewindFrame<TRewind>(
     long FromTick, TRewind From, long ToTick, TRewind To, double Fraction);
 
+internal interface INetworkSyncRewindHistory
+{
+    bool TryGetFrame<T>(NetworkSyncActionValidation? validation, out NetworkSyncRewindFrame<T> frame);
+    void Initialize(int capacity);
+    void Capture(long tick);
+    void ResetEpoch();
+}
+
 /// <summary>Stores game-provided state snapshots for validated action rewind queries.</summary>
-public sealed class NetworkSyncRewindHistory<TRewind> : INetworkSyncRewindHistory
+internal sealed class NetworkSyncRewindHistory<TRewind> : INetworkSyncRewindHistory
 {
     private readonly Func<TRewind> _capture;
     private Entry[] _entries = [];
@@ -45,7 +53,7 @@ public sealed class NetworkSyncRewindHistory<TRewind> : INetworkSyncRewindHistor
     }
 
     /// <summary>Gets the recorded states surrounding an accepted or clamped action view time.</summary>
-    public bool TryGet(NetworkSyncActionValidation? validation, out NetworkSyncRewindFrame<TRewind> frame)
+    internal bool TryGet(NetworkSyncActionValidation? validation, out NetworkSyncRewindFrame<TRewind> frame)
     {
         if (validation is { Status: NetworkSyncActionValidationStatus.Accepted or NetworkSyncActionValidationStatus.Clamped } value
             && TryRead(value.FromTick, out var from) && TryRead(value.ToTick, out var to))

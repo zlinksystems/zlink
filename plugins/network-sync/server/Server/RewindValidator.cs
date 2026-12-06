@@ -2,14 +2,6 @@ using Zlink.NetworkSync.Simulation;
 
 namespace Zlink.NetworkSync.Server;
 
-[Obsolete("Use NetworkSyncOptions.RewindFailure (NetworkSyncRewindFailurePolicy). Removed in the next release.")]
-public enum RewindFailurePolicy
-{
-    Reject,
-    Current,
-    Clamp
-}
-
 /// <summary>Validates client view-time claims against snapshots admitted for one recipient.</summary>
 internal sealed class RewindValidator(string matchId, long timestampFrequency, int tickRate,
     TimeSpan maxInterpolationDelay)

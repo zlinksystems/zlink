@@ -145,16 +145,6 @@ public sealed class NetworkSyncSpotTests
             (step.Players[0].Source, step.Players[0].Input)));
     }
 
-    [Fact]
-    public async Task LegacyGetMissingInputStillSuppliesTheMissingValue()
-    {
-        var spot = new LegacyGameSpot();
-        var run = Start(spot);
-        await run.Join("a");
-        run.Tick(1);
-        Assert.Equal(42, spot.Steps[0].Players[0].Input);
-    }
-
     // ---- rewind (11 section 4.2) ----
 
     [Fact]
@@ -219,29 +209,6 @@ public sealed class NetworkSyncSpotTests
             spot.Calls);
         await ((IZLinkUserSpotActorLifecycle<IZLinkActor>)spot).OnActorJoinAsync("a", default!, default);
         Assert.Equal("Join:a", spot.Calls[^1]);
-    }
-
-    [Fact]
-    public async Task OldNamesStillWorkWhenOnlyTheyAreOverridden()
-    {
-        var spot = new LegacyGameSpot();
-        var run = Start(spot);
-        await run.Join("a");
-        await run.Lifecycle.OnDisconnectActorAsync(run.Actor("a"), default);
-        await run.Lifecycle.OnLeaveActorAsync(run.Actor("a"), default);
-        await ((IZLinkSpot)spot).OnClosingAsync(default!, default);
-        await ((IZLinkUserSpotActorLifecycle<IZLinkActor>)spot).OnActorJoinAsync("a", default!, default);
-        Assert.Equal(["ConfigureMatch", "OnMatchInitialize", "OnPlayerJoined:a", "OnPlayerDisconnected:a",
-            "OnPlayerLeft:a", "OnMatchClosing", "Admit:a"], spot.Calls);
-    }
-
-    [Fact]
-    public async Task OnlyTheNewNameRunsWhenBothAreOverridden()
-    {
-        var spot = new BothNamesSpot();
-        var run = Start(spot);
-        await run.Join("a");
-        Assert.Equal(["Configure", "Initialize", "Joined:a"], spot.Calls);
     }
 
     [Fact]
@@ -564,6 +531,10 @@ public sealed class NetworkSyncSpotTests
             }
         }
 
+        protected override ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+            string actorId, ZLinkMessage request, CancellationToken ct) =>
+            ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
         public override void Step(in NetworkSyncStep<int, int> step)
         {
             LastTick = step.Tick;
@@ -629,77 +600,6 @@ public sealed class NetworkSyncSpotTests
         public override int MissingInput(string actorId) => 99;
     }
 
-#pragma warning disable CS0618 // The obsolete names are what these Spots test.
-    public sealed class LegacyGameSpot(Rig? rig = null) : GameBase(rig ?? new())
-    {
-        protected override void ConfigureMatch(NetworkSyncMatchBuilder match) => Calls.Add("ConfigureMatch");
-        protected override ValueTask OnMatchInitializeAsync(CancellationToken ct)
-        {
-            Calls.Add("OnMatchInitialize");
-            return ValueTask.CompletedTask;
-        }
-
-        protected override ValueTask<ZLinkSpotActorJoinResult> AdmitPlayerAsync(
-            string actorId, ZLinkMessage request, CancellationToken ct)
-        {
-            Calls.Add("Admit:" + actorId);
-            return ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
-        }
-
-        protected override ValueTask OnPlayerJoinedAsync(IZLinkActor actor, CancellationToken ct) =>
-            Record("OnPlayerJoined:", actor);
-
-        protected override ValueTask OnPlayerLeftAsync(IZLinkActor actor, CancellationToken ct) =>
-            Record("OnPlayerLeft:", actor);
-
-        protected override ValueTask OnPlayerDisconnectedAsync(IZLinkActor actor, CancellationToken ct) =>
-            Record("OnPlayerDisconnected:", actor);
-
-        protected override ValueTask OnMatchClosingAsync(ZLinkSpotClosingContext context, CancellationToken ct)
-        {
-            Calls.Add("OnMatchClosing");
-            return ValueTask.CompletedTask;
-        }
-
-        protected override int GetMissingInput(string actorId) => 42;
-
-        private ValueTask Record(string name, IZLinkActor actor)
-        {
-            Calls.Add(name + actor.Context.ActorId);
-            return ValueTask.CompletedTask;
-        }
-    }
-
-    public sealed class BothNamesSpot(Rig? rig = null) : GameBase(rig ?? new())
-    {
-        protected override void Configure() => Calls.Add("Configure");
-        protected override void ConfigureMatch(NetworkSyncMatchBuilder match) => Calls.Add("ConfigureMatch");
-        protected override ValueTask OnInitializeAsync(CancellationToken ct)
-        {
-            Calls.Add("Initialize");
-            return ValueTask.CompletedTask;
-        }
-
-        protected override ValueTask OnMatchInitializeAsync(CancellationToken ct)
-        {
-            Calls.Add("OnMatchInitialize");
-            return ValueTask.CompletedTask;
-        }
-
-        protected override ValueTask OnJoinedActorAsync(IZLinkActor actor, CancellationToken ct)
-        {
-            Calls.Add("Joined:" + actor.Context.ActorId);
-            return ValueTask.CompletedTask;
-        }
-
-        protected override ValueTask OnPlayerJoinedAsync(IZLinkActor actor, CancellationToken ct)
-        {
-            Calls.Add("OnPlayerJoined:" + actor.Context.ActorId);
-            return ValueTask.CompletedTask;
-        }
-    }
-#pragma warning restore CS0618
-
     public sealed class RewindSpot(Rig? rig = null) : GameBase(rig ?? new()), INetworkSyncRewindable<int>
     {
         public int RewindCaptures;
@@ -714,6 +614,10 @@ public sealed class NetworkSyncSpotTests
         : NetworkSyncSpot<NoCaptureSpot, IZLinkActor, int, int, int>(
             (rig ??= new()).Context, NullLogger.Instance, rig.SessionFor, rig.Clock)
     {
+        protected override ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+            string actorId, ZLinkMessage request, CancellationToken ct) =>
+            ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
         public override void Step(in NetworkSyncStep<int, int> step)
         {
         }
