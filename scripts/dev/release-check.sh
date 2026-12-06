@@ -119,6 +119,21 @@ check_version_sync() {
     fi
 }
 
+check_unity_webgl_package() {
+    local root=$1 node_root="$root/framework/languages/node"
+    local bundle="$node_root/packages/stream-connector/dist/browser/index.global.js"
+    local prepare='cd framework/languages/node && npm ci && node scripts/esbuild-bundle.mjs packages/stream-connector/src/index.ts --bundle --format=iife --global-name=ZlinkStreamConnectorBundle --platform=browser --target=es2019 --supported:bigint=true --outfile=packages/stream-connector/dist/browser/index.global.js'
+    if ! command -v node >/dev/null 2>&1; then
+        record_check 버전 framework/node FAIL 'Unity WebGL jspre 검사 불가: node 없음'
+    elif [[ ! -f "$bundle" ]]; then
+        record_check 버전 framework/node FAIL "Unity WebGL jspre 검사 불가: browser IIFE 번들 없음; 준비: $prepare"
+    elif (cd "$node_root" && node scripts/sync-unity-webgl-package.mjs --check >/dev/null 2>&1); then
+        record_check 버전 framework/node PASS 'Unity WebGL jspre --check'
+    else
+        record_check 버전 framework/node FAIL 'Unity WebGL jspre --check: 생성 결과와 불일치'
+    fi
+}
+
 check_release_notes() {
     local root=$1 base missing=()
     if [[ "$RELEASE_TARGET" == core ]]; then
@@ -1088,6 +1103,9 @@ main() {
     printf '릴리스 사전 검사: %s%s %s\n' "$RELEASE_TARGET" "${RELEASE_LANGUAGE:+/$RELEASE_LANGUAGE}" "$RELEASE_VERSION"
 
     check_version_sync "$root"
+    if [[ "$RELEASE_TARGET/$RELEASE_LANGUAGE" == framework/node ]]; then
+        check_unity_webgl_package "$root"
+    fi
     check_release_notes "$root"
     check_package_metadata "$root"
     print_check_table
