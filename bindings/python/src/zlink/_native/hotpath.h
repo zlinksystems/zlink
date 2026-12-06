@@ -2157,6 +2157,15 @@ static PyObject *drain_capture (PyObject *entry, zlink_completion_t *rec, PyObje
         result = entry_capture_impl (entry, rec, completion, module, native);
     else {
         PyObject *own = completion ? Py_NewRef (completion) : completion_object_from_record (module, rec);
+        if (!own && !completion) {
+            /* No copy to hand over: the drain no longer holds the record, close it here. */
+            PyObject *type, *value, *tb;
+            PyErr_Fetch (&type, &value, &tb);
+            Py_BEGIN_ALLOW_THREADS
+            zlink_completion_close (rec);
+            Py_END_ALLOW_THREADS
+            PyErr_Restore (type, value, tb);
+        }
         result = own ? PyObject_CallFunctionObjArgs (method, own, NULL) : NULL;
         Py_XDECREF (own);
     }
@@ -2176,6 +2185,39 @@ static PyObject *drain_close (int direct, PyObject *close, PyObject *pointer, zl
         Py_RETURN_NONE;
     }
     return PyObject_CallFunctionObjArgs (close, pointer, NULL);
+}
+
+/* The address a ctypes function object calls, 0 when it is not one. */
+static uintptr_t ffi_function_address (PyObject *ctypes, PyObject *function)
+{
+    PyObject *cfunc_type = PyObject_GetAttrString (ctypes, "_CFuncPtr");
+    PyObject *pointer_type = PyObject_GetAttrString (ctypes, "c_void_p");
+    uintptr_t address = 0;
+    if (cfunc_type && pointer_type && PyType_Check (cfunc_type)
+        && PyObject_TypeCheck (function, (PyTypeObject *) cfunc_type)) {
+        PyObject *cast = PyObject_CallMethod (ctypes, "cast", "OO", function, pointer_type);
+        PyObject *value = cast ? PyObject_GetAttrString (cast, "value") : NULL;
+        if (value && value != Py_None)
+            address = (uintptr_t) PyLong_AsVoidPtr (value);
+        Py_XDECREF (value);
+        Py_XDECREF (cast);
+    }
+    Py_XDECREF (cfunc_type);
+    Py_XDECREF (pointer_type);
+    if (PyErr_Occurred ())
+        PyErr_Clear ();
+    return address;
+}
+
+/* The one decision whether the FFI callables are the libzlink functions this
+ * extension is linked to: only then may a record be received and closed by
+ * calling libzlink directly. A patched seam, a CFUNCTYPE wrapper of a Python
+ * callable or a function of another library takes the ctypes path. Computed
+ * on every drain call, never cached, because the seam can be patched. */
+static int ffi_is_direct (PyObject *ctypes, PyObject *receive, PyObject *close)
+{
+    return ffi_function_address (ctypes, receive) == (uintptr_t) &zlink_completion_recv
+      && ffi_function_address (ctypes, close) == (uintptr_t) &zlink_completion_close;
 }
 
 static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
@@ -2200,7 +2242,7 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
     int live = 0;
     Py_ssize_t processed = 0;
     zlink_completion_t record;
-    int direct = 0;
+    int direct = 0, direct_errno = 0;
     memset (&record, 0, sizeof (record));
     if (!native || !completion_type || !receive || !close || !byref
         || !send_type || !request_type || !retries || !flags)
@@ -2208,13 +2250,7 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
     /* When the FFI callables are the real ctypes functions the drain calls
      * the same libzlink symbols itself; anything else (a patched seam) takes
      * the ctypes path below. */
-    PyObject *cfunc_type = PyObject_GetAttrString (ctypes, "_CFuncPtr");
-    if (!cfunc_type)
-        PyErr_Clear ();
-    direct = cfunc_type && PyType_Check (cfunc_type)
-      && PyObject_TypeCheck (receive, (PyTypeObject *) cfunc_type)
-      && PyObject_TypeCheck (close, (PyTypeObject *) cfunc_type);
-    Py_XDECREF (cfunc_type);
+    direct = ffi_is_direct (ctypes, receive, close);
     while (1) {
         /* `_public_owner` and the `entries` lookup below are read without the owner lock: each is a
          * single attribute or dict operation under a GIL-enabled CPython (the module declares no
@@ -2247,6 +2283,8 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
             /* ctypes releases the GIL around the foreign call; so does this. */
             Py_BEGIN_ALLOW_THREADS
             rc = (long) zlink_completion_recv (raw, &record, ZLINK_DONTWAIT);
+            /* Read where Core set it: the ctypes zlink_errno swaps in its own saved errno first. */
+            direct_errno = rc == ZLINK_RECV_OK || rc == ZLINK_RECV_NO_DATA ? 0 : zlink_errno ();
             Py_END_ALLOW_THREADS
         } else {
             completion = PyObject_CallObject (completion_type, NULL);
@@ -2284,7 +2322,7 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
         if (rc == ZLINK_RECV_NO_DATA)
             break;
         if (rc != ZLINK_RECV_OK) {
-            PyObject *err = hot_call (native, hp_zlink_errno, NULL);
+            PyObject *err = direct ? PyLong_FromLong (direct_errno) : hot_call (native, hp_zlink_errno, NULL);
             /* Decision owner: Python RecvError/RecvResult map the recv code; C only reports it. */
             PyObject *error = err ? hot_call (module, hp_RecvError, "lO", rc, err) : NULL;
             Py_XDECREF (err);
@@ -2349,9 +2387,10 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
             if (record.kind == ZLINK_COMPLETION_WRITABLE
                 && (PyObject_TypeCheck (entry, (PyTypeObject *) send_type)
                     || PyObject_TypeCheck (entry, (PyTypeObject *) request_type))) {
-                live = 0;
+                /* The record stays live (closed at done) until its copy exists. */
                 if (!completion && !(completion = completion_object_from_record (module, &record)))
                     goto done;
+                live = 0;
                 /* Decision owner: owner._capture_writable (Python) decides whether a
                  * WRITABLE record needs a retry; C only queues the entry. */
                 PyObject *retry = hot_call (owner, hp__capture_writable, "OO", entry, completion);
