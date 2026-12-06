@@ -61,6 +61,8 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    정확히 같은지 검증하고, Core 릴리스 아카이브(`scripts/local-package/core/fetch-release.sh`)를 받아
    빌드·테스트·패키징한다. CI에서 Core를 다시 빌드하지 않는다.
 3. Framework: 대상 언어 VERSION을 갱신하고 `framework-<language>/vA.B.C` 태그를 push한다.
+   Framework Node의 릴리스 사전 검사는 `sync-unity-webgl-package.mjs --check`만 실행해 Unity WebGL jspre의 일치 여부를 확인한다.
+   검사 전에 `framework/languages/node`에서 `npm ci && node scripts/esbuild-bundle.mjs packages/stream-connector/src/index.ts --bundle --format=iife --global-name=ZlinkStreamConnectorBundle --platform=browser --target=es2019 --supported:bigint=true --outfile=packages/stream-connector/dist/browser/index.global.js`로 브라우저 IIFE 번들을 만든다.
    C++·Node·JVM은 `framework-release.yml`, .NET은 `release-dotnet.yml`이 해당 언어 패키지만
    배포한다. 워크플로우는 pin한 binding 패키지가 레지스트리에서 실제로 제공될 때까지 기다린다.
    C++는 태그 전에 릴리스 브랜치에서 레시피를 쓴다(#1941). 버전 갱신을 커밋한 뒤
