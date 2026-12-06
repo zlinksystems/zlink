@@ -50,6 +50,8 @@
     X(_release_native_wait_locked) \
     X(_release_payload) \
     X(_reply_owner) \
+    X(_raw) \
+    X(_reply_payload) \
     X(_router_socket) \
     X(_settled) \
     X(_socket) \
@@ -204,6 +206,46 @@ static PyObject *part_bytes_view (PyObject *part, PyObject *as_view)
     PyObject *view = PyObject_CallMethodObjArgs (module, hp__as_bytes_view, part, NULL);
     Py_DECREF (module);
     return view;
+}
+
+/* Borrowed owner of a native-owned received part, or NULL (no error set) for
+ * any other object. */
+static native_parts_owner_t *native_received_owner (PyObject *part)
+{
+    if (!PyObject_TypeCheck (part, &received_part_base_type))
+        return NULL;
+    PyObject *owner = PyObject_GetAttr (part, received_owner_name);
+    if (!owner) {
+        PyErr_Clear ();
+        return NULL;
+    }
+    int native = Py_TYPE (owner) == &native_parts_owner_type;
+    Py_DECREF (owner);
+    return native ? (native_parts_owner_t *) owner : NULL;
+}
+
+/* Clone one open native received part into the caller's slot; the received
+ * message keeps its own part open. Returns 1 when the part is not natively
+ * owned, so the caller falls back to the generic path. */
+static int clone_native_received_part (PyObject *part, zlink_msg_t *destination)
+{
+    native_parts_owner_t *owner = native_received_owner (part);
+    if (!owner)
+        return 1;
+    PyObject *index_obj = PyObject_GetAttr (part, received_index_name);
+    if (!index_obj)
+        return -1;
+    Py_ssize_t index;
+    int rc = native_parts_owner_index (owner, index_obj, &index);
+    Py_DECREF (index_obj);
+    if (rc != 0)
+        return -1;
+    int err = 0;
+    rc = init_cloned_message (destination, &owner->parts[index], &err);
+    if (rc == 0)
+        return 0;
+    set_part_config_error (rc, err);
+    return -1;
 }
 
 /* Initialize the caller's slot, or return a separately owned ctypes slot for
@@ -473,7 +515,8 @@ fail:;
 static int submit_payload_parts (unsigned long long handle, PyObject *target,
                                  PyObject *payload, int sequence, Py_ssize_t count,
                                  PyObject *message_type, PyObject *received_type,
-                                 PyObject *as_view, int *rc, int *err)
+                                 PyObject *as_view, uint64_t reply_token,
+                                 int *rc, int *err)
 {
     zlink_msg_t inline_parts[SUBMIT_INLINE_PARTS];
     zlink_msg_t *parts = count <= SUBMIT_INLINE_PARTS ? inline_parts
@@ -487,6 +530,14 @@ static int submit_payload_parts (unsigned long long handle, PyObject *target,
     for (; initialized < count; ++initialized) {
         PyObject *part = sequence
           ? PySequence_Fast_GET_ITEM (payload, initialized) : payload;
+        if (reply_token) {
+            /* A reply clones the received part and leaves it open. */
+            int cloned = clone_native_received_part (part, &parts[initialized]);
+            if (cloned < 0)
+                goto done;
+            if (cloned == 0)
+                continue;
+        }
         if (materialize_part (part, NULL, message_type, received_type,
                               as_view, &parts[initialized], NULL) != 0)
             goto done;
@@ -498,7 +549,7 @@ static int submit_payload_parts (unsigned long long handle, PyObject *target,
     *rc = submit_native_parts ((void *) (uintptr_t) handle,
                                target == Py_None ? NULL : &rid, parts,
                                (size_t) count, ZLINK_SEND_FLAGS_NONE, NULL, NULL,
-                               0, 0, 0, 0, NULL, err);
+                               0, 0, reply_token != 0, reply_token, NULL, err);
     /* The Core terminal consumes the entire input array on every result. */
     initialized = 0;
     result = 0;
@@ -522,7 +573,7 @@ static PyObject *py_submit_payload_sync (PyObject *self, PyObject *args)
     Py_ssize_t count = payload_part_count (payload, sequence);
     int rc, err;
     if (count < 0 || submit_payload_parts (handle, target, payload, sequence, count,
-                                            message_type, received_type, as_view, &rc, &err) < 0)
+                                            message_type, received_type, as_view, 0, &rc, &err) < 0)
         return NULL;
     return Py_BuildValue ("ii", rc, err);
 }
@@ -643,7 +694,7 @@ static PyObject *managed_send_op_submit_buffers (managed_send_op_t *op,
 
     int rc, err;
     if (submit_payload_parts (handle, op->target, payload, count > 1, count,
-                              NULL, NULL, NULL, &rc, &err) < 0)
+                              NULL, NULL, NULL, 0, &rc, &err) < 0)
         return NULL;
     if (rc == ZLINK_SUBMIT_OK)
         Py_RETURN_NONE;
@@ -765,6 +816,185 @@ static PyObject *py_managed_send_op (PyObject *self, PyObject *const *args,
     op->payload = NULL;
     op->parts = NULL;
     op->submitted = 0;
+    PyObject_GC_Track (op);
+    return (PyObject *) op;
+}
+
+/* ROUTER reply builder. Plain byte parts are submitted in one native call
+ * without a Python frame; every other payload keeps the socket's Python
+ * `_reply_payload` path, so ownership and error contracts are unchanged. */
+static PyObject *bound_routing_type;
+
+typedef struct managed_reply_op_t
+{
+    managed_send_op_t send;
+    PyObject *token;
+} managed_reply_op_t;
+
+static int managed_reply_op_traverse (managed_reply_op_t *op, visitproc visit, void *arg)
+{
+    Py_VISIT (op->token);
+    return managed_send_op_traverse (&op->send, visit, arg);
+}
+
+static int managed_reply_op_clear (managed_reply_op_t *op)
+{
+    Py_CLEAR (op->token);
+    return managed_send_op_clear (&op->send);
+}
+
+static void managed_reply_op_dealloc (managed_reply_op_t *op)
+{
+    PyObject_GC_UnTrack (op);
+    managed_reply_op_clear (op);
+    PyObject_GC_Del (op);
+}
+
+/* Only bytes, bytearray and natively owned received parts take the native
+ * path; Message, memoryview and everything else keep the Python path. */
+static int managed_reply_op_native_payload (PyObject *payload, Py_ssize_t count)
+{
+    for (Py_ssize_t i = 0; i < count; ++i) {
+        PyObject *part = count == 1 ? payload : PyTuple_GET_ITEM (payload, i);
+        if (!PyBytes_CheckExact (part) && !PyByteArray_CheckExact (part)
+            && !native_received_owner (part))
+            return 0;
+    }
+    return 1;
+}
+
+static PyObject *managed_reply_op_python_submit (managed_reply_op_t *op)
+{
+    PyObject *parts = NULL;
+    if (op->send.parts) {
+        parts = PySequence_List (op->send.parts);
+    } else {
+        parts = PyList_New (1);
+        if (parts)
+            PyList_SET_ITEM (parts, 0, Py_NewRef (op->send.payload));
+    }
+    if (!parts)
+        return NULL;
+    PyObject *result = PyObject_CallMethodObjArgs (
+      op->send.socket, hp__reply_payload, op->send.target, op->token, parts, NULL);
+    Py_DECREF (parts);
+    return result;
+}
+
+static PyObject *managed_reply_op_submit (managed_reply_op_t *op,
+                                          PyObject *Py_UNUSED (ignored))
+{
+    if (managed_send_op_check_open (&op->send) < 0)
+        return NULL;
+    Py_ssize_t count = op->send.parts ? PyTuple_GET_SIZE (op->send.parts)
+                                      : (op->send.payload != NULL);
+    if (count == 0)
+        return raise_submit_error (ZLINK_SUBMIT_INVALID_ARGUMENT, 0), NULL;
+    op->send.submitted = 1;
+
+    PyObject *payload = op->send.payload;
+    if (op->send.parts)
+        payload = count == 1 ? PyTuple_GET_ITEM (op->send.parts, 0) : op->send.parts;
+    int copy = managed_reply_op_native_payload (payload, count);
+
+    PyObject *rid = op->send.target;
+    PyObject *raw = NULL;
+    if (copy && !PyBytes_CheckExact (rid)) {
+        copy = bound_routing_type
+          && PyObject_TypeCheck (rid, (PyTypeObject *) bound_routing_type);
+        if (copy) {
+            raw = PyObject_GetAttr (rid, hp__raw);
+            if (!raw)
+                return NULL;
+            rid = raw;
+        }
+    }
+    if (copy && !(PyBytes_CheckExact (rid) && PyBytes_GET_SIZE (rid) > 0
+                  && PyBytes_GET_SIZE (rid) <= 255))
+        copy = 0;
+
+    unsigned long long handle = 0, token = 0;
+    if (copy) {
+        PyObject *handle_obj = socket_handle_object (op->send.socket);
+        if (!handle_obj) {
+            Py_XDECREF (raw);
+            return NULL;
+        }
+        copy = PyLong_Check (handle_obj);
+        if (copy)
+            handle = PyLong_AsUnsignedLongLongMask (handle_obj);
+        Py_DECREF (handle_obj);
+    }
+    if (copy) {
+        PyObject *value = PyObject_GetAttr (op->token, hp__value);
+        if (!value) {
+            Py_XDECREF (raw);
+            return NULL;
+        }
+        token = PyLong_AsUnsignedLongLong (value);
+        Py_DECREF (value);
+        if (token == (unsigned long long) -1 && PyErr_Occurred ()) {
+            Py_XDECREF (raw);
+            return NULL;
+        }
+        copy = token != 0;
+    }
+    if (!copy) {
+        Py_XDECREF (raw);
+        return managed_reply_op_python_submit (op);
+    }
+
+    int rc, err;
+    int failed = submit_payload_parts (handle, rid, payload, count > 1, count,
+                                       NULL, NULL, NULL, token, &rc, &err);
+    Py_XDECREF (raw);
+    if (failed < 0)
+        return NULL;
+    if (rc == ZLINK_SUBMIT_OK)
+        Py_RETURN_NONE;
+    raise_submit_error (rc, err);
+    return NULL;
+}
+
+static PyMethodDef managed_reply_op_methods[] = {
+  {"message", (PyCFunction) (void (*)(void)) managed_send_op_message,
+   METH_FASTCALL | METH_KEYWORDS, "message($self, /, payload)\n--\n\nAdd one payload part."},
+  {"messages", (PyCFunction) managed_send_op_messages, METH_VARARGS,
+   "messages($self, /, *payloads)\n--\n\nAdd payload parts in order."},
+  {"submit", (PyCFunction) managed_reply_op_submit, METH_NOARGS,
+   "submit($self, /)\n--\n\nSubmit the reply."},
+  {NULL, NULL, 0, NULL},
+};
+
+static PyTypeObject managed_reply_op_type = {
+  PyVarObject_HEAD_INIT (NULL, 0)
+  .tp_name = "zlink._native._zlink_native.ManagedReplyOp",
+  .tp_basicsize = sizeof (managed_reply_op_t),
+  .tp_dealloc = (destructor) managed_reply_op_dealloc,
+  .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
+  .tp_traverse = (traverseproc) managed_reply_op_traverse,
+  .tp_clear = (inquiry) managed_reply_op_clear,
+  .tp_methods = managed_reply_op_methods,
+};
+
+static PyObject *py_managed_reply_op (PyObject *self, PyObject *const *args,
+                                      Py_ssize_t nargs)
+{
+    (void) self;
+    if (nargs != 3) {
+        PyErr_SetString (PyExc_TypeError,
+                         "managed_reply_op requires a socket, routing id and token");
+        return NULL;
+    }
+    managed_reply_op_t *op = PyObject_GC_New (managed_reply_op_t, &managed_reply_op_type);
+    if (!op)
+        return NULL;
+    op->send.socket = Py_NewRef (args[0]);
+    op->send.target = Py_NewRef (args[1]);
+    op->send.payload = NULL;
+    op->send.parts = NULL;
+    op->send.submitted = 0;
+    op->token = Py_NewRef (args[2]);
     PyObject_GC_Track (op);
     return (PyObject *) op;
 }
