@@ -16,6 +16,8 @@ public class TestConnector : DispatchProxy
 
     public List<(string Name, ZlinkStreamEncodedPayload Payload)> Sent { get; } = new();
     public int Subscriptions => _handlers.Count;
+    /// <summary>When set, the next input send throws this exception instead of being recorded.</summary>
+    public Exception? FailNextInputSend { get; set; }
     private ZlinkStreamConnectorOptions Options { get; } = new() { Endpoint = new Uri("tcp://localhost:1") };
 
     public static (IZlinkStreamConnector Connector, TestConnector Transport) Create()
@@ -82,6 +84,11 @@ public class TestConnector : DispatchProxy
         public ValueTask Async(CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (_name == "NetworkSyncInputV1" && transport.FailNextInputSend is { } failure)
+            {
+                transport.FailNextInputSend = null;
+                throw failure;
+            }
             transport.Sent.Add((_name ?? transport.Options.NameResolver.Resolve(payload.MessageType!), payload));
             return default;
         }
