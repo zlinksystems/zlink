@@ -127,13 +127,33 @@ public sealed class ChannelEchoOnlyScenario(
                 await client.SendToChannel(config.channelName!, request).Async();
             else
             {
-                var reply = await client
+                var pending = client
                     .RequestToChannel(config.channelName!, request)
                     .Timeout(measurement.CallTimeout())
                     .Async<PerfEchoReply>();
-                PayloadPattern.ValidateIdentity(request, reply);
-                measurement.Pattern.Validate(reply.payload);
+                var completion = CompleteRequestAsync(pending, request, started);
+                await ServerDrivenStreams.AwaitAdmissionAsync(pending.Admitted, completion);
+                return;
             }
+            measurement.CompleteOperation(started);
+        }
+        catch (Exception error)
+        {
+            measurement.CompleteOperation(started, error);
+        }
+    }
+
+    private async Task CompleteRequestAsync(
+        ZLinkRequest<PerfEchoReply> pending,
+        PerfEchoRequest request,
+        long started
+    )
+    {
+        try
+        {
+            var reply = await pending.ConfigureAwait(false);
+            PayloadPattern.ValidateIdentity(request, reply);
+            measurement.Pattern.Validate(reply.payload);
             measurement.CompleteOperation(started);
         }
         catch (Exception error)
