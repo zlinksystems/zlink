@@ -175,7 +175,7 @@ public readonly struct NetworkSyncAction<TAction>
 ```
 
 - `Epoch`는 시간축 번호이고 `Tick`은 서버가 센 틱 번호이다. 플레이어별 `LastAppliedInputTick`은 그 플레이어의 입력이 마지막으로 적용된 틱이며 아직 없으면 `null`이다. 둘 다 지금 구현의 값을 입력 뷰에 다시 넣은 것이다(확정: 07:52 추천 결정). 지금은 `Step(epoch, tick, inputs)`의 인자와 `NetworkSyncPlayerInput.LastAppliedInputTick`이다.
-- `Players`는 이 틱에 입력을 정한 플레이어들이다. `ReadOnlySpan`의 원소로 쓰려면 원소 타입이 `ref struct`일 수 없으므로 `NetworkSyncPlayerInput`을 `readonly struct`로 두고 `Players`는 `ReadOnlySpan`으로 둔다(제안자 결정, 승인 대기. v2 문서는 `NetworkSyncPlayerInput`을 `ref struct`로 두었다).
+- `Players`는 이 틱에 입력을 정한 플레이어들이다. `ReadOnlySpan`의 원소로 쓰려면 원소 타입이 `ref struct`일 수 없으므로 `NetworkSyncPlayerInput`을 `readonly struct`로 두고 `Players`는 `ReadOnlySpan`으로 둔다(확정: 07:52 추천 결정. v2 문서는 `NetworkSyncPlayerInput`을 `ref struct`로 두었다).
 - `DeltaTime`은 틱 하나의 길이이며 `1 / TickRate`초이다(제안). 게임은 이것으로 이동량을 계산하고 `TickRate`를 따로 알 필요가 없다. 반올림 규칙은 [틱 루프 §6](04-tick-loop.ko.md#6-미정)이 적는다.
 - `Input`은 이 틱에 받은 입력, 직전 입력을 유지한 값, `MissingInput`이 만든 값 중 하나이다. 어느 쪽인지는 `Source`(`Received`, `Held`, `Missing`)가 알려 준다(제안. `Source`가 지금의 `UsedFallbackInput`을 대신한다). wire의 `used_fallback_input`은 `Held`와 `Missing`일 때 참이다. 규칙은 [입력과 스냅샷 §3](05-input-and-snapshot.ko.md#3-틱에-쓰는-입력-정하기)이 소유한다.
 - `Actions`의 `Id`는 client가 붙인 `action_id`이다. `Validation`은 보기 시각(`view`)이 없는 행동이면 `null`이고, 있으면 서버의 검증 결과이다. 보기 시각을 실은 행동의 되감기 조회는 §4.2의 `TryGetRewound`로 한다.
@@ -237,9 +237,9 @@ public readonly struct NetworkSyncFrame<TState>
 }
 ```
 
-- 생성자는 스냅샷 간격을 받지 않는다(확정: 07:05 승인, v2 §2.3). 서버가 스냅샷 간격을 앵커의 선택 필드 `snapshot_us`로 알리고(필드 추가는 wire 변경이므로 제안, wire 문서 개정과 함께), 없으면(옛 서버) 50밀리초를 쓴다([타임라인 앵커 §1](03-timeline-anchor.ko.md#1-앵커)). 서버의 `SnapshotRate`를 바꿔도 client를 맞출 필요가 없다. 지금은 생성자 인자 `snapshotInterval`(기본 50밀리초)이다.
+- 생성자는 스냅샷 간격을 받지 않는다(확정: 07:05 승인, v2 §2.3). 서버가 스냅샷 간격을 앵커의 선택 필드 `snapshot_us`로 알리고(확정: 07:52 추천 결정. 필드 추가는 wire 변경이므로 wire 문서 부분은 제안, wire 문서 개정과 함께), 없으면(옛 서버) 50밀리초를 쓴다([타임라인 앵커 §1](03-timeline-anchor.ko.md#1-앵커)). 서버의 `SnapshotRate`를 바꿔도 client를 맞출 필요가 없다. 지금은 생성자 인자 `snapshotInterval`(기본 50밀리초)이다.
 - `Attach(connector, matchId)`: 매치의 pong과 스냅샷 handler를 등록하고 연결 상태 변화를 관찰한다. connector는 수동 dispatch(`ZlinkStreamDispatchMode.Manual`)와 기본 JSON codec이어야 한다. 오류는 이미 붙었으면 `InvalidOperationException`, `connector`가 `null`이면 `ArgumentNullException`, `matchId`가 비었거나 connector 옵션이 맞지 않으면 `ArgumentException`, 이미 `Dispose`했으면 `ObjectDisposedException`이다. `matchId`는 서버 Spot의 `SpotId`와 같아야 한다. 재접속 때 다시 부르지 않는다. 연결 상태 변화는 client가 알아서 처리한다([재접속 §2](08-reconnect.ko.md#2-다시-붙을-때)).
-- `Advance(deltaTime, input, ct)`(제안): 프레임마다 connector의 dispatch를 처리한 뒤 한 번 부른다. 지금의 `Update`, `SendInputAsync`, `TryGetClientTickInterval`, `TryGetInterpolation`, `TryGetPredictionTickInterval`을 합친 것이다. 안에서 보낼 때가 된 ping을 보내고, 틱 속도를 조절하고, 보낼 때가 되면 `input`을 입력 패킷으로 보내고, 지금 그릴 스냅샷을 돌려준다. 규칙은 [예측과 롤백 §2.1](06-prediction-and-rollback.ko.md#21-프레임-호출-advance제안)이 소유한다. `Advance`는 `ValueTask`로 유지하고(제안자 결정, 승인 대기. v2 문서는 동기 호출), connector의 dispatch는 지금처럼 게임이 `Advance` 앞에서 부른다(제안자 결정, 승인 대기. 예제 §7).
+- `Advance(deltaTime, input, ct)`(제안): 프레임마다 connector의 dispatch를 처리한 뒤 한 번 부른다. 지금의 `Update`, `SendInputAsync`, `TryGetClientTickInterval`, `TryGetInterpolation`, `TryGetPredictionTickInterval`을 합친 것이다. 안에서 보낼 때가 된 ping을 보내고, 틱 속도를 조절하고, 보낼 때가 되면 `input`을 입력 패킷으로 보내고, 지금 그릴 스냅샷을 돌려준다. 규칙은 [예측과 롤백 §2.1](06-prediction-and-rollback.ko.md#21-프레임-호출-advance제안)이 소유한다. `Advance`는 `ValueTask`로 유지하고(확정: 07:52 추천 결정. v2 문서는 동기 호출), connector의 dispatch는 지금처럼 게임이 `Advance` 앞에서 부른다(확정: 07:52 추천 결정. 예제 §7).
   - 붙지 않았거나 준비 전이면([시간 동기화 §7](02-time-synchronization.ko.md#7-준비-상태)) 입력을 보내지 않고 `HasState`가 `false`이다.
   - 목표 틱이 이미 보낸 목표 틱 이하이면 입력을 보내지 않는다.
   - `ct`가 이미 취소됐으면 `OperationCanceledException`이다. 목표 틱과 `action_id` 부여, 보기 시각 첨부 규칙은 [입력과 스냅샷](05-input-and-snapshot.ko.md)이 소유한다.
@@ -402,7 +402,7 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 - `TryGetRewound<T>`의 `T`가 구성 단계에서 읽은 `TRewind`와 다를 때 던지는 예외의 형식, 한 Spot이 `INetworkSyncRewindable`을 서로 다른 `T`로 둘 이상 구현했을 때의 처리.
 - 델타 인터페이스를 client에 등록하는 호출의 이름과 순서(`Attach` 앞뒤). 인터페이스 이름과 메서드는 07:52 추천 결정이다.
 - `TInput`이 참조 형식인데 `MissingInput`을 구현하지 않은 게임에 구성 단계에서 경고할지(또는 구현을 요구할지)는 정하지 않았다(결정은 구현 전에).
-- `Advance`를 동기 호출로 바꿀 수 있는지(미확인)와 `Advance`가 connector의 dispatch를 대신 부를지의 최종 형태([예측과 롤백 §5](06-prediction-and-rollback.ko.md#5-미정)). 제안은 `ValueTask`이고 dispatch는 게임이 부르는 것이다(제안자 결정, 승인 대기).
+- `Advance`를 동기 호출로 바꿀 수 있는지(미확인)와 `Advance`가 connector의 dispatch를 대신 부를지의 최종 형태([예측과 롤백 §5](06-prediction-and-rollback.ko.md#5-미정)). 제안은 `ValueTask`이고 dispatch는 게임이 부르는 것이다(확정: 07:52 추천 결정).
 - 같은 `epoch`에서 `snapshot_us`가 다른 앵커를 무시할지([타임라인 앵커 §5](03-timeline-anchor.ko.md#5-미정)). 생략 가능한 필드를 wire에 적는 규칙은 wire 소유 문서 [wire v1](../../../../../../plugins/network-sync/protocol/README.md)에 제안으로 적었다.
 - 한 Spot이 `INetworkSyncRewindable`과 관심 영역·델타를 함께 쓸 때 수신자별 되감기 기록 규칙([관심 영역 §4](13-area-of-interest.ko.md#4-client가-보는-상태)).
 
@@ -439,7 +439,7 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 **client**
 - 준비 전에 `Advance`는 입력을 보내지 않고 `HasState`가 `false`이다(제안).
 - 보내지 못한 `Fire`의 행동은 다음 입력에 실린다(제안).
-- 앵커에 `snapshot_us`가 없으면 client는 50밀리초를 쓴다(제안).
+- 앵커에 `snapshot_us`가 없으면 client는 50밀리초를 쓴다(확정: 07:52 추천 결정).
 - 수동 dispatch가 아닌 connector를 `Attach`하면 `ArgumentException`이다.
 - `Attach`를 두 번 부르면 `InvalidOperationException`이다.
 - `EnablePrediction`을 두 번 부르면 `InvalidOperationException`이다(제안).
@@ -448,11 +448,11 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 
 이 절은 위 제안이 지금 구현과 다른 점만 모은다. 제안에서 바꾸지 않는 것: Framework(구독점, 세션 등록, 실행 방식 읽기 같은 Framework API를 더하지 않는다), `NetworkSyncSpot` 기반 클래스와 `TSpot` 타입 인자, `NetworkSyncSession`, 예측 callback, client의 `Attach`, 이름 공간.
 
-**옛 이름의 처리(제안자 결정, 승인 대기): 한 릴리스 동안 `[Obsolete]`로 남긴다.** 이 플러그인은 이미 출시됐으므로(아래 근거) 바로 제거하지 않는다. 대상은 생명주기 이름을 바꾼 일곱 callback(`ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync`), `GetMissingInput`, builder 메서드(`TickRate(...)` 등), `UsedFallbackInput`이다. 그 다음 릴리스에서 제거한다. 출시 전이었다면 바로 제거했을 것이다.
+**옛 이름의 처리(확정: 07:52 추천 결정): 한 릴리스 동안 `[Obsolete]`로 남긴다.** 이 플러그인은 이미 출시됐으므로(아래 근거) 바로 제거하지 않는다. 대상은 생명주기 이름을 바꾼 일곱 callback(`ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync`), `GetMissingInput`, builder 메서드(`TickRate(...)` 등), `UsedFallbackInput`이다. 그 다음 릴리스에서 제거한다. 출시 전이었다면 바로 제거했을 것이다.
 
 **옛 이름과 새 이름의 호출 규칙(제안, 공개 API 변경, 대표님 확인 필요):** 기반 클래스는 새 이름만 호출하고, 새 이름의 기본 구현이 옛 이름을 호출한다. 그래서 옛 이름만 재정의한 게임은 그대로 동작하고, 새 이름만 재정의하면 새 이름만 실행되며, 둘 다 재정의하면 새 이름 재정의만 실행된다(옛 이름은 새 이름 재정의에서 `base`를 부를 때만 실행된다).
 
-**승인 근거(대표님, KST):** 07:05 재설계안 v2 추천안 진행(v2 문서 §2.1~2.3: `INetworkSyncGame`, `NetworkSyncStep`, `Options`, `Advance`, `Fire`, `snapshotInterval` 제거, `EnablePrediction`), 07:08 델타·관심 영역 인터페이스를 포함해 구현, 07:25~26 `NetworkSyncSpot` 편의 기반 클래스, 07:52 '추천대로'(감독자가 올린 §10 추천 결정 15항: `Options` 재정의, `TRewind` 읽기, `Validation` 공개, `Epoch`·`LastAppliedInputTick` 복원, 델타 Encoder/Decoder 분리, `CaptureFor`, `EnablePrediction`, 문서 수정, 옛 이름 처리 등), 07:53 코덱 지원. 아래 '근거' 열이 이 시각 중 어느 것인지 적는다. 어느 것에도 없는 것은 '제안자 결정, 승인 대기'이다.
+**승인 근거(대표님, KST):** 07:05 재설계안 v2 추천안 진행(v2 문서 §2.1~2.3: `INetworkSyncGame`, `NetworkSyncStep`, `Options`, `Advance`, `Fire`, `snapshotInterval` 제거, `EnablePrediction`), 07:08 델타·관심 영역 인터페이스를 포함해 구현, 07:25~26 `NetworkSyncSpot` 편의 기반 클래스, 07:52 '추천대로'(감독자가 07:50 #mcp에 올린 '§10 미정 → 추천 결정': `Options` 재정의, `Players`(`ReadOnlySpan`+`readonly struct`), `Advance`(`ValueTask`, dispatch는 게임), `snapshot_us` 앵커 선택 필드, `TRewind` 읽기, `Validation` 공개, `Epoch`·`LastAppliedInputTick` 복원, 델타 Encoder/Decoder 분리, `CaptureFor`, `EnablePrediction`, 문서 수정, 옛 이름 처리 등), 07:53 코덱 지원. 아래 '근거' 열이 이 시각 중 어느 것인지 적는다. 어느 것에도 없는 것은 '제안자 결정, 승인 대기'이다.
 
 출시 여부 조사(origin/main 기준 git 기록):
 - 서버 NuGet 패키지 `Zlink.NetworkSync.Server`(`IsPackable`, `PackageId`)가 `plugins/network-sync/server/Server/Zlink.NetworkSync.Server.csproj`에 있고, 이 파일과 이를 패키징하는 `.github/workflows/release-dotnet.yml`(`dotnet pack ... Zlink.NetworkSync.Server.csproj`, `lib/net8.0/Zlink.NetworkSync.Server.dll` 확인)이 태그 `framework-dotnet/v0.35.0`에 모두 있다(커밋 `991d77bbff`, #3774).
@@ -463,18 +463,18 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 | 영역 | 지금 | 제안 | 호환 영향 | 근거 |
 |---|---|---|---|---|
 | 핵심 계약 | `NetworkSyncSpot`의 `abstract` `Step(epoch, tick, inputs)`와 `CaptureSnapshot()` | `INetworkSyncGame`의 `Step(in step)`와 `Capture()`(`virtual`)를 기반 클래스가 구현하고 게임이 재정의 | 재정의 시그니처가 바뀌어 컴파일 오류가 된다 | 07:05 승인(v2 §2.1) |
-| 생명주기 이름 | `ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync` | Framework 이름 `Configure`, `OnInitializeAsync`, `OnActorJoinAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync` | 옛 이름은 한 릴리스 `[Obsolete]`로 남기고 다음 릴리스에서 제거한다 | 이름: 07:05 승인(v2 §2.2). `[Obsolete]` 한 릴리스 유지: 제안자 결정, 승인 대기. 옛·새 이름 호출 규칙: 제안, 대표님 확인 필요 |
-| 옵션 | builder 메서드 8개(`TickRate` 등), 하나당 한 번 | `protected virtual NetworkSyncOptions Options`를 재정의, 구성 단계에서 한 번 읽음 | builder 메서드는 한 릴리스 `[Obsolete]`, 다음 릴리스에서 제거 | 07:05 승인(v2 §2.2), `Options` 재정의 07:52 추천 결정. builder `[Obsolete]`: 제안자 결정, 승인 대기 |
+| 생명주기 이름 | `ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync` | Framework 이름 `Configure`, `OnInitializeAsync`, `OnActorJoinAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync` | 옛 이름은 한 릴리스 `[Obsolete]`로 남기고 다음 릴리스에서 제거한다 | 이름: 07:05 승인(v2 §2.2). `[Obsolete]` 한 릴리스 유지: 07:52 추천 결정(출시 확인됨). 옛·새 이름 호출 규칙: 제안, 대표님 확인 필요 |
+| 옵션 | builder 메서드 8개(`TickRate` 등), 하나당 한 번 | `protected virtual NetworkSyncOptions Options`를 재정의, 구성 단계에서 한 번 읽음 | builder 메서드는 한 릴리스 `[Obsolete]`, 다음 릴리스에서 제거 | 07:05 승인(v2 §2.2), `Options` 재정의 07:52 추천 결정. builder `[Obsolete]`: 07:52 추천 결정 |
 | 코덱 | 서버·client 모두 JSON 고정 | 옵션 `Codec`(기본 JSON, Protobuf·MessagePack 지원이 목표) | 기본값이 JSON이라 기존 게임은 영향 없음. wire·client 변경은 미정(§10) | 07:53 코덱 지원. wire·client 변경은 제안 |
 | 공개하지 않는 값 | `WakeupBudget`, `MaxInterpolationDelay`, `OverloadPolicy`를 게임이 바꿀 수 있다 | 내부 값 | 바꾸던 게임은 값을 잃는다. 이 값을 바꾸는 게임이 있는지는 확인하지 않았다(미확인) | 07:05 승인(v2 §2.2) |
 | 입력 유지 | 5틱 고정 | `InputHold` 150밀리초(`⌈InputHold / 틱 길이⌉` 틱) | 초당 틱 30에서는 같고 60에서는 9틱이 된다 | 07:05 승인(v2 §2.2) |
-| 빠진 입력 | `GetMissingInput`은 `abstract` | `MissingInput`, `virtual`, 기본 `default(TInput)` | 옛 이름은 `[Obsolete]`. 새로 작성하는 게임이 구현을 빠뜨려도 컴파일 오류가 나지 않고 `default(TInput)`이 쓰인다. `TInput`이 참조 형식이면 `null`이 되어 `Step`에서 `NullReferenceException`이 날 수 있다 | 07:05 승인(v2 §2.1). 옛 이름 `[Obsolete]`: 제안자 결정, 승인 대기 |
-| 입력 뷰 | `NetworkSyncInputs`(`Count`, 인덱서), `Step`의 `epoch` 인자, `LastAppliedInputTick` | `NetworkSyncStep`(`Epoch`, `Tick`, `DeltaTime`, `Players`), 플레이어별 `LastAppliedInputTick` 유지 | 읽던 코드는 컴파일 오류가 된다. `epoch`와 `LastAppliedInputTick` 값은 그대로 있다 | 07:05 승인(v2 §2.1), `Epoch`·`LastAppliedInputTick` 복원 07:52 추천 결정. `Players`의 `readonly struct` 원소: 제안자 결정, 승인 대기(v2는 `ref struct`) |
-| 입력 출처 | `UsedFallbackInput`(bool) | `Source`(`Received`, `Held`, `Missing`) | 옛 속성은 한 릴리스 `[Obsolete]`. wire의 `used_fallback_input`은 그대로 | 07:05 승인(v2 §2.1). 옛 속성 `[Obsolete]`: 제안자 결정, 승인 대기 |
+| 빠진 입력 | `GetMissingInput`은 `abstract` | `MissingInput`, `virtual`, 기본 `default(TInput)` | 옛 이름은 `[Obsolete]`. 새로 작성하는 게임이 구현을 빠뜨려도 컴파일 오류가 나지 않고 `default(TInput)`이 쓰인다. `TInput`이 참조 형식이면 `null`이 되어 `Step`에서 `NullReferenceException`이 날 수 있다 | 07:05 승인(v2 §2.1). 옛 이름 `[Obsolete]`: 07:52 추천 결정 |
+| 입력 뷰 | `NetworkSyncInputs`(`Count`, 인덱서), `Step`의 `epoch` 인자, `LastAppliedInputTick` | `NetworkSyncStep`(`Epoch`, `Tick`, `DeltaTime`, `Players`), 플레이어별 `LastAppliedInputTick` 유지 | 읽던 코드는 컴파일 오류가 된다. `epoch`와 `LastAppliedInputTick` 값은 그대로 있다 | 07:05 승인(v2 §2.1), `Epoch`·`LastAppliedInputTick` 복원 07:52 추천 결정. `Players`의 `readonly struct` 원소: 07:52 추천 결정(v2는 `ref struct`) |
+| 입력 출처 | `UsedFallbackInput`(bool) | `Source`(`Received`, `Held`, `Missing`) | 옛 속성은 한 릴리스 `[Obsolete]`. wire의 `used_fallback_input`은 그대로 | 07:05 승인(v2 §2.1). 옛 속성 `[Obsolete]`: 07:52 추천 결정 |
 | 틱 길이 | 게임이 `TickRate`를 따로 알아야 함 | 입력 뷰의 `DeltaTime` | 추가라 영향 없음 | 07:05 승인(v2 §2.1) |
 | 지연 보상 | builder의 `RewindHistory(capture)`가 돌려준 기록 객체를 Spot 필드에 보관하고 `NetworkSyncAction.ViewValidation`과 `TryGet`으로 조회 | `INetworkSyncRewindable<TRewind>.CaptureRewind()` 구현, `NetworkSyncAction.Validation`(공개 `NetworkSyncActionValidation`)과 `TryGetRewound` | 기록 객체와 등록 단계가 없어진다. `ViewValidation`은 `Validation`으로 이름이 바뀐다. `RewindFailurePolicy`는 `NetworkSyncRewindFailurePolicy`로 바뀐다 | 07:52 추천 결정(`TRewind` 읽기, `Validation` 공개) |
-| client 생성자 | `snapshotInterval` 인자 | 인자 없음, 서버가 앵커의 `snapshot_us`로 알림 | 인자를 넘기던 코드는 컴파일 오류. 서버가 `snapshot_us`를 보내지 않는 옛 서버에서는 50밀리초를 쓴다 | `snapshotInterval` 제거: 07:05 승인(v2 §2.3). 앵커 `snapshot_us` 추가: 제안, wire 문서 개정과 함께 |
-| client 프레임 호출 | `Update`, `SendInputAsync`, `TryGetInterpolation`, `TryGetClientTickInterval`, `TryGetPredictionTickInterval`, `RequiresResynchronization` | `Advance`(`ValueTask`), `Fire`, `NetworkSyncFrame`. connector dispatch는 게임이 부름 | 다섯 호출이 없어진다. 게임의 틱 간격 대기와 보낸 행동 보관 코드를 걷어낸다 | `Advance`·`Fire`: 07:05 승인(v2 §2.3). `Advance`를 `ValueTask`로 하는 것과 dispatch를 게임이 부르는 것: 제안자 결정, 승인 대기(v2는 동기) |
+| client 생성자 | `snapshotInterval` 인자 | 인자 없음, 서버가 앵커의 `snapshot_us`로 알림 | 인자를 넘기던 코드는 컴파일 오류. 서버가 `snapshot_us`를 보내지 않는 옛 서버에서는 50밀리초를 쓴다 | `snapshotInterval` 제거: 07:05 승인(v2 §2.3). 앵커 `snapshot_us`: 07:52 추천 결정. wire 필드 추가: 제안, wire 문서 개정과 함께 |
+| client 프레임 호출 | `Update`, `SendInputAsync`, `TryGetInterpolation`, `TryGetClientTickInterval`, `TryGetPredictionTickInterval`, `RequiresResynchronization` | `Advance`(`ValueTask`), `Fire`, `NetworkSyncFrame`. connector dispatch는 게임이 부름 | 다섯 호출이 없어진다. 게임의 틱 간격 대기와 보낸 행동 보관 코드를 걷어낸다 | `Advance`·`Fire`: 07:05 승인(v2 §2.3). `Advance`를 `ValueTask`로 하는 것과 dispatch를 게임이 부르는 것: 07:52 추천 결정(v2는 동기) |
 | 예측 켜기 | `Prediction(predictor)`가 돌려준 builder에서 `MaxRecordBytes`와 `Enable()` | `EnablePrediction(predictor, maxRecordBytes)` 한 호출 | 옛 호출은 한 릴리스 `[Obsolete]` | `EnablePrediction`: 07:52 추천 결정. `maxRecordBytes` 인자: 제안자 결정, 승인 대기(v2 서명에 없음) |
 | 델타·관심 영역 | 없음 | 선택 인터페이스 `INetworkSyncDeltaEncoder`, `INetworkSyncDeltaDecoder`, `INetworkSyncInterest` | 구현하지 않으면 영향 없음 | 07:08 승인(인터페이스 포함·구현), 07:52 추천 결정(`CaptureFor`, Encoder/Decoder 분리) |
 | wire | 앵커에 `snapshot_us` 없음 | 앵커에 선택 필드 `snapshot_us`(스냅샷 델타는 [12](12-delta-snapshot.ko.md)) | wire v1에 생략 가능한 필드를 적는 규칙이 없어 [wire v1](../../../../../../plugins/network-sync/protocol/README.md)에 선택 필드 규칙과 `snapshot_us`를 제안으로 적었다 | 제안, wire 문서 개정과 함께(같은 PR의 protocol README) |

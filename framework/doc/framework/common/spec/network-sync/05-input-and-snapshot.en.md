@@ -95,7 +95,7 @@ If there is no receiver, no snapshot is built.
 
 - Duplicate sending of inputs and how the game changes the input limits are not decided. The delta snapshot and area of interest proposals are in the Korean-only drafts 12 and 13.
 - The allowed range of `InputHold` (proposal), whether it is 0 or more or has an upper limit, and whether rounding up with `⌈ ⌉` is right are not decided. The default 150 milliseconds is 4.5 ticks at 30 ticks per second, so rounding up gives the current 5 ticks. Whether 9 ticks at 60 ticks per second is the right behavior has not been measured.
-- The compatibility impact of renaming `GetMissingInput` to `MissingInput` and making it optional (abstract to virtual) is in [Public interface §12](11-public-interface.en.md#12-differences-from-the-current-implementation-proposal). Whether most games use `default(TInput)` as "press nothing" has not been checked (unconfirmed).
+- The compatibility impact of renaming `GetMissingInput` to `MissingInput` and making it optional (abstract to virtual) is in [Public interface §12](11-public-interface.en.md#12-differences-from-the-current-implementation-proposal). Whether most games use `default(TInput)` as "press nothing" has not been checked (unverified).
 - The input size is checked in one place before the server plugin passes the input to the Spot. How the game changes the limit is not decided.
 
 ## 7. Verification requirements

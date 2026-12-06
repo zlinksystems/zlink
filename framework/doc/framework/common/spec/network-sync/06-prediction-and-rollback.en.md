@@ -49,7 +49,7 @@ Today the game calls `Update`, `SendInputAsync`, `TryGetClientTickInterval`, and
 
 The client interpolates between server snapshots to decide the state to draw. Snapshots are stored up to 128, only when the tick number increases.
 
-- The interpolation delay is `2 × snapshot interval + downlink delay + jitter`. The server announces the snapshot interval through `snapshot_us` of the anchor ([Timeline anchor §1](03-timeline-anchor.en.md#1-anchor), decided). If the anchor does not have it, it is 50 milliseconds. The client constructor does not take the snapshot interval (proposal; today it is a constructor argument that must be matched by hand with the server's snapshots per second).
+- The interpolation delay is `2 × snapshot interval + downlink delay + jitter`. The server announces the snapshot interval through `snapshot_us` of the anchor ([Timeline anchor §1](03-timeline-anchor.en.md#1-anchor), decided: 07:52 recommended decision). If the anchor does not have it, it is 50 milliseconds. The client constructor does not take the snapshot interval (decided: approved 07:05; today it is a constructor argument that must be matched by hand with the server's snapshots per second).
 - The draw tick is `estimated server tick − interpolation delay / tick_us`.
 - If the draw tick is between two stored snapshots, it returns the ticks of the two snapshots and the ratio between them.
 - If the draw tick is after the most recent snapshot, it returns the last snapshot with ratio 0. This hold lasts only up to `2 × snapshot interval` from when the draw tick passed the most recent snapshot. After that there is no value to return.
@@ -105,7 +105,7 @@ This section is verified with only the public surface of the client (`Advance`, 
 **Interpolation**
 - When the draw tick is between two stored snapshots, it returns the two ticks and the ratio.
 - When `2 × snapshot interval` has passed after the most recent snapshot, the ready state of the returned value is false.
-- `snapshot_us` of the anchor is used for the interpolation delay and the hold time. If the anchor does not have it, it is 50 milliseconds (proposal, together with the wire document revision).
+- `snapshot_us` of the anchor is used for the interpolation delay and the hold time. If the anchor does not have it, it is 50 milliseconds (decided: 07:52 recommended decision; adding the wire field is a proposal, together with the wire document revision).
 
 **Prediction**
 - When the server state is `Matches`, `RunTick` is not called again.
