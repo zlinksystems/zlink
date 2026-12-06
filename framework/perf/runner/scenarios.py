@@ -161,7 +161,7 @@ SCENARIOS = (
              (RoleUse("channel", instance=1, listens=(TOPOLOGY,)),
               RoleUse("channel", source=True, peer=True)),
              1024, ("request", "send"), False, "manual", "Framework default",
-             topologies=("clientserver",), channel=True, languages=("cpp", "node"), comparison=True),
+             topologies=("clientserver",), channel=True, languages=("cpp", "dotnet", "java", "kotlin", "node"), comparison=True),
 )
 BY_NAME = {scenario.name: scenario for scenario in SCENARIOS}
 assert len(BY_NAME) == len(SCENARIOS) == 14

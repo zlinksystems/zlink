@@ -59,26 +59,29 @@ public sealed class ChannelEchoOnlyScenario(
                 (ulong)Interlocked.Increment(ref sequences[0]),
                 probe: true
             );
-            var reply = await client
-                .RequestToChannel(config.channelName!, request)
-                .Timeout(measurement.CallTimeout())
-                .Async<PerfEchoReply>(timeout.Token);
-            PayloadPattern.ValidateIdentity(request, reply);
-            measurement.Pattern.Validate(reply.payload);
-            measurement.SetupEvidence =
-            [
-                new
-                {
-                    kind = "typedProbeEcho",
-                    source = "IZLinkRouteClient.RequestToChannel.Async<PerfEchoReply>",
-                    observedValue = new
+            if (config.scenario == "stream-clientserver-comparison" && config.mode == "send")
+            {
+                await client.SendToChannel(config.channelName!, request).Async().AsTask().WaitAsync(timeout.Token);
+                measurement.SetupEvidence = [new { kind = "sendAdmission", source = "IZLinkRouteClient.SendToChannel.Async", observedValue = request.correlationId }];
+            }
+            else
+            {
+                var reply = await client
+                    .RequestToChannel(config.channelName!, request)
+                    .Timeout(measurement.CallTimeout())
+                    .Async<PerfEchoReply>(timeout.Token);
+                PayloadPattern.ValidateIdentity(request, reply);
+                measurement.Pattern.Validate(reply.payload);
+                measurement.SetupEvidence =
+                [
+                    new
                     {
-                        request.correlationId,
-                        reply.receivedTicks,
-                        reply.clockDomainId,
+                        kind = "typedProbeEcho",
+                        source = "IZLinkRouteClient.RequestToChannel.Async<PerfEchoReply>",
+                        observedValue = new { request.correlationId, reply.receivedTicks, reply.clockDomainId },
                     },
-                },
-            ];
+                ];
+            }
             readiness.Set(
                 true,
                 "",
@@ -120,18 +123,48 @@ public sealed class ChannelEchoOnlyScenario(
         };
         try
         {
-            var reply = await client
-                .RequestToChannel(config.channelName!, request)
-                .Timeout(measurement.CallTimeout())
-                .Async<PerfEchoReply>();
-            PayloadPattern.ValidateIdentity(request, reply);
-            measurement.Pattern.Validate(reply.payload);
+            if (config.scenario == "stream-clientserver-comparison" && config.mode == "send")
+                await client.SendToChannel(config.channelName!, request).Async();
+            else
+            {
+                var reply = await client
+                    .RequestToChannel(config.channelName!, request)
+                    .Timeout(measurement.CallTimeout())
+                    .Async<PerfEchoReply>();
+                PayloadPattern.ValidateIdentity(request, reply);
+                measurement.Pattern.Validate(reply.payload);
+            }
             measurement.CompleteOperation(started);
         }
         catch (Exception error)
         {
             measurement.CompleteOperation(started, error);
         }
+    }
+}
+
+public sealed class ChannelSendHandler(Measurement measurement) : IZLinkSendHandler<PerfEchoRequest>
+{
+    private int firstReception;
+
+    public ValueTask HandleAsync(PerfEchoRequest request, IZLinkMessageContext context, CancellationToken cancellationToken)
+    {
+        measurement.HandlerEnter();
+        try
+        {
+            measurement.ValidateRequest(request);
+            if (Volatile.Read(ref firstReception) == 0 && Interlocked.CompareExchange(ref firstReception, 1, 0) == 0)
+            {
+                measurement.SetupEvidence = [new { kind = "typedProbeSend", source = "IZLinkSendHandler<PerfEchoRequest>", observedValue = request.correlationId }];
+            }
+            return ValueTask.CompletedTask;
+        }
+        catch (Exception error)
+        {
+            measurement.RecordDiagnostic(error);
+            throw;
+        }
+        finally { measurement.HandlerExit(); }
     }
 }
 

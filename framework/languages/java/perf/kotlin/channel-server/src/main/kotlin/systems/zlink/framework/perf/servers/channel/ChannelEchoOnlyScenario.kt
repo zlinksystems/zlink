@@ -58,10 +58,11 @@ internal class KotlinChannelEchoOnlyScenario(
                                 channel
                                     .server()
                                     .listen(URI.create(config.listenerEndpoint()).port)
-                                    .addHandlerGroup(BASELINE_GROUP)
+                                    .addHandlerGroup(if (config.scenario() == "stream-clientserver-comparison" && config.mode() == "send") COMPARISON_SEND_GROUP else BASELINE_GROUP)
                         }
                     }
                     .bean(KotlinChannelEchoHandler::class.java)
+                    .bean(KotlinChannelSendHandler::class.java)
             if (config.source()) {
                 app.bean(ObjectsReadiness::class.java) {
                     ObjectsReadiness(false, "The Channel target probe has not completed.")
@@ -117,27 +118,17 @@ internal class KotlinChannelEchoOnlyScenario(
             .await()
         sequences = AtomicLongArray(config.workload().logicalStreams())
         val request = measurement.request(0, sequences.incrementAndGet(0), true)
-        val reply =
-            client
-                .kotlin()
-                .requestToChannel<PerfEchoReply>(config.channelName(), request)
-                .timeout(measurement.callTimeout())
-                .await()
-        PayloadPattern.validateIdentity(request, reply)
-        measurement.pattern().validate(reply.payload())
-        measurement.setupEvidence(
-            listOf(
-                Evidence.of(
-                    "typedProbeEcho",
-                    "Kotlin route requestToChannel<PerfEchoReply>().await",
-                    mapOf(
-                        "correlationId" to request.correlationId(),
-                        "receivedTicks" to reply.receivedTicks(),
-                        "clockDomainId" to reply.clockDomainId(),
-                    ),
-                )
-            )
-        )
+        if (config.scenario() == "stream-clientserver-comparison" && config.mode() == "send") {
+            client.kotlin().sendToChannel(config.channelName(), request).await()
+            measurement.setupEvidence(listOf(Evidence.of("sendAdmission", "Kotlin route sendToChannel().await", request.correlationId())))
+        } else {
+            val reply = client.kotlin().requestToChannel<PerfEchoReply>(config.channelName(), request)
+                .timeout(measurement.callTimeout()).await()
+            PayloadPattern.validateIdentity(request, reply)
+            measurement.pattern().validate(reply.payload())
+            measurement.setupEvidence(listOf(Evidence.of("typedProbeEcho", "Kotlin route requestToChannel<PerfEchoReply>().await",
+                mapOf("correlationId" to request.correlationId(), "receivedTicks" to reply.receivedTicks(), "clockDomainId" to reply.clockDomainId()))))
+        }
         readiness.set(
             true,
             "",
@@ -164,14 +155,14 @@ internal class KotlinChannelEchoOnlyScenario(
                         try {
 
                             val sent = request.withSentTicks(started)
-                            val reply =
-                                client
-                                    .kotlin()
-                                    .requestToChannel<PerfEchoReply>(config.channelName(), sent)
-                                    .timeout(measurement.callTimeout())
-                                    .await()
-                            PayloadPattern.validateIdentity(sent, reply)
-                            measurement.pattern().validate(reply.payload())
+                            if (config.scenario() == "stream-clientserver-comparison" && config.mode() == "send")
+                                client.kotlin().sendToChannel(config.channelName(), sent).await()
+                            else {
+                                val reply = client.kotlin().requestToChannel<PerfEchoReply>(config.channelName(), sent)
+                                    .timeout(measurement.callTimeout()).await()
+                                PayloadPattern.validateIdentity(sent, reply)
+                                measurement.pattern().validate(reply.payload())
+                            }
                             measurement.completeOperation(started)
                         } catch (error: Exception) {
                             measurement.completeOperation(started, error)

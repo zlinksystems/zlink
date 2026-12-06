@@ -90,14 +90,12 @@ public final class ChannelEchoOnlyScenario {
                                         if (config.source()) {
                                             channel.client().connect(config.peerEndpoint());
                                         } else {
-                                            channel.server()
-                                                    .listen(
-                                                            URI.create(config.listenerEndpoint())
-                                                                    .getPort())
-                                                    .addRequestHandler(
-                                                            ChannelEchoHandler.class,
-                                                            PerfEchoRequest.class,
-                                                            PerfEchoReply.class);
+                                            var server = channel.server().listen(URI.create(config.listenerEndpoint()).getPort());
+                                            if ("stream-clientserver-comparison".equals(config.scenario()) && "send".equals(config.mode())) {
+                                                server.addSendHandler(ChannelSendHandler.class, PerfEchoRequest.class);
+                                            } else {
+                                                server.addRequestHandler(ChannelEchoHandler.class, PerfEchoRequest.class, PerfEchoReply.class);
+                                            }
                                         }
                                     } else {
                                         throw new IllegalArgumentException(
@@ -161,6 +159,13 @@ public final class ChannelEchoOnlyScenario {
                             sequences = new AtomicLongArray(config.workload().logicalStreams());
                             PerfEchoRequest request =
                                     measurement.request(0, sequences.incrementAndGet(0), true);
+                            if ("stream-clientserver-comparison".equals(config.scenario()) && "send".equals(config.mode())) {
+                                return client.sendToChannel(config.channelName(), request).submit()
+                                        .thenAccept(admitted -> {
+                                            measurement.setupEvidence(List.of(Evidence.of("sendAdmission", "ZLinkRouteClient.sendToChannel.submit", request.correlationId())));
+                                            readiness.set(true, "", List.of(Evidence.of("channelTarget", "ZLinkClientServerRuntime.snapshot", channelTargetStatus.get())));
+                                        });
+                            }
                             return client.requestToChannel(config.channelName(), request)
                                     .timeout(measurement.callTimeout())
                                     .submit(PerfEchoReply.class)
@@ -222,8 +227,9 @@ public final class ChannelEchoOnlyScenario {
         PerfEchoRequest sent = request.withSentTicks(started);
         CompletionStage<PerfEchoReply> call;
         try {
-            call =
-                    client.requestToChannel(config.channelName(), sent)
+            call = "stream-clientserver-comparison".equals(config.scenario()) && "send".equals(config.mode())
+                    ? client.sendToChannel(config.channelName(), sent).submit().thenApply(ignored -> null)
+                    : client.requestToChannel(config.channelName(), sent)
                             .timeout(measurement.callTimeout())
                             .submit(PerfEchoReply.class);
         } catch (RuntimeException error) {
@@ -235,8 +241,10 @@ public final class ChannelEchoOnlyScenario {
                         (reply, error) -> {
                             if (error == null) {
                                 try {
-                                    PayloadPattern.validateIdentity(sent, reply);
-                                    measurement.pattern().validate(reply.payload());
+                                    if (!("stream-clientserver-comparison".equals(config.scenario()) && "send".equals(config.mode()))) {
+                                        PayloadPattern.validateIdentity(sent, reply);
+                                        measurement.pattern().validate(reply.payload());
+                                    }
                                     measurement.completeOperation(started);
                                 } catch (RuntimeException invalid) {
                                     measurement.completeOperation(started, invalid);
