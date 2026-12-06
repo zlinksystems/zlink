@@ -176,6 +176,10 @@ jobs:
           distribution: temurin
           java-version: ${{ env.JAVA_VERSION }}
 
+      - name: Fetch zlink-wire
+        if: matrix.package == 'java'
+        run: bash scripts/wire/fetch-wire.sh
+
       - name: Build the Java Maven file repository
         if: matrix.package == 'java'
         working-directory: framework/languages/java
@@ -360,6 +364,13 @@ jobs:
           echo "core_prefix=${core_prefix}" >>"${GITHUB_OUTPUT}"
           echo "binding_prefix=${binding_prefix}" >>"${GITHUB_OUTPUT}"
 
+      # Core does not ship the UDP issuer (core/udp), so the Framework archive does.
+      - name: Build and install the UDP issuer
+        id: udp-issuer
+        uses: ./.github/actions/udp-issuer
+        with:
+          platform: ${{ env.CPP_PLATFORM }}
+
       - name: Build and verify the prebuilt archive
         shell: bash
         env:
@@ -367,6 +378,7 @@ jobs:
           CXX: ${{ steps.tools.outputs.cxx_compiler }}
           ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX: ${{ steps.inputs.outputs.core_prefix }}
           ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX: ${{ steps.inputs.outputs.binding_prefix }}
+          ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX: ${{ steps.udp-issuer.outputs.issuer_prefix }}
         run: |
           set -euo pipefail
           mkdir -p "${WORK}/packages/cpp"
