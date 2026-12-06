@@ -38,7 +38,6 @@
     X(_entries_by_id) \
     X(_error) \
     X(_finish_rejected_submit_locked) \
-    X(_finish_request_submit) \
     X(_abort_rejected_submit) \
     X(_handle) \
     X(_socket_handle) \
@@ -1241,6 +1240,8 @@ static int request_succeed_admission (PyObject *entry)
             rc = -1;
         Py_XDECREF (set);
     } else {
+        /* Decision owner: _RequestEntry.succeed_admission (routed_async.py) decides the
+         * cross-thread hand-off to the entry loop; C only decides the same-thread case above. */
         PyObject *scheduled = hot_call (entry, hp_succeed_admission, NULL);
         if (!scheduled)
             rc = -1;
@@ -1283,7 +1284,8 @@ static PyObject *request_entry_publish (PyObject *entry, PyObject *completion_id
     if (settled)
         Py_RETURN_FALSE;
     if (captured)
-        /* A completion raced the submit: the Python join handles it. */
+        /* Decision owner: _RequestEntry.publish (routed_async.py) decides the join when a
+         * completion raced the submit; C decides only the settled and not-captured cases. */
         return hot_call (entry, hp_publish, "(O)", completion_id);
     Py_RETURN_TRUE;
 }
@@ -2216,6 +2218,8 @@ static PyObject *track_native_wait (PyObject *owner, PyObject *entry)
             } else if (previous == entry) {
                 result = Py_NewRef (Py_None);
             } else if (previous) {
+                /* Decision owner: owner._track_native_wait_locked (routed_async.py) resolves an id
+                 * already held by another entry; C decides only the free-id case. */
                 result = hot_call (owner, hp__track_native_wait_locked, "(O)", entry);
             }
         }
