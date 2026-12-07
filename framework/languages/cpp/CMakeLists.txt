@@ -2503,11 +2503,43 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_client_server_runtime
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_runtime.cpp
     "framework-unit;framework-regression;framework-client-server;framework-monitoring")
+  add_executable(test_cpp_framework_client_server_manual_snapshot
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_manual_snapshot.cpp)
+  zlink_framework_cpp_add_boost_headers(test_cpp_framework_client_server_manual_snapshot)
+  target_link_libraries(test_cpp_framework_client_server_manual_snapshot PRIVATE zlink::framework)
+  target_link_zlink_test_harness(test_cpp_framework_client_server_manual_snapshot)
+  target_include_directories(test_cpp_framework_client_server_manual_snapshot PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  zlink_framework_cpp_enable_test_assertions(test_cpp_framework_client_server_manual_snapshot)
+  zlink_framework_cpp_enable_test_unused_result_errors(test_cpp_framework_client_server_manual_snapshot)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_client_server_manual_without_store
     COMMAND test_cpp_framework_client_server_runtime --manual-client-without-store
     LABELS "framework-unit;framework-client-server"
     TIMEOUT 60)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 60)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot_stop
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-stop
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 5)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot_concurrent
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-concurrent
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 5)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot_wait_cycle
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-wait-cycle
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 5)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_same_owner_channel
     COMMAND test_cpp_framework_client_server_runtime --same-owner-regression
