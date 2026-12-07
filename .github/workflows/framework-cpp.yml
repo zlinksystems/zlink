@@ -328,6 +328,27 @@ jobs:
             awk '{ if (min==""||$3<min) min=$3; if ($2>max) max=$2; if ($4>big) {big=$4; name=$5} n++ } END { printf "samples=%d max_used_MiB=%d min_available_MiB=%d largest_process_RSS_KiB=%d (%s)\n", n, max, min, big, name }' "${f}"
           } | tee -a "${GITHUB_STEP_SUMMARY}"
 
+      - name: Report ninja target times (#6699 measurement)
+        if: ${{ always() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          log="$(find framework/languages/cpp/build -maxdepth 2 -name .ninja_log | head -1)"
+          [[ -n "${log}" ]] || exit 0
+          mkdir -p "${RUNNER_TEMP}/ninja-report"
+          cp "${log}" "${RUNNER_TEMP}/ninja-report/ninja_log.txt"
+          python3 scripts/ci/framework-cpp-ninja-report.py "${log}" | tee -a "${GITHUB_STEP_SUMMARY}" > "${RUNNER_TEMP}/ninja-report/summary.md"
+
+      - name: Upload ninja log (#6699 measurement)
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: framework-cpp-ninja-log
+          path: ${{ runner.temp }}/ninja-report
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Run Framework C++ unit and contract tests
         continue-on-error: ${{ inputs.warm_cache == true }}
         if: ${{ !inputs.skip_tests }}
