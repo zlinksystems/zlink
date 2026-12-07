@@ -22,3 +22,26 @@ jobs:
       # The caches are saved only by a successful job. A broken build or test on
       # main must not leave them cold (every recent warm run failed that way).
       warm_cache: true
+
+  prune-superseded-caches:
+    # A restore uses only the newest entry per restore-keys prefix (framework-cpp.yml);
+    # older entries on this ref still count toward the repository cache limit (#6699).
+    needs: warm-cache
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
+      - name: Delete superseded cpp caches on this ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 scripts/ci/actions-cache-prune.py
+          --repo "${{ github.repository }}" --ref "${{ github.ref }}"
+          --prefix framework-cpp-sccache-Linux-X64-ubuntu24-gcc-sccache019-v1-
+          --prefix framework-cpp-sccache-Windows-X64-msvc2022-sccache019-v1-
+          --prefix framework-cpp-vcpkg-Linux-X64-
+          --prefix framework-cpp-vcpkg-Windows-X64-
