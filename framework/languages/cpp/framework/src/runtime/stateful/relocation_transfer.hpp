@@ -48,15 +48,9 @@ inline constexpr std::uint64_t first_target_attempt_generation = 1;
 class relocation_boundary_checksum_t
 {
   public:
-    void add (const protocol::relocation_data_t &record)
-    {
-        add (record.record.canonical_bytes);
-    }
+    void add (const protocol::relocation_data_t &record) { add (record.record.canonical_bytes); }
 
-    void add (std::span<const std::uint8_t> frozen_record)
-    {
-        _accumulator.update (frozen_record);
-    }
+    void add (std::span<const std::uint8_t> frozen_record) { _accumulator.update (frozen_record); }
 
     std::uint32_t value () const noexcept { return _accumulator.value (); }
 

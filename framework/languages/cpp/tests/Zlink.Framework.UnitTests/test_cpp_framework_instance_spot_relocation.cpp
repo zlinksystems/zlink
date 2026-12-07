@@ -23,15 +23,12 @@
 #include <service_wire_pilot_codec.hpp>
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
-#include <cstdint>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <optional>
-#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <vector>
@@ -269,13 +266,6 @@ void check_boundary_values (test_context_t &test)
                   "cutover checksum must cover only the frozen record bytes");
     test.require (stateful::first_target_attempt_generation == 1,
                   "the first target attempt must use generation one");
-
-    // H in golden/canonical-wire-regressions-v1.json.
-    constexpr std::uint8_t first_record[]{0x01, 0x02};
-    constexpr std::uint8_t second_record[]{0x03};
-    const std::array<std::span<const std::uint8_t>, 2> frozen_records{first_record, second_record};
-    test.require (stateful::compute_relocation_boundary_checksum (frozen_records) == 4046516766u,
-                  "golden H cutover checksum must match 4046516766");
 }
 
 void test_instance_spot_relocation (test_context_t &test)

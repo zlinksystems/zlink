@@ -4,6 +4,7 @@
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
+#include "runtime/stateful/relocation_transfer.hpp"
 #include "../support/opaque_store_record_fixture.hpp"
 #include "../support/aggregate_page_read_fixture.hpp"
 #include "../support/aggregate_inventory_golden_fixture.hpp"
@@ -87,6 +88,29 @@ TEST (AuthorityAggregateRelocation, SingletonSpotRootMatchesCanonicalWireRegress
                expected.at ("digestSha256").get<std::string> ());
     EXPECT_EQ (tree.root.at ("digestSha256").get<std::string> (),
                expected.at ("sourceInventorySha256").get<std::string> ());
+}
+
+TEST (AuthorityAggregateRelocation, CutoverBoundaryChecksumMatchesCanonicalWireRegression)
+{
+    // Golden H through the shared source/target cutover checksum traversal
+    // (06-wire-protocol CRC-32C input: relayed frozen record bytes in relay order).
+    const auto path =
+      std::filesystem::path (ZLINK_AUTHORITY_AGGREGATE_RELOCATION_GOLDEN_PATH).parent_path ()
+      / "canonical-wire-regressions-v1.json";
+    std::ifstream input (path);
+    ASSERT_TRUE (input.good ()) << "fixture open failed: " << path;
+    const auto vector = nlohmann::json::parse (input).at ("H");
+    std::vector<std::vector<std::uint8_t>> records;
+    for (const auto &record : vector.at ("frozenRecordHex"))
+        records.push_back (zlink::framework::tests::from_hex (record.get<std::string> ()));
+    const auto &expected = vector.at ("expected");
+    EXPECT_EQ (records.size (), expected.at ("boundaryRecordCount").get<std::size_t> ());
+    EXPECT_EQ (compute_relocation_boundary_checksum (records,
+                                                     [] (const std::vector<std::uint8_t> &bytes) {
+                                                         return std::span<const std::uint8_t> (
+                                                           bytes);
+                                                     }),
+               expected.at ("boundaryChecksumCrc32c").get<std::uint32_t> ());
 }
 
 TEST (AuthorityAggregateRelocation, OwnerLocationProjectionMatchesAggregateStorageGolden)
