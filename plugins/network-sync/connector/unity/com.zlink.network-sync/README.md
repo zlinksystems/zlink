@@ -52,13 +52,13 @@ nothing to draw yet (the client is preparing, or the hold period expired without
 new snapshot) and the other values must not be used. `IsHolding` means the last
 snapshot is shown as is and `Ratio` is 0. Treat the received states as read-only.
 
-Enable client prediction once with `client.EnablePrediction(predictor)`, where
+Enable client prediction once with `client.WithPrediction(predictor)`, where
 `predictor` implements `INetworkSyncPredictor<TInput, TState>`. An optional
 `maxRecordBytes` (default 1 MiB) limits the prediction record. Once enabled,
 `Advance` runs the target tick through `RunTick` before it sends the input.
 
 If the server sends delta snapshots, register the game's decoder with
-`client.UseDeltaDecoder(decoder)` (`INetworkSyncDeltaDecoder<TState, TDelta>`). It can
+`client.WithDeltaDecoder(decoder)` (`INetworkSyncDeltaDecoder<TState, TDelta>`). It can
 be registered once.
 
 See `network-sync-fps-demo` for a complete client.

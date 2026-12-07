@@ -28,7 +28,7 @@ namespace Zlink.NetworkSync.FpsDemo
             {
                 predictor = new DemoPredictor(PlayerId);
                 match = new NetworkSyncClient<Point, Point, RoomView>();
-                match.EnablePrediction(predictor);
+                match.WithPrediction(predictor);
                 match.Attach(connector, message.Payload.RoomId);
                 Status = "Synchronizing";
                 return default;

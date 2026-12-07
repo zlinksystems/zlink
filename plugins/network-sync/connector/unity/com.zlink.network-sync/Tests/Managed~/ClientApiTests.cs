@@ -284,7 +284,7 @@ public sealed class ClientApiTests : IDisposable
     [Fact]
     public async Task DeltaSnapshotIsAppliedToTheBaselineTick()
     {
-        _client.UseDeltaDecoder(new MergeDecoder());
+        _client.WithDeltaDecoder(new MergeDecoder());
         await PrepareAsync();
         await StateSnapshotAsync(50, """{"hp":10,"x":1}""");
         await DeltaSnapshotAsync(55, baseTick: 50, delta: """{"x":9}""");
@@ -299,7 +299,7 @@ public sealed class ClientApiTests : IDisposable
     [Fact]
     public async Task DeltaWithoutBaselineIsDroppedAndSignaled()
     {
-        _client.UseDeltaDecoder(new MergeDecoder());
+        _client.WithDeltaDecoder(new MergeDecoder());
         var missing = new List<ulong>();
         _client.BaselineMissing += missing.Add;
         await PrepareAsync();
@@ -317,7 +317,7 @@ public sealed class ClientApiTests : IDisposable
     [Fact]
     public async Task ThrowingDecoderDropsOneSnapshotAndStillReportsFeedbackAndReady()
     {
-        _client.UseDeltaDecoder(new ThrowingDecoder());
+        _client.WithDeltaDecoder(new ThrowingDecoder());
         var missing = new List<ulong>();
         var errors = new List<Exception>();
         _client.BaselineMissing += missing.Add;
@@ -368,29 +368,36 @@ public sealed class ClientApiTests : IDisposable
     }
 
     [Fact]
-    public void UseDeltaDecoderRejectsNullAndSecondRegistration()
+    public void WithDeltaDecoderRejectsNullAndSecondRegistration()
     {
-        Assert.Throws<ArgumentNullException>(() => _client.UseDeltaDecoder<JsonNode>(null!));
-        _client.UseDeltaDecoder(new MergeDecoder());
-        Assert.Throws<InvalidOperationException>(() => _client.UseDeltaDecoder(new MergeDecoder()));
+        Assert.Throws<ArgumentNullException>(() => _client.WithDeltaDecoder<JsonNode>(null!));
+        _client.WithDeltaDecoder(new MergeDecoder());
+        Assert.Throws<InvalidOperationException>(() => _client.WithDeltaDecoder(new MergeDecoder()));
     }
 
     [Fact]
-    public void EnablePredictionValidatesArguments()
+    public void SetupCallsChainAndReturnTheSameClient()
+    {
+        var chained = _client.WithPrediction(new NoopPredictor(), 2048).WithDeltaDecoder(new MergeDecoder());
+        Assert.Same(_client, chained);
+    }
+
+    [Fact]
+    public void WithPredictionValidatesArguments()
     {
         var sim = new NoopPredictor();
-        Assert.Throws<ArgumentNullException>(() => _client.EnablePrediction(null!));
-        Assert.Throws<ArgumentOutOfRangeException>(() => _client.EnablePrediction(sim, 0));
-        Assert.Throws<ArgumentOutOfRangeException>(() => _client.EnablePrediction(sim, -1));
-        _client.EnablePrediction(sim);
-        Assert.Throws<InvalidOperationException>(() => _client.EnablePrediction(sim, 1024));
+        Assert.Throws<ArgumentNullException>(() => _client.WithPrediction(null!));
+        Assert.Throws<ArgumentOutOfRangeException>(() => _client.WithPrediction(sim, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => _client.WithPrediction(sim, -1));
+        _client.WithPrediction(sim);
+        Assert.Throws<InvalidOperationException>(() => _client.WithPrediction(sim, 1024));
     }
 
     [Fact]
     public async Task AdvanceRunsPredictionTickBeforeSendingTheInput()
     {
         var sim = new NoopPredictor { OnTick = () => Assert.Empty(SentInputs()) };
-        _client.EnablePrediction(sim, 4096);
+        _client.WithPrediction(sim, 4096);
         await PrepareAsync();
         Assert.Equal(1, sim.Restores);   // prediction starts at the first snapshot
 
@@ -405,7 +412,7 @@ public sealed class ClientApiTests : IDisposable
     public async Task AdvancePredictsFiredActionsAtTheirInputTickAndReplaysTheSameTickData()
     {
         var sim = new NoopPredictor { MatchState = false };
-        _client.EnablePrediction(sim);
+        _client.WithPrediction(sim);
         await PrepareAsync();
         _now = 124_000;
         await _client.Advance(TimeSpan.Zero, 2);
@@ -448,7 +455,7 @@ public sealed class ClientApiTests : IDisposable
     [Fact]
     public async Task FarOffTargetSetsRequiresResynchronizationOnTheFrame()
     {
-        _client.EnablePrediction(new NoopPredictor());
+        _client.WithPrediction(new NoopPredictor());
         await PrepareAsync();
         _now = 124_000;
         Assert.False((await _client.Advance(TimeSpan.FromMilliseconds(16), 1)).RequiresResynchronization);

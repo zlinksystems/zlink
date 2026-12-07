@@ -14,7 +14,7 @@ public sealed class DemoPredictionTests
         var predictor = new IntegerPredictor();
         using var client = new NetworkSyncClient<int, int, int>(() => match.Now);
         client.Attach(peer.Connector(), MatchSettings.MatchId);
-        client.EnablePrediction(predictor);
+        client.WithPrediction(predictor);
         await client.Update();
 
         var submitted = 0;

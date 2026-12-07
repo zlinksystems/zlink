@@ -17,7 +17,7 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         var predictor = new TestPredictor();
         using var client = new NetworkSyncClient<int, int, int>(() => match.Now);
         client.Attach(peer.Connector(), MatchSettings.MatchId);
-        client.EnablePrediction(predictor, 256);
+        client.WithPrediction(predictor, 256);
         await client.Update();
         var predictionField = typeof(NetworkSyncClient<int, int, int>)
             .GetField("_prediction", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -64,7 +64,7 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         var predictor = new TestPredictor { InjectOneLocalError = true };
         using var client = new NetworkSyncClient<int, int, int>(() => match.Now);
         client.Attach(peer.Connector(), MatchSettings.MatchId);
-        client.EnablePrediction(predictor);
+        client.WithPrediction(predictor);
         await client.Update();
 
         ulong convergedAt = 0;

@@ -208,16 +208,16 @@ public sealed class PredictionTests
     }
 
     [Fact]
-    public void EnablePredictionRejectsNullPredictorBadBytesAndSecondCall()
+    public void WithPredictionRejectsNullPredictorBadBytesAndSecondCall()
     {
         var (connector, _) = TestConnector.Create();
         using var client = new NetworkSyncClient<int, int, int>();
         client.Attach(connector, "match-1");
-        Assert.Throws<ArgumentNullException>(() => client.EnablePrediction(null!));
-        Assert.Throws<ArgumentOutOfRangeException>(() => client.EnablePrediction(new FakeSimulation(), 0));
+        Assert.Throws<ArgumentNullException>(() => client.WithPrediction(null!));
+        Assert.Throws<ArgumentOutOfRangeException>(() => client.WithPrediction(new FakeSimulation(), 0));
 
-        client.EnablePrediction(new FakeSimulation(), 128);
-        Assert.Throws<InvalidOperationException>(() => client.EnablePrediction(new FakeSimulation()));
+        client.WithPrediction(new FakeSimulation(), 128);
+        Assert.Throws<InvalidOperationException>(() => client.WithPrediction(new FakeSimulation()));
     }
 
     [Fact]
@@ -228,7 +228,7 @@ public sealed class PredictionTests
         using var client = new NetworkSyncClient<int, int, int>(() => now);
         client.Attach(connector, "match-1");
         var sim = new FakeSimulation();
-        client.EnablePrediction(sim);
+        client.WithPrediction(sim);
         await client.Update();
         now = 1000;
         await transport.Receive("NetworkSyncPongV1", Pong(5));

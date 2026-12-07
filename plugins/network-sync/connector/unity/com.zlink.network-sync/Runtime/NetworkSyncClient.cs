@@ -148,10 +148,10 @@ namespace Zlink.NetworkSync
         internal IReadOnlyList<ulong> PendingActionIds => _pendingActions.ConvertAll(action => action.Id);
 
         /// <summary>
-        /// Registers the game's delta decoder (the registration call name is not decided in the spec; temporary).
+        /// Registers the game's delta decoder and returns this client so setup calls can be chained.
         /// Snapshots that carry <c>delta</c> and <c>base_tick</c> are applied to the retained baseline.
         /// </summary>
-        public void UseDeltaDecoder<TDelta>(INetworkSyncDeltaDecoder<TState, TDelta> decoder)
+        public NetworkSyncClient<TInput, TAction, TState> WithDeltaDecoder<TDelta>(INetworkSyncDeltaDecoder<TState, TDelta> decoder)
         {
             if (_disposed) throw new ObjectDisposedException(GetType().Name);
             if (decoder is null) throw new ArgumentNullException(nameof(decoder));
@@ -159,6 +159,7 @@ namespace Zlink.NetworkSync
             _applyDelta = (baseline, element) => decoder.Apply(
                 baseline,
                 JsonSerializer.Deserialize<TDelta>(element.GetRawText(), ZlinkStreamJsonCodec.SerializerOptions)!);
+            return this;
         }
 
         /// <summary>Registers match push handlers and observes connector state changes.</summary>
@@ -338,8 +339,8 @@ namespace Zlink.NetworkSync
             return true;
         }
 
-        /// <summary>Turns prediction on and registers the predictor callbacks. It can be called once.</summary>
-        public void EnablePrediction(
+        /// <summary>Turns prediction on, registers the predictor callbacks and returns this client for chaining. It can be called once.</summary>
+        public NetworkSyncClient<TInput, TAction, TState> WithPrediction(
             INetworkSyncPredictor<TInput, TAction, TState> predictor, int maxRecordBytes = DefaultPredictionMaxRecordBytes)
         {
             if (_disposed) throw new ObjectDisposedException(GetType().Name);
@@ -348,6 +349,7 @@ namespace Zlink.NetworkSync
             if (_predictionCallbacks is not null) throw new InvalidOperationException("Prediction is already enabled.");
             _predictionCallbacks = predictor;
             _predictionMaxBytes = maxRecordBytes;
+            return this;
         }
 
         /// <summary>Test seam: the next continuous simulation tick and its real-time interval.</summary>
