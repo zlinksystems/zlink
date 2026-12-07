@@ -1,0 +1,30 @@
+[English](./framework-node-0.36.0.md) | [한국어](./framework-node-0.36.0.ko.md)
+
+# ZLink Node.js Framework 0.36.0 릴리스 노트
+
+Framework 0.36.0은 Node.js binding 1.27.0과 Core 1.27.0을 사용합니다.
+
+## 배포
+
+- linux-x64 및 win-x64 Framework tgz 패키지에 UDP issuer와 connect token addon을 포함합니다. (#6609)
+
+## 결함 수정
+
+- relocation batch의 마지막 unit이 성공하면 batch를 완료 처리합니다. (#6656)
+
+## 성능
+
+- 공개 상태가 바뀌지 않은 RouteMesh 조회는 기존 peer·channel 투영을 재사용합니다. (#6629)
+
+## 설치
+
+```bash
+npm install @zlink-systems/framework@0.36.0 @zlink-systems/http-client@0.36.0
+```
+
+릴리스 태그는 [`framework-node/v0.36.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-node%2Fv0.36.0)입니다.
+
+## 동작 변화 후보
+
+- 확인된 공개 API 파괴 변경은 없습니다. #6656은 마지막 unit이 성공한 relocation batch를 완료로 처리합니다. 이전 실패 결과에 의존한 코드는 동작 변화를 보일 수 있습니다. 이는 성공 사례를 올바르게 처리하는 수정입니다.
+- #6609는 패키지 자산에 native addon과 issuer를 추가합니다. native 파일을 별도로 배치하는 구성과의 호환성은 확인되지 않았습니다.

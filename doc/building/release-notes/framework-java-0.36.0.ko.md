@@ -1,0 +1,29 @@
+[English](./framework-java-0.36.0.md) | [한국어](./framework-java-0.36.0.ko.md)
+
+# ZLink Java·Kotlin Framework 0.36.0 릴리스 노트
+
+Framework 0.36.0은 Java binding 1.27.0과 Core 1.27.0을 사용합니다.
+
+## 배포
+
+- Java Framework core JAR에 linux-x64 및 win-x64 UDP issuer를 포함합니다. loader는 JAR resource에서 issuer를 추출합니다. Kotlin도 공통 Java core JAR을 통해 이 동작을 사용합니다. (#6607)
+
+## 성능
+
+- 공개 상태가 바뀌지 않은 RouteMesh 조회는 기존 peer·channel 투영을 재사용합니다. (#6596)
+
+## 설치
+
+```kotlin
+dependencies {
+    implementation("systems.zlink:zlink-framework-core:0.36.0")
+    implementation("systems.zlink:zlink-http-client:0.36.0")
+}
+```
+
+릴리스 태그는 [`framework-java/v0.36.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-java%2Fv0.36.0)입니다.
+
+## 동작 변화 후보
+
+- 확인된 공개 API 파괴 변경은 없습니다. #6607은 `ZLINK_UDP_NATIVE_DIR`, JAR resource, `java.library.path` 순서로 issuer를 찾습니다. JAR와 `java.library.path`에 서로 다른 native issuer가 있는 구성은 호환성을 확인해야 합니다.
+- #6620은 Java binding의 send 예약 gate를 제거하며 닫힌 socket에서 multipart send를 할 때의 예외 종류는 유지합니다. 저장소 pin은 1.27.0입니다. 게시된 binding 패키지에 이 변경이 포함됐는지와 사용자에게 오류 차이가 보이는지는 확인되지 않았습니다.

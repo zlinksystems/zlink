@@ -1,0 +1,27 @@
+[English](./framework-dotnet-0.36.0.md) | [한국어](./framework-dotnet-0.36.0.ko.md)
+
+# ZLink .NET Framework 0.36.0 릴리스 노트
+
+Framework 0.36.0은 .NET binding 1.27.0과 Core 1.27.0을 사용합니다.
+
+## 배포
+
+- linux-x64 및 win-x64 UDP issuer 파일을 `Zlink` binding nupkg의 `runtimes/<RID>/native/`에 포함합니다. `Zlink.Framework` nupkg에는 중복으로 넣지 않습니다. (#6601)
+
+## 성능
+
+- membership과 공개 필드가 바뀌지 않은 RouteMesh 조회는 기존 peer·channel topology 투영을 재사용합니다. (#6581)
+
+## 설치
+
+```xml
+<PackageReference Include="Zlink.Framework" Version="0.36.0" />
+<PackageReference Include="Zlink.HttpClient" Version="0.36.0" />
+```
+
+릴리스 태그는 [`framework-dotnet/v0.36.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-dotnet%2Fv0.36.0)입니다.
+
+## 동작 변화 후보
+
+- 확인된 공개 API 파괴 변경은 없습니다. #6601은 UDP issuer 파일을 Framework 패키지에서 binding 패키지로 옮깁니다. Framework nupkg의 native 파일을 직접 참조하는 배포 절차는 확인해야 합니다. 일반적인 `Zlink` 의존성 사용에 미치는 영향은 확인되지 않았습니다.
+- #6621은 .NET binding의 send 예약을 제거하고 close 경합 판정을 Core에 맡깁니다. 저장소 pin은 1.27.0입니다. 게시된 binding 패키지에 이 변경이 포함됐는지와 사용자에게 오류 차이가 보이는지는 확인되지 않았습니다.
