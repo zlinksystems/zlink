@@ -305,6 +305,9 @@ zlink_config_result_t zlink_router_routes_snapshot (
         errno = EINVAL;
         return ZLINK_CONFIG_INVALID_ARGUMENT;
     }
+    std::optional<zlink::socket_public_api_scope_t> admission;
+    if (!handle.socket->begin_public_api_scope (&admission))
+        return zlink::config_result_internal::from_errno (errno);
     zlink::router_t *const router = static_cast<zlink::router_t *> (handle.socket);
     return zlink::config_result_internal::from_rc (
       router->routes_snapshot (routes_out_, capacity_, route_count_out_));

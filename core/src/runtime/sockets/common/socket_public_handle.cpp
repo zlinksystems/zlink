@@ -7,6 +7,21 @@
 #include "sockets/common/socket_base.hpp"
 #include "utils/err.hpp"
 
+#ifdef ZLINK_BUILD_TESTS
+namespace
+{
+std::atomic<zlink::socket_public_handle_t::acquire_hook_fn> acquire_hook (NULL);
+std::atomic<void *> acquire_hook_userdata (NULL);
+}
+
+void zlink::socket_public_handle_t::set_acquire_hook (acquire_hook_fn hook_,
+                                                       void *userdata_)
+{
+    acquire_hook_userdata.store (userdata_, std::memory_order_release);
+    acquire_hook.store (hook_, std::memory_order_release);
+}
+#endif
+
 zlink::socket_public_handle_t::socket_public_handle_t (socket_base_t *socket_) :
     _tag (tag_value), _state (0), _socket (socket_)
 {
@@ -41,6 +56,11 @@ bool zlink::socket_public_handle_t::acquire (socket_base_t **socket_out_, bool r
     }
 
     socket_base_t *socket = _socket.load (std::memory_order_acquire);
+#ifdef ZLINK_BUILD_TESTS
+    acquire_hook_fn hook = acquire_hook.load (std::memory_order_acquire);
+    if (hook)
+        hook (acquire_hook_userdata.load (std::memory_order_acquire));
+#endif
     if (!socket) {
         release (receive_);
         errno = ESHUTDOWN;
