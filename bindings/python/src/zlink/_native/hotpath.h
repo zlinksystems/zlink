@@ -44,6 +44,11 @@
     X(_value2member_map_) \
     X(_early_writable) \
     X(_error) \
+    X(ZlinkMsg) \
+    X(_native_extension) \
+    X(completion_messages) \
+    X(set_exception) \
+    X(pop) \
     X(_finish_rejected_submit_locked) \
     X(_abort_rejected_submit) \
     X(_handle) \
@@ -1596,7 +1601,7 @@ static PyObject *entry_finish_delivery (PyObject *state, PyObject *Py_UNUSED (un
         Py_XDECREF (admitted);
         return NULL;
     }
-    PyObject *admitted_done = hot_call (admitted, hp_done, NULL);
+    PyObject *admitted_done = PyObject_CallMethodNoArgs (admitted, hp_done);
     if (!admitted_done) {
         Py_DECREF (future);
         Py_DECREF (admitted);
@@ -1625,7 +1630,7 @@ static PyObject *entry_finish_delivery (PyObject *state, PyObject *Py_UNUSED (un
         }
     }
     Py_DECREF (admitted);
-    PyObject *done = hot_call (future, hp_done, NULL);
+    PyObject *done = PyObject_CallMethodNoArgs (future, hp_done);
     if (!done) {
         Py_DECREF (future);
         return NULL;
@@ -1635,9 +1640,10 @@ static PyObject *entry_finish_delivery (PyObject *state, PyObject *Py_UNUSED (un
     PyObject *result;
     if (detached || completed) {
         result = close_message_values (value) == 0 ? Py_NewRef (Py_None) : NULL;
-    } else
-        result = PyObject_CallMethod (future, error == Py_None ? "set_result" : "set_exception",
-                                      "O", error == Py_None ? value : error);
+    } else {
+        result = PyObject_CallMethodOneArg (future, error == Py_None ? hp_set_result : hp_set_exception,
+                                           error == Py_None ? value : error);
+    }
     Py_DECREF (future);
     return result;
 }
@@ -1686,7 +1692,7 @@ static PyObject *entry_deliver (PyObject *entry, PyObject *deliver)
     else {
         PyObject *finish = PyCFunction_New (&finish_delivery_def, state);
         if (finish) {
-            result = hot_call (loop, hp_call_soon_threadsafe, "(O)", finish);
+            result = PyObject_CallMethodOneArg (loop, hp_call_soon_threadsafe, finish);
             Py_DECREF (finish);
             if (!result && PyErr_ExceptionMatches (PyExc_RuntimeError)) {
                 PyErr_Clear ();
@@ -2057,6 +2063,14 @@ static PyTypeObject socket_send_mixin_type = {
  * token index only while that index still names this entry. */
 static int dict_discard (PyObject *mapping, PyObject *key)
 {
+    if (PyDict_CheckExact (mapping)) {
+        PyObject *args[] = {mapping, key, Py_None};
+        PyObject *popped = PyObject_VectorcallMethod (hp_pop, args, 3, NULL);
+        if (!popped)
+            return -1;
+        Py_DECREF (popped);
+        return 0;
+    }
     if (PyDict_Check (mapping)) {
         if (PyDict_DelItem (mapping, key) < 0) {
             if (!PyErr_ExceptionMatches (PyExc_KeyError))
@@ -2072,13 +2086,24 @@ static int dict_discard (PyObject *mapping, PyObject *key)
     return 0;
 }
 
+static PyObject *completion_lookup (PyObject *mapping, PyObject *key)
+{
+    if (PyDict_CheckExact (mapping)) {
+        PyObject *value = PyDict_GetItemWithError (mapping, key);
+        if (value)
+            return Py_NewRef (value);
+        return PyErr_Occurred () ? NULL : Py_NewRef (Py_None);
+    }
+    return hot_call (mapping, hp_get, "(O)", key);
+}
+
 static int release_token_index (PyObject *owner, PyObject *entry, PyObject *completion_id)
 {
     PyObject *by_id = PyObject_GetAttr (owner, hp__entries_by_id);
     if (!by_id)
         return -1;
     PyObject *key = PyNumber_Long (completion_id);
-    PyObject *current = key ? hot_call (by_id, hp_get, "(O)", key) : NULL;
+    PyObject *current = key ? completion_lookup (by_id, key) : NULL;
     int rc = current ? 0 : -1;
     if (current && current == entry)
         rc = dict_discard (by_id, key);
@@ -2358,7 +2383,7 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
             goto done;
         }
         PyObject *entries = PyObject_GetAttr (owner, hp__entries);
-        entry = entries ? hot_call (entries, hp_get, "(O)", context) : NULL;
+        entry = entries ? completion_lookup (entries, context) : NULL;
         Py_XDECREF (entries);
         Py_DECREF (context);
         if (!entry)
@@ -2427,7 +2452,8 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
                 Py_XDECREF (entry_id);
                 /* Decision owner: owner_release_native_wait (C), as above. */
                 PyObject *released = matches == 1
-                  ? hot_call (owner, hp__release_native_wait_locked, "OO", entry, id)
+                  ? PyObject_CallMethodObjArgs (owner, hp__release_native_wait_locked,
+                                                entry, id, NULL)
                   : matches == 0 ? Py_NewRef (Py_None) : NULL;
                 unlock_entry (guard);
                 guard = NULL;
@@ -2442,7 +2468,7 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
             }
             if (entry_truth (entry, hp_releasable)) {
                 /* Decision owner: entry.releasable (Python property) says when; owner_unregister (C) acts. */
-                PyObject *unregistered = hot_call (owner, hp__unregister, "(O)", entry);
+                PyObject *unregistered = PyObject_CallMethodOneArg (owner, hp__unregister, entry);
                 if (!unregistered)
                     goto done;
                 Py_DECREF (unregistered);
@@ -3453,7 +3479,7 @@ static PyObject *completion_messages_record (zlink_completion_t *completion, PyT
     }
     for (size_t i = 0; i < completion->reply_part_count; ++i) {
         PyObject *message = message_type->tp_alloc (message_type, 0);
-        PyObject *storage = PyObject_CallObject (storage_type, NULL);
+        PyObject *storage = PyObject_CallNoArgs (storage_type);
         if (!message || !storage) {
             Py_XDECREF (message);
             Py_XDECREF (storage);
@@ -3669,12 +3695,12 @@ static PyObject *entry_capture_impl (PyObject *entry, zlink_completion_t *rec, P
                 Py_SETREF (failure, request_failure (module, record.request_result, code));
             }
         } else {
-            PyObject *extension = PyObject_GetAttrString (module, "_native_extension");
-            PyObject *message_type = PyObject_GetAttrString (module, "Message");
-            PyObject *storage_type = PyObject_GetAttrString (module, "ZlinkMsg");
+            PyObject *extension = PyObject_GetAttr (module, hp__native_extension);
+            PyObject *message_type = PyObject_GetAttr (module, hp_Message);
+            PyObject *storage_type = PyObject_GetAttr (module, hp_ZlinkMsg);
             PyObject *messages = NULL;
             if (extension && message_type && storage_type) {
-                PyObject *clone = PyObject_GetAttrString (extension, "completion_messages");
+                PyObject *clone = PyObject_GetAttr (extension, hp_completion_messages);
                 if (clone && !completion && PyCFunction_Check (clone)
                     && PyCFunction_GET_FUNCTION (clone) == py_completion_messages
                     && PyType_Check (message_type))

@@ -7,7 +7,7 @@ const { execFileSync } = require('node:child_process');
 const { after, test } = require('node:test');
 
 const nodeRoot = path.resolve(__dirname, '../..');
-const protocolRoot = path.resolve(nodeRoot, '../../runtime/protocol');
+const { wireDirectory: protocolRoot } = require('../../scripts/wire-paths');
 const outputDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'zlink-service-wire-ts-'));
 const compiler = path.join(nodeRoot, 'node_modules/typescript/bin/tsc');
 execFileSync(
