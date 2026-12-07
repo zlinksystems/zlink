@@ -114,6 +114,13 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
             MaxHeldTicks = NetworkSyncOptions.HeldTicks(options.InputHold, options.TickRate),
         };
         _settings.Validate(_clock.TimestampFrequency);
+        if (!typeof(TInput).IsValueType
+            && GetType().GetMethod(nameof(MissingInput), [typeof(string)]) is { } missingInput
+            && missingInput.GetBaseDefinition().DeclaringType
+                == typeof(NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>))
+            _logger.LogWarning(
+                "Spot {SpotType} uses reference input {InputType} without overriding MissingInput; missing inputs default to null.",
+                GetType().Name, typeof(TInput).Name);
         _maxInterpolationDelay = MaxInterpolationDelay ?? TimeSpan.FromSeconds(3d / options.SnapshotRate);
         if (_maxInterpolationDelay <= TimeSpan.Zero)
             throw new InvalidOperationException("MaxInterpolationDelay must be positive.");

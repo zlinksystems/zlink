@@ -143,16 +143,43 @@ public sealed class InputAcceptanceTests
         clock.Advance(33_334);
         match.Wakeup();
 
-        Assert.Equal(InputDisposition.DuplicateAction,
-            match.SubmitInput("match", epoch, "actor", 2, 20, 200, [new(99, 300)]).Disposition);
-        Assert.Equal(InputDisposition.DuplicateAction,
-            match.SubmitInput("match", epoch, "actor", 2, 20, 200, [new(100, 300), new(100, 300)]).Disposition);
         Assert.Equal(InputDisposition.Accepted,
-            match.SubmitInput("match", epoch, "actor", 2, 20, 4, [new(100, 5)]).Disposition);
+            match.SubmitInput("match", epoch, "actor", 2, 20, 0, [new(99, 300)]).Disposition);
+        Assert.Equal(InputDisposition.DuplicateTick,
+            match.SubmitInput("match", epoch, "actor", 2, 20, 0, [new(100, 300), new(100, 300)]).Disposition);
+        Assert.Equal(InputDisposition.DuplicateTick,
+            match.SubmitInput("match", epoch, "actor", 2, 20, 0, [new(100, 5)]).Disposition);
         clock.Advance(33_333);
         match.Wakeup();
 
-        Assert.Equal(14, game.State);
+        Assert.Equal(5, game.State);
+    }
+
+    [Fact]
+    public void RepeatedActionDoesNotRejectNewActionOrInputInTheSamePacket()
+    {
+        var clock = new FakeClock();
+        var game = new FakeSimulation(clock);
+        var match = new NetworkSyncMatch<int, int>("match", clock, game);
+        var epoch = match.LatestTick.Epoch;
+        match.AddPlayer("actor");
+
+        Assert.Equal(InputDisposition.Accepted,
+            match.SubmitInput("match", epoch, "actor", 1, 2, 3, [new(1, 10)]).Disposition);
+        clock.Advance(33_334);
+        match.Wakeup();
+
+        Assert.Equal(InputDisposition.Accepted,
+            match.SubmitInput("match", epoch, "actor", 2, 4, 5,
+                [new(1, 100), new(2, 20), new(2, 200)]).Disposition);
+        clock.Advance(33_333);
+        match.Wakeup();
+
+        Assert.Equal(new[] { 1, 2 }, game.Ticks.Select(tick => (int)tick.Tick));
+        Assert.Equal(new[] { 10, 20 }, game.Inputs.SelectMany(input => input.Actions.ToArray())
+            .Select(action => action.Payload));
+        Assert.Equal(new[] { 3, 5 }, game.Inputs.Select(input => input.Input));
+        Assert.Equal(38, game.State);
     }
 
     [Fact]
@@ -166,13 +193,13 @@ public sealed class InputAcceptanceTests
 
         Assert.Equal(InputDisposition.Accepted,
             match.SubmitInput("match", epoch, "actor", 1, 20, 0, [new(5, 1)]).Disposition);
-        Assert.Equal(InputDisposition.DuplicateAction,
+        Assert.Equal(InputDisposition.Accepted,
             match.SubmitInput("match", epoch, "actor", 2, 20, 0, [new(3, 10)]).Disposition);
         Assert.Equal(InputDisposition.DuplicateAction,
-            match.SubmitInput("match", epoch, "actor", 2, 20, 0, [new(7, 10), new(6, 10)]).Disposition);
+            match.SubmitInput("match", epoch, "actor", 3, 20, 0, [new(7, 10), new(6, 10)]).Disposition);
         Assert.Equal(InputDisposition.Accepted,
-            match.SubmitInput("match", epoch, "actor", 2, 20, 0, [new(6, 2), new(7, 4)]).Disposition);
-        clock.Advance(66_667);
+            match.SubmitInput("match", epoch, "actor", 3, 20, 0, [new(6, 2), new(7, 4)]).Disposition);
+        clock.Advance(100_000);
         match.Wakeup();
 
         Assert.Equal(7, game.State);

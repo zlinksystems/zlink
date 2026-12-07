@@ -39,6 +39,23 @@ public sealed class RewindValidationTests
         Assert.Equal(new NetworkSyncActionValidation(NetworkSyncActionValidationStatus.Accepted, 17, 18, 0.25), result);
     }
 
+    [Theory]
+    [InlineData(0.5, NetworkSyncActionValidationStatus.Accepted)]
+    [InlineData(0.49, NetworkSyncActionValidationStatus.Rejected)]
+    public void ClaimUsesFractionAcrossTheWholeSnapshotInterval(double fraction,
+        NetworkSyncActionValidationStatus expected)
+    {
+        var validator = new RewindValidator("match", 1_000, 100, TimeSpan.Zero);
+        validator.RecordSent(1, 100, 100);
+        validator.RecordSent(1, 104, 110);
+        validator.Observe(1, "match", 1, 100, 130);
+
+        var result = validator.Validate(1, 105, 100, 104, fraction, 200,
+            NetworkSyncRewindFailurePolicy.Reject);
+
+        Assert.Equal(expected, result.Status);
+    }
+
     [Fact]
     public void OutOfRangeClaimsFollowEachSelectedPolicy()
     {

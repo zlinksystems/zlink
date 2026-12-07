@@ -95,7 +95,7 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
         var earliestTime = arrivalTick - (double)sampleRtt * tickRate / timestampFrequency
             - maxInterpolationDelay.TotalSeconds * tickRate;
         var earliest = Math.Max(arrivalTick - MaximumRewind.TotalSeconds * tickRate, earliestTime);
-        var claim = claimedTick + Math.Clamp(fraction, 0, 1);
+        var claim = ClaimMoment(claimedTick, nextTick, fraction);
         var valid = sampleRtt != long.MaxValue && sentClaim
             && claimedTick < arrivalTick && nextTick < arrivalTick
             && fraction is >= 0 and < 1 && claim >= earliest;
@@ -129,6 +129,9 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
         if (_sent.Count == 0)
             _youngestSentTick = -1;
     }
+
+    private static double ClaimMoment(long fromTick, long toTick, double fraction) =>
+        fromTick + ((double)toTick - fromTick) * Math.Clamp(fraction, 0, 1);
 
     private long ToTimestampUnits(TimeSpan duration) =>
         checked((long)((Int128)duration.Ticks * timestampFrequency / TimeSpan.TicksPerSecond));
