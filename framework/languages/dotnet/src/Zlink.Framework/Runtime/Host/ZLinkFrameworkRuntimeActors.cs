@@ -4265,35 +4265,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             // second dispatch failure; the old owner must not be retried.
             return;
         }
-        var parts = new[]
-        {
-            new ZLinkBackendActorPart(
-                actorRef,
-                sourceNodeRid,
-                sourceSessionRid,
-                replyRequestId,
-                replyFlags,
-                Message.From(header),
-                More: true,
-                RouteContext: routeContext,
-                SourceNodeGeneration: sourceNodeGeneration,
-                RequestSource: requestSource,
-                ApplicationMetadata: applicationMetadata
-            ),
-            new ZLinkBackendActorPart(
-                actorRef,
-                sourceNodeRid,
-                sourceSessionRid,
-                replyRequestId,
-                replyFlags,
-                Message.From(body),
-                More: false,
-                RouteContext: routeContext,
-                SourceNodeGeneration: sourceNodeGeneration,
-                RequestSource: requestSource,
-                ApplicationMetadata: applicationMetadata
-            ),
-        };
         if (!routeContext.IsDirectRoute)
         {
             var inboundHeader = relayedHeader!;
@@ -4375,6 +4346,35 @@ internal sealed partial class ZLinkFrameworkRuntime
                     $"session_route_watermark actor={actorId} session={sourceSessionRid} accepted={boundSessionFence.SessionSequence}"
                 );
         }
+        var parts = new[]
+        {
+            new ZLinkBackendActorPart(
+                actorRef,
+                sourceNodeRid,
+                sourceSessionRid,
+                replyRequestId,
+                replyFlags,
+                Message.From(header),
+                More: true,
+                RouteContext: routeContext,
+                SourceNodeGeneration: sourceNodeGeneration,
+                RequestSource: requestSource,
+                ApplicationMetadata: applicationMetadata
+            ),
+            new ZLinkBackendActorPart(
+                actorRef,
+                sourceNodeRid,
+                sourceSessionRid,
+                replyRequestId,
+                replyFlags,
+                Message.From(body),
+                More: false,
+                RouteContext: routeContext,
+                SourceNodeGeneration: sourceNodeGeneration,
+                RequestSource: requestSource,
+                ApplicationMetadata: applicationMetadata
+            ),
+        };
         var batch = ZLinkActorHandoffIngress.CaptureMovingFrames(
             Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
             this,

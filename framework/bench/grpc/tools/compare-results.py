@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from benchagg.analysis import Row, build_rows  # noqa: E402
 from benchagg.model import CellKey, RunSet  # noqa: E402
-from benchagg.readers import CELL_FILE, ReportError, read_run  # noqa: E402
+from benchagg.readers import CELL_FILE, ReportError, discover_run_dirs, read_run  # noqa: E402
 
 
 HIGHER_IS_BETTER = ("throughput_per_second", "bandwidth_mb_s")
@@ -70,19 +70,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def discover_run_dirs(root: str) -> list[str]:
-    """A run is a directory that holds ``<cell directory>/results.json``."""
-    if not os.path.isdir(root):
-        raise ReportError(f"{root}: not a measurement directory")
-    found: list[str] = []
-    for current, dirs, _files in os.walk(root):
-        dirs.sort()
-        if any(os.path.isfile(os.path.join(current, name, CELL_FILE)) for name in dirs):
-            found.append(current)
-            dirs[:] = []
-    return found
-
-
 def load_snapshot(label: str, root: str) -> Snapshot:
     run_dirs = discover_run_dirs(root)
     issues: list[InputIssue] = []
@@ -99,6 +86,9 @@ def load_snapshot(label: str, root: str) -> Snapshot:
         for cell in cells:
             run_set.add(cell)
         run_set.notes.extend(notes)
+    # §8.4: same rule as bench_aggregate.py; quick raw data never mixes with other results.
+    if any(cell.quick_repetitions is not None for cell in run_set.cells):
+        raise ReportError("use bench_aggregate.py --quick-measure")
     # This command compares a pair of measurement sets.  It uses the existing
     # row median when a set has repeated runs, but G5 is not a release-comparison
     # criterion and must not turn a one-run comparison into a hidden failure.

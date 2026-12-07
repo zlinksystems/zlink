@@ -452,13 +452,16 @@ static PyObject *received_part_copy (native_parts_owner_t *owner, Py_ssize_t ind
     Py_buffer view;
     Py_ssize_t size, count;
     const char *data;
-    if (native_parts_owner_check_index (owner, index) != 0)
-        return NULL;
     if (PyObject_GetBuffer (buffer, &view, PyBUF_WRITABLE) != 0) {
         if (PyErr_ExceptionMatches (PyExc_BufferError)) {
             PyErr_Clear ();
             PyErr_SetString (PyExc_TypeError, "read_into requires a writable buffer");
         }
+        return NULL;
+    }
+    /* A buffer exporter can run Python code that closes the received part. */
+    if (native_parts_owner_check_index (owner, index) != 0) {
+        PyBuffer_Release (&view);
         return NULL;
     }
     data = zlink_msg_data (&owner->parts[index]);
