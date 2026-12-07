@@ -2,12 +2,16 @@
 
 # ZLink C++ Framework 0.36.0 릴리스 노트
 
-Framework 0.36.0은 C++ binding 1.27.0과 Core 1.27.0을 사용합니다.
+Framework 0.36.0은 C++ binding 1.29.0과 Core 1.29.0을 사용합니다.
 
 ## 배포
 
 - linux-x64 및 win-x64 Framework archive에 UDP issuer를 포함합니다. (#6608)
 - linux-arm64 및 macos-arm64 prebuilt archive에 UDP issuer를 포함합니다. (#6634, #6645)
+
+## 결함 수정
+
+- Store 없이 수동 설정한 ClientServer Server가 공개 target snapshot에 포함됩니다. (#6666)
 
 ## 동작 변경
 
@@ -15,11 +19,16 @@ Framework 0.36.0은 C++ binding 1.27.0과 Core 1.27.0을 사용합니다.
 
 ## 성능
 
+- plain TCP Core STREAM 수신은 readiness batch에서 permit을 묶어 사용하고 batch 끝에서 대기 작업을 깨웁니다. (#6684)
+- STREAM trace 설정을 수신 packet마다 읽는 대신 프로세스당 한 번 읽습니다. (#6710)
 - `active_actor_count`는 Actor 목록을 만들지 않고 inventory의 공유 개수를 읽습니다. (#6642)
 - 공개 상태가 바뀌지 않은 RouteMesh 조회는 기존 peer·channel 투영을 재사용합니다. (#6630)
 
 ## 소스 빌드
 
+- 진단 credential 마스킹 코드를 별도 번역 단위에서 컴파일하여 C++ 헤더 컴파일 작업을 줄입니다. (#6657)
+- authority·relocation 번역 단위는 사용하는 생성 codec 헤더만 포함합니다. (#6693, #6694)
+- authority·relocation 함수를 여러 번역 단위로 나누어 컴파일러 최대 메모리 사용량을 줄입니다. (#6704)
 - 저장소에서 C++ Framework를 빌드하려면 `framework/runtime/wire`의 생성 header가 필요합니다. header가 없으면 CMake가 `scripts/wire/fetch-wire.sh`를 안내합니다. Source archive에는 `framework/wire.lock`이 지정한 wire 사본을 포함합니다. (#6602)
 
 ## 접속 토큰 검증
@@ -35,4 +44,5 @@ Framework 0.36.0은 C++ binding 1.27.0과 Core 1.27.0을 사용합니다.
 
 ## 동작 변화 후보
 
+- #6627은 C++ binding의 send 호출 예약 gate를 제거하고 close 경합 판정을 Core에 맡깁니다. 고정된 C++ binding 1.29.0에는 이 변경과 Core 1.29.0의 close 경합 수정(#6716)이 함께 들어 있습니다. 사용자에게 오류 차이가 보이는지는 확인되지 않았습니다.
 - 확인된 공개 API 파괴 변경은 없습니다. #6652는 mesh가 없고 TLS와 WebSocket을 사용하지 않는 Stream node의 내부 transport를 바꿉니다. 기존 Asio 경로의 연결 수명·오류·주소 동작에 의존하는 사용자는 호환성을 확인해야 합니다. PR은 drain 거절, Actor detach, session 주소를 Core 경로에 맞췄다고 설명합니다.
