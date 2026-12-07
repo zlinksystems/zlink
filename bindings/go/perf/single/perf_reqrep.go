@@ -19,7 +19,7 @@ func runSingleReqRep(
 	requesterMonitor *zlink.SocketMonitor,
 	replier *zlink.RouterSocket,
 	request func() zlink.RequestOp,
-	sendStop func(*zlink.Poller, []zlink.PollEvent, *zlink.Message) (bool, error),
+	sendStop func(*zlink.Poller, []zlink.PollEvent, []byte) (bool, error),
 ) perfcommon.Result {
 	localStop := make(chan struct{})
 	replierDone := make(chan error, 1)
@@ -76,18 +76,8 @@ func runSingleReqRep(
 	cancelReady()
 
 	submitOne := func() {
-		payload := perfcommon.NewWindowMessageFromBuffer(payloadBuffer, activeAt)
-		submit := request().Message(payload)
-		var tail *zlink.Message
-		if perfcommon.MeasurementPartCount() == 2 {
-			tail = perfcommon.NewMessageWithSize(0)
-			submit = submit.Message(tail)
-		}
-		submission, err := submit.Timeout(timeout).Submit(context.Background())
-		_ = payload.Close()
-		if tail != nil {
-			_ = tail.Close()
-		}
+		perfcommon.StampWindowPayload(payloadBuffer, activeAt)
+		submission, err := perfcommon.MeasurementParts(request(), payloadBuffer).Timeout(timeout).Submit(context.Background())
 		perfcommon.Must(err)
 		if submission.Result() != zlink.SubmitOK && submission.Result() != zlink.SubmitBackpressured {
 			perfcommon.Must(fmt.Errorf("single reqrep request returned submit result %d", submission.Result()))
@@ -161,8 +151,8 @@ func runSingleReqRep(
 		progressCompletions(50 * time.Millisecond)
 	}
 
-	if !sendReqRepStop(func(message *zlink.Message) (bool, error) {
-		return sendStop(completionPoller, completionEvents, message)
+	if !sendReqRepStop(func(payload []byte) (bool, error) {
+		return sendStop(completionPoller, completionEvents, payload)
 	}) {
 		close(localStop)
 	}
@@ -193,32 +183,19 @@ func runReqRepReplier(replier *zlink.RouterSocket, localStop <-chan struct{}) er
 		if _, valid := received.ReplyToken(); !valid {
 			return fmt.Errorf("single reqrep request has no reply token")
 		}
-		payload, err := perfcommon.MeasurementPayload(parts)
-		if err != nil {
+		if _, err := perfcommon.MeasurementPayload(parts); err != nil {
 			return err
 		}
-		reply := received.Reply().Message(payload)
-		var tail *zlink.Message
-		if perfcommon.MeasurementPartCount() == 2 {
-			tail = perfcommon.NewMessageWithSize(0)
-			reply = reply.Message(tail)
-		}
-		err = reply.Submit(context.Background())
-		if tail != nil {
-			_ = tail.Close()
-		}
-		if err != nil {
+		if err := perfcommon.ReplyMeasurement(&received); err != nil {
 			return err
 		}
 		_ = received.Close()
 	}
 }
 
-func sendReqRepStop(send func(*zlink.Message) (bool, error)) bool {
+func sendReqRepStop(send func([]byte) (bool, error)) bool {
 	for attempt := 0; attempt < perfcommon.StopTokenSendAttempts; attempt++ {
-		message := perfcommon.NewMessage(perfcommon.StopToken)
-		sent, err := send(message)
-		_ = message.Close()
+		sent, err := send(perfcommon.StopToken)
 		if err == nil && sent {
 			return true
 		}
