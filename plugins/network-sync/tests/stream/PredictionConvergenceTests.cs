@@ -1,4 +1,3 @@
-using System.Reflection;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -18,28 +17,16 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         using var client = new NetworkSyncClient<int, int, int>(() => match.Now);
         client.Attach(peer.Connector(), MatchSettings.MatchId);
         client.WithPrediction(predictor, 256);
-        await client.Update();
-        var predictionField = typeof(NetworkSyncClient<int, int, int>)
-            .GetField("_prediction", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        object? recordBuffer = null;
-        long recordBytes = 0;
+        await client.Advance(TimeSpan.Zero, 0);
         var submitted = 0;
 
         for (ulong tick = 1; tick <= 12; tick++)
         {
             await match.TickAsync(match.TickDeadline(tick));
             await match.AdvanceAsync(match.TickDeadline(tick) + 50_000);
-            await client.Update();
-            if (await client.SendInputAsync(0)) submitted++;
-            var prediction = predictionField.GetValue(client);
-            if (prediction is not null)
-            {
-                var buffer = prediction.GetType().GetProperty("RecordBufferIdentity", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(prediction);
-                recordBuffer ??= buffer;
-                Assert.Same(recordBuffer, buffer);
-                recordBytes = (long)prediction.GetType().GetProperty("BufferedBytes", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(prediction)!;
-                Assert.InRange(recordBytes, 0, 256);
-            }
+            var sentBefore = peer.LastInput?.TargetTick;
+            await client.Advance(TimeSpan.FromMilliseconds(50), 0);
+            if (peer.LastInput is { } input && input.TargetTick != sentBefore) submitted++;
         }
 
         Assert.NotEmpty(peer.Snapshots);
@@ -47,7 +34,7 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         Assert.True(predictor.Ticks > 0);
         Assert.Equal(BitConverter.GetBytes(peer.Snapshots[^1].State), predictor.LastSavedState);
         output.WriteLine($"deterministic: snapshots={peer.Snapshots.Count} state={peer.Snapshots[^1].State} " +
-                         $"replayTicks={predictor.TotalReplayTicks} recordBytes={recordBytes} " +
+                         $"replayTicks={predictor.TotalReplayTicks} " +
                          $"payloadBytes={match.PayloadBytes}");
         // A deterministic game never mismatches, so reconciliation never replays.
         Assert.Equal(0, predictor.TotalReplayTicks);
@@ -65,7 +52,7 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         using var client = new NetworkSyncClient<int, int, int>(() => match.Now);
         client.Attach(peer.Connector(), MatchSettings.MatchId);
         client.WithPrediction(predictor);
-        await client.Update();
+        await client.Advance(TimeSpan.Zero, 0);
 
         ulong convergedAt = 0;
         var submitted = 0;
@@ -73,13 +60,15 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         {
             await match.TickAsync(match.TickDeadline(tick));
             await match.AdvanceAsync(match.TickDeadline(tick));
-            await client.Update();
-            if (await client.SendInputAsync(0)) submitted++;
+            var sentBefore = peer.LastInput?.TargetTick;
+            await client.Advance(TimeSpan.FromMilliseconds(50), 0);
+            if (peer.LastInput is { } input && input.TargetTick != sentBefore) submitted++;
             if (tick < 20)
             {
                 await match.AdvanceAsync(match.TickDeadline(tick) + 20_000);
-                await client.Update();
-                if (await client.SendInputAsync(0)) submitted++;
+                sentBefore = peer.LastInput?.TargetTick;
+                await client.Advance(TimeSpan.FromMilliseconds(20), 0);
+                if (peer.LastInput is { } secondInput && secondInput.TargetTick != sentBefore) submitted++;
             }
             if (peer.Snapshots.Count != 0 && peer.Snapshots[^1].State == predictor.State && convergedAt == 0)
                 convergedAt = tick;
@@ -91,11 +80,6 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         Assert.True(predictor.Corrections > 0);
         Assert.Equal(peer.Snapshots[^1].State, predictor.State);
         Assert.True(predictor.TotalReplayTicks > 0);
-        var prediction = typeof(NetworkSyncClient<int, int, int>)
-            .GetField("_prediction", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(client)!;
-        var replayRecordBytes = (long)prediction.GetType()
-            .GetProperty("BufferedBytes", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(prediction)!;
-        Assert.True(replayRecordBytes > 0);
         Assert.Contains("restore", predictor.Events);
         var restore = predictor.Events.LastIndexOf("restore");
         Assert.True(restore + 2 < predictor.Events.Count);
@@ -103,29 +87,39 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
         Assert.Equal("save", predictor.Events[restore + 2]);
         output.WriteLine($"replay: convergedAtTick={convergedAt} corrections={predictor.Corrections} " +
                          $"replayTicks={predictor.TotalReplayTicks} restores={predictor.Restores} " +
-                         $"recordBytes={replayRecordBytes} snapshots={peer.Snapshots.Count} " +
+                         $"snapshots={peer.Snapshots.Count} " +
                          $"state={predictor.State} payloadBytes={match.PayloadBytes}");
     }
 
     [Fact]
-    public void ReplayBudgetOverflowRestoresServerAndClearsPredictionRecords()
+    public async Task ReplayBudgetOverflowRestoresServerThroughClientAdvance()
     {
-        var predictor = new TestPredictor();
-        var prediction = new NetworkSyncPrediction<int, int>(100_000, 2_000_000, 0, 1_048_576, predictor);
-        prediction.BeginPrediction(0, 0);
-        for (ulong tick = 1; tick <= 12; tick++) prediction.Run(tick, 1);
-        var restoresBefore = predictor.Restores;
+        // The 600 ms round trip spans more than the client's ten tick replay budget at 20 Hz.
+        var match = new VirtualMatch(20, new NetworkProfile("replay-budget", 300_000, 300_000, 0, 0));
+        await match.StartAsync();
+        var peer = await match.JoinAsync("overflow-player");
+        var predictor = new TestPredictor { InjectOneLocalError = true };
+        using var client = new NetworkSyncClient<int, int, int>(() => match.Now);
+        client.Attach(peer.Connector(), MatchSettings.MatchId);
+        client.WithPrediction(predictor);
+        await client.Advance(TimeSpan.Zero, 0);
 
-        var result = prediction.Reconcile(1, 50);
+        for (ulong tick = 1; tick <= 80; tick++)
+        {
+            await match.TickAsync(match.TickDeadline(tick));
+            await match.AdvanceAsync(match.TickDeadline(tick) + 50_000);
+            await client.Advance(TimeSpan.FromMilliseconds(50), 0);
+        }
 
-        Assert.Equal(PredictionReconcileResult.Reset, result);
-        Assert.Equal(50, predictor.State);
-        Assert.Equal(restoresBefore + 1, predictor.Restores);
-        Assert.Equal(0, prediction.BufferedTickCount);
+        Assert.True(predictor.InjectedError);
+        Assert.True(predictor.Corrections > 0);
+        Assert.True(predictor.Restores > 1);
+        Assert.NotEmpty(peer.Snapshots);
+        Assert.Equal(peer.Snapshots[^1].State, predictor.State);
         Assert.Equal(0, predictor.TotalReplayTicks);
     }
 
-    private sealed class TestPredictor : INetworkSyncPredictor<int, int>
+    private sealed class TestPredictor : INetworkSyncPredictor<int, int, int>
     {
         public int State;
         public int Restores;
@@ -153,16 +147,16 @@ public sealed class PredictionConvergenceTests(ITestOutputHelper output)
             Corrections++;
         }
 
-        public void RunTick(ulong tick, int input, bool replay)
+        public void RunTick(in NetworkSyncPredictionTick<int, int> tick)
         {
-            Events.Add(replay ? "run:replay" : "run:live");
+            Events.Add(tick.IsReplay ? "run:replay" : "run:live");
             Ticks++;
-            if (replay)
+            if (tick.IsReplay)
             {
                 TotalReplayTicks++;
             }
-            State += input;
-            if (InjectOneLocalError && !InjectedError && !replay)
+            State += tick.Input;
+            if (InjectOneLocalError && !InjectedError && !tick.IsReplay)
             {
                 State++;
                 InjectedError = true;

@@ -1,4 +1,8 @@
 using Xunit;
+using System.Reflection;
+using Systems.Zlink.Stream.Connector;
+using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Contracts.Calls;
 using Zlink.NetworkSync.FpsDemo;
 
 namespace Zlink.NetworkSync.Interop;
@@ -15,16 +19,21 @@ public sealed class DemoPredictionTests
         using var client = new NetworkSyncClient<int, int, int>(() => match.Now);
         client.Attach(peer.Connector(), MatchSettings.MatchId);
         client.WithPrediction(predictor);
-        await client.Update();
+        await client.Advance(TimeSpan.Zero, 0);
 
         var submitted = 0;
         var converged = false;
+        ulong? lastSubmittedTick = null;
         for (ulong tick = 1; tick <= 24; tick++)
         {
             await match.TickAsync(match.TickDeadline(tick));
             await match.AdvanceAsync(match.TickDeadline(tick) + 50_000);
-            await client.Update();
-            if (await client.SendInputAsync(1)) submitted++;
+            await client.Advance(TimeSpan.FromMilliseconds(50), 1);
+            if (peer.LastInput is { } input && input.TargetTick != lastSubmittedTick)
+            {
+                submitted++;
+                lastSubmittedTick = input.TargetTick;
+            }
             if (peer.Snapshots.Count != 0 && peer.Snapshots[^1].State == predictor.State)
                 converged = true;
         }
@@ -36,24 +45,27 @@ public sealed class DemoPredictionTests
     }
 
     [Fact]
-    public void DemoMovementRunsImmediatelyAndMismatchedSnapshotRestoresServerPosition()
+    public async Task DemoPredictionMovesOnAdvanceAndRestoresAnAuthoritativeSnapshot()
     {
         var predictor = new DemoPredictor("local");
-        var server = new RoomView([new PlayerView("local", new Point(0, 0, 0), 100)], MatchPhase.Playing, null);
-        var prediction = new NetworkSyncPrediction<Point, RoomView>(50_000, 0, 0, 1024, predictor);
-        prediction.BeginPrediction(0, server);
+        var transport = TestTransport.Create();
+        ulong now = 0;
+        using var client = new NetworkSyncClient<Point, Point, RoomView>(() => now);
+        client.Attach(transport.Connector, "demo-match");
+        client.WithPrediction(predictor);
+        transport.Predictor = predictor;
+        transport.SetClock = value => now = value;
+        await client.Advance(TimeSpan.Zero, default);
 
-        prediction.Run(1, new Point(1, 0, 0));
-        Assert.Equal(DemoPredictor.UnitsPerTick, predictor.Position.X, 6);
+        now += 100_000;
+        await client.Advance(TimeSpan.FromMilliseconds(100), new Point(1, 0, 0));
 
-        var blocked = new RoomView([new PlayerView("local", new Point(0, 0, 0), 100)], MatchPhase.Playing, null);
-        var result = prediction.Reconcile(1, blocked);
-
-        Assert.Equal(PredictionReconcileResult.Replayed, result);
+        Assert.Equal(DemoPredictor.UnitsPerTick, transport.PositionAtInput.X, 6);
         Assert.Equal(0, predictor.Position.X, 6);
+        Assert.True(transport.SnapshotCount > 2);
     }
 
-    private sealed class IntegerPredictor : INetworkSyncPredictor<int, int>
+    private sealed class IntegerPredictor : INetworkSyncPredictor<int, int, int>
     {
         public int State;
         public int Restores;
@@ -64,8 +76,113 @@ public sealed class DemoPredictionTests
             State = server;
             Restores++;
         }
-        public void RunTick(ulong tick, int input, bool replay) => State += input;
+        public void RunTick(in NetworkSyncPredictionTick<int, int> tick) => State += tick.Input;
         public bool Matches(int server, byte[] predicted) =>
             server == BitConverter.ToInt32(predicted);
+    }
+
+    public class TestTransport : DispatchProxy
+    {
+        private readonly Dictionary<string, Func<ZlinkStreamMessage<ZlinkStreamEncodedPayload>, CancellationToken, ValueTask>> _handlers = new();
+        private ZlinkStreamConnectorOptions _options = new() { Endpoint = new Uri("tcp://localhost:1") };
+
+        public IZlinkStreamConnector Connector { get; private set; } = null!;
+        internal DemoPredictor? Predictor { get; set; }
+        internal Point PositionAtInput { get; private set; }
+        public Action<ulong>? SetClock { get; set; }
+        internal int SnapshotCount { get; private set; }
+
+        public static TestTransport Create()
+        {
+            var connector = Create<IZlinkStreamConnector, TestTransport>();
+            var transport = (TestTransport)(object)connector;
+            transport.Connector = connector;
+            return transport;
+        }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
+        {
+            "get_Options" => _options,
+            "get_State" => ZlinkStreamConnectionState.Connected,
+            "On" => Register((string)args![0]!,
+                (Func<ZlinkStreamMessage<ZlinkStreamEncodedPayload>, CancellationToken, ValueTask>)args[1]!),
+            "OnConnectionStateChanged" => new Registration(static () => { }),
+            "Send" => new SendCall(this, (ZlinkStreamEncodedPayload)args![0]!),
+            _ => throw new NotSupportedException(method.Name),
+        };
+
+        private IDisposable Register(string name, Func<ZlinkStreamMessage<ZlinkStreamEncodedPayload>, CancellationToken, ValueTask> handler)
+        {
+            _handlers.Add(name, handler);
+            return new Registration(() => _handlers.Remove(name));
+        }
+
+        private ValueTask Deliver<T>(string name, T packet)
+        {
+            if (name == NetworkSyncPackets.Snapshot)
+                SnapshotCount++;
+            var payload = packet!.ToJson();
+            return _handlers[name](new ZlinkStreamMessage<ZlinkStreamEncodedPayload>(name, default!, payload), default);
+        }
+
+        private async ValueTask SendAsync(string name, ZlinkStreamEncodedPayload payload)
+        {
+            if (name == NetworkSyncPackets.Ping)
+            {
+                var ping = payload.FromJson<NetworkSyncPingV1>();
+                SetClock!(ping.T1Us + 1);
+                await Deliver(NetworkSyncPackets.Pong, new NetworkSyncPongV1
+                {
+                    Anchor = Anchor(0),
+                    ProbeId = ping.ProbeId,
+                    T1Us = ping.T1Us,
+                    HoldUs = 0,
+                });
+                await Deliver(NetworkSyncPackets.Snapshot, Snapshot(0));
+                await Deliver(NetworkSyncPackets.Snapshot, Snapshot(1));
+                return;
+            }
+
+            if (name == NetworkSyncPackets.Input)
+            {
+                var input = payload.FromJson<NetworkSyncInputV1<Point, Point>>();
+                PositionAtInput = Predictor!.Position;
+                await Deliver(NetworkSyncPackets.Snapshot, Snapshot(input.TargetTick));
+            }
+        }
+
+        private static NetworkSyncSnapshotV1<RoomView> Snapshot(ulong tick) => new()
+        {
+            Anchor = Anchor(tick),
+            State = new RoomView([new PlayerView("local", new Point(0, 0, 0), 100)], MatchPhase.Playing, null),
+            LastActionId = null,
+            LastAppliedInputTick = null,
+            UsedFallbackInput = false,
+            InputFeedback = null,
+        };
+
+        private static MatchTimelineAnchor Anchor(ulong tick) => new()
+        {
+            MatchId = "demo-match",
+            Epoch = 1,
+            Tick = tick,
+            TickUs = 50_000,
+            SinceTickUs = 0,
+        };
+
+        private sealed class Registration(Action dispose) : IDisposable
+        {
+            public void Dispose() => dispose();
+        }
+
+        private sealed class SendCall(TestTransport transport, ZlinkStreamEncodedPayload payload) : IZlinkStreamSendCall
+        {
+            private string _name = null!;
+            public IZlinkStreamSendCall PacketName(string name) { _name = name; return this; }
+            public ValueTask Async(CancellationToken cancellationToken = default) => transport.SendAsync(_name, payload);
+            public IZlinkStreamSendCall Metadata(string key, string value) => throw new NotSupportedException();
+            public IZlinkStreamSendCall Metadata(ZlinkStreamMetadata metadata) => throw new NotSupportedException();
+            public IZlinkStreamSendCall Compress() => throw new NotSupportedException();
+        }
     }
 }
