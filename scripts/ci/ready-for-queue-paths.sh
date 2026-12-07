@@ -17,7 +17,9 @@ while IFS= read -r -d '' path; do
       java=true
       node=true
       ;;
-    framework/runtime/*|framework/doc/framework/common/spec/*|framework/doc/framework/common/e2e/*|bindings/*|core/*|scripts/ci/*|.github/workflows/*)
+    # Every language's tests read the common sample files and fixtures, and every
+    # language's CI fetches the wire module pinned by framework/wire.lock (#6699).
+    framework/runtime/*|framework/doc/framework/common/spec/*|framework/doc/framework/common/e2e/*|framework/doc/framework/common/sample/*|framework/test/fixtures/*|framework/wire.lock|scripts/wire/*|bindings/*|core/*|scripts/ci/*|.github/workflows/*)
       cpp=true
       dotnet=true
       java=true
