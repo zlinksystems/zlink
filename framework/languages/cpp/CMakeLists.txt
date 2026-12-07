@@ -2512,7 +2512,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     NAME test_cpp_framework_same_owner_channel
     COMMAND test_cpp_framework_client_server_runtime --same-owner-regression
     LABELS "framework-contract;execution"
-    TIMEOUT 60)
+    TIMEOUT 60
+    PROPERTIES SKIP_RETURN_CODE 77)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_same_owner_actor_control
     COMMAND test_cpp_framework_client_server_runtime --same-owner-gated-control

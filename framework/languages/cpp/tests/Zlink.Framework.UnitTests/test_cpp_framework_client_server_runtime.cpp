@@ -19,6 +19,7 @@
 #include "runtime/diagnostics/topology_projection.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/streams/stream_runtime.hpp"
+#include "runtime/utils/available_processor_count.hpp"
 #include "test_completion_poller_driver.hpp"
 #include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
 #include <zlink/Contracts/Messaging/operation_contracts.hpp>
@@ -436,6 +437,20 @@ bool verify_same_owner_blocking_public_api_repro ()
     app_thread.join ();
     assert (different_owner_started == 20);
     return same_owner_started == 20 && raw_channel_started == 20;
+}
+
+bool same_owner_probe_requires_multiple_workers ()
+{
+    // Match handler_registry.cpp's application worker limit: both use available_processor_count().
+    return zlink::framework::runtime::available_processor_count () < 2;
+}
+
+void report_same_owner_probe_skipped ()
+{
+    std::fprintf (stdout,
+                  "SKIP same-owner regression: available_processor_count() < 2; "
+                  "the probe requires multiple application workers.\n");
+    std::fflush (stdout);
 }
 
 bool gated_owner_failure (const std::string &message,
@@ -2895,6 +2910,10 @@ int main (int argc, char **argv)
         return 0;
     }
     if (argc == 2 && std::string (argv[1]) == "--same-owner-regression") {
+        if (same_owner_probe_requires_multiple_workers ()) {
+            report_same_owner_probe_skipped ();
+            return 77;
+        }
         const bool independent = verify_same_owner_blocking_public_api_repro ();
         const bool controls = zlink::framework::test::same_owner_claim_controls ();
         assert (independent && controls);
@@ -2905,7 +2924,12 @@ int main (int argc, char **argv)
         return 0;
     }
     {
-        const bool independent = verify_same_owner_blocking_public_api_repro ();
+        const bool skip_same_owner_probe = same_owner_probe_requires_multiple_workers ();
+        if (skip_same_owner_probe)
+            report_same_owner_probe_skipped ();
+        const bool independent = skip_same_owner_probe
+                                   ? true
+                                   : verify_same_owner_blocking_public_api_repro ();
         if (!verify_gated_owner_control ())
             return 1;
         const bool controls = zlink::framework::test::same_owner_claim_controls ();
