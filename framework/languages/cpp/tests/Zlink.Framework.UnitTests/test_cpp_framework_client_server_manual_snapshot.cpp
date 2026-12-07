@@ -1,0 +1,223 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/network_probe_fixture.hpp"
+#include "runtime/dispatch/coroutine_executor.hpp"
+#include "runtime/diagnostics/listener_status_registry.hpp"
+#include <zlink/framework.hpp>
+
+#include <atomic>
+#include <cassert>
+#include <chrono>
+#include <cstdio>
+#include <future>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace std::chrono_literals;
+using namespace zlink::framework::test;
+namespace protocol = zlink::framework::runtime::protocol;
+
+namespace
+{
+
+void verify_manual_client_server_listener_snapshot ()
+{
+    auto app = zlink::framework::app_t::create ();
+    app.add_zlink_framework ([] (zlink::framework::zlink_framework_options_t &options) {
+        options.handlers ().group ("manual-snapshot").add_send<network_probe_handler_t> ();
+        options.add_client_server_channel ("manual-snapshot")
+          .server ()
+          .listen ()
+          .add_handler_group ("manual-snapshot");
+    });
+    auto provider = app.advanced ().services ().build_provider ();
+    const auto &runtime = provider.get_required<zlink::framework::client_server_runtime_t> ();
+    assert (runtime.snapshot ("manual-snapshot").targets.empty ());
+
+    char program[] = "manual-client-server-snapshot";
+    char *arguments[] = {program, nullptr};
+    std::atomic_int exit_code{-1};
+    std::thread app_thread (
+      [&] { exit_code.store (app.run (1, arguments), std::memory_order_release); });
+    const auto deadline = std::chrono::steady_clock::now () + 5s;
+    while (!app.is_ready () && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (1ms);
+    assert (app.runtime_state () == zlink::framework::framework_runtime_state_t::serving);
+    const auto snapshot = runtime.snapshot ("manual-snapshot");
+    assert (snapshot.local_role == zlink::framework::client_server_role_t::server);
+    assert (snapshot.targets.size () == 1);
+    assert (snapshot.ready_target_count == 1);
+    assert (snapshot.is_ready);
+    assert (runtime.is_ready ("manual-snapshot"));
+
+    app.request_stop ();
+    app_thread.join ();
+    assert (exit_code.load (std::memory_order_acquire) == 0);
+}
+
+void verify_manual_client_server_snapshot_during_stop ()
+{
+    for (int repetition = 0; repetition < 8; ++repetition) {
+        auto app = zlink::framework::app_t::create ();
+        app.add_zlink_framework ([] (zlink::framework::zlink_framework_options_t &options) {
+            options.handlers ().group ("manual-snapshot-stop").add_send<network_probe_handler_t> ();
+            options.add_client_server_channel ("manual-snapshot-stop")
+              .server ()
+              .listen ()
+              .add_handler_group ("manual-snapshot-stop");
+        });
+        auto provider = app.advanced ().services ().build_provider ();
+        const auto &runtime = provider.get_required<zlink::framework::client_server_runtime_t> ();
+        char program[] = "manual-client-server-snapshot-stop";
+        char *arguments[] = {program, nullptr};
+        std::atomic_int exit_code{-1};
+        std::thread app_thread (
+          [&] { exit_code.store (app.run (1, arguments), std::memory_order_release); });
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!app.is_ready () && std::chrono::steady_clock::now () < deadline)
+            std::this_thread::sleep_for (1ms);
+        assert (app.is_ready ());
+        std::atomic_bool finished{false};
+        std::atomic_int snapshots{0};
+        std::thread snapshot_thread ([&] {
+            while (!finished.load (std::memory_order_acquire)) {
+                (void) runtime.snapshot ("manual-snapshot-stop");
+                snapshots.fetch_add (1, std::memory_order_release);
+            }
+        });
+        while (snapshots.load (std::memory_order_acquire) == 0
+               && std::chrono::steady_clock::now () < deadline)
+            std::this_thread::yield ();
+        assert (snapshots.load (std::memory_order_acquire) > 0);
+        app.request_stop ();
+        app_thread.join ();
+        finished.store (true, std::memory_order_release);
+        snapshot_thread.join ();
+        assert (std::chrono::steady_clock::now () < deadline);
+        assert (exit_code.load (std::memory_order_acquire) == 0);
+        std::printf ("snapshot-stop repetition=%d snapshots=%d\n", repetition + 1,
+                     snapshots.load (std::memory_order_acquire));
+    }
+}
+
+void verify_manual_client_server_concurrent_snapshots ()
+{
+    auto app = zlink::framework::app_t::create ();
+    app.add_zlink_framework ([] (zlink::framework::zlink_framework_options_t &options) {
+        options.handlers ().group ("manual-snapshot-concurrent").add_send<network_probe_handler_t> ();
+        options.add_client_server_channel ("manual-snapshot-concurrent")
+          .server ()
+          .listen ()
+          .add_handler_group ("manual-snapshot-concurrent");
+    });
+    auto provider = app.advanced ().services ().build_provider ();
+    const auto &runtime = provider.get_required<zlink::framework::client_server_runtime_t> ();
+    char program[] = "manual-client-server-snapshot-concurrent";
+    char *arguments[] = {program, nullptr};
+    std::atomic_int exit_code{-1};
+    std::thread app_thread (
+      [&] { exit_code.store (app.run (1, arguments), std::memory_order_release); });
+    const auto deadline = std::chrono::steady_clock::now () + 5s;
+    while (!app.is_ready () && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (1ms);
+    assert (app.is_ready ());
+
+    constexpr int callers = 2;
+    std::atomic_int ready{0};
+    std::atomic_bool go{false};
+    std::vector<std::thread> threads;
+    for (int i = 0; i < callers; ++i) {
+        threads.emplace_back ([&] {
+            ready.fetch_add (1, std::memory_order_release);
+            while (!go.load (std::memory_order_acquire))
+                std::this_thread::yield ();
+            for (int n = 0; n < 32; ++n) {
+                const auto snapshot = runtime.snapshot ("manual-snapshot-concurrent");
+                assert (snapshot.targets.size () == 1 && snapshot.is_ready);
+            }
+        });
+    }
+    while (ready.load (std::memory_order_acquire) != callers)
+        std::this_thread::yield ();
+    go.store (true, std::memory_order_release);
+    for (auto &thread : threads)
+        thread.join ();
+    app.request_stop ();
+    app_thread.join ();
+    assert (exit_code.load (std::memory_order_acquire) == 0);
+    assert (std::chrono::steady_clock::now () < deadline);
+}
+
+void verify_manual_snapshot_registry_raw_wait_cycle ()
+{
+    using namespace zlink::framework::runtime;
+    auto executor = infrastructure_executor ();
+    protocol::client_server_server_admission_t descriptor{
+      "manual-wait-cycle", bytes ("manual-wait-cycle-server"), 1, 1, 100,
+      mesh::service_node_state_t::serving, "default", 16 * 1024 * 1024,
+      "tcp://127.0.0.1:12345"};
+    state_lane_t raw_lane (*executor);
+    listener_status_registry_t registry;
+    registry.update (zlink::framework::listener_kind_t::client_server, descriptor.channel_name,
+                     descriptor.advertised_endpoint, descriptor);
+
+    std::atomic_bool entered{false};
+    std::atomic_bool release{false};
+    std::promise<void> done;
+    auto completed = done.get_future ();
+    executor->submit ([&] {
+        entered.store (true, std::memory_order_release);
+        while (!release.load (std::memory_order_acquire))
+            std::this_thread::yield ();
+        auto observed = registry.client_server_descriptor (descriptor.channel_name);
+        assert (observed && *observed == descriptor);
+        done.set_value ();
+    });
+    while (!entered.load (std::memory_order_acquire))
+        std::this_thread::yield ();
+    // The raw lane has a queued turn while the only infrastructure worker
+    // enters the registry lookup. The published value must not wait on it.
+    std::atomic_bool raw_turn_finished{false};
+    assert (raw_lane.try_post ([&] { raw_turn_finished.store (true, std::memory_order_release); }));
+    release.store (true, std::memory_order_release);
+    completed.get ();
+    raw_lane.close ();
+    assert (raw_turn_finished.load (std::memory_order_acquire));
+    auto revised = descriptor;
+    ++revised.descriptor_revision;
+    revised.weight = 17;
+    registry.update_client_server_descriptor (descriptor.channel_name, revised);
+    assert (registry.client_server_descriptor (descriptor.channel_name) == revised);
+    registry.remove (zlink::framework::listener_kind_t::client_server, descriptor.channel_name);
+}
+
+} // namespace
+
+int main (int argc, char **argv)
+{
+    zlink::framework::completion_owner_t completion_owner;
+    if (argc == 1) {
+        verify_manual_client_server_listener_snapshot ();
+        verify_manual_client_server_snapshot_during_stop ();
+        verify_manual_client_server_concurrent_snapshots ();
+        verify_manual_snapshot_registry_raw_wait_cycle ();
+        return 0;
+    }
+    if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot") {
+        verify_manual_client_server_listener_snapshot ();
+        return 0;
+    }
+    if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot-stop") {
+        verify_manual_client_server_snapshot_during_stop ();
+        return 0;
+    }
+    if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot-concurrent") {
+        verify_manual_client_server_concurrent_snapshots ();
+        return 0;
+    }
+    if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot-wait-cycle") {
+        verify_manual_snapshot_registry_raw_wait_cycle ();
+        return 0;
+    }
+    return 2;
+}

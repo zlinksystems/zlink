@@ -8,7 +8,6 @@
 #include "runtime/protocol/service_wire_codec.hpp"
 
 #include <chrono>
-#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -20,12 +19,9 @@ namespace zlink::framework::runtime
 class listener_status_registry_t final
 {
   public:
-    using client_server_descriptor_provider_t =
-      std::function<protocol::client_server_server_admission_t ()>;
-
     void update (
       listener_kind_t kind, std::string name, std::string endpoint,
-      client_server_descriptor_provider_t client_server_descriptor = {})
+      std::optional<protocol::client_server_server_admission_t> client_server_descriptor = {})
     {
         if (name.empty () || endpoint.empty ())
             return;
@@ -35,6 +31,21 @@ class listener_status_registry_t final
                                        std::chrono::system_clock::now ()};
               _listeners[kind].insert_or_assign (
                 std::move (name), entry_t{std::move (status), std::move (client_server_descriptor)});
+          })
+          .get ();
+    }
+
+    void update_client_server_descriptor (
+      const std::string &name, protocol::client_server_server_admission_t descriptor)
+    {
+        _lane
+          .run ([&] {
+              const auto kind = _listeners.find (listener_kind_t::client_server);
+              if (kind == _listeners.end ())
+                  return;
+              const auto found = kind->second.find (name);
+              if (found != kind->second.end ())
+                  found->second.client_server_descriptor = std::move (descriptor);
           })
           .get ();
     }
@@ -81,7 +92,7 @@ class listener_status_registry_t final
               const auto found = kind->second.find (name);
               if (found == kind->second.end () || !found->second.client_server_descriptor)
                   return std::nullopt;
-              return found->second.client_server_descriptor ();
+              return found->second.client_server_descriptor;
           })
           .get ();
     }
@@ -105,7 +116,7 @@ class listener_status_registry_t final
     struct entry_t
     {
         listener_status_t status;
-        client_server_descriptor_provider_t client_server_descriptor;
+        std::optional<protocol::client_server_server_admission_t> client_server_descriptor;
     };
 
     mutable runtime::state_lane_t _lane;
