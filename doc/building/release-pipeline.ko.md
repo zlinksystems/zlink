@@ -173,7 +173,7 @@ Conan pin은 커밋된 lockfile의 recipe revision과 플랫폼 파일의 packag
 
 ## 8. CI(검증) 워크플로우
 
-배포와 별개로 도는 검증이다. **모두 `workflow_dispatch` 전용이며 push·PR로 자동 실행되지 않는다.** 예외로 `framework-cpp-main-verify.yml`은 C++ 경로가 바뀐 main push 뒤에 `framework-cpp.yml`을 한 번 돌린다(#6699).
+배포와 별개로 도는 검증이다. **대부분 `workflow_dispatch`로만 돈다.** 자동으로 도는 것은 언어별 워크플로의 schedule과 `mergify/**` 배치 push, `*-main-cache.yml`의 main push, 그리고 C++ 경로가 바뀐 main push 뒤 `framework-cpp.yml`을 한 번 돌리는 `framework-cpp-main-verify.yml`(#6699)이다.
 돌리려면 `gh workflow run <파일> --ref <브랜치>`로 띄운다. framework CI는 공개된 binding 패키지와
 Core 릴리스 아카이브만 사용하며, e2e는 `cross-language`만 포함한다. 7개 샘플(Bingo·DeliveryDispatch·GameQuest·ShoppingMall·SupportChat·
 TicTacToe·ZoneWorld)도 framework 빌드·CI·배포에 포함하지 않는다. 샘플은 로컬 gate
