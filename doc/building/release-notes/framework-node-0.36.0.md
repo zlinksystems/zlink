@@ -16,6 +16,14 @@ Framework 0.36.0 uses the Node.js binding 1.27.0 and Core 1.27.0.
 
 - RouteMesh status reads reuse the existing peer and channel projections when the public state has not changed. (#6629)
 
+## Connect Token Verification
+
+- `ZLinkConnectTokens` exposes `tryVerify(token: Uint8Array, clientId: bigint): ZLinkConnectTokenClaims | undefined;` for STREAM connect-token verification. (#6566)
+
+## Source Builds
+
+- The Node.js Framework resolves generated wire files under `framework/runtime/wire`; if the directory is missing, it directs users to run `scripts/wire/fetch-wire.sh`. (#6603)
+
 ## Install
 
 ```bash

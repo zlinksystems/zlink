@@ -22,6 +22,11 @@ Framework 0.36.0은 C++ binding 1.27.0과 Core 1.27.0을 사용합니다.
 
 - 저장소에서 C++ Framework를 빌드하려면 `framework/runtime/wire`의 생성 header가 필요합니다. header가 없으면 CMake가 `scripts/wire/fetch-wire.sh`를 안내합니다. Source archive에는 `framework/wire.lock`이 지정한 wire 사본을 포함합니다. (#6602)
 
+## 접속 토큰 검증
+
+- `stream_t`는 `connect_tokens_t connect_tokens () const;`를 제공하며, 그 검증 API는 `std::optional<connect_token_claims_t> try_verify (std::span<const std::uint8_t> token, std::uint64_t client_id) const;`입니다. (#6568)
+- runtime metrics에 `zlink.stream.connect_token.validations` counter를 추가합니다. (#6614, #6616)
+
 ## 설치
 
 플랫폼에 맞는 Framework archive를 [GitHub Release](https://github.com/zlink-systems/zlink/releases/tag/framework-cpp%2Fv0.36.0)에서 선택하십시오.

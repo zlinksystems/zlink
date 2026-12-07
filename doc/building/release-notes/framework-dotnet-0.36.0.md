@@ -12,6 +12,10 @@ Framework 0.36.0 uses the .NET binding 1.27.0 and Core 1.27.0.
 
 - RouteMesh status reads reuse the existing peer and channel topology projection when membership and public fields have not changed. (#6581)
 
+## Source Builds
+
+- Building the .NET Framework from the repository requires generated wire sources and schema under `framework/runtime/wire`; the project references them through `ZLinkWireDir`; the .NET build instructions run `scripts/wire/fetch-wire.sh` before building. (#6606)
+
 ## Install
 
 ```xml

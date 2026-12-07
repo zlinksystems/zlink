@@ -12,6 +12,14 @@ Framework 0.36.0은 Java binding 1.27.0과 Core 1.27.0을 사용합니다.
 
 - 공개 상태가 바뀌지 않은 RouteMesh 조회는 기존 peer·channel 투영을 재사용합니다. (#6596)
 
+## 접속 토큰 검증
+
+- `ZLinkConnectTokens`가 STREAM 접속 토큰 검증을 위해 `Optional<ZLinkConnectTokenClaims> tryVerify(byte[] token, long clientId);`를 제공하며, stream-node builder는 `connectTokenVerification(ZLinkConnectTokenVerificationOptions options);`로 이를 설정합니다. (#6560, #6584, #6600)
+
+## 소스 빌드
+
+- Java 빌드는 `framework/runtime/wire`의 생성 source, schema, golden file을 사용합니다. Windows 빌드 스크립트는 빌드 전에 `scripts/wire/fetch-wire.sh`를 실행합니다. (#6605)
+
 ## 설치
 
 ```kotlin

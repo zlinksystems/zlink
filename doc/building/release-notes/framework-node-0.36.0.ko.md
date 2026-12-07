@@ -16,6 +16,14 @@ Framework 0.36.0은 Node.js binding 1.27.0과 Core 1.27.0을 사용합니다.
 
 - 공개 상태가 바뀌지 않은 RouteMesh 조회는 기존 peer·channel 투영을 재사용합니다. (#6629)
 
+## 접속 토큰 검증
+
+- `ZLinkConnectTokens`가 STREAM 접속 토큰 검증을 위해 `tryVerify(token: Uint8Array, clientId: bigint): ZLinkConnectTokenClaims | undefined;`를 제공합니다. (#6566)
+
+## 소스 빌드
+
+- Node.js Framework는 `framework/runtime/wire`의 wire 생성 파일을 찾으며, 디렉터리가 없으면 `scripts/wire/fetch-wire.sh` 실행을 안내합니다. (#6603)
+
 ## 설치
 
 ```bash
