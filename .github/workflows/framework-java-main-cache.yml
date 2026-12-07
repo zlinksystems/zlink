@@ -14,24 +14,3 @@ permissions:
 jobs:
   warm-cache:
     uses: ./.github/workflows/framework-java.yml
-
-  prune-superseded-caches:
-    # A restore uses only the newest entry per restore-keys prefix (framework-java.yml);
-    # older entries on this ref still count toward the repository cache limit (#6699).
-    needs: warm-cache
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          sparse-checkout: scripts/ci
-      - name: Delete superseded java caches on this ref
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: >-
-          python3 scripts/ci/actions-cache-prune.py
-          --repo "${{ github.repository }}" --ref "${{ github.ref }}"
-          --prefix framework-java-gradle-Linux-X64-jdk25-
-          --prefix framework-java-gradle-Windows-X64-jdk25-

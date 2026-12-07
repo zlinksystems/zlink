@@ -1,0 +1,50 @@
+name: Actions cache prune
+
+# A restore uses only the newest main entry whose key matches its restore-keys
+# prefix and whose cache version matches. Older entries still count toward the
+# repository cache limit (#6699), so after each workflow that saves main caches
+# (through .github/actions/main-cache) this deletes the superseded ones.
+on:
+  workflow_run:
+    workflows:
+      - Framework C++ Verify
+      - Framework cpp main dependency cache
+      - Framework Java
+      - Framework java main dependency cache
+      - Nightly stress
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: actions-cache-prune
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      # Prefixes are the restore-keys of framework-cpp.yml and framework-java.yml for
+      # Linux/Windows X64 (scripts/ci/test_actions_cache_prune.py keeps them in step).
+      - name: Delete superseded main caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 scripts/ci/actions-cache-prune.py
+          --repo "$GITHUB_REPOSITORY" --ref refs/heads/main
+          --prefix framework-cpp-sccache-Linux-X64-ubuntu24-gcc-sccache019-v1-
+          --prefix framework-cpp-sccache-Windows-X64-msvc2022-sccache019-v1-
+          --prefix framework-cpp-vcpkg-Linux-X64-
+          --prefix framework-cpp-vcpkg-Windows-X64-
+          --prefix framework-java-gradle-Linux-X64-jdk25-
+          --prefix framework-java-gradle-Windows-X64-jdk25-
