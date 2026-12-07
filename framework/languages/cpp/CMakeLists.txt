@@ -230,6 +230,7 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
   framework/src/runtime/mesh/service_topology_registry.cpp
   framework/src/runtime/locations/relocation_completion_store.cpp
   framework/src/runtime/locations/location_store_format.cpp
+  framework/src/runtime/locations/location_runtime.cpp
   framework/src/runtime/locations/provider_location_repository.cpp
   framework/src/runtime/locations/service_descriptor_registry.cpp
   framework/src/runtime/fanout/raw_fanout_owner.cpp
@@ -352,6 +353,9 @@ target_link_libraries(zlink_framework_m6c_runtime PUBLIC
 
 set(ZLINK_FRAMEWORK_CPP_SPOT_RUNTIME_SOURCES
   framework/src/runtime/spots/spot_runtime.cpp
+  framework/src/runtime/spots/spot_runtime_close.cpp
+  framework/src/runtime/spots/spot_runtime_context.cpp
+  framework/src/runtime/spots/spot_runtime_handlers.cpp
   framework/src/runtime/spots/spot_runtime_activation.cpp
   framework/src/runtime/spots/spot_runtime_actor_join.cpp
   framework/src/runtime/spots/spot_runtime_ingress.cpp
@@ -400,6 +404,7 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/locations/in_memory_location_store.cpp
   framework/src/runtime/mesh/mesh_metadata_codec.cpp
   framework/src/runtime/mesh/mesh_node_host_service.cpp
+  framework/src/runtime/mesh/mesh_node_host_service_start.cpp
   framework/src/runtime/mesh/mesh_node_host_actor_creation_completion.cpp
   framework/src/runtime/mesh/mesh_node_host_actor_creation_target.cpp
   framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp
@@ -409,6 +414,8 @@ add_library(zlink_framework ${ZLINK_FRAMEWORK_CPP_LIBRARY_TYPE}
   framework/src/runtime/mesh/mesh_node_host_placement.cpp
   framework/src/runtime/mesh/mesh_node_host_user_spot.cpp
   framework/src/runtime/mesh/mesh_node_runtime.cpp
+  framework/src/runtime/mesh/mesh_node_runtime_start.cpp
+  framework/src/runtime/mesh/mesh_node_runtime_actor_join_admission.cpp
   framework/src/runtime/mesh/mesh_node_runtime_actor_join.cpp
   framework/src/runtime/mesh/mesh_node_runtime_actor_sessions.cpp
   framework/src/runtime/mesh/mesh_node_runtime_configuration.cpp

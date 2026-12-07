@@ -139,6 +139,8 @@ int main ()
       root / "framework/src/runtime/locations/location_auto_connect_host_service.hpp");
     const auto location_runtime =
       read_text_file (root / "framework/src/runtime/locations/location_runtime.hpp");
+    const auto location_runtime_cpp =
+      read_text_file (root / "framework/src/runtime/locations/location_runtime.cpp");
     const auto client_server_location_runtime = read_text_file (
       root / "framework/src/runtime/client_server/client_server_location_runtime.cpp");
     const auto store_location_resolvers =
@@ -172,6 +174,8 @@ int main ()
     const auto mesh_runtime_source = root / "framework/src/runtime/mesh";
     const auto mesh_node_runtime =
       read_text_file (mesh_runtime_source / "mesh_node_runtime.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_start.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_actor_join_admission.cpp")
       + read_text_file (mesh_runtime_source / "mesh_node_runtime_actor_join.cpp")
       + read_text_file (mesh_runtime_source / "mesh_node_runtime_actor_sessions.cpp")
       + read_text_file (mesh_runtime_source / "mesh_node_runtime_configuration.cpp")
@@ -184,6 +188,7 @@ int main ()
       read_text_file (root / "framework/src/runtime/spots/actor_transfer_coordinator.cpp");
     const auto mesh_node_host_service =
       read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_service.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_service_start.cpp")
       + read_text_file (root
                         / "framework/src/runtime/mesh/mesh_node_host_actor_creation_completion.cpp")
       + read_text_file (root
@@ -846,20 +851,21 @@ int main ()
     const auto recovery_republish =
       location_auto_connect.find ("_runtime->republish_descriptors (", recovery_owner_check);
     const auto recovery_publisher =
-      location_runtime.find ("auto pending = publish (intent, cancellation, deadline);");
-    const auto recovery_accept = location_runtime.find ("static task_t<void> heartbeat_accept");
-    const auto recovery_episode = location_runtime.find (
+      location_runtime_cpp.find ("auto pending = publish (intent, cancellation, deadline);");
+    const auto recovery_accept =
+      location_runtime_cpp.find ("task_t<void> location_runtime_t::heartbeat_accept");
+    const auto recovery_episode = location_runtime_cpp.find (
       "const auto episode = recovering ? attempt->requested_outage : nullptr;", recovery_accept);
-    const auto recovery_new_token = location_runtime.find (
+    const auto recovery_new_token = location_runtime_cpp.find (
       "if (publishing || (episode && episode->token.lease_generation != token.lease_generation))",
       recovery_episode);
-    const auto recovery_start = location_runtime.find (
+    const auto recovery_start = location_runtime_cpp.find (
       "runtime->republish_descriptors (location_write_intent_t::renew,", recovery_new_token);
-    const auto recovery_cancel = location_runtime.find ("attempt->cancellation,", recovery_start);
+    const auto recovery_cancel = location_runtime_cpp.find ("attempt->cancellation,", recovery_start);
     const auto recovery_submitted =
-      location_runtime.find ("co_await submitted->task ();", recovery_cancel);
+      location_runtime_cpp.find ("co_await submitted->task ();", recovery_cancel);
     const auto recovery_objects =
-      location_runtime.find ("return recover_execution (", recovery_submitted);
+      location_runtime_cpp.find ("return recover_execution (", recovery_submitted);
     const auto recovery_invalidation = location_auto_connect.find (
       "invalidate_all_routes_after_store_recovery_async ();", recovery_republish);
     const auto recovery_diff =
@@ -1120,7 +1126,7 @@ int main ()
      * handler-wide mailbox lock. */
     gate.require (
       spot_runtime.find ("coordinator->execute_actor (") != std::string::npos
-        && spot_runtime_header.find ("executor->execute_actor (") != std::string::npos
+        && spot_runtime.find ("executor->execute_actor (") != std::string::npos
         && spot_runtime.find ("execute_actor_cancellable") != std::string::npos
         && spot_runtime_surface.find ("class spot_serial_executor_t") != std::string::npos
         && actor_serial_executor.find ("class actor_serial_executor_t") != std::string::npos
