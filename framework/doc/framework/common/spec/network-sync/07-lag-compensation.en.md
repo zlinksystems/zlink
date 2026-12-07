@@ -36,6 +36,8 @@ Let `A` be the server's last executed tick at the time the action arrived. If al
 - The ratio is 0 or more and less than 1.
 - `from_tick + (to_tick − from_tick) × ratio` is at least `max(A − 200 milliseconds × ticks per second, A − minimum RTT × ticks per second − allowed interpolation delay × ticks per second)`.
 
+The same formula applies when snapshots are at least two ticks apart. For example, `from_tick=100`, `to_tick=104`, and ratio `0.5` yield time 102.
+
 **Failure policy**
 
 If any acceptance condition is not satisfied, it follows the failure policy the game chose with the option `RewindFailure` ([Public interface §3](11-public-interface.en.md#3-server-match-options)). The default is `Current`.
@@ -63,8 +65,6 @@ The game can implement `INetworkSyncRewindable<TRewind>` on the match Spot and p
 ## 5. Undecided
 
 - How the game changes the maximum rewind time and the sample period is not decided.
-
-The same formula applies when snapshots are at least two ticks apart. For example, `from_tick=100`, `to_tick=104`, and ratio `0.5` yield time 102.
 
 ## 6. Verification requirements
 

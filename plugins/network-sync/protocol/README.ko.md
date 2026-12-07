@@ -5,7 +5,7 @@
 
 모든 정의된 필드는 필수입니다. `?`는 명시적인 null을 허용하며 필드 생략은 허용하지 않습니다. `wire-v1.json`의 `optional`에 적힌 필드는 생략할 수 있으며, 있으면 그 필드의 타입을 따릅니다(타입이 `?`로 끝나지 않으면 null 불가). 생략하면 받는 쪽은 그 필드에 적힌 기본값을 씁니다. 모르는 선택 필드는 읽는 쪽이 무시하므로 선택 필드를 더해도 wire 버전은 바뀌지 않습니다. 알 수 없는 필드는 무시하고, 모든 객체의 중복 필드는 거부합니다. 문자열은 대소문자를 구분합니다. `json`은 게임이 정하는 JSON payload이며 그 구조와 null 허용 여부는 게임 DTO가 정합니다. byte sequence는 기본 profile의 padding된 base64 문자열입니다.
 
-델타 스냅샷 확장은 `NetworkSyncSnapshotV1` packet 이름을 유지하고 호환성 없이 서버와 client를 함께 올린다(확정: PM 판정 2026-12-07). 현재 구현에는 델타 snapshot이 없다.
+델타 스냅샷 확장은 `NetworkSyncSnapshotV1` packet 이름을 유지하고 호환성 없이 서버와 client를 함께 올린다(확정: PM 판정 2026-12-07). 델타 스냅샷은 `base_tick`과 `delta`로 `wire-v1.json`에 정의되어 있고 서버(`server/Server/WireMessages.cs`)와 client(`WirePackets.cs`)가 구현한다.
 
 | 정의 타입 | 표현과 범위 |
 |---|---|

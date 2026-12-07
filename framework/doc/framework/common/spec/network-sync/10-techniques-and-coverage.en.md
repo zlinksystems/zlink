@@ -162,7 +162,7 @@ This section is checked using only the server plugin's public options, the wire 
 
 **Adopted techniques**
 - The frame `Advance` returns carries the interpolation ratio, and when the tick to draw is between two stored snapshots, it holds the ticks of the two snapshots and the ratio.
-- When prediction is on and a snapshot that does not match the server state is received, `RunTick(…, replay = true)` is called.
+- When prediction is on and a snapshot that does not match the server state is received, `RunTick(in tick)` is called with `tick.IsReplay` true for each tick it runs again.
 - For an action with `view`, the server attaches the validation result, and the record lookup returns the state of two ticks and the ratio.
 - When the connection drops and reattaches, the client clears the snapshots and returns to the not-ready state.
 

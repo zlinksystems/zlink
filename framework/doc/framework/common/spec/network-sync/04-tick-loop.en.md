@@ -31,7 +31,7 @@ The defaults and ranges are as follows. The values the game changes through the 
 - Snapshots per second: 20. Greater than 0 and at most ticks per second (proposal; the current spec does not define an upper limit).
 - Maximum ticks per wake-up: 4 (fixed).
 - Execution budget: half the length of one tick. It is an internal value and is not public (proposal; today the builder can change it).
-- Allowed lag: 500 milliseconds (fixed). The allowed tick count is `max(1, floor(500 milliseconds × ticks per second))`, so at least one tick can always execute.
+- Allowed lag: 500 milliseconds (fixed). The allowed tick count is `max(1, floor(500 milliseconds × ticks per second))`, so at least one tick can always execute (decided: PM ruling 2026-12-07, Codex spec review finding).
 
 The option values are checked once right after the configuration step reads the game's `Options` (proposal). A value out of range throws `ArgumentOutOfRangeException`. There is no rule that each option can be set only once (proposal).
 

@@ -18,7 +18,7 @@ title: "델타 스냅샷"
 
 - 델타는 client가 받았다고 확인한 기준 스냅샷의 틱(`base_tick`)을 기준으로 계산한다. ACK는 같은 match·epoch·연결 세대에서 client가 복원해 보관 중인 틱만 인정하며, 확인된 틱은 단조 증가한다(확정: PM 판정 2026-12-07).
 - 확인은 입력 패킷의 `last_snapshot_tick`을 쓴다. client가 마지막으로 받은 스냅샷의 틱이며, 서버는 이미 이 값으로 RTT 표본을 만든다(`RewindValidator.ObserveInput`, `RewindValidator.cs:71-74`). 새 확인 패킷을 만들지 않는다.
-- 서버는 수신자마다 확인된 가장 최근 틱을 기준으로 삼고, 그 틱의 상태를 보존한다. 서버가 보존하는 틱 수는 client가 보관하는 128개 이하이며 서버가 그 최솟값으로 제한한다(확정: PM 판정 2026-12-07).
+- 서버는 수신자마다 확인된 가장 최근 틱을 기준으로 삼고, 그 틱의 상태를 보존한다. 서버가 보존하는 틱 수는 `min(⌈(200밀리초 + 허용 보간 지연) × 초당 틱 수⌉ + 1, 128)`이다. 앞 항은 지연 보상 기록 길이(`RewindValidator.HistoryCapacity`), 128은 client가 보관하는 스냅샷 수이다(확정: PM 판정 2026-12-07).
 
 ## 3. 델타와 전체 스냅샷의 선택
 
@@ -46,7 +46,7 @@ title: "델타 스냅샷"
 
 - 델타를 계산하고 적용하는 규칙은 게임의 상태 형식에 달려 있으므로 게임이 구현한다. 인터페이스는 서버용 `INetworkSyncDeltaEncoder<TState, TDelta>`의 `TDelta Diff(TState previous, TState current)`와 client용 `INetworkSyncDeltaDecoder<TState, TDelta>`의 `TState Apply(TState baseline, TDelta delta)` 둘로 나눈다([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안)). 서버는 `Diff`만, client는 `Apply`만 쓰므로 한쪽 패키지가 다른 쪽 함수를 갖지 않는다. 인터페이스 이름·메서드 이름은 확정이다.
 - 게임의 매치 Spot이 `INetworkSyncDeltaEncoder`를 구현하면 서버가 델타를 쓴다. 구현하지 않으면 §3의 전체 스냅샷만 보낸다. 모든 수신자가 기준을 잃어도 전체 스냅샷으로 돌아갈 수 있으므로 델타는 선택이다.
-- client는 `INetworkSyncDeltaDecoder`를 구현한 객체를 등록한다. 등록 호출은 `WithDeltaDecoder<TDelta>(decoder)`이다(확정: 대표님 추천안 승인 08:48. [공개 인터페이스 §6](11-public-interface.ko.md#6-클라이언트)). 서버와 client가 한 클래스로 두 인터페이스를 함께 구현해 공유하는 것은 막지 않는다.
+- client는 `INetworkSyncDeltaDecoder`를 구현한 객체를 등록한다. 등록 호출은 `WithDeltaDecoder<TDelta>(decoder)`이다(확정: 08:48 추천안 승인 때 이름은 `UseDeltaDecoder`였고, fluent 이름 `WithDeltaDecoder`는 2026-12-07 17:05 승인. [공개 인터페이스 §6](11-public-interface.ko.md#6-클라이언트)). 서버와 client가 한 클래스로 두 인터페이스를 함께 구현해 공유하는 것은 막지 않는다.
 - 상태 정의 코드 생성([기법과 적용 범위 §5.2](10-techniques-and-coverage.ko.md#52-상태-정의-코드-생성))이 생기면 이 구현을 대신 만들어 줄 수 있으나, 이 문서는 구현이 있다고만 가정한다.
 
 ## 7. 다른 기능과의 관계
