@@ -265,8 +265,9 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
     goroutine과 multiplex하지 못하게 한다. Go sender는 public blocking terminal이 없으므로
     `Submit(ctx)` 뒤 admission이 끝날 때까지 같은 sender goroutine이 그 소켓의 `PollCompletion`
     poller `Wait()`를 구동하고 `Admitted(ctx)`로 결과를 확인하며, 그 poller 구동을 다른
-    goroutine에 넘기지 않는다. Node는 `worker_threads`, Python은
-    `threading.Thread`에서 synchronous terminal을 호출한다.
+    goroutine에 넘기지 않는다. Node는 `worker_threads`에서, Python은 single 송신 역할의
+    별도 프로세스에서 synchronous terminal을 호출한다(GIL 때문에 프로세스가 Python의 병렬
+    실행 단위다, [PERF_SINGLE_TEST_POLICY.md](PERF_SINGLE_TEST_POLICY.md) "프로세스/스레드 모델").
   - send (multi): **비동기 concurrent send**. 두 구현 경로가 있으며, 둘 다
     "backpressure를 만나면 그 소켓의 송신 진행을 멈추되 메시지를 잃지 않고 다른
     소켓은 계속 진행한다"는 같은 목표를 이루지만 **admission 처리 의미가 다르다.**

@@ -141,14 +141,15 @@ binding의 공개 request terminal이 admission 결과를 직접 돌려주지 �
   goroutine(request 제출과 completion 진행을 소유한 requester goroutine, replier goroutine,
   sender·receiver goroutine)이다. blocking terminal 때문에 request 1건마다 띄우는 goroutine은
   역할이 아니므로 고정하지 않는다 — §1.1.3의 admission 창은 작은 크기에서 수천~수만 건이라
-  1건당 OS thread 1개를 묶으면 Go 런타임 thread 한도를 넘는다(D-BP40). Node는 `worker_threads`,
-  Python은 `threading.Thread`에서 러너 loop를 실행한다. 언어별 금지 항목은 §1.1.5가
-  정의한다.
+  1건당 OS thread 1개를 묶으면 Go 런타임 thread 한도를 넘는다(D-BP40). Node는 `worker_threads`에서,
+  Python은 송신 역할(REQREP는 replier 역할)을 별도 Python 프로세스에서, 나머지 역할을
+  main thread 또는 `threading.Thread`에서 실행한다(아래 "프로세스/스레드 모델"). 언어별 금지
+  항목은 §1.1.5가 정의한다.
 - `PAIR`, `PUBSUB`, `DEALER_DEALER`, `DEALER_ROUTER`, `ROUTER_ROUTER`는 recv 모델로
   active payload를 집계한다. `DEALER_ROUTER_REQREP`, `ROUTER_ROUTER_REQREP`는 §1.1.1~§1.1.3의
   request-reply completion 모델로 active 왕복 완료를 집계하며, requester submit flow,
-  requester reply completion flow, replier recv/reply flow를 같은 process 안에서 동시에
-  구동한다.
+  requester reply completion flow, replier recv/reply flow를 한 benchmark 실행 안에서 동시에
+  구동한다(역할 배치는 아래 "프로세스/스레드 모델").
 
 #### 1.1.5 "async 금지"가 정확히 무엇을 금지하는가
 
@@ -177,11 +178,26 @@ binding의 공개 request terminal이 admission 결과를 직접 돌려주지 �
 
 #### 프로세스/스레드 모델
 
-single은 **단일 프로세스** 안에서 sender와 receiver를 동시에 구동한다. 구현은
-sender thread + main recv loop 또는 sender thread + receiver thread 처럼 나뉠 수
-있지만, 측정 중 송신과 수신/progress가 동시에 진행되어야 한다.
-benchmark process의 setup과 ready 확인도 같은 thread들이 synchronous API로
-수행한다. 실행 스크립트가 process를 시작하고 stdout을 읽는 orchestration 방식은
+single은 한 benchmark 실행 안에서 sender와 receiver를 동시에 구동한다. 측정 중 송신과
+수신/progress가 **실제로 병렬로** 진행되어야 하므로, 역할마다 **그 언어의 병렬 실행 단위**를
+쓴다.
+
+| 언어 | 역할 배치 |
+|---|---|
+| C, C++, Java, .NET, Go, Rust | 단일 프로세스. sender thread + main recv loop 또는 sender thread + receiver thread (Go는 역할 goroutine을 OS thread에 고정) |
+| Node.js | 단일 프로세스. 송신·replier 역할은 `worker_threads`의 worker(별도 isolate) |
+| Python | 송신 역할(REQREP는 replier 역할)은 **별도 Python 프로세스**, 수신·requester 역할은 runner 프로세스의 main thread 또는 `threading.Thread`. 역할마다 context를 따로 만든다. `inproc`은 같은 context 안의 transport라 프로세스를 나눌 수 없으므로 runner 프로세스 안의 `threading.Thread` 송신을 쓴다(목표 비교는 inproc을 뺀 transport로 한다) |
+
+Python thread는 GIL 하나를 나눠 쓰므로 같은 프로세스의 두 역할이 병렬로 실행되지 않는다.
+Node가 worker의 별도 isolate로 역할을 병렬화하는 것과 같은 수준을 맞추려면 Python은
+프로세스를 나눠야 한다(결정: 대표님 2026-12-08 08:50). 근거 측정(ws2, main
+`f33042ac93`, tcp, 교대 6쌍, 메시지당 ns, 현재 두 스레드 → 송신 별도 프로세스 / Node):
+PAIR 64B 2,164 → 1,239 / 1,308, DEALER_DEALER 64B 2,383 → 1,381 / 1,397, PUBSUB 64B
+3,557 → 1,622 / 1,739. 한 스레드에서 송수신을 번갈아 하는 배치는 1.6~11.6%만 나아지고
+동시 진행·blocking 송신 규칙도 지키지 못한다(#5748, pyStream3·pyStream4 보고).
+
+각 역할의 setup과 ready 확인은 그 역할의 thread(또는 Python 송신 프로세스)가 synchronous
+API로 수행한다. 실행 스크립트가 process를 시작하고 stdout을 읽는 orchestration 방식은
 이 규칙의 대상이 아니다.
 single 의 기본 패턴은 one-way 측정 surface를 사용한다. request-reply 비용은
 기존 one-way 패턴의 mode를 바꾸지 않고 별도 `*_REQREP` 패턴으로 측정한다.
@@ -295,8 +311,8 @@ single 의 기본 패턴은 one-way 측정 surface를 사용한다. request-repl
 
 ### 1.4 Poller wait timeout 및 shutdown 신호
 
-single 패턴은 같은 process 안에서 sender thread + receiver(main) thread
-조합으로 구성되는 경우가 많다. receiver 가 sender 의 phase 종료를
+single 패턴은 sender + receiver(main) 역할 조합으로 구성된다(Python 송신 역할은
+별도 프로세스, "프로세스/스레드 모델"). receiver 가 sender 의 phase 종료를
 감지하는 방법은 multi 와 동일한 **wire-level stop token** 패턴을 사용한다.
 
 | 항목 | 규칙 |
@@ -354,8 +370,12 @@ active 시작 조건, 종료 신호를 사용해야 한다.
 | `PUBSUB` | 단일 process 안 publisher thread + subscriber drain | raw socket `CONNECTION_READY` 후 bounded post-ready settle | post-ready settle 완료 직후 `phase=active` | publisher가 wire stop token 송신, subscriber는 idle drain 후 종료 |
 
 - single suite에는 runner stdin/stdout `READY` / `CLIENT_READY` / `START`
-  orchestration을 만들지 않는다. single handshake는 같은 process 내부의 ready
+  orchestration을 만들지 않는다. single handshake는 benchmark 실행 내부의 ready
   gate와 wire stop token으로 닫힌다.
+- 위 표의 "단일 process"는 Python에서 송신(REQREP는 replier) 역할을 별도 Python
+  프로세스로 읽는다("프로세스/스레드 모델"). 그 프로세스와의 ready gate·active 시작·
+  종료 확인은 runner가 만든 프로세스 간 primitive(`multiprocessing`의 Pipe·Event)로
+  닫고, wire stop token 규칙은 그대로다.
 - `PUBSUB`의 post-ready settle은 C 기준에 있는 bounded 절차다. 이를 다른 패턴으로
   확장하거나 sleep 기반 별도 ready gate로 재해석하면 안 된다.
 - `setup_connected_pair()`는 내부적으로 low-cost monitoring ready gate를
