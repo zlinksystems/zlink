@@ -15,6 +15,9 @@ namespace
 
 namespace connector = zlink::stream_connector;
 constexpr char websocket_node_name[] = "connect-token-websocket";
+// A packet session name belongs to one STREAM node, so the peer node registers its own name
+// for the same session object.
+constexpr char websocket_session_name[] = "token-session-websocket";
 
 class host_fixture_t
 {
@@ -30,6 +33,8 @@ class host_fixture_t
               runtime,
               runtime.snapshots (),
               {{"token-session",
+                [this] (service_provider_t &) -> packet_stream_session_t & { return session; }},
+               {websocket_session_name,
                 [this] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
               1s,
               nullptr,
@@ -62,7 +67,7 @@ class host_fixture_t
               .bind ("ws://127.0.0.1:0")
               .set_connect_token_verification (verification)
               .set_authentication_packet_name (auth_packet)
-              .register_session ("token-session");
+              .register_session (websocket_session_name);
         auto node = framework.add_stream_node (node_name);
         node.bind (tls ? "tls://127.0.0.1:0" : "ws://127.0.0.1:0")
           .set_connect_token_verification (std::move (verification))
