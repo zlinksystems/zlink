@@ -12,6 +12,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -70,11 +72,15 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -88,6 +94,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
+import java.util.zip.CRC32C;
 
 final class ZLinkCanonicalRelocationStateMachineTest {
     private static final Duration PREPARE_REPLY_WAIT = Duration.ofSeconds(3);
@@ -95,6 +102,24 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     static final ZLinkStoreCancellation OPEN = () -> false;
     private static final java.time.Clock STORE_CLOCK =
             java.time.Clock.fixed(Instant.parse("2026-11-08T00:00:00Z"), java.time.ZoneOffset.UTC);
+
+    @Test
+    void boundaryChecksumMatchesGoldenH() throws IOException {
+        var fixture = ZLinkWireFiles.golden("canonical-wire-regressions-v1.json");
+        var golden = new ObjectMapper().readTree(Files.readString(fixture)).required("H");
+        var expected = golden.required("expected");
+        var hex = HexFormat.of();
+        CRC32C checksum = new CRC32C();
+        int recordCount = 0;
+        for (var record : golden.required("frozenRecordHex")) {
+            ZLinkCanonicalRelocationStateMachine.appendBoundaryFrozenRecord(
+                    checksum, hex.parseHex(record.asText()));
+            recordCount++;
+        }
+
+        assertEquals(expected.required("boundaryRecordCount").intValue(), recordCount);
+        assertEquals(expected.required("boundaryChecksumCrc32c").longValue(), checksum.getValue());
+    }
 
     @Test
     void sourcePhaseCasPrecedesPrepareWithoutChangingApplicationPayload() {
