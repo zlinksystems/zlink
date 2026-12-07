@@ -52,7 +52,6 @@ from .socket_base import (
     _EndpointSocket,
     _MessageSocket,
     _PublisherOptionSocket,
-    _PublisherSocket,
     _RoutingIdSocket,
     _RoutedMessageSocket,
     _RouterOptionSocket,
@@ -71,15 +70,7 @@ from .socket_base import (
 _NO_PAYLOAD = object()
 
 
-_native_publisher_send_op_func = (
-    getattr(_native_extension, "publisher_send_op", None)
-    if _native_extension is not None
-    else None
-)
-def _native_publisher_send_op(socket, topic):
-    if _native_publisher_send_op_func is None:
-        return None
-    return _NativePublisherSendOp(socket, topic)
+_native_publish_payload_sync = getattr(_native_extension, "publish_payload_sync", None)
 
 
 class _PublishOpBase:
@@ -248,13 +239,7 @@ class _NativePublisherSendOp(_PublishOpBase):
     __slots__ = ("_handle", "_topic")
 
     def __init__(self, socket, topic):
-        # Inlines _PublishOpBase.__init__ on the per-publish path (no super() call);
-        # test_native_publish_op_initializes_every_base_slot_like_base keeps them equal.
-        self._socket = socket
-        self._payload = _NO_PAYLOAD
-        self._parts = None
-        self._flags = 0
-        self._submitted = False
+        _PublishOpBase.__init__(self, socket)
         self._handle = int(socket._socket_handle.handle)
         self._topic = topic
 
@@ -290,16 +275,9 @@ class _NativePublisherSendOp(_PublishOpBase):
             fallback.flags(self._flags)
             return fallback.submit()
 
-        native = _native_publisher_send_op_func(self._handle, self._topic)
-        if self._parts is not None:
-            native.messages(*self._parts)
-        else:
-            native.message(payload)
-        native.flags(self._flags)
-        submitted = native.submit()
-        if not submitted:
-            raise SubmitError(SubmitResult.BACKPRESSURED, errno.EAGAIN)
-        return None
+        return _native_publish_payload_sync(
+            self._handle, self._topic, payload, self._parts is not None, self._flags
+        )
 
 
 class _RequestOp:
@@ -717,6 +695,16 @@ class StreamSocket(
                 out._finish_receive()
 
 
+_PublishOperation = (
+    _NativePublisherSendOp if _native_publish_payload_sync is not None else _PublisherSendOp
+)
+
+
+class _PublisherSocket(_Socket):
+    def publish(self, topic):
+        return _PublishOperation(self, topic)
+
+
 class PubSocket(
     _EndpointSocket,
     _PublisherOptionSocket,
@@ -727,12 +715,6 @@ class PubSocket(
     @property
     def pub_options(self):
         return create_pub_socket_options(self)
-
-    def publish(self, topic):
-        native = _native_publisher_send_op(self, topic)
-        if native is not None:
-            return native
-        return _PublisherSendOp(self, topic)
 
 
 class SubSocket(
@@ -753,12 +735,6 @@ class XPubSocket(
     @property
     def pub_options(self):
         return create_pub_socket_options(self)
-
-    def publish(self, topic):
-        native = _native_publisher_send_op(self, topic)
-        if native is not None:
-            return native
-        return _PublisherSendOp(self, topic)
 
     def _subscription_event(self, flags):
         routing_id = ctypes.POINTER(ZlinkRoutingId)()
