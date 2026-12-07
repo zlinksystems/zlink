@@ -73,5 +73,6 @@ void sealed_identity ();
 void completion ();
 void configuration ();
 void wire (bool tls);
+void shared_record ();
 
 } // namespace zlink::framework::test::stream_connect_tokens

@@ -239,6 +239,7 @@ std::string stream_listener_advertised_endpoint (std::string bound_endpoint,
 stream_host_service_t::listener_t::listener_t (
   detail::stream_runtime_t runtime,
   stream_snapshot_t stream,
+  std::shared_ptr<detail::connect_token_verification_t> connect_token_verification,
   std::optional<std::string> advertise_host,
   detail::stream_session_factory_t session_factory,
   service_provider_t &services,
@@ -256,8 +257,7 @@ stream_host_service_t::listener_t::listener_t (
   asio::io_context &liveness_io) :
     _runtime (std::move (runtime)),
     _stream (std::move (stream)),
-    _connect_token_verification (detail::connect_token_verification_t::start (
-      _stream, _runtime.dispatch_options_ref (), monitoring)),
+    _connect_token_verification (std::move (connect_token_verification)),
     _metric_transport (stream_uses_websocket (_stream) ? "ws"
                        : stream_uses_tls (_stream)     ? "tls"
                                                        : "tcp"),
@@ -603,6 +603,8 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
         });
         if (_monitoring)
             _ingress->connect_metrics (_monitoring->metric_provider);
+        std::vector<std::shared_ptr<detail::connect_token_verification_t>>
+          connect_token_verifications;
         for (const auto &stream : _streams) {
             auto factory = _session_factories.find (stream.packet_session_name);
             if (factory == _session_factories.end ()) {
@@ -613,10 +615,15 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
                                           ? std::optional<std::string>{}
                                           : advertise->second;
             validate_stream_listener_identity (stream, advertise_host);
+            auto connect_token_verification = detail::connect_token_verification_t::start (
+              stream, _runtime.dispatch_options_ref (), _monitoring, connect_token_verifications);
+            if (connect_token_verification)
+                connect_token_verifications.push_back (connect_token_verification);
             auto listener = std::make_shared<listener_t> (
-              _runtime, stream, advertise_host, factory->second, services, _delay_owner, *this,
-              _drain_flag, _shutdown_cancellation, _monitoring, _runtime_failures, _mesh_node,
-              _core_context, _application_jobs, *_ingress, _session_replacement_callback_timeout, _liveness_io);
+              _runtime, stream, std::move (connect_token_verification), advertise_host,
+              factory->second, services, _delay_owner, *this, _drain_flag, _shutdown_cancellation,
+              _monitoring, _runtime_failures, _mesh_node, _core_context, _application_jobs,
+              *_ingress, _session_replacement_callback_timeout, _liveness_io);
             with_listeners ([&] (listeners_t &listeners) { listeners.push_back (listener); });
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
             probe_stream_startup (stream_startup_event_t::before_bind);
