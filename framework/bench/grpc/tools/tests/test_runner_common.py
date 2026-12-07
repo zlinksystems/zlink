@@ -73,26 +73,40 @@ settle_and_capture source target /dev/null allPhaseMessages
                                 env=base | {"PATTERNS": "bogus-pattern"}, capture_output=True)
         self.assertNotEqual(0, result.returncode)
 
-    def test_all_runners_accept_quick_warmup_and_new_payloads(self):
+    def run_each_runner_init(self, values):
+        """Runs each runner's own bench_init line; yields (runner, warmup|payloads result)."""
         runners = [*COMMON.parent.glob("*/run_local.sh"),
                    COMMON.parent / "java" / "run_local_kotlin.sh"]
+        self.assertEqual(6, len(runners))
         base = {key: value for key, value in os.environ.items()
-                if key not in ("PATTERNS", "PAYLOAD_SIZES", "IMPLEMENTATIONS", "QUICK_MEASURE")}
+                if key not in ("PATTERNS", "PAYLOAD_SIZES", "IMPLEMENTATIONS", "QUICK_MEASURE",
+                               "WARMUP_SECONDS", "DURATION_SECONDS", "RUNS")}
         for runner in sorted(runners):
+            lines = iter(runner.read_text().splitlines())
+            invocation = next(line for line in lines if line.startswith("bench_init "))
+            while invocation.endswith("\\"):
+                invocation += "\n" + next(lines)
+            script = ('source "$1"; ' + invocation +
+                      '\nIFS=,; printf "%s|%s" "$WARMUP_SECONDS" "${payloads[*]}"')
+            yield runner, subprocess.run(
+                ["bash", "-c", script, "_", str(COMMON)],
+                env=base | values, capture_output=True, text=True,
+            )
+
+    def test_all_runners_default_to_quick_profile(self):
+        for runner, result in self.run_each_runner_init({"QUICK_MEASURE": "1"}):
             with self.subTest(runner=runner):
-                lines = iter(runner.read_text().splitlines())
-                invocation = next(line for line in lines if line.startswith("bench_init "))
-                while invocation.endswith("\\"):
-                    invocation += "\n" + next(lines)
-                script = ('source "$1"; ' + invocation +
-                          '\nIFS=,; printf "%s|%s" "$WARMUP_SECONDS" "${payloads[*]}"')
-                result = subprocess.run(
-                    ["bash", "-c", script, "_", str(COMMON)],
-                    env=base | {"WARMUP_SECONDS": "3", "PAYLOAD_SIZES": "64,65536"},
-                    capture_output=True, text=True,
-                )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, "3|64,65536")
+                self.assertEqual(result.stdout, "3|64,1024,65536")
+
+    def test_all_runners_accept_every_spec_payload_in_both_modes(self):
+        # README §11 PAYLOAD_SIZES: one allowed set, 64/1024/4096/65536, in either mode.
+        for mode in ("0", "1"):
+            for runner, result in self.run_each_runner_init(
+                    {"QUICK_MEASURE": mode, "WARMUP_SECONDS": "3", "PAYLOAD_SIZES": "64,1024,4096,65536"}):
+                with self.subTest(runner=runner, quick_measure=mode):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "3|64,1024,4096,65536")
 
     def test_quick_profile_controls_and_raw_marker(self):
         script = '''

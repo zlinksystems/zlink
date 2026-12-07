@@ -4,10 +4,12 @@ from collections import defaultdict
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
-from statistics import median
 
 from .model import PATTERNS, Cell
 from .readers import ReportError, discover_run_dirs, read_runs
+
+#: §8.4 repetitions; every layer is measured once, so both layers always match.
+QUICK_REPETITIONS = 1
 
 
 @dataclass(frozen=True)
@@ -48,21 +50,21 @@ def _measure_layer(root: str) -> dict[tuple[str, int], LayerMeasurement]:
         if any(cell.excluded_from_aggregation or not cell.complete for cell in cells):
             raise ReportError(f"{label}: contains incomplete or excluded results")
 
-        repetitions = len(cells)
         if any(cell.quick_repetitions is None for cell in cells):
             raise ReportError(f"{label}: result is not marked as a quick measurement")
-        if any(cell.quick_repetitions != repetitions for cell in cells):
-            raise ReportError(f"{label}: recorded repetitions do not match result count")
-        warmups = {cell.warmup_seconds for cell in cells}
-        warmup = next(iter(warmups))
-        if len(warmups) != 1 or warmup is None or not isfinite(warmup) or warmup <= 0:
-            raise ReportError(f"{label}: expected one recorded warmup across repetitions")
+        if len(cells) != QUICK_REPETITIONS or any(
+                cell.quick_repetitions != QUICK_REPETITIONS for cell in cells):
+            raise ReportError(f"{label}: quick measurement requires repetitions {QUICK_REPETITIONS}")
+        cell, = cells
+        warmup = cell.warmup_seconds
+        if warmup is None or not isfinite(warmup) or warmup <= 0:
+            raise ReportError(f"{label}: expected one recorded warmup")
 
-        throughputs = [cell.throughput_per_second for cell in cells]
-        if any(value is None or not isfinite(value) or value < 0 for value in throughputs):
+        throughput = cell.throughput_per_second
+        if throughput is None or not isfinite(throughput) or throughput < 0:
             raise ReportError(f"{label}: invalid throughput")
         measurements[key] = LayerMeasurement(
-            implementations.pop(), warmup, repetitions, median(throughputs)
+            implementations.pop(), warmup, QUICK_REPETITIONS, throughput
         )
     return measurements
 
@@ -84,9 +86,6 @@ def compare_layers(previous_root: str, current_root: str) -> list[LayerCompariso
         if before.warmup_seconds != after.warmup_seconds:
             raise ReportError(f"{label}: warmup does not match "
                               f"({before.warmup_seconds:g}s vs {after.warmup_seconds:g}s)")
-        if before.repetitions != after.repetitions:
-            raise ReportError(f"{label}: repetitions do not match "
-                              f"({before.repetitions} vs {after.repetitions})")
         if before.throughput == 0:
             raise ReportError(f"{label}: previous layer throughput is zero")
         ratio = after.throughput / before.throughput

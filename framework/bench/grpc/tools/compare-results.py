@@ -86,6 +86,9 @@ def load_snapshot(label: str, root: str) -> Snapshot:
         for cell in cells:
             run_set.add(cell)
         run_set.notes.extend(notes)
+    # §8.4: same rule as bench_aggregate.py; quick raw data never mixes with other results.
+    if any(cell.quick_repetitions is not None for cell in run_set.cells):
+        raise ReportError("use bench_aggregate.py --quick-measure")
     # This command compares a pair of measurement sets.  It uses the existing
     # row median when a set has repeated runs, but G5 is not a release-comparison
     # criterion and must not turn a one-run comparison into a hidden failure.

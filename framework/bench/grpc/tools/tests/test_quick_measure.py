@@ -56,9 +56,9 @@ class QuickMeasureTest(unittest.TestCase):
         self.assertNotIn("G5", result.stdout)
         self.assertNotIn("Judgement", result.stdout)
 
-    def test_equal_recorded_repetitions_and_large_payload_in_json(self):
-        self.write_layer("previous", size=65536, runs=2, marked=True)
-        self.write_layer("current", size=65536, runs=2, throughput=85, marked=True)
+    def test_large_payload_in_json(self):
+        self.write_layer("previous", size=65536, marked=True)
+        self.write_layer("current", size=65536, throughput=85, marked=True)
         output = self.root / "quick.json"
         result = self.compare("--json-out", output)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -66,7 +66,7 @@ class QuickMeasureTest(unittest.TestCase):
         self.assertEqual(data["measurement_mode"], "quick")
         comparison, = data["comparisons"]
         self.assertEqual(comparison["payload_size"], 65536)
-        self.assertEqual(comparison["previous"]["repetitions"], 2)
+        self.assertEqual(comparison["previous"]["repetitions"], 1)
         self.assertEqual(comparison["current"]["warmup_seconds"], 3)
         self.assertAlmostEqual(comparison["loss_percent"], 15)
 
@@ -100,12 +100,14 @@ class QuickMeasureTest(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("pattern/payload cells do not match", result.stderr)
 
-    def test_unequal_repetitions_are_rejected(self):
+    def test_two_repetitions_are_rejected(self):
+        # §8.4 fixes repetitions at 1.
         self.write_layer("previous", runs=2)
-        self.write_layer("current")
+        self.write_layer("current", runs=2)
         result = self.compare()
         self.assertEqual(result.returncode, 2)
-        self.assertIn("repetitions do not match", result.stderr)
+        self.assertIn("quick measurement requires repetitions 1", result.stderr)
+        self.assertEqual(result.stdout, "")
 
     def test_marked_quick_data_requires_quick_mode(self):
         self.write_layer("current", warmup=30, runs=3, marked=True)

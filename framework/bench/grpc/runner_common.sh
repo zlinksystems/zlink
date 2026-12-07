@@ -17,6 +17,12 @@ LATENCY_SAMPLE_LIMIT=200000
 BENCH_STANDARD_PAYLOADS=1024,4096
 BENCH_SMALL_PAYLOAD=64
 BENCH_LARGE_PAYLOAD=65536
+# README §8.4 quick-measurement profile (QUICK_MEASURE=1).
+BENCH_QUICK_WARMUP_SECONDS=3
+BENCH_QUICK_ACTIVE_SECONDS=5
+BENCH_QUICK_RUNS=1
+BENCH_QUICK_CELL_WAIT_SECONDS=3
+BENCH_QUICK_PAYLOADS="${BENCH_SMALL_PAYLOAD},1024,${BENCH_LARGE_PAYLOAD}"
 
 bench_fail_input() {
   echo "$1" >&2
@@ -41,7 +47,8 @@ bench_check_list() {
 # Reads and validates the README §8.4 and §11 inputs.
 # Exits 2 before any measurement when a value is out of range. Call it before the runner
 # changes directory: a relative OUTPUT_DIR is resolved against the current directory.
-# Sets: OUTPUT_DIR (absolute), RUN_STAMP, DURATION_SECONDS, RUNS, SKIP_BUILD, and the arrays
+# Sets: OUTPUT_DIR (absolute), RUN_STAMP, DURATION_SECONDS, RUNS, SKIP_BUILD,
+# BENCH_CELL_WAIT_SECONDS, and the arrays
 # implementations, patterns, payloads (in the order given).
 bench_init() {
   local lang="$1" all_impls="$2" allowed_patterns="$3"
@@ -49,14 +56,15 @@ bench_init() {
   local allowed_payloads="${BENCH_STANDARD_PAYLOADS},${BENCH_SMALL_PAYLOAD},${BENCH_LARGE_PAYLOAD}"
   local default_warmup=30 default_runs=3
 
+  BENCH_CELL_WAIT_SECONDS=0
   QUICK_MEASURE="${QUICK_MEASURE-0}"
   case "${QUICK_MEASURE}" in
     0) ;;
     1)
-      default_warmup=3
-      default_runs=1
-      default_payloads="${BENCH_SMALL_PAYLOAD},1024,${BENCH_LARGE_PAYLOAD}"
-      allowed_payloads="${default_payloads}"
+      default_warmup="${BENCH_QUICK_WARMUP_SECONDS}"
+      default_runs="${BENCH_QUICK_RUNS}"
+      default_payloads="${BENCH_QUICK_PAYLOADS}"
+      BENCH_CELL_WAIT_SECONDS="${BENCH_QUICK_CELL_WAIT_SECONDS}"
       ;;
     *) bench_fail_input "QUICK_MEASURE must be 0 or 1" ;;
   esac
@@ -76,9 +84,9 @@ bench_init() {
   [[ "${WARMUP_SECONDS}" =~ ^[1-9][0-9]*$ ]] || bench_fail_input "WARMUP_SECONDS must be a positive integer"
   [[ "${RUNS}" =~ ^[1-9][0-9]*$ ]] || bench_fail_input "RUNS must be a positive integer"
   [[ "${SKIP_BUILD}" == 0 || "${SKIP_BUILD}" == 1 ]] || bench_fail_input "SKIP_BUILD must be 0 or 1"
-  if [[ "${QUICK_MEASURE}" == 1 && ( "${WARMUP_SECONDS}" != "${default_warmup}" ||
-      "${DURATION_SECONDS}" != 5 || "${RUNS}" != "${default_runs}" ) ]]; then
-    bench_fail_input "QUICK_MEASURE requires WARMUP_SECONDS=3, DURATION_SECONDS=5 and RUNS=1"
+  if [[ "${QUICK_MEASURE}" == 1 && ( "${WARMUP_SECONDS}" != "${BENCH_QUICK_WARMUP_SECONDS}" ||
+      "${DURATION_SECONDS}" != "${BENCH_QUICK_ACTIVE_SECONDS}" || "${RUNS}" != "${BENCH_QUICK_RUNS}" ) ]]; then
+    bench_fail_input "QUICK_MEASURE requires WARMUP_SECONDS=${BENCH_QUICK_WARMUP_SECONDS}, DURATION_SECONDS=${BENCH_QUICK_ACTIVE_SECONDS} and RUNS=${BENCH_QUICK_RUNS}"
   fi
   bench_check_list PAYLOAD_SIZES "${payload_sizes}" "${allowed_payloads}"
   bench_check_list PATTERNS "${pattern_list}" "${allowed_patterns}"
@@ -107,25 +115,22 @@ bench_skip_cell() {
 }
 
 bench_begin_cell() {
-  if [[ "${QUICK_MEASURE}" == 1 && "${BENCH_CELL_STARTED}" == 1 ]]; then
-    sleep 3
+  if [[ "${BENCH_CELL_STARTED}" == 1 && "${BENCH_CELL_WAIT_SECONDS}" != 0 ]]; then
+    sleep "${BENCH_CELL_WAIT_SECONDS}"
   fi
   BENCH_CELL_STARTED=1
 }
 
 bench_record_quick_cell() {
   [[ "${QUICK_MEASURE}" == 1 ]] || return 0
-  python3 - "$1" "${RUNS}" "${WARMUP_SECONDS}" <<'PYTHON'
+  python3 - "$1" "${RUNS}" <<'PYTHON'
 import json, os, sys
 
-path, runs, warmup = sys.argv[1:]
+path, runs = sys.argv[1:]
 with open(path, encoding="utf-8") as handle:
     result = json.load(handle)
 metadata = result.setdefault("metadata", {})
 metadata.update(measurementMode="quick", repetitions=int(runs))
-# A warmup that failed before the source wrote an active result has no driver metadata.
-if result["cells"][0].get("contaminated"):
-    metadata.setdefault("warmupSeconds", int(warmup))
 temporary = path + ".quick"
 with open(temporary, "w", encoding="utf-8") as handle:
     json.dump(result, handle, indent=2)
