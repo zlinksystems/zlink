@@ -219,8 +219,10 @@ public sealed class NetworkSyncClient<TInput, TAction, TState> : IDisposable
     public ValueTask<NetworkSyncFrame<TState>> Advance(
         TimeSpan deltaTime, TInput input, CancellationToken cancellationToken = default);
     public void Fire(TAction action);
-    public void EnablePrediction(
+    public NetworkSyncClient<TInput, TAction, TState> WithPrediction(
         INetworkSyncPredictor<TInput, TAction, TState> predictor, int maxRecordBytes = 1_048_576);
+    public NetworkSyncClient<TInput, TAction, TState> WithDeltaDecoder<TDelta>(
+        INetworkSyncDeltaDecoder<TState, TDelta> decoder);
     public void Dispose();
 }
 
@@ -271,7 +273,8 @@ public readonly ref struct NetworkSyncPredictionTick<TInput, TAction>
 }
 ```
 
-- `client.EnablePrediction(predictor, maxRecordBytes)` turns prediction on with one call (decided: 07:52 recommended decision). It replaces the builder that today's `Prediction(predictor)` returns and its `Enable()`. If `predictor` is `null`, it is an `ArgumentNullException`, and if prediction is already on, it is an `InvalidOperationException`.
+- `client.WithPrediction(predictor, maxRecordBytes)` turns prediction on with one call (decided: 07:52 recommended decision). It replaces the builder that today's `Prediction(predictor)` returns and its `Enable()`. If `predictor` is `null`, it is an `ArgumentNullException`, and if prediction is already on, it is an `InvalidOperationException`.
+- The setup calls `WithPrediction` and `WithDeltaDecoder` return the client itself, so the game chains them: `new NetworkSyncClient<...>().WithPrediction(predictor, maxRecordBytes).WithDeltaDecoder(decoder)` and then calls `Attach` (decided: the owner approved the fluent setup at 17:05 KST on 2026-12-07 in #mcp, after the 10:10 question "can a fluent builder form shorten the long arguments?"). The server options object `NetworkSyncOptions` and the framework-called `RunTick(in NetworkSyncPredictionTick)` stay as they are. The old names `EnablePrediction` and `UseDeltaDecoder` are removed with no alias (no compatibility, 08:27).
 - `maxRecordBytes`: the maximum bytes the prediction record uses, including the bytes of input, actions, and saved state. (decided: owner 09:06 · PM 09:08) The default is 1 MiB (1,048,576). A value of 0 or less is an `ArgumentOutOfRangeException`. It replaces today's `MaxRecordBytes(bytes)`.
 - `NetworkSyncPredictionTick<TInput,TAction>` is a `readonly ref struct` and is valid only during the callback. (decided: owner 09:06 · PM 09:08)
 - `Save()`: returns the state after running a tick as a byte array. The plugin keeps that array, so the same array must not be reused.
@@ -380,7 +383,7 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 
 - `INetworkSyncInterest<TState>.CaptureFor(recipientActorId)`: returns a different state for each receiver. When the game implements this interface on the match Spot, the server calls it once per receiver at each snapshot time. The returned value must be immutable after capture. The name differs from `Capture` to avoid an overload (decided: 07:52 recommended decision). When this interface is implemented, the server does not call the argument-less `Capture()`, and because `Capture()` is `virtual` in the base class, the game is exempt from implementing `Capture()` (decided: approved 07:08).
 - `INetworkSyncDeltaEncoder<TState, TDelta>.Diff(previous, current)`: used by the server. It returns the difference between two states as `TDelta`. `INetworkSyncDeltaDecoder<TState, TDelta>.Apply(baseline, delta)`: used by the client. It returns the full state made by applying the delta to the base state. The applied result must equal the full state of the same tick. They are split in two so that the server and the client do not share one interface (decided: 07:52 recommended decision). One class may implement both.
-- The server decides whether to use them by whether the game's match Spot implements `INetworkSyncDeltaEncoder` (proposal). The client registers an object that implements `INetworkSyncDeltaDecoder` with `UseDeltaDecoder<TDelta>(decoder)` (decided: the owner approved the recommendation at 08:48). `TDelta` is also serialized with the option `Codec`.
+- The server decides whether to use them by whether the game's match Spot implements `INetworkSyncDeltaEncoder` (proposal). The client registers an object that implements `INetworkSyncDeltaDecoder` with `WithDeltaDecoder<TDelta>(decoder)` (decided: the owner approved the recommendation at 08:48). `TDelta` is also serialized with the option `Codec`.
 - When both interfaces are implemented, the base of the delta differs for each receiver (Korean-only draft 13, Area of interest, §5).
 
 ## 9. Not in the public interface
@@ -451,7 +454,7 @@ This section is checked only through the public options and callbacks of the ser
 - When the anchor has no `snapshot_us`, the client uses 50 milliseconds (decided: 07:52 recommended decision).
 - Attaching a connector that is not manual dispatch throws `ArgumentException`.
 - Calling `Attach` twice throws `InvalidOperationException`.
-- Calling `EnablePrediction` twice throws `InvalidOperationException` (proposal).
+- Calling `WithPrediction` twice throws `InvalidOperationException` (proposal).
 
 ## 12. Differences from the current implementation (proposal)
 
@@ -459,7 +462,7 @@ This section collects only the points where the proposal above differs from the 
 
 **The old names were removed (the owner's decision 2026-12-07 08:27: "proceed without compatibility, nobody uses it").** They are not kept as `[Obsolete]`, and no default implementation calls an old name. Removed names: the seven lifecycle callbacks (`ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync`), `GetMissingInput`, the builder (`TickRate(...)`, `RewindHistory(...)` and so on of `NetworkSyncMatchBuilder`, and the old `RewindFailurePolicy`), `UsedFallbackInput`, `ViewValidation`, and on the client `Update`, `SendInputAsync`, `TryGetInterpolation`, `TryGetClientTickInterval`, `TryGetPredictionTickInterval`, `Prediction(...)`, and the `snapshotInterval` constructor.
 
-**Approval basis (the owner, KST):** 07:05 go-ahead on the recommended redesign v2 (v2 document §2.1 to 2.3: `INetworkSyncGame`, `NetworkSyncStep`, `Options`, `Advance`, `Fire`, removing `snapshotInterval`, `EnablePrediction`), 07:08 include and implement the delta and area-of-interest interfaces, 07:25 to 07:26 the convenience base class `NetworkSyncSpot`, 07:52 "as recommended" (the recommended decisions of "§10 undecided to recommended decisions" that the supervisor posted at 07:50 in #mcp: overriding `Options`, `Players` (`ReadOnlySpan` with `readonly struct`), `Advance` (`ValueTask`, the game calls dispatch), the optional anchor field `snapshot_us`, reading `TRewind`, public `Validation`, restoring `Epoch` and `LastAppliedInputTick`, splitting the delta Encoder/Decoder, `CaptureFor`, `EnablePrediction`, document edits, and so on), 07:53 codec support, 2026-12-07 08:27 removal of the old names (proceed without compatibility), 08:48 recommendation approved (`Capture()` default rejection, the `maxRecordBytes` argument of `EnablePrediction`, the name `UseDeltaDecoder`). The "Basis" column below says which of these times applies.
+**Approval basis (the owner, KST):** 07:05 go-ahead on the recommended redesign v2 (v2 document §2.1 to 2.3: `INetworkSyncGame`, `NetworkSyncStep`, `Options`, `Advance`, `Fire`, removing `snapshotInterval`, `EnablePrediction`), 07:08 include and implement the delta and area-of-interest interfaces, 07:25 to 07:26 the convenience base class `NetworkSyncSpot`, 07:52 "as recommended" (the recommended decisions of "§10 undecided to recommended decisions" that the supervisor posted at 07:50 in #mcp: overriding `Options`, `Players` (`ReadOnlySpan` with `readonly struct`), `Advance` (`ValueTask`, the game calls dispatch), the optional anchor field `snapshot_us`, reading `TRewind`, public `Validation`, restoring `Epoch` and `LastAppliedInputTick`, splitting the delta Encoder/Decoder, `CaptureFor`, `EnablePrediction`, document edits, and so on), 07:53 codec support, 2026-12-07 08:27 removal of the old names (proceed without compatibility), 08:48 recommendation approved (`Capture()` default rejection, the `maxRecordBytes` argument of `EnablePrediction`, the name `WithDeltaDecoder`). The "Basis" column below says which of these times applies.
 
 | Area | Today | Proposal | What changes | Basis |
 |---|---|---|---|---|
@@ -478,7 +481,7 @@ This section collects only the points where the proposal above differs from the 
 | Client frame calls | `Update`, `SendInputAsync`, `TryGetInterpolation`, `TryGetClientTickInterval`, `TryGetPredictionTickInterval`, `RequiresResynchronization` | `Advance` (`ValueTask`), `Fire`, `NetworkSyncFrame`. The game calls connector dispatch | Five calls go away. The game's tick-interval wait and sent-action keeping code is removed | `Advance` and `Fire`: approved 07:05 (v2 §2.3). `Advance` as a `ValueTask` and the game calling dispatch: 07:52 recommended decision (v2 is synchronous) |
 | Prediction callback | `RunTick(tick, input, replay)` | `RunTick(in NetworkSyncPredictionTick<TInput,TAction> tick)`; `readonly ref struct` provides `Tick`, `Input`, `Actions`, `DeltaTime`, and `IsReplay` | The replay record stores actions and supplies the same actions and tick duration; action bytes count toward `maxRecordBytes` | Decided: owner 09:06 · PM 09:08 |
 | Advance catch-up | One input per call | Up to 4 ticks per call | More than 4 ticks behind follows the §2 resynchronization rule | Decided: owner 09:06 · PM 09:08 |
-| Turning on prediction | `MaxRecordBytes` and `Enable()` on the builder `Prediction(predictor)` returns | One call `EnablePrediction(predictor, maxRecordBytes)` | The old calls were removed | `EnablePrediction`: 07:52 recommended decision. The `maxRecordBytes` argument: decided, the owner approved the recommendation at 08:48 (not in the v2 signature) |
+| Turning on prediction | `MaxRecordBytes` and `Enable()` on the builder `Prediction(predictor)` returns | One call `WithPrediction(predictor, maxRecordBytes)` | The old calls were removed | `WithPrediction`: 07:52 recommended decision. The `maxRecordBytes` argument: decided, the owner approved the recommendation at 08:48 (not in the v2 signature) |
 | Delta and area of interest | None | Optional interfaces `INetworkSyncDeltaEncoder`, `INetworkSyncDeltaDecoder`, `INetworkSyncInterest` | No impact if not implemented | Approved 07:08 (include and implement), 07:52 recommended decision (`CaptureFor`, Encoder/Decoder split) |
 | Wire | No `snapshot_us` in the anchor | Optional field `snapshot_us` in the anchor (the snapshot delta is Korean-only draft 12) | Wire v1 has no rule for writing an omittable field, so the optional-field rule and `snapshot_us` are written as a proposal in [wire v1](../../../../../../plugins/network-sync/protocol/README.md) | Proposal, together with the wire document revision (protocol README in the same PR) |
 | `Capture()` default | Compiles without the interface or an override (`abstract` becomes `virtual`) | Without the interface and without an override, the configuration step throws `InvalidOperationException` | A game that implements neither is stopped in the configuration step | Decided: the owner approved the recommendation at 08:48 |

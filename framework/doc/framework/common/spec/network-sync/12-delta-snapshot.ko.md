@@ -46,7 +46,7 @@ title: "델타 스냅샷"
 
 - 델타를 계산하고 적용하는 규칙은 게임의 상태 형식에 달려 있으므로 게임이 구현한다. 인터페이스는 서버용 `INetworkSyncDeltaEncoder<TState, TDelta>`의 `TDelta Diff(TState previous, TState current)`와 client용 `INetworkSyncDeltaDecoder<TState, TDelta>`의 `TState Apply(TState baseline, TDelta delta)` 둘로 나눈다([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안)). 서버는 `Diff`만, client는 `Apply`만 쓰므로 한쪽 패키지가 다른 쪽 함수를 갖지 않는다. 인터페이스 이름·메서드 이름은 확정이다.
 - 게임의 매치 Spot이 `INetworkSyncDeltaEncoder`를 구현하면 서버가 델타를 쓴다. 구현하지 않으면 §3의 전체 스냅샷만 보낸다. 모든 수신자가 기준을 잃어도 전체 스냅샷으로 돌아갈 수 있으므로 델타는 선택이다.
-- client는 `INetworkSyncDeltaDecoder`를 구현한 객체를 등록한다. 등록 호출은 `UseDeltaDecoder<TDelta>(decoder)`이다(확정: 대표님 추천안 승인 08:48. [공개 인터페이스 §6](11-public-interface.ko.md#6-클라이언트)). 서버와 client가 한 클래스로 두 인터페이스를 함께 구현해 공유하는 것은 막지 않는다.
+- client는 `INetworkSyncDeltaDecoder`를 구현한 객체를 등록한다. 등록 호출은 `WithDeltaDecoder<TDelta>(decoder)`이다(확정: 대표님 추천안 승인 08:48. [공개 인터페이스 §6](11-public-interface.ko.md#6-클라이언트)). 서버와 client가 한 클래스로 두 인터페이스를 함께 구현해 공유하는 것은 막지 않는다.
 - 상태 정의 코드 생성([기법과 적용 범위 §5.2](10-techniques-and-coverage.ko.md#52-상태-정의-코드-생성))이 생기면 이 구현을 대신 만들어 줄 수 있으나, 이 문서는 구현이 있다고만 가정한다.
 
 ## 7. 다른 기능과의 관계

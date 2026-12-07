@@ -59,14 +59,14 @@ The client interpolates between server snapshots to decide the state to draw. Sn
 
 ## 4. Prediction
 
-The game turns on prediction with one call, `client.EnablePrediction(predictor, maxRecordBytes)`, which registers the four callbacks (`predictor`) (decided: 07:52 recommended decision; today `Prediction(predictor)` returns a builder and `Enable()` must be called to turn it on).
+The game turns on prediction with one call, `client.WithPrediction(predictor, maxRecordBytes)`, which registers the four callbacks (`predictor`) (decided: 07:52 recommended decision; today `Prediction(predictor)` returns a builder and `Enable()` must be called to turn it on).
 
 - `Save`: Returns a byte array that stores the state after one tick executes. The client keeps it, so it is not reused.
 - `Restore`: Restores to the server state.
 - `RunTick(in NetworkSyncPredictionTick<TInput,TAction> tick)`: Executes one tick. `tick` is valid only during the call and provides `Tick`, `Input`, `Actions` (`ReadOnlySpan<TAction>`), `DeltaTime`, and `IsReplay`. (decided: owner 09:06 · PM 09:08)
 - `Matches(server, predicted)`: Decides whether the server state and the stored predicted state are the same, using a tolerance the game defines.
 
-The maximum bytes of the prediction record are set by the optional argument `maxRecordBytes` of `EnablePrediction`, include input, actions, and saved state bytes, and default to 1 MiB (decided: owner 09:06 · PM 09:08). A value of 0 or less throws `ArgumentOutOfRangeException`. It replaces today's `MaxRecordBytes(bytes)`. Prediction can be turned on only once; calling it again throws `InvalidOperationException`.
+The maximum bytes of the prediction record are set by the optional argument `maxRecordBytes` of `WithPrediction`, include input, actions, and saved state bytes, and default to 1 MiB (decided: owner 09:06 · PM 09:08). A value of 0 or less throws `ArgumentOutOfRangeException`. It replaces today's `MaxRecordBytes(bytes)`. Prediction can be turned on only once; calling it again throws `InvalidOperationException`.
 
 Prediction starts when the client receives the first snapshot. At this point it restores to the server state and clears the record. Alignment with the server state is as follows.
 
@@ -90,7 +90,7 @@ The prediction record keeps `⌈(lead + interpolation delay + 1,000,000 microsec
 
 ## 6. Verification requirements
 
-This section is verified with only the public surface of the client (`Advance`, `Fire`, `EnablePrediction`) and wire v1 packets. `Advance` and `Fire` are proposals.
+This section is verified with only the public surface of the client (`Advance`, `Fire`, `WithPrediction`) and wire v1 packets. `Advance` and `Fire` are proposals.
 
 **Target tick**
 - An `Advance` call that results in the same target tick does not send an input. The same target tick is not sent twice.
@@ -112,5 +112,5 @@ This section is verified with only the public surface of the client (`Advance`, 
 - When the server state is `Matches`, `RunTick` is not called again.
 - When the server state does not match and there are 10 ticks to re-execute, it re-executes, and when there are 11, it only restores.
 - `RunTick` with `IsReplay` true is called only during alignment.
-- Calling `EnablePrediction(predictor)` again on a client that already turned prediction on throws `InvalidOperationException` (proposal).
-- `EnablePrediction` throws `ArgumentNullException` when `predictor` is `null`, and `ArgumentOutOfRangeException` when the maximum record bytes is 0 or less (proposal).
+- Calling `WithPrediction(predictor)` again on a client that already turned prediction on throws `InvalidOperationException` (proposal).
+- `WithPrediction` throws `ArgumentNullException` when `predictor` is `null`, and `ArgumentOutOfRangeException` when the maximum record bytes is 0 or less (proposal).

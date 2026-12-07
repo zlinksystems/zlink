@@ -59,14 +59,14 @@ client는 서버 스냅샷 사이를 보간해 그릴 상태를 정한다. 스�
 
 ## 4. 예측
 
-게임은 `client.EnablePrediction(predictor, maxRecordBytes)` 한 번의 호출로 예측을 켜면서 네 callback(`predictor`)을 등록한다(확정: 07:52 추천 결정. 지금은 `Prediction(predictor)`가 돌려주는 builder의 `Enable()`을 불러야 켜진다).
+게임은 `client.WithPrediction(predictor, maxRecordBytes)` 한 번의 호출로 예측을 켜면서 네 callback(`predictor`)을 등록한다(확정: 07:52 추천 결정. 지금은 `Prediction(predictor)`가 돌려주는 builder의 `Enable()`을 불러야 켜진다).
 
 - `Save`: 한 틱 실행 뒤 상태를 저장한 바이트 배열을 돌려준다. client가 보관하므로 재사용하지 않는다.
 - `Restore`: 서버 상태로 복원한다.
 - `RunTick(in NetworkSyncPredictionTick<TInput,TAction> tick)`: 한 틱을 실행한다. `tick`은 호출 안에서만 유효하며 `Tick`, `Input`, `Actions`(`ReadOnlySpan<TAction>`), `DeltaTime`, `IsReplay`를 제공한다. (확정: 대표님 09:06·PM 09:08)
 - `Matches(server, predicted)`: 서버 상태와 저장한 예측 상태가 같은지 게임이 정한 허용 오차로 판정한다.
 
-예측 기록의 최대 바이트는 `EnablePrediction`의 선택 인자 `maxRecordBytes`로 정하고 입력, 행동, 저장 상태의 바이트를 합산하며 기본은 1 MiB이다(확정: 대표님 09:06·PM 09:08). 0 이하이면 `ArgumentOutOfRangeException`이다. 지금의 `MaxRecordBytes(bytes)`를 대신한다. 예측은 한 번만 켤 수 있고 다시 부르면 `InvalidOperationException`이다.
+예측 기록의 최대 바이트는 `WithPrediction`의 선택 인자 `maxRecordBytes`로 정하고 입력, 행동, 저장 상태의 바이트를 합산하며 기본은 1 MiB이다(확정: 대표님 09:06·PM 09:08). 0 이하이면 `ArgumentOutOfRangeException`이다. 지금의 `MaxRecordBytes(bytes)`를 대신한다. 예측은 한 번만 켤 수 있고 다시 부르면 `InvalidOperationException`이다.
 
 예측은 client가 첫 스냅샷을 받을 때 시작한다. 이때 서버 상태로 복원하고 기록을 비운다. 서버 상태와 맞춤은 아래와 같다.
 
@@ -90,7 +90,7 @@ client는 서버 스냅샷 사이를 보간해 그릴 상태를 정한다. 스�
 
 ## 6. 검증 요구
 
-이 절은 client의 공개 표면(`Advance`, `Fire`, `EnablePrediction`)과 wire v1 패킷만으로 확인한다. `Advance`와 `Fire`는 제안이다.
+이 절은 client의 공개 표면(`Advance`, `Fire`, `WithPrediction`)과 wire v1 패킷만으로 확인한다. `Advance`와 `Fire`는 제안이다.
 
 **목표 틱**
 - 같은 목표 틱이 되는 `Advance` 호출은 입력을 보내지 않는다. 같은 목표 틱을 두 번 보내지 않는다.
@@ -112,5 +112,5 @@ client는 서버 스냅샷 사이를 보간해 그릴 상태를 정한다. 스�
 - 서버 상태가 `Matches`이면 `RunTick`을 다시 부르지 않는다.
 - 서버 상태가 맞지 않고 다시 실행할 틱이 10개이면 다시 실행하고 11개이면 복원만 한다.
 - `IsReplay`가 참인 `RunTick`은 맞춤 중에만 불린다.
-- `EnablePrediction(predictor)`을 이미 켠 client에 다시 부르면 `InvalidOperationException`이다(제안).
-- `EnablePrediction`에 `predictor`가 `null`이면 `ArgumentNullException`이고, 예측 기록 최대 바이트가 0 이하이면 `ArgumentOutOfRangeException`이다(제안).
+- `WithPrediction(predictor)`을 이미 켠 client에 다시 부르면 `InvalidOperationException`이다(제안).
+- `WithPrediction`에 `predictor`가 `null`이면 `ArgumentNullException`이고, 예측 기록 최대 바이트가 0 이하이면 `ArgumentOutOfRangeException`이다(제안).

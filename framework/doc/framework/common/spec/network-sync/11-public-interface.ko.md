@@ -219,8 +219,10 @@ public sealed class NetworkSyncClient<TInput, TAction, TState> : IDisposable
     public ValueTask<NetworkSyncFrame<TState>> Advance(
         TimeSpan deltaTime, TInput input, CancellationToken cancellationToken = default);
     public void Fire(TAction action);
-    public void EnablePrediction(
+    public NetworkSyncClient<TInput, TAction, TState> WithPrediction(
         INetworkSyncPredictor<TInput, TAction, TState> predictor, int maxRecordBytes = 1_048_576);
+    public NetworkSyncClient<TInput, TAction, TState> WithDeltaDecoder<TDelta>(
+        INetworkSyncDeltaDecoder<TState, TDelta> decoder);
     public void Dispose();
 }
 
@@ -271,7 +273,8 @@ public readonly ref struct NetworkSyncPredictionTick<TInput, TAction>
 }
 ```
 
-- `client.EnablePrediction(predictor, maxRecordBytes)`는 한 번의 호출로 예측을 켠다(확정: 07:52 추천 결정). 지금의 `Prediction(predictor)`가 돌려주는 builder와 `Enable()`을 대신한다. `predictor`가 `null`이면 `ArgumentNullException`이고, 이미 켰으면 `InvalidOperationException`이다.
+- `client.WithPrediction(predictor, maxRecordBytes)`는 한 번의 호출로 예측을 켠다(확정: 07:52 추천 결정). 지금의 `Prediction(predictor)`가 돌려주는 builder와 `Enable()`을 대신한다. `predictor`가 `null`이면 `ArgumentNullException`이고, 이미 켰으면 `InvalidOperationException`이다.
+- 설정 호출 `WithPrediction`과 `WithDeltaDecoder`는 client 자신을 돌려주므로 게임이 이어 쓴다: `new NetworkSyncClient<...>().WithPrediction(predictor, maxRecordBytes).WithDeltaDecoder(decoder)` 다음에 `Attach`를 부른다(확정: 대표님이 2026-12-07 17:05 KST에 #mcp에서 fluent 설정을 승인했다. 10:10 질문 "api 는 fluent builder 형식으로 하면 인자 긴건 해결되지 않어?"에 대한 답이다). 서버 옵션 객체 `NetworkSyncOptions`와 프레임워크가 부르는 `RunTick(in NetworkSyncPredictionTick)`은 그대로다. 옛 이름 `EnablePrediction`과 `UseDeltaDecoder`는 별칭 없이 없앤다(호환 없음, 08:27).
 - `maxRecordBytes`: 예측 기록이 쓸 최대 바이트이며 입력, 행동, 저장 상태의 바이트를 합산한다(확정: 대표님 09:06·PM 09:08). 기본은 1 MiB(1,048,576)이다. 0 이하이면 `ArgumentOutOfRangeException`이다. 지금의 `MaxRecordBytes(bytes)`를 대신한다.
 - `NetworkSyncPredictionTick<TInput,TAction>`은 `readonly ref struct`이며 callback 호출 안에서만 유효하다. (확정: 대표님 09:06·PM 09:08)
 - `Save()`: 틱을 실행한 뒤의 상태를 바이트 배열로 돌려준다. 플러그인이 그 배열을 보관하므로 같은 배열을 다시 쓰면 안 된다.
@@ -380,7 +383,7 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 
 - `INetworkSyncInterest<TState>.CaptureFor(recipientActorId)`: 수신자마다 다른 상태를 돌려준다. 게임이 매치 Spot에서 이 인터페이스를 구현하면 서버는 스냅샷 시점마다 수신자마다 한 번씩 부른다. 돌려주는 값은 캡처한 뒤 바뀌지 않는 값이어야 한다. 이름을 `Capture`와 달리해 오버로드를 피했다(확정: 07:52 추천 결정). 이 인터페이스를 구현하면 서버는 인자 없는 `Capture()`를 부르지 않고, `Capture()`가 기반 클래스에서 `virtual`이므로 게임은 `Capture()` 구현을 면제받는다(확정: 07:08 승인).
 - `INetworkSyncDeltaEncoder<TState, TDelta>.Diff(previous, current)`: 서버가 쓴다. 두 상태의 차이를 `TDelta`로 돌려준다. `INetworkSyncDeltaDecoder<TState, TDelta>.Apply(baseline, delta)`: client가 쓴다. 기준 상태에 델타를 적용한 전체 상태를 돌려준다. 적용한 결과는 같은 틱의 전체 상태와 같아야 한다. 서버와 client가 한 인터페이스를 나눠 쓰지 않도록 둘로 나눴다(확정: 07:52 추천 결정). 한 클래스가 둘을 함께 구현해도 된다.
-- 서버는 게임의 매치 Spot이 `INetworkSyncDeltaEncoder`를 구현했는지로 쓸지를 정한다(제안). client는 `INetworkSyncDeltaDecoder`를 구현한 객체를 `UseDeltaDecoder<TDelta>(decoder)`로 등록한다(확정: 대표님 추천안 승인 08:48). `TDelta`도 옵션 `Codec`으로 직렬화된다.
+- 서버는 게임의 매치 Spot이 `INetworkSyncDeltaEncoder`를 구현했는지로 쓸지를 정한다(제안). client는 `INetworkSyncDeltaDecoder`를 구현한 객체를 `WithDeltaDecoder<TDelta>(decoder)`로 등록한다(확정: 대표님 추천안 승인 08:48). `TDelta`도 옵션 `Codec`으로 직렬화된다.
 - 두 인터페이스를 함께 구현하면 델타의 기준이 수신자마다 달라진다([관심 영역 §5](13-area-of-interest.ko.md#5-다른-기능과의-관계)).
 
 ## 9. 공개 인터페이스에 없는 것
@@ -450,7 +453,7 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 - 앵커에 `snapshot_us`가 없으면 client는 50밀리초를 쓴다(확정: 07:52 추천 결정).
 - 수동 dispatch가 아닌 connector를 `Attach`하면 `ArgumentException`이다.
 - `Attach`를 두 번 부르면 `InvalidOperationException`이다.
-- `EnablePrediction`을 두 번 부르면 `InvalidOperationException`이다(제안).
+- `WithPrediction`을 두 번 부르면 `InvalidOperationException`이다(제안).
 
 ## 12. 현재 구현과의 차이(제안)
 
@@ -458,7 +461,7 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 
 **옛 이름은 제거되었다(대표님 결정 2026-12-07 08:27 "호환성 없이 그냥 진행해 쓰는 사람 없어").** `[Obsolete]`로 남기지 않고 옛 이름을 부르는 기본 구현도 없다. 제거한 이름: 생명주기 일곱 callback(`ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync`), `GetMissingInput`, builder(`NetworkSyncMatchBuilder`의 `TickRate(...)`·`RewindHistory(...)` 등과 옛 `RewindFailurePolicy`), `UsedFallbackInput`, `ViewValidation`, client의 `Update`·`SendInputAsync`·`TryGetInterpolation`·`TryGetClientTickInterval`·`TryGetPredictionTickInterval`·`Prediction(...)`와 `snapshotInterval` 생성자.
 
-**승인 근거(대표님, KST):** 07:05 재설계안 v2 추천안 진행(v2 문서 §2.1~2.3: `INetworkSyncGame`, `NetworkSyncStep`, `Options`, `Advance`, `Fire`, `snapshotInterval` 제거, `EnablePrediction`), 07:08 델타·관심 영역 인터페이스를 포함해 구현, 07:25~26 `NetworkSyncSpot` 편의 기반 클래스, 07:52 '추천대로'(감독자가 07:50 #mcp에 올린 '§10 미정 → 추천 결정': `Options` 재정의, `Players`(`ReadOnlySpan`+`readonly struct`), `Advance`(`ValueTask`, dispatch는 게임), `snapshot_us` 앵커 선택 필드, `TRewind` 읽기, `Validation` 공개, `Epoch`·`LastAppliedInputTick` 복원, 델타 Encoder/Decoder 분리, `CaptureFor`, `EnablePrediction`, 문서 수정 등), 07:53 코덱 지원, 2026-12-07 08:27 옛 이름 제거(호환 없이 진행), 08:48 추천안 승인(`Capture()` 기본 거부, `EnablePrediction`의 `maxRecordBytes` 인자, `UseDeltaDecoder` 이름). 아래 '근거' 열이 이 시각 중 어느 것인지 적는다.
+**승인 근거(대표님, KST):** 07:05 재설계안 v2 추천안 진행(v2 문서 §2.1~2.3: `INetworkSyncGame`, `NetworkSyncStep`, `Options`, `Advance`, `Fire`, `snapshotInterval` 제거, `EnablePrediction`), 07:08 델타·관심 영역 인터페이스를 포함해 구현, 07:25~26 `NetworkSyncSpot` 편의 기반 클래스, 07:52 '추천대로'(감독자가 07:50 #mcp에 올린 '§10 미정 → 추천 결정': `Options` 재정의, `Players`(`ReadOnlySpan`+`readonly struct`), `Advance`(`ValueTask`, dispatch는 게임), `snapshot_us` 앵커 선택 필드, `TRewind` 읽기, `Validation` 공개, `Epoch`·`LastAppliedInputTick` 복원, 델타 Encoder/Decoder 분리, `CaptureFor`, `EnablePrediction`, 문서 수정 등), 07:53 코덱 지원, 2026-12-07 08:27 옛 이름 제거(호환 없이 진행), 08:48 추천안 승인(`Capture()` 기본 거부, `EnablePrediction`의 `maxRecordBytes` 인자, `WithDeltaDecoder` 이름). 아래 '근거' 열이 이 시각 중 어느 것인지 적는다.
 
 | 영역 | 지금 | 제안 | 바뀌는 점 | 근거 |
 |---|---|---|---|---|
@@ -477,7 +480,7 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 | client 프레임 호출 | `Update`, `SendInputAsync`, `TryGetInterpolation`, `TryGetClientTickInterval`, `TryGetPredictionTickInterval`, `RequiresResynchronization` | `Advance`(`ValueTask`), `Fire`, `NetworkSyncFrame`. connector dispatch는 게임이 부름 | 다섯 호출이 없어진다. 게임의 틱 간격 대기와 보낸 행동 보관 코드를 걷어낸다 | `Advance`·`Fire`: 07:05 승인(v2 §2.3). `Advance`를 `ValueTask`로 하는 것과 dispatch를 게임이 부르는 것: 07:52 추천 결정(v2는 동기) |
 | 예측 callback | `RunTick(tick, input, replay)` | `RunTick(in NetworkSyncPredictionTick<TInput,TAction> tick)`; `readonly ref struct`가 `Tick`, `Input`, `Actions`, `DeltaTime`, `IsReplay` 제공 | 재생 기록에 행동을 저장하고 같은 행동과 틱 길이를 다시 공급하며 `maxRecordBytes`에 행동 바이트를 포함한다 | 확정: 대표님 09:06·PM 09:08 |
 | Advance 따라잡기 | 호출마다 입력 하나 | 한 호출에 최대 4틱 | 4틱 초과 밀림은 §2 재동기화 규칙 적용 | 확정: 대표님 09:06·PM 09:08 |
-| 예측 켜기 | `Prediction(predictor)`가 돌려준 builder에서 `MaxRecordBytes`와 `Enable()` | `EnablePrediction(predictor, maxRecordBytes)` 한 호출 | 옛 호출은 제거되었다 | `EnablePrediction`: 07:52 추천 결정. `maxRecordBytes` 인자: 확정, 대표님 추천안 승인 08:48(v2 서명에 없음) |
+| 예측 켜기 | `Prediction(predictor)`가 돌려준 builder에서 `MaxRecordBytes`와 `Enable()` | `WithPrediction(predictor, maxRecordBytes)` 한 호출 | 옛 호출은 제거되었다 | `WithPrediction`: 07:52 추천 결정. `maxRecordBytes` 인자: 확정, 대표님 추천안 승인 08:48(v2 서명에 없음) |
 | 델타·관심 영역 | 없음 | 선택 인터페이스 `INetworkSyncDeltaEncoder`, `INetworkSyncDeltaDecoder`, `INetworkSyncInterest` | 구현하지 않으면 영향 없음 | 07:08 승인(인터페이스 포함·구현), 07:52 추천 결정(`CaptureFor`, Encoder/Decoder 분리) |
 | wire | 앵커에 `snapshot_us` 없음 | 앵커에 선택 필드 `snapshot_us`(스냅샷 델타는 [12](12-delta-snapshot.ko.md)) | wire v1에 생략 가능한 필드를 적는 규칙이 없어 [wire v1](../../../../../../plugins/network-sync/protocol/README.md)에 선택 필드 규칙과 `snapshot_us`를 제안으로 적었다 | 제안, wire 문서 개정과 함께(같은 PR의 protocol README) |
 | `Capture()` 기본 | 인터페이스·재정의 없어도 컴파일됨(`abstract`였다가 `virtual`) | 인터페이스도 재정의도 없으면 구성 단계에서 `InvalidOperationException` | 구현하지 않은 게임은 구성 단계에서 막힌다 | 확정: 대표님 추천안 승인 08:48 |
