@@ -1,6 +1,6 @@
 {
   "name": "@zlink-systems/framework",
-  "version": "0.35.1",
+  "version": "0.36.0",
   "license": "Elastic-2.0",
   "repository": {
     "type": "git",
@@ -19,7 +19,7 @@
   "dependencies": {
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/api-logs": "^0.221.0",
-    "@zlink-systems/stream-wire": "0.35.1",
+    "@zlink-systems/stream-wire": "0.36.0",
     "@zlink-systems/zlink": "1.27.0",
     "protobufjs": "8.8.1"
   }

@@ -631,7 +631,9 @@ jobs:
           java-version: ${{ env.JAVA_VERSION }}
 
       - name: Check published package pins
-        run: python3 scripts/local-package/sync-version.py --check
+        run: |
+          python3 scripts/local-package/sync-version.py --check
+          python3 -m unittest discover -s scripts/local-package/tests -p 'release_precheck_test.py'
 
       - name: Run the connector against the common server
         env:

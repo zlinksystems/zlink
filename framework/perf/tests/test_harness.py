@@ -26,6 +26,7 @@ from runner import (
     agreed_core_version,
     agreed_framework_version,
     build,
+    cell_run,
     comparison,
     options,
     publish_listener_endpoints,
@@ -37,6 +38,23 @@ from store import RunStore
 
 
 class DiagnosticEnvironmentTests(unittest.TestCase):
+    def test_cpp_request_construction_is_accounted_after_begin(self):
+        root = Path(__file__).resolve().parents[2] / "languages" / "cpp" / "perf"
+        sites = (
+            ("actor_caller_server/actor_no_bind_request_echo_scenario.hpp", "actors.request ("),
+            ("channel_server/s2s_channel_to_spot_request_echo_scenario.hpp", "route.request_to_spot ("),
+            ("channel_server/channel_echo_only_scenario.hpp", "route.request_to_channel ("),
+        )
+        for relative, call in sites:
+            with self.subTest(relative=relative):
+                source = (root / relative).read_text()
+                method = source[source.index("std::optional<request_iteration_t> request (int stream)"):]
+                begin = method.index("begin_operation (started")
+                creation = method.index(call, begin)
+                self.assertLess(method.index("try {", begin), creation)
+                self.assertLess(creation, method.index("catch (...) {", creation))
+                self.assertIn("complete_operation (started, std::current_exception ())", method)
+
     def test_cpp_diagnostic_enables_the_framework_mesh_trace(self):
         with tempfile.TemporaryDirectory() as folder:
             cell = Path(folder)
@@ -938,6 +956,38 @@ class RunExitCodeTests(unittest.TestCase):
         self.assertEqual(run_exit_code(valid_results, SimpleNamespace(removal={"removed": True})), 0)
         self.assertEqual(run_exit_code(valid_results, SimpleNamespace(removal={"removed": False, "error": "still running"})), 1)
         self.assertEqual(run_exit_code([{"status": "failed"}], SimpleNamespace(removal=None)), 1)
+
+
+class FailedRoleCollectionTests(unittest.TestCase):
+    def test_missing_base_url_preserves_original_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder)
+            scenario = SimpleNamespace(store=False, aggregation="sum", comparison=False)
+            cell = SimpleNamespace(scenario=scenario, subscriber_count=None,
+                                   cell_id=lambda _: "failed-cell")
+            args = SimpleNamespace(output=output, run_id="test", language="cpp",
+                                   perf_dir=output, binding_input=None)
+            role = SimpleNamespace(name="server-channel-1", role="channel", config_file="role.json",
+                                   manifest={"role": "channel", "roleInstance": 1,
+                                             "metrics": {"baseUrl": None}},
+                                   config={"provenance": {}, "diagnostics": None},
+                                   executable="unused", peer_target=None)
+            comparable = {"workload": {"clientCount": 0, "adminTimeoutMs": 1000},
+                          "worker": None, "diagnostics": "Off"}
+            env = {"commit": "test", "serializer": "json"}
+            with patch("runner.comparison", return_value=(comparable, "test")), \
+                    patch("runner.values", return_value={}), \
+                    patch("runner.owner_files", return_value=[]), \
+                    patch("runner.plan_roles", return_value=[role]), \
+                    patch("runner.launcher", return_value=SimpleNamespace(stream_scheme="tcp", command=lambda *_: [])), \
+                    patch("runner.OwnedProcesses.start"), \
+                    patch("runner.wait_ready", side_effect=RuntimeError("readiness failed")), \
+                    patch("runner.get_json") as get_json, \
+                    patch("runner.aggregate", return_value={"status": "failed"}):
+                self.assertEqual(cell_run(args, cell, env, SimpleNamespace()), {"status": "failed"})
+            get_json.assert_not_called()
+            failures = json.loads((output / "failed-cell" / "failure.json").read_text())
+            self.assertEqual(failures[0]["message"], "RuntimeError: readiness failed")
 
 
 if __name__ == "__main__":

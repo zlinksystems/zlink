@@ -36,8 +36,19 @@
     X(set_result) \
     X(cancelled) \
     X(_entries_by_id) \
+    X(_submitted) \
+    X(_parts) \
+    X(_op_submit) \
+    X(_timeout) \
+    X(detach) \
+    X(_value2member_map_) \
     X(_early_writable) \
     X(_error) \
+    X(ZlinkMsg) \
+    X(_native_extension) \
+    X(completion_messages) \
+    X(set_exception) \
+    X(pop) \
     X(_finish_rejected_submit_locked) \
     X(_abort_rejected_submit) \
     X(_handle) \
@@ -1590,7 +1601,7 @@ static PyObject *entry_finish_delivery (PyObject *state, PyObject *Py_UNUSED (un
         Py_XDECREF (admitted);
         return NULL;
     }
-    PyObject *admitted_done = hot_call (admitted, hp_done, NULL);
+    PyObject *admitted_done = PyObject_CallMethodNoArgs (admitted, hp_done);
     if (!admitted_done) {
         Py_DECREF (future);
         Py_DECREF (admitted);
@@ -1619,7 +1630,7 @@ static PyObject *entry_finish_delivery (PyObject *state, PyObject *Py_UNUSED (un
         }
     }
     Py_DECREF (admitted);
-    PyObject *done = hot_call (future, hp_done, NULL);
+    PyObject *done = PyObject_CallMethodNoArgs (future, hp_done);
     if (!done) {
         Py_DECREF (future);
         return NULL;
@@ -1629,9 +1640,10 @@ static PyObject *entry_finish_delivery (PyObject *state, PyObject *Py_UNUSED (un
     PyObject *result;
     if (detached || completed) {
         result = close_message_values (value) == 0 ? Py_NewRef (Py_None) : NULL;
-    } else
-        result = PyObject_CallMethod (future, error == Py_None ? "set_result" : "set_exception",
-                                      "O", error == Py_None ? value : error);
+    } else {
+        result = PyObject_CallMethodOneArg (future, error == Py_None ? hp_set_result : hp_set_exception,
+                                           error == Py_None ? value : error);
+    }
     Py_DECREF (future);
     return result;
 }
@@ -1680,7 +1692,7 @@ static PyObject *entry_deliver (PyObject *entry, PyObject *deliver)
     else {
         PyObject *finish = PyCFunction_New (&finish_delivery_def, state);
         if (finish) {
-            result = hot_call (loop, hp_call_soon_threadsafe, "(O)", finish);
+            result = PyObject_CallMethodOneArg (loop, hp_call_soon_threadsafe, finish);
             Py_DECREF (finish);
             if (!result && PyErr_ExceptionMatches (PyExc_RuntimeError)) {
                 PyErr_Clear ();
@@ -1704,6 +1716,18 @@ static PyObject *entry_capture_impl (PyObject *, zlink_completion_t *, PyObject 
 static PyObject *py_completion_messages (PyObject *, PyObject *);
 static PyObject *completion_messages_record (zlink_completion_t *, PyTypeObject *, PyObject *);
 static PyMethodDef entry_capture_def = {"capture", entry_capture, METH_O, NULL};
+
+static int install_static_method (PyObject *type, PyMethodDef *method)
+{
+    PyObject *function = PyCFunction_New (method, NULL);
+    PyObject *descriptor = function ? PyStaticMethod_New (function) : NULL;
+    Py_XDECREF (function);
+    if (!descriptor)
+        return -1;
+    int rc = PyObject_SetAttrString (type, method->ml_name, descriptor);
+    Py_DECREF (descriptor);
+    return rc;
+}
 
 static int install_entry_method (PyObject *type, PyMethodDef *method)
 {
@@ -2039,6 +2063,14 @@ static PyTypeObject socket_send_mixin_type = {
  * token index only while that index still names this entry. */
 static int dict_discard (PyObject *mapping, PyObject *key)
 {
+    if (PyDict_CheckExact (mapping)) {
+        PyObject *args[] = {mapping, key, Py_None};
+        PyObject *popped = PyObject_VectorcallMethod (hp_pop, args, 3, NULL);
+        if (!popped)
+            return -1;
+        Py_DECREF (popped);
+        return 0;
+    }
     if (PyDict_Check (mapping)) {
         if (PyDict_DelItem (mapping, key) < 0) {
             if (!PyErr_ExceptionMatches (PyExc_KeyError))
@@ -2054,13 +2086,24 @@ static int dict_discard (PyObject *mapping, PyObject *key)
     return 0;
 }
 
+static PyObject *completion_lookup (PyObject *mapping, PyObject *key)
+{
+    if (PyDict_CheckExact (mapping)) {
+        PyObject *value = PyDict_GetItemWithError (mapping, key);
+        if (value)
+            return Py_NewRef (value);
+        return PyErr_Occurred () ? NULL : Py_NewRef (Py_None);
+    }
+    return hot_call (mapping, hp_get, "(O)", key);
+}
+
 static int release_token_index (PyObject *owner, PyObject *entry, PyObject *completion_id)
 {
     PyObject *by_id = PyObject_GetAttr (owner, hp__entries_by_id);
     if (!by_id)
         return -1;
     PyObject *key = PyNumber_Long (completion_id);
-    PyObject *current = key ? hot_call (by_id, hp_get, "(O)", key) : NULL;
+    PyObject *current = key ? completion_lookup (by_id, key) : NULL;
     int rc = current ? 0 : -1;
     if (current && current == entry)
         rc = dict_discard (by_id, key);
@@ -2340,7 +2383,7 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
             goto done;
         }
         PyObject *entries = PyObject_GetAttr (owner, hp__entries);
-        entry = entries ? hot_call (entries, hp_get, "(O)", context) : NULL;
+        entry = entries ? completion_lookup (entries, context) : NULL;
         Py_XDECREF (entries);
         Py_DECREF (context);
         if (!entry)
@@ -2409,7 +2452,8 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
                 Py_XDECREF (entry_id);
                 /* Decision owner: owner_release_native_wait (C), as above. */
                 PyObject *released = matches == 1
-                  ? hot_call (owner, hp__release_native_wait_locked, "OO", entry, id)
+                  ? PyObject_CallMethodObjArgs (owner, hp__release_native_wait_locked,
+                                                entry, id, NULL)
                   : matches == 0 ? Py_NewRef (Py_None) : NULL;
                 unlock_entry (guard);
                 guard = NULL;
@@ -2424,7 +2468,7 @@ static PyObject *owner_drain (PyObject *owner, PyObject *args, PyObject *kwargs)
             }
             if (entry_truth (entry, hp_releasable)) {
                 /* Decision owner: entry.releasable (Python property) says when; owner_unregister (C) acts. */
-                PyObject *unregistered = hot_call (owner, hp__unregister, "(O)", entry);
+                PyObject *unregistered = PyObject_CallMethodOneArg (owner, hp__unregister, entry);
                 if (!unregistered)
                     goto done;
                 Py_DECREF (unregistered);
@@ -2826,6 +2870,8 @@ static PyObject *owner_attempt_request (PyObject *owner, PyObject *entry)
         close_storage_list (parts, 0);
         goto done;
     }
+    /* Decision owner: CompletionOwner._submit_parts (routed_async.py) selects
+     * the binding's submit path and converts the routing target. */
     submitted = hot_call (owner, hp__submit_parts, "OOiOO", target, parts, ZLINK_DONTWAIT, entry, timeout);
     if (!submitted) {
         PyObject *type, *error, *tb;
@@ -2874,6 +2920,8 @@ static PyObject *owner_attempt_request (PyObject *owner, PyObject *entry)
             outcome = PyLong_FromLong (rc);
         }
     } else {
+        /* Decision owner: CompletionOwner._finish_rejected_submit_locked
+         * (routed_async.py) projects rejection and decides whether to retry. */
         PyObject *projection = hot_call (owner, hp__finish_rejected_submit_locked,
                                          "OiiK", entry, rc, err, completion_id);
         if (projection) {
@@ -3018,12 +3066,28 @@ static void raise_shutdown_state (void)
 #endif
 }
 
-static PyObject *py_start_request (PyObject *self, PyObject *args)
+/* The caller will not receive the submission. Preserve the original error
+ * while disposing of the staged payload and any undelivered reply. */
+static void discard_failed_request (PyObject *owner, PyObject *entry)
 {
-    PyObject *owner, *target, *payload, *timeout_ms, *loop;
-    (void) self;
-    if (!PyArg_ParseTuple (args, "OOOOO", &owner, &target, &payload, &timeout_ms, &loop))
-        return NULL;
+    PyObject *type, *error, *tb;
+    PyErr_Fetch (&type, &error, &tb);
+    PyObject *detached = PyObject_CallMethodNoArgs (entry, hp_detach);
+    if (!detached)
+        PyErr_WriteUnraisable (entry);
+    Py_XDECREF (detached);
+    /* Decision owner: CompletionOwner._abandon (routed_async.py) releases
+     * staging and keeps the registry entry while its Core token is live. */
+    PyObject *abandoned = hot_call (owner, hp__abandon, "(O)", entry);
+    if (!abandoned)
+        PyErr_WriteUnraisable (entry);
+    Py_XDECREF (abandoned);
+    PyErr_Restore (type, error, tb);
+}
+
+static PyObject *start_request_impl (PyObject *owner, PyObject *target, PyObject *payload,
+                                     PyObject *timeout_ms, PyObject *loop)
+{
     PyObject *guard = lock_attribute (owner, hp__lock);
     if (!guard)
         return NULL;
@@ -3057,23 +3121,20 @@ static PyObject *py_start_request (PyObject *self, PyObject *args)
     if (!entry)
         return NULL;
     guard = lock_attribute (owner, hp__lock);
-    if (!guard) {
-        PyObject *released = hot_call (entry, hp__release_payload, NULL);
-        Py_XDECREF (released);
-        Py_DECREF (entry);
-        return NULL;
-    }
-    shutdown = entry_truth (owner, hp__shutdown);
+    shutdown = guard ? entry_truth (owner, hp__shutdown) : -1;
     PyObject *entries = shutdown == 0 ? PyObject_GetAttr (owner, hp__entries) : NULL;
     PyObject *context = entries ? PyObject_GetAttr (entry, hp_context) : NULL;
     int registered = context ? PyObject_SetItem (entries, context, entry) : -1;
     Py_XDECREF (entries);
     Py_XDECREF (context);
-    unlock_entry (guard);
+    if (guard)
+        unlock_entry (guard);
     if (shutdown != 0 || registered < 0) {
         PyObject *err_type, *err_value, *err_tb;
         PyErr_Fetch (&err_type, &err_value, &err_tb);
         PyObject *released = hot_call (entry, hp__release_payload, NULL);
+        if (!released)
+            PyErr_WriteUnraisable (entry);
         Py_XDECREF (released);
         PyErr_Restore (err_type, err_value, err_tb);
         if (shutdown > 0 && !PyErr_Occurred ())
@@ -3081,15 +3142,313 @@ static PyObject *py_start_request (PyObject *self, PyObject *args)
         Py_DECREF (entry);
         return NULL;
     }
-    PyObject *submitted = hot_call (owner, hp__attempt_request, "(O)", entry);
-    if (!submitted) {
-        Py_DECREF (entry);
-        return NULL;
+    /* Allocate the carrier before submission can hand a token to Core. */
+    PyObject *result = PyTuple_New (2);
+    PyObject *submitted = result ? hot_call (owner, hp__attempt_request, "(O)", entry) : NULL;
+    if (submitted) {
+        PyTuple_SET_ITEM (result, 0, submitted);
+        PyTuple_SET_ITEM (result, 1, Py_NewRef (entry));
+    } else {
+        discard_failed_request (owner, entry);
+        Py_CLEAR (result);
     }
-    PyObject *result = PyTuple_Pack (2, submitted, entry);
-    Py_DECREF (submitted);
     Py_DECREF (entry);
     return result;
+}
+
+static PyObject *py_start_request (PyObject *self, PyObject *args)
+{
+    PyObject *owner, *target, *payload, *timeout_ms, *loop;
+    (void) self;
+    if (!PyArg_ParseTuple (args, "OOOOO", &owner, &target, &payload, &timeout_ms, &loop))
+        return NULL;
+    return start_request_impl (owner, target, payload, timeout_ms, loop);
+}
+
+/* Types the request lifetime needs, resolved on first use and never changed
+ * afterwards (the classes are module singletons). */
+static PyObject *req_submit_result_type, *req_submit_result_map, *req_submit_error_type;
+static PyObject *req_message_type, *req_submission_type, *req_running_loop;
+
+static int request_types_ready (void)
+{
+    if (req_running_loop)
+        return 0;
+    PyObject *codes = PyImport_ImportModule ("zlink.contracts.sockets.codes");
+    PyObject *errors = PyImport_ImportModule ("zlink.contracts.errors.errors");
+    PyObject *materializer = PyImport_ImportModule ("zlink._runtime.messaging.message_materializer");
+    PyObject *operations = PyImport_ImportModule ("zlink.contracts.sockets.operations");
+    PyObject *asyncio_c = PyImport_ImportModule ("_asyncio");
+    PyObject *result_type = codes ? PyObject_GetAttrString (codes, "SubmitResult") : NULL;
+    PyObject *result_map = result_type ? PyObject_GetAttr (result_type, hp__value2member_map_) : NULL;
+    PyObject *error_type = errors ? PyObject_GetAttr (errors, hp_SubmitError) : NULL;
+    PyObject *message_type = materializer ? PyObject_GetAttr (materializer, hp_Message) : NULL;
+    PyObject *submission_type = operations ? PyObject_GetAttrString (operations, "RequestSubmission") : NULL;
+    PyObject *running_loop = asyncio_c ? PyObject_GetAttrString (asyncio_c, "get_running_loop") : NULL;
+    Py_XDECREF (codes);
+    Py_XDECREF (errors);
+    Py_XDECREF (materializer);
+    Py_XDECREF (operations);
+    Py_XDECREF (asyncio_c);
+    if (!result_map || !error_type || !message_type || !submission_type || !running_loop) {
+        Py_XDECREF (result_type);
+        Py_XDECREF (result_map);
+        Py_XDECREF (error_type);
+        Py_XDECREF (message_type);
+        Py_XDECREF (submission_type);
+        Py_XDECREF (running_loop);
+        return -1;
+    }
+    req_submit_result_type = result_type;
+    req_submit_result_map = result_map;
+    req_submit_error_type = error_type;
+    req_message_type = message_type;
+    req_submission_type = submission_type;
+    req_running_loop = running_loop;
+    return 0;
+}
+
+/* `_timeout_to_ms`: None/0 -> 0, else whole milliseconds, at least 1. */
+static PyObject *py_timeout_to_ms (PyObject *self, PyObject *timeout)
+{
+    (void) self;
+    /* `timeout in (None, 0)`: identity or equality against None and 0. */
+    int is_zero = PyObject_RichCompareBool (Py_None, timeout, Py_EQ);
+    if (is_zero < 0)
+        return NULL;
+    if (!is_zero) {
+        PyObject *zero = PyLong_FromLong (0);
+        if (!zero)
+            return NULL;
+        is_zero = PyObject_RichCompareBool (zero, timeout, Py_EQ);
+        Py_DECREF (zero);
+        if (is_zero < 0)
+            return NULL;
+    }
+    if (is_zero)
+        return PyLong_FromLong (0);
+    PyObject *seconds = PyNumber_Float (timeout);
+    if (!seconds)
+        return NULL;
+    double milliseconds = PyFloat_AS_DOUBLE (seconds) * 1000;
+    Py_DECREF (seconds);
+    if (!(0 <= milliseconds && milliseconds <= 4294967295.0)) {
+        PyObject *limit = PyFloat_FromDouble (4294967295.0 / 1000);
+        if (limit) {
+            PyErr_Format (PyExc_ValueError, "timeout must be between 0 and %S seconds", limit);
+            Py_DECREF (limit);
+        }
+        return NULL;
+    }
+    unsigned long whole = (unsigned long) milliseconds;
+    return PyLong_FromUnsignedLong (whole < 1 ? 1 : whole);
+}
+
+/* `_consume_submitted_messages`: once Core owns the parts, close the caller's
+ * Message objects. Raw bytes parts need no close. */
+static int consume_submitted_impl (PyObject *payload, PyObject *result, int retry_retained)
+{
+    PyObject *ok = PyLong_FromLong (ZLINK_SUBMIT_OK);
+    if (!ok)
+        return -1;
+    int consume = PyObject_RichCompareBool (result, ok, Py_EQ);
+    Py_DECREF (ok);
+    if (consume < 0)
+        return -1;
+    if (!consume && !retry_retained)
+        return 0;
+    int sequence = PyList_Check (payload) || PyTuple_Check (payload);
+    if (payload_part_count (payload, sequence) < 0)
+        return -1;
+    PyObject *single = sequence ? NULL : PyTuple_Pack (1, payload);
+    PyObject *iter = sequence ? PyObject_GetIter (payload) : single ? PyObject_GetIter (single) : NULL;
+    Py_XDECREF (single);
+    if (!iter)
+        return -1;
+    PyObject *part;
+    while ((part = PyIter_Next (iter))) {
+        int is_message = PyBytes_CheckExact (part) ? 0 : PyObject_IsInstance (part, req_message_type);
+        if (is_message > 0) {
+            PyObject *closed = PyObject_CallMethodNoArgs (part, hp_close);
+            Py_XDECREF (closed);
+        }
+        Py_DECREF (part);
+        if (PyErr_Occurred ())
+            break;
+    }
+    Py_DECREF (iter);
+    return PyErr_Occurred () ? -1 : 0;
+}
+
+static PyObject *py_consume_submitted_messages (PyObject *self, PyObject *args, PyObject *kwargs)
+{
+    static char *keywords[] = {"payload", "result", "retry_retained", NULL};
+    PyObject *payload, *result;
+    int retry_retained = 0;
+    (void) self;
+    if (!PyArg_ParseTupleAndKeywords (args, kwargs, "OO|$p", keywords, &payload, &result, &retry_retained))
+        return NULL;
+    if (request_types_ready () < 0 || consume_submitted_impl (payload, result, retry_retained) < 0)
+        return NULL;
+    Py_RETURN_NONE;
+}
+
+/* `CompletionOwner._finish_initial_submit`. */
+static PyObject *finish_initial_submit_impl (PyObject *owner, PyObject *entry,
+                                            PyObject *payload, PyObject *outcome)
+{
+    int failed = outcome == Py_None;
+    if (!failed && !PyLong_Check (outcome)) {
+        failed = PyObject_IsInstance (outcome, req_submit_error_type);
+        if (failed < 0)
+            return NULL;
+    }
+    if (failed) {
+        PyObject *error = outcome == Py_None ? PyObject_GetAttr (entry, hp__error) : Py_NewRef (outcome);
+        if (!error)
+            return NULL;
+        PyObject *detached = PyObject_CallMethodNoArgs (entry, hp_detach);
+        if (!detached) {
+            Py_DECREF (error);
+            return NULL;
+        }
+        Py_DECREF (detached);
+        if (error != Py_None)
+            PyErr_SetObject ((PyObject *) Py_TYPE (error), error);
+        else
+            raise_submit_error (ZLINK_SUBMIT_INTERNAL_ERROR, EIO);
+        Py_DECREF (error);
+        return NULL;
+    }
+    int retry_retained = PyLong_AsLong (outcome) == ZLINK_SUBMIT_BACKPRESSURED;
+    PyObject *result = NULL;
+    if (!PyErr_Occurred () && consume_submitted_impl (payload, outcome, retry_retained) == 0) {
+        PyObject *member = PyDict_GetItemWithError (req_submit_result_map, outcome);
+        if (member)
+            result = Py_NewRef (member);
+        else if (!PyErr_Occurred ())
+            /* Decision owner: SubmitResult handles values absent from its member map. */
+            result = PyObject_CallOneArg (req_submit_result_type, outcome);
+    }
+    if (!result && owner)
+        discard_failed_request (owner, entry);
+    return result;
+}
+
+static PyObject *owner_finish_initial_submit (PyObject *unused, PyObject *args)
+{
+    PyObject *entry, *payload, *outcome;
+    (void) unused;
+    if (!PyArg_ParseTuple (args, "OOO", &entry, &payload, &outcome))
+        return NULL;
+    if (request_types_ready () < 0)
+        return NULL;
+    return finish_initial_submit_impl (NULL, entry, payload, outcome);
+}
+
+static PyMethodDef owner_finish_initial_submit_def = {"_finish_initial_submit", owner_finish_initial_submit, METH_VARARGS, NULL};
+
+/* `CompletionOwner.submit_request`: start, register, submit and project the
+ * first result in one native call. Returns (result, admitted, reply). */
+static PyObject *owner_submit_request (PyObject *owner, PyObject *args)
+{
+    PyObject *target, *payload, *timeout_ms;
+    if (!PyArg_ParseTuple (args, "OOO", &target, &payload, &timeout_ms))
+        return NULL;
+    if (request_types_ready () < 0)
+        return NULL;
+    PyObject *loop = PyObject_CallNoArgs (req_running_loop);
+    if (!loop)
+        return NULL;
+    PyObject *triple = PyTuple_New (3);
+    PyObject *started = triple ? start_request_impl (owner, target, payload, timeout_ms, loop) : NULL;
+    Py_DECREF (loop);
+    if (!started) {
+        Py_XDECREF (triple);
+        return NULL;
+    }
+    PyObject *entry = PyTuple_GET_ITEM (started, 1);
+    PyObject *result = finish_initial_submit_impl (owner, entry, payload, PyTuple_GET_ITEM (started, 0));
+    PyObject *admitted = result ? PyObject_GetAttr (entry, hp_admitted) : NULL;
+    PyObject *future = admitted ? PyObject_GetAttr (entry, hp_future) : NULL;
+    if (future) {
+        PyTuple_SET_ITEM (triple, 0, result);
+        PyTuple_SET_ITEM (triple, 1, admitted);
+        PyTuple_SET_ITEM (triple, 2, future);
+    } else {
+        if (result)
+            discard_failed_request (owner, entry);
+        Py_XDECREF (result);
+        Py_XDECREF (admitted);
+        Py_CLEAR (triple);
+    }
+    Py_DECREF (started);
+    return triple;
+}
+
+static PyMethodDef owner_submit_request_def = {"submit_request", owner_submit_request, METH_VARARGS, NULL};
+
+/* `_RequestOp.submit`: same checks, same order, then the owner call and the
+ * RequestSubmission projection. */
+static PyObject *request_op_submit (PyObject *op, PyObject *Py_UNUSED (unused))
+{
+    int submitted = entry_truth (op, hp__submitted);
+    if (submitted < 0)
+        return NULL;
+    if (submitted) {
+        raise_submit_error (ZLINK_SUBMIT_INVALID_STATE, 0);
+        return NULL;
+    }
+    PyObject *parts = PyObject_GetAttr (op, hp__parts);
+    int has_parts = parts ? PyObject_IsTrue (parts) : -1;
+    if (has_parts <= 0) {
+        Py_XDECREF (parts);
+        if (has_parts == 0)
+            raise_submit_error (ZLINK_SUBMIT_INVALID_ARGUMENT, 0);
+        return NULL;
+    }
+    if (PyObject_SetAttr (op, hp__submitted, Py_True) < 0) {
+        Py_DECREF (parts);
+        return NULL;
+    }
+    PyObject *timeout = PyObject_GetAttr (op, hp__timeout);
+    PyObject *milliseconds = timeout ? py_timeout_to_ms (NULL, timeout) : NULL;
+    Py_XDECREF (timeout);
+    PyObject *op_submit = milliseconds ? PyObject_GetAttr (op, hp__op_submit) : NULL;
+    PyObject *outcome = op_submit ? PyObject_CallFunctionObjArgs (op_submit, parts, milliseconds, NULL) : NULL;
+    Py_XDECREF (op_submit);
+    Py_XDECREF (milliseconds);
+    Py_DECREF (parts);
+    if (!outcome)
+        return NULL;
+    PyObject *triple = PySequence_Tuple (outcome);
+    Py_DECREF (outcome);
+    if (!triple)
+        return NULL;
+    if (PyTuple_GET_SIZE (triple) != 3) {
+        PyErr_Format (PyExc_ValueError, "request submit returned %zd values, expected 3",
+                      PyTuple_GET_SIZE (triple));
+        Py_DECREF (triple);
+        return NULL;
+    }
+    PyObject *submission = req_submission_type || request_types_ready () == 0
+      ? PyObject_Call (req_submission_type, triple, NULL) : NULL;
+    Py_DECREF (triple);
+    return submission;
+}
+
+static PyMethodDef request_op_submit_def = {"submit", request_op_submit, METH_NOARGS, "submit($self, /)\n--\n\nSubmit the request."};
+
+static PyObject *py_install_request_op (PyObject *self, PyObject *type)
+{
+    (void) self;
+    if (!PyType_Check (type)) {
+        PyErr_SetString (PyExc_TypeError, "request op must be a type");
+        return NULL;
+    }
+    if (install_entry_method (type, &request_op_submit_def) < 0)
+        return NULL;
+    Py_RETURN_NONE;
 }
 
 static PyObject *py_install_owner_methods (PyObject *self, PyObject *type)
@@ -3104,6 +3463,8 @@ static PyObject *py_install_owner_methods (PyObject *self, PyObject *type)
         || install_entry_method (type, &owner_attempt_request_def) < 0
         || install_entry_method (type, &owner_finish_request_def) < 0
         || install_entry_method (type, &owner_unregister_def) < 0
+        || install_entry_method (type, &owner_submit_request_def) < 0
+        || install_static_method (type, &owner_finish_initial_submit_def) < 0
         || install_entry_method (type, &owner_release_native_wait_def) < 0)
         return NULL;
     Py_RETURN_NONE;
@@ -3118,7 +3479,7 @@ static PyObject *completion_messages_record (zlink_completion_t *completion, PyT
     }
     for (size_t i = 0; i < completion->reply_part_count; ++i) {
         PyObject *message = message_type->tp_alloc (message_type, 0);
-        PyObject *storage = PyObject_CallObject (storage_type, NULL);
+        PyObject *storage = PyObject_CallNoArgs (storage_type);
         if (!message || !storage) {
             Py_XDECREF (message);
             Py_XDECREF (storage);
@@ -3334,12 +3695,12 @@ static PyObject *entry_capture_impl (PyObject *entry, zlink_completion_t *rec, P
                 Py_SETREF (failure, request_failure (module, record.request_result, code));
             }
         } else {
-            PyObject *extension = PyObject_GetAttrString (module, "_native_extension");
-            PyObject *message_type = PyObject_GetAttrString (module, "Message");
-            PyObject *storage_type = PyObject_GetAttrString (module, "ZlinkMsg");
+            PyObject *extension = PyObject_GetAttr (module, hp__native_extension);
+            PyObject *message_type = PyObject_GetAttr (module, hp_Message);
+            PyObject *storage_type = PyObject_GetAttr (module, hp_ZlinkMsg);
             PyObject *messages = NULL;
             if (extension && message_type && storage_type) {
-                PyObject *clone = PyObject_GetAttrString (extension, "completion_messages");
+                PyObject *clone = PyObject_GetAttr (extension, hp_completion_messages);
                 if (clone && !completion && PyCFunction_Check (clone)
                     && PyCFunction_GET_FUNCTION (clone) == py_completion_messages
                     && PyType_Check (message_type))

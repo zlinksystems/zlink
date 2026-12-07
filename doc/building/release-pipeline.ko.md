@@ -61,6 +61,9 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    정확히 같은지 검증하고, Core 릴리스 아카이브(`scripts/local-package/core/fetch-release.sh`)를 받아
    빌드·테스트·패키징한다. CI에서 Core를 다시 빌드하지 않는다.
 3. Framework: 대상 언어 VERSION을 갱신하고 `framework-<language>/vA.B.C` 태그를 push한다.
+   Framework Node의 릴리스 사전 검사는 `sync-unity-webgl-package.mjs --check`만 실행해 Unity WebGL jspre의 일치 여부를 확인한다.
+   `npm ci` 전에 `bash scripts/local-package/build-wsl.sh node`와 `bash scripts/local-package/http-client/build-wsl.sh node`를 차례로 실행해 binding·http-client 로컬 tgz를 만든다.
+   검사 전에 `framework/languages/node`에서 `npm ci && node scripts/esbuild-bundle.mjs packages/stream-connector/src/index.ts --bundle --format=iife --global-name=ZlinkStreamConnectorBundle --platform=browser --target=es2019 --supported:bigint=true --outfile=packages/stream-connector/dist/browser/index.global.js`로 브라우저 IIFE 번들을 만든다.
    C++·Node·JVM은 `framework-release.yml`, .NET은 `release-dotnet.yml`이 해당 언어 패키지만
    배포한다. 워크플로우는 pin한 binding 패키지가 레지스트리에서 실제로 제공될 때까지 기다린다.
    C++는 태그 전에 릴리스 브랜치에서 레시피를 쓴다(#1941). 버전 갱신을 커밋한 뒤
@@ -89,7 +92,9 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    `framework/languages/node`의 `tutorial`·`tutorial/StreamClient`·`tutorial/HttpClient`·
    `quickstart`에서 `npm install --package-lock-only`로 lockfile을 다시 만들어 `main`에 넣는다.
    릴리스 bump는 `package.json`만 올리며, 새 버전을 가리키는 lockfile은 패키지가 게시된 뒤에만
-   만들 수 있다(#1002).
+   만들 수 있다(#1002). 따라서 이전 릴리스의 게시 뒤 lock 재생성 여부는 새 릴리스 bump를 시작할 때
+   `main`에서 `python3 scripts/local-package/sync-version.py --check --check-node-locks`로 별도 확인한다.
+   이 검사는 게시 뒤 동기화 상태를 확인하므로 릴리스 준비 PR에서 실행하는 기본 `--check`에는 포함하지 않는다.
 
 dispatch 예시:
 
