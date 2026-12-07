@@ -65,6 +65,61 @@ def test_read_into_requires_writable_buffer():
         context.close()
 
 
+@pytest.fixture(params=["native", "python-message", "python-owner"])
+def received_part_for_buffer_export(request):
+    from zlink._native.ffi import ZlinkMsg
+    from zlink._runtime.handles.native_support import (
+        _init_msg_from_buffer,
+        _ReceivedPartsOwner,
+    )
+    from zlink._runtime.messaging.message_materializer import (
+        create_received_message,
+        received_message_from_owner,
+    )
+
+    payload = b"payload"
+    if request.param == "native":
+        from zlink._native import _zlink_native
+
+        sender, receiver, received = request.getfixturevalue("pair")
+        sender.send().messages(payload, b"").submit_sync()
+        assert receiver.recv_into(received)
+        part = received.first_part()
+        assert isinstance(part, _zlink_native.ReceivedPartBase)
+        yield part
+        return
+
+    if request.param == "python-message":
+        msg = ZlinkMsg()
+        _init_msg_from_buffer(msg, payload)
+        with create_received_message(msg) as part:
+            yield part
+        return
+
+    parts = (ZlinkMsg * 1)()
+    _init_msg_from_buffer(parts[0], payload)
+    owner = _ReceivedPartsOwner(parts, len(parts))
+    try:
+        yield received_message_from_owner(owner, 0)
+    finally:
+        owner.close()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="__buffer__ requires Python 3.12")
+def test_read_into_rejects_part_closed_during_buffer_export(received_part_for_buffer_export):
+    part = received_part_for_buffer_export
+
+    class ClosingBuffer:
+        def __buffer__(self, flags):
+            part.close()
+            return memoryview(bytearray(8))
+
+    with pytest.raises(RuntimeError):
+        part.read_into(ClosingBuffer())
+    with pytest.raises(RuntimeError):
+        part.to_bytes()
+
+
 def test_pair_received_parts_owner_read_into_contract():
     from zlink._native import _zlink_native
 
