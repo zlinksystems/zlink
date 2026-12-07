@@ -218,8 +218,15 @@ int main ()
     const auto public_host_runtime =
       read_text_file (stateful_runtime / "public_host_runtime.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_authority.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_authority_activation.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_authority_batch.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_authority_recovery.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_messaging.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_relocation.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_relocation_restore.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_relocation_finish.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_relocation_finalize.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_relocation_assembly.cpp")
       + read_text_file (stateful_runtime / "public_host_runtime_internal.hpp");
     const auto raw_stateful_dispatch =
       read_text_file (root / "framework/src/runtime/stateful/raw_stateful_dispatch.cpp");

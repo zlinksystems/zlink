@@ -60,17 +60,22 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
         {
             if (settings.LateActionPolicy == NetworkSyncLateActionPolicy.NextTick && !actions.IsEmpty)
             {
-                if (!AcceptActions(actorId, actions))
+                if (!AcceptActions(actorId, actions, out var acceptedActions))
+                    return new(InputDisposition.DuplicateAction, timeline.Duration(clockMargin));
+                if (acceptedActions.Length == 0)
                     return new(InputDisposition.DuplicateAction, timeline.Duration(clockMargin));
 
                 var nextTick = timeline.LatestTick.Tick + 1;
                 if (player.Pending.TryGetValue(nextTick, out var nextPending))
                 {
-                    player.Pending[nextTick] = nextPending with { Actions = MergeActions(nextPending.Actions, actions) };
+                    player.Pending[nextTick] = nextPending with
+                    {
+                        Actions = MergeActions(nextPending.Actions, acceptedActions)
+                    };
                 }
                 else
                 {
-                    player.Pending.Add(nextTick, new(default!, actions.ToArray(), false));
+                    player.Pending.Add(nextTick, new(default!, acceptedActions, false));
                 }
             }
             else if (settings.LateActionPolicy == NetworkSyncLateActionPolicy.Drop && !actions.IsEmpty)
@@ -96,22 +101,22 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
         {
             if (pending.HasInput)
                 return new(InputDisposition.DuplicateTick, margin);
-            if (!AcceptActions(actorId, actions))
+            if (!AcceptActions(actorId, actions, out var acceptedActions))
                 return new(InputDisposition.DuplicateAction, margin);
 
             player.Pending[targetTick] = pending with
             {
                 Input = input,
-                Actions = MergeActions(pending.Actions, actions),
+                Actions = MergeActions(pending.Actions, acceptedActions),
                 HasInput = true
             };
             return new(InputDisposition.Accepted, margin);
         }
 
-        if (!AcceptActions(actorId, actions))
+        if (!AcceptActions(actorId, actions, out var newActions))
             return new(InputDisposition.DuplicateAction, margin);
 
-        player.Pending.Add(targetTick, new(input, actions.ToArray(), true));
+        player.Pending.Add(targetTick, new(input, newActions, true));
         return new(InputDisposition.Accepted, margin);
     }
 
@@ -137,21 +142,57 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
         return merged;
     }
 
-    private bool AcceptActions(string actorId, ReadOnlySpan<SimulationAction<TAction>> actions)
+    private bool AcceptActions(
+        string actorId,
+        ReadOnlySpan<SimulationAction<TAction>> actions,
+        out SimulationAction<TAction>[] acceptedActions)
     {
         if (actions.IsEmpty)
-            return true;
-
-        ulong? previous = _lastActionIds.TryGetValue(actorId, out var last) ? last : null;
-        foreach (var action in actions)
         {
-            if (previous is { } floor && action.Id <= floor)
-                return false;
-            previous = action.Id;
+            acceptedActions = [];
+            return true;
         }
 
-        _lastActionIds[actorId] = previous!.Value;
+        var hasAcceptedAction = _lastActionIds.TryGetValue(actorId, out var last);
+        ulong? latestNewAction = null;
+        var accepted = new SimulationAction<TAction>[actions.Length];
+        var acceptedCount = 0;
+        foreach (var action in actions)
+        {
+            if (hasAcceptedAction && action.Id <= last)
+                continue;
+            if (latestNewAction is { } previous && action.Id <= previous)
+            {
+                if (ContainsActionId(accepted.AsSpan(0, acceptedCount), action.Id))
+                    continue;
+                acceptedActions = [];
+                return false;
+            }
+            accepted[acceptedCount++] = action;
+            latestNewAction = action.Id;
+        }
+
+        if (acceptedCount == 0)
+        {
+            acceptedActions = [];
+        }
+        else
+        {
+            Array.Resize(ref accepted, acceptedCount);
+            acceptedActions = accepted;
+            _lastActionIds[actorId] = latestNewAction!.Value;
+        }
         return true;
+    }
+
+    private static bool ContainsActionId(ReadOnlySpan<SimulationAction<TAction>> actions, ulong id)
+    {
+        foreach (var action in actions)
+        {
+            if (action.Id == id)
+                return true;
+        }
+        return false;
     }
 
     public void Step(TickContext tick, INetworkSyncSimulation<TInput, TAction> simulation)
@@ -163,15 +204,14 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
                 var hasPending = player.Pending.TryGetValue(tick.Tick, out var pending);
                 if (hasPending && pending.HasInput)
                 {
-                    _tickInputs.Add(new(actorId, pending.Input, pending.Actions, tick.Tick, false));
+                    _tickInputs.Add(new(actorId, pending.Input, pending.Actions, tick.Tick, TickInputSource.Received));
                     continue;
                 }
 
-                var input = player.LastAppliedTick is { } applied && tick.Tick - applied <= settings.MaxHeldTicks
-                    ? player.LastInput
-                    : simulation.GetMissingInput(actorId);
+                var held = player.LastAppliedTick is { } applied && tick.Tick - applied <= settings.MaxHeldTicks;
+                var input = held ? player.LastInput : simulation.GetMissingInput(actorId);
                 _tickInputs.Add(new(actorId, input, hasPending ? pending.Actions : default,
-                    player.LastAppliedTick, true));
+                    player.LastAppliedTick, held ? TickInputSource.Held : TickInputSource.Missing));
             }
 
             simulation.Step(tick, CollectionsMarshal.AsSpan(_tickInputs));

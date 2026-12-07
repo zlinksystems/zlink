@@ -49,8 +49,8 @@ func runRouterRouterReqRep(cfg benchmarkConfig) perfcommon.Result {
 		requesterMon,
 		replier,
 		func() zlink.RequestOp { return requester.Request(targetID) },
-		func(poller *zlink.Poller, events []zlink.PollEvent, message *zlink.Message) (bool, error) {
-			err := perfcommon.SubmitSend(poller, events, requester.SendTo(targetID).MoveMessage(message))
+		func(poller *zlink.Poller, events []zlink.PollEvent, payload []byte) (bool, error) {
+			err := perfcommon.SubmitSend(poller, events, requester.SendTo(targetID).Bytes(payload))
 			return err == nil, err
 		},
 	)

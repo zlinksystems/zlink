@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"strconv"
@@ -46,8 +47,7 @@ func runMultiPubSubServer(cfg multiConfig) {
 	payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
 	publish := func(phase uint8) bool {
 		perfcommon.StampPayloadPhase(payload, phase)
-		message := perfcommon.NewMessage(payload)
-		sent, err := perfcommon.SubmitMeasurement(publisher.Publish("bench"), message, zlink.SendFlagsNone)
+		sent, err := perfcommon.MeasurementParts(publisher.Publish("bench"), payload).Submit(context.Background())
 		if err != nil && !perfcommon.IsTransient(err) {
 			perfcommon.Must(fmt.Errorf("multi pubsub publish: %w", err))
 		}
@@ -57,8 +57,8 @@ func runMultiPubSubServer(cfg multiConfig) {
 		options := publisher.CommonOptions()
 		sendTimeout, err := options.SendTimeout()
 		perfcommon.Must(err)
-		publishMarker := func(marker *zlink.Message) (bool, error) {
-			return perfcommon.SubmitMeasurement(publisher.Publish("bench"), marker, zlink.SendFlagsNone)
+		publishMarker := func(marker []byte) (bool, error) {
+			return perfcommon.MeasurementParts(publisher.Publish("bench"), marker).Submit(context.Background())
 		}
 		err = publishMultiPubSubPhaseMarker(cfg.msgSize, phase, options.SetSendTimeout, publishMarker)
 		if err != nil {
@@ -141,15 +141,16 @@ func publishMultiPubSubPhaseMarker(
 	msgSize int,
 	phase uint8,
 	setSendTimeout func(time.Duration) error,
-	publish func(*zlink.Message) (bool, error),
+	publish func([]byte) (bool, error),
 ) error {
 	if err := setSendTimeout(perfStopSendTimeoutMS * time.Millisecond); err != nil {
 		return err
 	}
+
+	var marker [perfcommon.MetricHeaderSize]byte
+	perfcommon.StampPhaseMarker(marker[:], msgSize, phase)
 	for attempt := 0; attempt < perfStopSendMaxAttempts; attempt++ {
-		marker := perfcommon.NewMessageWithSize(perfcommon.MetricHeaderSize)
-		perfcommon.StampPhaseMarker(marker.Data(), msgSize, phase)
-		sent, err := perfcommon.SubmitMessage(marker, publish)
+		sent, err := publish(marker[:])
 		if err != nil && !perfcommon.IsTransient(err) {
 			return err
 		}
