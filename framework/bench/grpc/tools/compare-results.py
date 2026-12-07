@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from benchagg.analysis import Row, build_rows  # noqa: E402
 from benchagg.model import CellKey, RunSet  # noqa: E402
-from benchagg.readers import CELL_FILE, ReportError, read_run  # noqa: E402
+from benchagg.readers import CELL_FILE, ReportError, discover_run_dirs, read_run  # noqa: E402
 
 
 HIGHER_IS_BETTER = ("throughput_per_second", "bandwidth_mb_s")
@@ -68,19 +68,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("before", help="baseline measurement directory")
     parser.add_argument("after", help="candidate measurement directory")
     return parser.parse_args(argv)
-
-
-def discover_run_dirs(root: str) -> list[str]:
-    """A run is a directory that holds ``<cell directory>/results.json``."""
-    if not os.path.isdir(root):
-        raise ReportError(f"{root}: not a measurement directory")
-    found: list[str] = []
-    for current, dirs, _files in os.walk(root):
-        dirs.sort()
-        if any(os.path.isfile(os.path.join(current, name, CELL_FILE)) for name in dirs):
-            found.append(current)
-            dirs[:] = []
-    return found
 
 
 def load_snapshot(label: str, root: str) -> Snapshot:
