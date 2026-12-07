@@ -21,6 +21,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -49,7 +50,12 @@ class relocation_boundary_checksum_t
   public:
     void add (const protocol::relocation_data_t &record)
     {
-        _accumulator.update (record.record.canonical_bytes);
+        add (record.record.canonical_bytes);
+    }
+
+    void add (std::span<const std::uint8_t> frozen_record)
+    {
+        _accumulator.update (frozen_record);
     }
 
     std::uint32_t value () const noexcept { return _accumulator.value (); }
@@ -57,6 +63,16 @@ class relocation_boundary_checksum_t
   private:
     relocation_crc32c_accumulator_t _accumulator;
 };
+
+template <class Records, class Project = std::identity>
+std::uint32_t compute_relocation_boundary_checksum (const Records &records, Project project = {})
+{
+    relocation_boundary_checksum_t checksum;
+    for (const auto &record : records) {
+        checksum.add (project (record));
+    }
+    return checksum.value ();
+}
 
 /* The number of chunks one payload occupies under the effective chunk
  * limit.  An empty payload still occupies zero chunks; the manifest then
