@@ -32,6 +32,11 @@ class socket_public_handle_t
     bool request_destroy ();
     void clear_socket ();
 
+#ifdef ZLINK_BUILD_TESTS
+    typedef void (*acquire_hook_fn) (void *);
+    static void set_acquire_hook (acquire_hook_fn hook_, void *userdata_);
+#endif
+
   private:
     socket_public_handle_t (const socket_public_handle_t &);
     socket_public_handle_t &operator= (const socket_public_handle_t &);
