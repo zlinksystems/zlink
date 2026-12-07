@@ -13,13 +13,19 @@ namespace zlink::framework::test::stream_connect_tokens
 namespace
 {
 
+namespace connector = zlink::stream_connector;
+constexpr char websocket_node_name[] = "connect-token-websocket";
+
 class host_fixture_t
 {
   public:
+    // With websocket_peer, a second node (websocket_node_name) binds ws:// next to the first
+    // node with the same verification settings.
     explicit host_fixture_t (connect_token_verification_options_t verification,
                              bool authentication_name = true,
-                             bool tls = false) :
-        runtime (make_runtime (std::move (verification), authentication_name, tls)),
+                             bool tls = false,
+                             bool websocket_peer = false) :
+        runtime (make_runtime (std::move (verification), authentication_name, tls, websocket_peer)),
         host (std::make_shared<runtime::runtime_failure_collector_t> (),
               runtime,
               runtime.snapshots (),
@@ -45,11 +51,18 @@ class host_fixture_t
   private:
     detail::stream_runtime_t make_runtime (connect_token_verification_options_t verification,
                                            bool authentication_name,
-                                           bool tls)
+                                           bool tls,
+                                           bool websocket_peer)
     {
         auto builder = runtime_failure_builder ();
         handler_registry_t handlers;
         zlink_framework_options_t framework (_services, handlers, _serializers, builder);
+        if (websocket_peer)
+            framework.add_stream_node (websocket_node_name)
+              .bind ("ws://127.0.0.1:0")
+              .set_connect_token_verification (verification)
+              .set_authentication_packet_name (auth_packet)
+              .register_session ("token-session");
         auto node = framework.add_stream_node (node_name);
         node.bind (tls ? "tls://127.0.0.1:0" : "ws://127.0.0.1:0")
           .set_connect_token_verification (std::move (verification))
@@ -91,47 +104,59 @@ void reject (connect_token_verification_options_t verification,
     require (false, description);
 }
 
-} // namespace
-
-void wire (bool tls)
+connector::connector_t connect (host_fixture_t &fixture, const char *node, bool tls)
 {
-    detail::configure_stream_dispatch_executor ();
-    struct executor_guard_t
-    {
-        ~executor_guard_t () { detail::shutdown_stream_dispatch_executor (); }
-    } guard;
-    namespace connector = zlink::stream_connector;
-    host_fixture_t fixture (options (), true, tls);
-    fixture.session.handle = [] (stream_t &active, const message_t &message) -> task_t<void> {
-        const auto token = message.decode<std::vector<std::uint8_t>> ();
-        if (!active.connect_tokens ().try_verify (token, client_id))
-            throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                         "Authentication failed.");
-        co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
-    };
-    fixture.start ();
     connector::connector_options_t client_options;
     client_options.endpoint =
-      tests::listener_endpoint (*fixture.listeners, listener_kind_t::stream, node_name);
+      tests::listener_endpoint (*fixture.listeners, listener_kind_t::stream, node);
     client_options.reconnect.enabled = false;
     client_options.skip_server_certificate_validation = tls;
     auto client = connector::connector_factory_t::create (client_options);
     require (static_cast<bool> (client.connect ()),
              tls ? "TLS test client connected" : "WebSocket test client connected");
-    const auto dispatch = [&] (const char *name, const token_t &token) {
-        const auto json = nlohmann::json (token).dump ();
-        connector::packet_t packet;
-        packet.name = name;
-        packet.codec = connector::codec_t::json;
-        packet.payload.assign (json.begin (), json.end ());
-        return client.request (std::move (packet)).timeout (3s).submit<std::string> ();
-    };
+    return client;
+}
+
+auto authenticate (connector::connector_t &client, const char *name, const token_t &token)
+{
+    const auto json = nlohmann::json (token).dump ();
+    connector::packet_t packet;
+    packet.name = name;
+    packet.codec = connector::codec_t::json;
+    packet.payload.assign (json.begin (), json.end ());
+    return client.request (std::move (packet)).timeout (3s).submit<std::string> ();
+}
+
+task_t<void> verify_token (stream_t &active, const message_t &message)
+{
+    const auto token = message.decode<std::vector<std::uint8_t>> ();
+    if (!active.connect_tokens ().try_verify (token, client_id))
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                     "Authentication failed.");
+    co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
+}
+
+struct dispatch_executor_t
+{
+    dispatch_executor_t () { detail::configure_stream_dispatch_executor (); }
+    ~dispatch_executor_t () { detail::shutdown_stream_dispatch_executor (); }
+};
+
+} // namespace
+
+void wire (bool tls)
+{
+    dispatch_executor_t executor;
+    host_fixture_t fixture (options (), true, tls);
+    fixture.session.handle = verify_token;
+    fixture.start ();
+    auto client = connect (fixture, node_name, tls);
     const auto current = issue ();
-    const auto successful = dispatch (auth_packet, current);
+    const auto successful = authenticate (client, auth_packet, current);
     require (successful && successful.value () == "ok",
              "STREAM ingress accepted the configured authentication request");
-    const auto error = dispatch (auth_packet, issue (3));
-    const auto outside = dispatch (other_packet, current);
+    const auto error = authenticate (client, auth_packet, issue (3));
+    const auto outside = authenticate (client, other_packet, current);
     require (!error && error.error ()->code == connector::error_code_t::remote_error && !outside
                && outside.error ()->code == connector::error_code_t::remote_error
                && error.error ()->message == outside.error ()->message
@@ -139,6 +164,28 @@ void wire (bool tls)
                && error.error ()->message.find ("invalid_or_expired") == std::string::npos,
              "STREAM ingress returned the same authentication error for both failures");
     client.close ();
+    fixture.host.stop ();
+}
+
+void shared_record ()
+{
+    // One server instance keeps one consumption record (02-udp-transport.md:87,115): a TLS node
+    // and a WebSocket node with the same Spot address, key and protocol ID accept a token once.
+    dispatch_executor_t executor;
+    host_fixture_t fixture (options (), true, true, true);
+    fixture.session.handle = verify_token;
+    fixture.start ();
+    const auto token = issue ();
+    auto tls = connect (fixture, node_name, true);
+    const auto accepted = authenticate (tls, auth_packet, token);
+    require (accepted && accepted.value () == "ok", "TLS node accepted the token");
+    tls.close ();
+    auto websocket = connect (fixture, websocket_node_name, false);
+    const auto spent = authenticate (websocket, auth_packet, token);
+    require (!spent && spent.error ()->code == connector::error_code_t::remote_error
+               && spent.error ()->message.find ("Authentication failed.") != std::string::npos,
+             "WebSocket node of the same server rejected the token the TLS node accepted");
+    websocket.close ();
     fixture.host.stop ();
 }
 
