@@ -128,11 +128,12 @@ class WorkflowTest(unittest.TestCase):
     def test_every_triggering_workflow_name_exists(self):
         text = self.PRUNE.read_text(encoding="utf-8")
         listed = re.search(r"workflows:\n((?:\s+- .+\n)+)", text).group(1)
-        names = {name.strip() for name in re.findall(r"- (.+)", listed)}
+        # Names are filter patterns: quoted, with "+" escaped.
+        names = {name.strip().strip("'").replace(r"\+", "+") for name in re.findall(r"- (.+)", listed)}
         existing = {match.group(1).strip()
                     for path in WORKFLOWS.glob("*.yml")
                     if (match := re.search(r"^name: (.+)$", path.read_text(encoding="utf-8"), re.M))}
-        self.assertEqual(5, len(names))
+        self.assertEqual(6, len(names))
         self.assertLessEqual(names, existing)
 
 
