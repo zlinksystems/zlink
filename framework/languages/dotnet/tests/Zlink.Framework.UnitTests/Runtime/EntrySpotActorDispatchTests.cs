@@ -4521,6 +4521,15 @@ public sealed partial class EntrySpotActorDispatchTests
     [Fact]
     public async Task RemoteActorFrame_BoundSessionWithoutRouteLease_UsesBindingFenceForStaleHandling()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                GetType(),
+                nameof(
+                    RemoteActorFrame_BoundSessionWithoutRouteLease_UsesBindingFenceForStaleHandling
+                )
+            )
+        )
+            return;
         using var finalizerProbe = new MessageFinalizerProbe();
         var node = new CapturingSpotNode();
         using var observer = new CapturingMessageFlowObserver();

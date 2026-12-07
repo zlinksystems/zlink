@@ -4265,6 +4265,87 @@ internal sealed partial class ZLinkFrameworkRuntime
             // second dispatch failure; the old owner must not be retried.
             return;
         }
+        if (!routeContext.IsDirectRoute)
+        {
+            var inboundHeader = relayedHeader!;
+            // Application frames carry the Session owner's sequence and
+            // advance the route watermark before handoff capture. The
+            // disconnect control record carries the last accepted sequence
+            // as its binding fence and has no application sequence of its own.
+            if (
+                !isSessionDisconnected
+                && !state.RecordRelocatedSessionAccepted(
+                    sourceSessionRid,
+                    boundSessionFence.SessionSequence
+                )
+            )
+            {
+                var staleSequence = new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.InvalidOperation,
+                    $"Actor '{actorId}' session relay sequence is stale."
+                );
+                if (
+                    inboundHeader.Kind == ZlinkStreamMessageKind.Request
+                    && inboundHeader.RequestSeq is not null
+                )
+                {
+                    if (Flow.DispatchErrorsEnabled)
+                        Flow.TraceDispatchError(
+                            new ZLinkDispatchFailure(
+                                ZLinkDispatchErrorSurface.StreamSession,
+                                ZLinkDispatchMessageKind.Request,
+                                ZLinkDispatchErrorReason.StaleTarget,
+                                ZLinkDispatchErrorAction.ReplyError,
+                                inboundHeader.Name,
+                                ActorId: actorId,
+                                SourceRid: sourceNodeRid.ToHex(),
+                                CorrelationId: inboundHeader.CorrelationId,
+                                Exception: staleSequence,
+                                StreamSessionId: sourceSessionRid.ToHex()
+                            )
+                        );
+                    await ZLinkActorBoundSessionRelay
+                        .ReplyStaleActorAsync(
+                            this,
+                            actorRef,
+                            sourceNodeRid,
+                            sourceSessionRid,
+                            replyRequestId,
+                            replyFlags,
+                            replyCapability,
+                            inboundHeader,
+                            staleSequence,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+                else if (inboundHeader.Kind == ZlinkStreamMessageKind.Send)
+                {
+                    if (Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
+                        Flow.Trace(
+                            new ZLinkMessageFlowEvent(
+                                ZLinkMessageFlowOutcome.Dropped,
+                                ZLinkDispatchErrorSurface.StreamSession,
+                                ZLinkDispatchMessageKind.Send,
+                                inboundHeader.Name,
+                                CorrelationId: inboundHeader.CorrelationId,
+                                SourceRid: sourceNodeRid.ToHex(),
+                                ActorId: actorId,
+                                Result: ZLinkMessageFlowResult.Dropped,
+                                Reason: ZLinkMessageFlowReason.StaleTarget
+                            )
+                            {
+                                StreamSessionId = sourceSessionRid.ToHex(),
+                            }
+                        );
+                }
+                return;
+            }
+            if (!isSessionDisconnected)
+                Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
+                    $"session_route_watermark actor={actorId} session={sourceSessionRid} accepted={boundSessionFence.SessionSequence}"
+                );
+        }
         var parts = new[]
         {
             new ZLinkBackendActorPart(
@@ -4294,94 +4375,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ApplicationMetadata: applicationMetadata
             ),
         };
-        if (!routeContext.IsDirectRoute)
-        {
-            var inboundHeader = relayedHeader!;
-            // Application frames carry the Session owner's sequence and
-            // advance the route watermark before handoff capture. The
-            // disconnect control record carries the last accepted sequence
-            // as its binding fence and has no application sequence of its own.
-            if (
-                !isSessionDisconnected
-                && !state.RecordRelocatedSessionAccepted(
-                    sourceSessionRid,
-                    boundSessionFence.SessionSequence
-                )
-            )
-            {
-                try
-                {
-                    var staleSequence = new ZLinkFrameworkException(
-                        ZLinkFrameworkErrorKind.InvalidOperation,
-                        $"Actor '{actorId}' session relay sequence is stale."
-                    );
-                    if (
-                        inboundHeader.Kind == ZlinkStreamMessageKind.Request
-                        && inboundHeader.RequestSeq is not null
-                    )
-                    {
-                        if (Flow.DispatchErrorsEnabled)
-                            Flow.TraceDispatchError(
-                                new ZLinkDispatchFailure(
-                                    ZLinkDispatchErrorSurface.StreamSession,
-                                    ZLinkDispatchMessageKind.Request,
-                                    ZLinkDispatchErrorReason.StaleTarget,
-                                    ZLinkDispatchErrorAction.ReplyError,
-                                    inboundHeader.Name,
-                                    ActorId: actorId,
-                                    SourceRid: sourceNodeRid.ToHex(),
-                                    CorrelationId: inboundHeader.CorrelationId,
-                                    Exception: staleSequence,
-                                    StreamSessionId: sourceSessionRid.ToHex()
-                                )
-                            );
-                        await ZLinkActorBoundSessionRelay
-                            .ReplyStaleActorAsync(
-                                this,
-                                actorRef,
-                                sourceNodeRid,
-                                sourceSessionRid,
-                                replyRequestId,
-                                replyFlags,
-                                replyCapability,
-                                inboundHeader,
-                                staleSequence,
-                                cancellationToken
-                            )
-                            .ConfigureAwait(false);
-                    }
-                    else if (inboundHeader.Kind == ZlinkStreamMessageKind.Send)
-                    {
-                        if (Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
-                            Flow.Trace(
-                                new ZLinkMessageFlowEvent(
-                                    ZLinkMessageFlowOutcome.Dropped,
-                                    ZLinkDispatchErrorSurface.StreamSession,
-                                    ZLinkDispatchMessageKind.Send,
-                                    inboundHeader.Name,
-                                    CorrelationId: inboundHeader.CorrelationId,
-                                    SourceRid: sourceNodeRid.ToHex(),
-                                    ActorId: actorId,
-                                    Result: ZLinkMessageFlowResult.Dropped,
-                                    Reason: ZLinkMessageFlowReason.StaleTarget
-                                )
-                                {
-                                    StreamSessionId = sourceSessionRid.ToHex(),
-                                }
-                            );
-                    }
-                }
-                finally
-                {
-                    ReleaseRejectedRemoteActorFrameParts(parts);
-                }
-                return;
-            }
-            if (!isSessionDisconnected)
-                Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-                    $"session_route_watermark actor={actorId} session={sourceSessionRid} accepted={boundSessionFence.SessionSequence}"
-                );
-        }
         var batch = ZLinkActorHandoffIngress.CaptureMovingFrames(
             Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
             this,
@@ -4422,14 +4415,6 @@ internal sealed partial class ZLinkFrameworkRuntime
                 CurrentOperation
             )
             .ConfigureAwait(false);
-    }
-
-    private static void ReleaseRejectedRemoteActorFrameParts(
-        IReadOnlyList<ZLinkBackendActorPart> parts
-    )
-    {
-        foreach (var part in parts)
-            part.Message.Dispose();
     }
 
     private async Task DispatchRemoteFrameAsync(
