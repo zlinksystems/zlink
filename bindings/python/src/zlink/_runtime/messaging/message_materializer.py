@@ -141,7 +141,7 @@ class _OwnedReceivedMessage(ReceivedMessage):
 
 if _native_extension is not None:
     class _NativeReceivedMessage(_native_extension.ReceivedPartBase, ReceivedMessage):
-        pass
+        routing_id = None
 
 else:
     _NativeReceivedMessage = ReceivedMessage
