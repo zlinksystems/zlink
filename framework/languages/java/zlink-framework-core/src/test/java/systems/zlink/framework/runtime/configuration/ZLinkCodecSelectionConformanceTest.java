@@ -20,11 +20,11 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -393,19 +393,8 @@ final class ZLinkCodecSelectionConformanceTest {
     }
 
     private static JsonNode fixture() throws Exception {
-        return new ObjectMapper().readTree(Files.readString(sharedFixture()));
-    }
-
-    private static Path sharedFixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/conformance/codec-selection-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared codec selection fixture was not found");
+        return new ObjectMapper()
+                .readTree(Files.readString(ZLinkWireFiles.conformance("codec-selection-v1.json")));
     }
 
     static class BaseMessage {}

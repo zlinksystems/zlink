@@ -28,8 +28,8 @@ build_issue_body() {
     manual_unpause="이 workflow의 실패는 merge queue를 멈추지 않습니다. 원인을 확인해 이슈로 처리하세요."
   fi
 
-  printf '%s\n\n예약 실행이 실패했습니다.\n- Workflow: %s\n- 실행: %s\n- Head SHA: %s\n- Conclusion: %s\n- 실패 job:\n%s%s' \
-    "$manual_unpause" "$workflow_name" "$run_url" "$head_sha" "$run_conclusion" "$failed_job_lines" "$label_note"
+  printf '%s\n\n%s이 실패했습니다.\n- Workflow: %s\n- 실행: %s\n- Head SHA: %s\n- Conclusion: %s\n- 실패 job:\n%s%s' \
+    "$manual_unpause" "$(run_kind)" "$workflow_name" "$run_url" "$head_sha" "$run_conclusion" "$failed_job_lines" "$label_note"
 }
 
 build_comment_body() {
@@ -38,8 +38,17 @@ build_comment_body() {
   local failed_job_lines="$3"
   local label_note="$4"
 
-  printf '예약 실행 실패가 다시 확인되었습니다.\n- 실행: %s\n- Head SHA: %s\n- 실패 job:\n%s%s' \
-    "$run_url" "$head_sha" "$failed_job_lines" "$label_note"
+  printf '%s 실패가 다시 확인되었습니다.\n- 실행: %s\n- Head SHA: %s\n- 실패 job:\n%s%s' \
+    "$(run_kind)" "$run_url" "$head_sha" "$failed_job_lines" "$label_note"
+}
+
+# The guard also handles the Framework C++ run that follows a merge to main (push).
+run_kind() {
+  if [[ "${RUN_EVENT:-schedule}" == push ]]; then
+    printf 'main 병합 뒤 검증 실행'
+  else
+    printf '예약 실행'
+  fi
 }
 
 should_pause_merge_queue() {
