@@ -459,6 +459,7 @@ EOF
 fw_archive="$TEST_ROOT/repo/dist/package-source/zlink-framework-cpp-1.2.3.tar.gz"
 
 assert_success 'framework cpp 쓰기 실패' release_check_write --write framework cpp 1.2.3
+assert_file_contains "$TEST_ROOT/last.out" '^쓰기 완료: framework/cpp 1\.2\.3$'
 [[ -f "$fw_archive" ]] || fail 'producer 산출물이 dist/package-source에 없음'
 fw_sha256=$(sha256sum "$fw_archive" | awk '{print $1}')
 fw_sha512=$(sha512sum "$fw_archive" | awk '{print $1}')
@@ -522,6 +523,8 @@ sed -i 's/1\.2\.3/1.2.2/g' \
 before_portfile=$(cat "$TEST_ROOT/repo/vcpkg/ports/zlink-framework/portfile.cmake")
 assert_success 'framework cpp dry-run 쓰기 실패' release_check_write --write --dry-run framework cpp 1.2.3
 assert_file_contains "$TEST_ROOT/last.out" '^dry-run: 갱신 예정: vcpkg/ports/zlink-framework/portfile\.cmake$'
+assert_file_contains "$TEST_ROOT/last.out" '^검사 완료\(쓰지 않음\): framework/cpp 1\.2\.3$'
+if grep -q '쓰기 완료' "$TEST_ROOT/last.out"; then fail '--dry-run인데 쓰기 완료라고 출력함'; fi
 after_portfile=$(cat "$TEST_ROOT/repo/vcpkg/ports/zlink-framework/portfile.cmake")
 [[ "$before_portfile" == "$after_portfile" ]] || fail '--dry-run인데 portfile.cmake가 실제로 바뀜'
 pass '--write --dry-run은 갱신 내용을 계산해 보여주기만 하고 파일은 바꾸지 않는다'
