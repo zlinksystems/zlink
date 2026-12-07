@@ -47,6 +47,18 @@ on:
         required: false
         type: boolean
         default: false
+      linux_build_parallel:
+        # #6699 measurement only: Linux build parallelism on the hosted runner (empty keeps 2).
+        description: Linux only - override the hosted-runner build parallelism (default 2).
+        required: false
+        type: string
+        default: ''
+      sccache_size:
+        # #6699 measurement only: sccache size for this run (empty keeps 2G).
+        description: Linux only - override the sccache size, for example 5G (default 2G).
+        required: false
+        type: string
+        default: ''
       windows_test_regex:
         # Flaky closing rule (supervisor guide 5, 2026-11-30): repeat one Windows test under its own CI conditions.
         description: Windows only - run just the ctest tests matching this regex instead of the unit and contract labels.
@@ -106,7 +118,7 @@ env:
   APT_CACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/apt
   ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/framework-cpp-ci
   SCCACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/sccache
-  SCCACHE_CACHE_SIZE: 2G
+  SCCACHE_CACHE_SIZE: ${{ inputs.sccache_size || '2G' }}
   SCCACHE_GHA_ENABLED: "false"
   ZLINK_SCCACHE_LAUNCHER: sccache
   # A compile whose sccache server stops answering mid-build compiles locally
@@ -130,9 +142,11 @@ jobs:
       # runs a hosted runner out of memory and GitHub loses the runner (#5177).
       - name: Choose build parallelism for this runner
         shell: bash
+        env:
+          INPUT_LINUX_BUILD_PARALLEL: ${{ inputs.linux_build_parallel }}
         run: |
           if [[ "${RUNNER_ENVIRONMENT}" == github-hosted ]]; then
-            echo "BUILD_PARALLEL=2" >> "${GITHUB_ENV}"
+            echo "BUILD_PARALLEL=${INPUT_LINUX_BUILD_PARALLEL:-2}" >> "${GITHUB_ENV}"
           else
             echo "BUILD_PARALLEL=${BUILD_PARALLEL_SELF_HOSTED}" >> "${GITHUB_ENV}"
           fi
