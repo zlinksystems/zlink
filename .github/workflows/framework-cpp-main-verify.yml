@@ -1,0 +1,42 @@
+name: Framework C++ main verify
+
+# Merge-queue batches have not run since 2026-12-06 and framework-cpp.yml has no main
+# push trigger, so C++ changes reached main without a Framework C++ run (#6699).
+# Its own push trigger keeps the path filter off the mergify/** batch trigger.
+# The run is on refs/heads/main, so a successful job also saves the main sccache and
+# vcpkg caches (.github/actions/main-cache), and branch runs restore a cache that
+# follows main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/framework-cpp-main-verify.yml"
+      - ".github/workflows/framework-cpp.yml"
+      - ".github/workflows/framework-cpp-system-toolchain.cmake"
+      - ".github/actions/msvc-env/**"
+      - "VERSION"
+      - "core/**"
+      - "bindings/cpp/**"
+      - "framework/languages/cpp/**"
+      - "framework/runtime/**"
+      - "scripts/local-package/build-windows.ps1"
+      - "scripts/local-package/core/**"
+      - "scripts/local-package/cpp/**"
+      - "scripts/local-package/sync-version.py"
+
+permissions:
+  contents: read
+
+# One run at a time; a newer push waits instead of cancelling the run in progress.
+concurrency:
+  group: framework-cpp-main-verify
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    uses: ./.github/workflows/framework-cpp.yml
+    with:
+      queue_checks_only: true
+      # framework-cpp.yml cancels a run in progress in the same group; a unique key
+      # leaves the ordering to this workflow's concurrency group.
+      concurrency_key: framework-cpp-main-verify-${{ github.run_id }}
