@@ -2,6 +2,7 @@
 #include "channel-header-v1.pb.h"
 #include "mailbox_claim_fixture.hpp"
 #include "same_owner_claim_controls.hpp"
+#include "../support/network_probe_fixture.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
@@ -79,35 +80,10 @@ namespace client_server = zlink::framework::runtime::client_server;
 namespace protocol = zlink::framework::runtime::protocol;
 using namespace std::chrono_literals;
 
-namespace
-{
-
-std::vector<std::uint8_t> bytes (const std::string &value)
-{
-    return {value.begin (), value.end ()};
-}
-
-struct network_probe_message_t
-{
-    static constexpr const char *packet_name = "metadata.send";
-};
-
-}
-
-template <> struct zlink::json::dto_traits<network_probe_message_t>
-{
-    static constexpr auto fields = std::tuple{};
-};
+using namespace zlink::framework::test;
 
 namespace
 {
-
-struct network_probe_handler_t
-{
-    using message_type = network_probe_message_t;
-
-    void handle (const network_probe_message_t &) {}
-};
 
 struct slow_send_handler_t
 {

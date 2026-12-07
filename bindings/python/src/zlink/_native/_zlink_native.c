@@ -5,6 +5,7 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1726,6 +1727,10 @@ static PyMethodDef zlink_native_methods[] = {
   {"start_request", py_start_request, METH_VARARGS, "Materialize, register and submit one managed request."},
   {"completion_messages", py_completion_messages, METH_VARARGS, "Clone completion payload into independent Messages."},
   {"install_owner_methods", py_install_owner_methods, METH_O, "Install the native completion drain loop."},
+  {"install_request_op", py_install_request_op, METH_O, "Install the native request builder submit."},
+  {"timeout_to_ms", py_timeout_to_ms, METH_O, "Convert a request timeout in seconds to milliseconds."},
+  {"consume_submitted_messages", (PyCFunction) (void (*)(void)) py_consume_submitted_messages,
+   METH_VARARGS | METH_KEYWORDS, "Close caller Message parts after Core took them."},
   {"bind_recv_types", py_bind_recv_types, METH_VARARGS, "Register the receive wrapper classes."},
   {"router_recv_into", py_router_recv_into, METH_VARARGS, "Receive routing and reply metadata into public storage."},
   {"subscribe_into", py_subscribe_into, METH_VARARGS, "Receive a topic into public storage."},
@@ -1770,6 +1775,8 @@ static struct PyModuleDef zlink_native_module = {
 PyMODINIT_FUNC PyInit__zlink_native (void)
 {
     PyObject *module = NULL;
+    if (PyType_Ready (&retained_request_parts_type) < 0)
+        return NULL;
     if (PyType_Ready (&managed_send_op_type) < 0)
         return NULL;
     if (PyType_Ready (&managed_reply_op_type) < 0)

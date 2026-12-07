@@ -17,10 +17,10 @@
     "@opentelemetry/api-logs": "^0.221.0",
     "@opentelemetry/core": "^2.9.0",
     "@opentelemetry/sdk-logs": "^0.221.0",
-    "@zlink-systems/framework": "0.35.1",
-    "@zlink-systems/framework-locations-redis": "0.35.1",
-    "@zlink-systems/nestjs": "0.35.1",
-    "@zlink-systems/stream-connector": "0.35.1",
+    "@zlink-systems/framework": "0.36.0",
+    "@zlink-systems/framework-locations-redis": "0.36.0",
+    "@zlink-systems/nestjs": "0.36.0",
+    "@zlink-systems/stream-connector": "0.36.0",
     "reflect-metadata": "^0.2.2"
   },
   "devDependencies": {

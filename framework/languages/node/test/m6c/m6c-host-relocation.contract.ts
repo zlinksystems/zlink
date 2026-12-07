@@ -921,11 +921,14 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
 
   try {
     const stale = [record('stale-0'), record('stale-1')];
-    const retransmitted = [record('whole-0'), record('whole-1'), record('whole-2')];
+    const boundary = require(
+      goldenPath('canonical-wire-regressions-v1.json')
+    ).H;
+    const retransmitted: ServiceMaintenanceRelocationData[] = boundary.frozenRecordHex.map((hex: string) => record(Buffer.from(hex, 'hex').toString('latin1')));
     const stage = { boundaryRelay: [...stale, ...retransmitted] };
-    const boundaryChecksumCrc32c = crc32c(
-      Buffer.concat(retransmitted.map((value) => value.frozenRecord.canonicalBytes))
-    );
+    const boundaryChecksumCrc32c = boundary.expected.boundaryChecksumCrc32c;
+    assert.equal(crc32c(Buffer.concat(retransmitted.map((value) => value.frozenRecord.canonicalBytes))), boundaryChecksumCrc32c);
+    assert.notEqual(boundaryChecksumCrc32c, boundary.rejected.framedChecksumCrc32c);
     const cutover: ServiceMaintenanceRelocationCutover = {
       kind: 'cutover',
       relocation: { high: 0n, low: 1n },
@@ -2447,6 +2450,26 @@ test('standalone Actor inventory matches the .NET canonical UTF-8 golden', () =>
     Buffer.from(golden.input.payloadHex, 'hex')
   );
   assert.equal(digest, golden.expected.digestSha256);
+});
+
+test('singleton Spot inventory matches the shared canonical root', () => {
+  const golden = require(
+    goldenPath('canonical-wire-regressions-v1.json')
+  ).E;
+  const inventory = new ZLinkAggregateInventoryStore(new ZLinkInMemoryProviderLocationStore());
+  const digest = inventory.plan({
+    aggregateId: { value: '01234567-89ab-cdef-0123-456789abcdef' } as never,
+    aggregateGeneration: 1n,
+    participants: [{
+      authorityKey: { value: golden.input.authorityKey } as never,
+      expectedStoreVersion: { value: golden.input.expectedStoreVersion } as never,
+      ownerTransition: golden.input.ownerTransition,
+      authorityPayload: Buffer.from(golden.input.authorityPayloadHex, 'hex'),
+      membershipMutation: Buffer.from(golden.input.membershipMutationHex, 'hex')
+    }]
+  }).digest;
+  assert.equal(digest, golden.expected.digestSha256);
+  assert.equal(digest, golden.expected.sourceInventorySha256);
 });
 
 test('standalone Actor Join seals and restores without inventory records', async () => {
