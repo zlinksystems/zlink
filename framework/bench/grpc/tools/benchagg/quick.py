@@ -49,7 +49,9 @@ def _measure_layer(root: str) -> dict[tuple[str, int], LayerMeasurement]:
             raise ReportError(f"{label}: contains incomplete or excluded results")
 
         repetitions = len(cells)
-        if any(cell.quick_repetitions not in (None, repetitions) for cell in cells):
+        if any(cell.quick_repetitions is None for cell in cells):
+            raise ReportError(f"{label}: result is not marked as a quick measurement")
+        if any(cell.quick_repetitions != repetitions for cell in cells):
             raise ReportError(f"{label}: recorded repetitions do not match result count")
         warmups = {cell.warmup_seconds for cell in cells}
         warmup = next(iter(warmups))

@@ -17,7 +17,7 @@ class QuickMeasureTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
 
-    def write_layer(self, layer, warmup=3, size=64, runs=1, throughput=100, marked=False):
+    def write_layer(self, layer, warmup=3, size=64, runs=1, throughput=100, marked=True):
         for run in range(runs):
             cell_dir = self.root / layer / f"run{run + 1}" / f"request-serial-{size}"
             cell_dir.mkdir(parents=True)
@@ -69,6 +69,14 @@ class QuickMeasureTest(unittest.TestCase):
         self.assertEqual(comparison["previous"]["repetitions"], 2)
         self.assertEqual(comparison["current"]["warmup_seconds"], 3)
         self.assertAlmostEqual(comparison["loss_percent"], 15)
+
+    def test_unmarked_results_are_rejected(self):
+        self.write_layer("previous", marked=False)
+        self.write_layer("current", marked=False)
+        result = self.compare()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("not marked as a quick measurement", result.stderr)
+        self.assertEqual(result.stdout, "")
 
     def test_unequal_warmup_is_rejected(self):
         self.write_layer("previous", warmup=3)

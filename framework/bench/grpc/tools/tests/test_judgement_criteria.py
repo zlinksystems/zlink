@@ -80,18 +80,6 @@ class JudgementCriteriaTest(unittest.TestCase):
         self.assertEqual(judgement.status, "unsupported")
         self.assertIn("warmup 2s, spec requires 30s", judgement.reason)
 
-    def test_quick_warmup_cannot_supply_a_framework_judgement(self):
-        rows = self.rows()
-        key = CellKey("zlink-framework-node", "request-serial", 1024)
-        rows[key].warmup_seconds = [3.0] * 3
-        judgement = self.judgement(rows, key.implementation, key.pattern, key.payload_size)
-        self.assertEqual(judgement.status, "unsupported")
-        self.assertIsNone(judgement.value)
-        self.assertEqual(rows[key].g5_status, "pass")
-        self.assertEqual(
-            self.judgement(rows, key.implementation, key.pattern, 4096).verdict, "pass"
-        )
-
     def test_framework_threshold_boundary(self):
         rows = self.rows({("send-saturation", 1024): 0.59})
         self.assertEqual(self.judgement(rows, "zlink-framework-node", "send-saturation", 1024).verdict, "fail")

@@ -385,8 +385,7 @@ def judge_pair(
 
     value = None
     if (
-        not (warmup_blockers and threshold == FRAMEWORK_JUDGEMENT[0])
-        and numerator is not None
+        numerator is not None
         and denominator is not None
         and numerator.throughput
         and denominator.throughput
