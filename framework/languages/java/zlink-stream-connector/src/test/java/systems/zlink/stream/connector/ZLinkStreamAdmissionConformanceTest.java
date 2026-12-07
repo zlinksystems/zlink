@@ -12,11 +12,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -44,7 +44,16 @@ final class ZLinkStreamAdmissionConformanceTest {
 
     @TestFactory
     Stream<DynamicTest> stageOneFixture() throws IOException {
-        Path fixture = ZLinkWireFiles.conformance("login-admission-v1.json");
+        Path root = Path.of("").toAbsolutePath();
+        Path fixture = null;
+        while (root != null) {
+            fixture = root.resolve("framework/runtime/conformance/login-admission-v1.json");
+            if (Files.isRegularFile(fixture)) {
+                break;
+            }
+            root = root.getParent();
+        }
+        assertNotNull(root, "login admission fixture not found");
         // Ticket and queue actions belong to stage two. This fixture's connectorScenarios
         // contain only stage-one Error and Response actions.
         return StreamSupport.stream(
