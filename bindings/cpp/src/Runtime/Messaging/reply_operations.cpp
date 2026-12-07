@@ -9,6 +9,7 @@
 
 #include <cerrno>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace zlink
@@ -22,10 +23,10 @@ void submit_raw_reply (detail::operation_state_t &state_)
         || !state_.reply.token.has_value ())
         throw submit_error_t (submit_result_t::invalid_argument, EINVAL);
     std::shared_ptr<detail::socket_runtime_state_t> runtime;
-    void *handle = nullptr;
+    std::optional<detail::socket_call_t> call;
     try {
         runtime = detail::share_runtime_state (state_.raw);
-        handle = detail::submit_native_handle (state_.raw.socket);
+        call.emplace (detail::submit_handle (state_.raw.socket));
     }
     catch (...) {
         detail::restore_async_send_sources (state_);
@@ -41,7 +42,7 @@ void submit_raw_reply (detail::operation_state_t &state_)
       *state_.reply.token);
     const int rc = detail::submit_message_parts (
       state_.message.parts, [&] (zlink_msg_t *parts_, size_t part_count_) {
-          return zlink_reply (handle, &first_rid, token, parts_, part_count_);
+          return zlink_reply (call->handle (), &first_rid, token, parts_, part_count_);
       });
     if (rc == ZLINK_SUBMIT_OK)
         return;
