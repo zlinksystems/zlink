@@ -82,8 +82,8 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
 모든 callback은 Spot의 handler 큐에서 한 번에 하나씩 실행된다. callback 안에서 게임 상태를 바꿔도 된다.
 
 - `Configure()`: Spot 구성 단계에서 기반 클래스가 입력·ping handler를 등록하고 `Options`를 읽어 검사한 직후 한 번 불린다(제안). 기본 구현은 아무것도 하지 않는다. 게임이 자기 handler를 등록할 때 쓴다. 예외는 그대로 전달된다. 지금은 `ConfigureMatch(match)`이고 옵션과 `RewindHistory` 등록을 여기서 했다.
-- `OnInitializeAsync(ct)`: Spot 초기화 때 매치 시간축을 만들고 `network-sync-tick` timer를 등록하기 전에 한 번 불린다. 기본 구현은 즉시 끝난다. 지금은 `OnMatchInitializeAsync`이다.
-- `OnActorJoinAsync(actorId, request, ct)`: 플레이어의 입장 요청마다 불린다. `ZLinkSpotActorJoinResult.Accept()` 또는 `Reject()`를 돌려준다. 이 callback은 반드시 구현해야 한다. 지금은 `AdmitPlayerAsync`이다.
+- `OnInitializeAsync(ct)`: 기반 클래스의 handler 등록과 옵션 검사, `Configure` 뒤, 매치 시간축을 만들고 timer를 등록하기 전에 한 번 불린다. 기본 구현은 즉시 끝난다. 지금은 `OnMatchInitializeAsync`이다. (확정: PM 판정 2026-12-07)
+- `OnActorJoinAsync(actorId, request, ct)`: 플레이어의 입장 요청마다 불린다. `ZLinkSpotActorJoinResult.Accept()` 또는 `Reject()`를 돌려준다. 이 callback은 반드시 구현해야 한다(`abstract`). 지금은 `AdmitPlayerAsync`이다. (확정: PM 판정 2026-12-07)
 - `OnJoinedActorAsync(actor, ct)`: 입장이 받아들여져 플레이어가 매치에 들어간 뒤 불린다. 지금은 `OnPlayerJoinedAsync`이다.
 - `OnLeaveActorAsync(actor, ct)`: 플레이어가 매치에서 나간 뒤 불린다. 서버는 그 플레이어의 입력 기록과 스냅샷 수신 상태를 지운다([재접속 §3](08-reconnect.ko.md#3-매치에서-나갔다-다시-들어올-때)). 지금은 `OnPlayerLeftAsync`이다.
 - `OnDisconnectActorAsync(actor, ct)`: Framework가 플레이어의 연결이 닫혔다고 알릴 때 불린다. 같은 Actor에 새 연결이 먼저 연결되면 옛 연결의 끊김은 불리지 않는다. 플레이어를 일시정지하거나 제거하는 시간 정책은 게임이 이 안에서 정한다. 플러그인은 timer를 두지 않는다([재접속 §1](08-reconnect.ko.md#1-끊기는-동안)). 지금은 `OnPlayerDisconnectedAsync`이다.
@@ -119,7 +119,7 @@ public enum NetworkSyncRewindFailurePolicy { Reject, Current, Clamp }
 - `InputHold`: 입력이 끊겼을 때 직전 입력을 유지할 시간. 기본 150밀리초. 0 이상이어야 한다(제안). 서버는 `⌈InputHold / 틱 하나의 길이⌉` 틱까지 유지한다. 지금의 5틱 고정을 시간으로 바꾼 것이다. 규칙은 [입력과 스냅샷 §3](05-input-and-snapshot.ko.md#3-틱에-쓰는-입력-정하기)이 소유한다.
 - `LateAction`: 목표 틱이 지난 뒤 도착한 일회성 행동의 정책. 값은 `Drop`, `NextTick`이고 기본은 `Drop`이다. [과부하와 늦은 행동 §2](09-overload-and-late-actions.ko.md#2-늦은-일회성-행동)가 소유한다.
 - `RewindFailure`: 행동의 보기 시각 검증이 실패했을 때의 정책. 값은 `Reject`, `Current`, `Clamp`이고 기본은 `Current`이다. 값의 뜻은 [지연 보상](07-lag-compensation.ko.md)이 소유한다. 되감기 계약(`INetworkSyncRewindable`)을 구현한 게임에만 뜻이 있다.
-- `Codec`(제안): `TInput`, `TAction`, `TState`(와 델타 `TDelta`)를 직렬화하는 Framework 코덱의 콘텐츠 타입 문자열이다. 기본은 JSON(`application/json`)이다. Framework가 기본으로 주는 코덱은 JSON, Protobuf(`application/x-protobuf`, `ZLinkProtobufCodec`), MessagePack(`application/x-msgpack`, `ZLinkMessagePackCodec`)이며, 코덱 등록부가 콘텐츠 타입 문자열로 코덱을 찾는다(`framework/languages/dotnet/src/Zlink.Framework/Runtime/Codecs/ZLinkCodecRegistryBuilder.cs`, `framework/languages/dotnet/src/Zlink.Framework.Codecs.Protobuf/ZLinkProtobufCodec.cs`, `framework/languages/dotnet/src/Zlink.Framework.Codecs.MessagePack/ZLinkMessagePackCodec.cs`, origin/main 기준). 세 코덱을 모두 지원하는 것이 목표이다(확정: 07:53 코덱 지원). 서버는 구성 단계에서 이 문자열이 등록된 코덱이 아니면 `ArgumentException`으로 거부한다(제안). client는 서버와 같은 코덱을 써야 한다(확정: 07:53 코덱 지원). 지금 구현은 다르다. wire v1은 모든 패킷을 기본 `framework-json-v1` 프로필로 인코딩하고 게임이 소유하는 `input`, `payload`, `state`도 JSON이며([wire v1](../../../../../../plugins/network-sync/protocol/README.md) 4·6행), Unity client는 기본이 아닌 `PayloadCodec`을 가진 connector를 `ArgumentException`으로 거부한다(`plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/NetworkSyncClient.cs:103`). 그래서 JSON 외 코덱을 쓰려면 wire와 client가 바뀌어야 하며(제안), 그 모양은 정하지 않았다(§10). Unity connector의 코덱 열거형에는 `Json`, `MessagePack`, `Protobuf`가 있다(`framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/ZlinkStreamEnums.cs:11`). 그 코덱을 Unity client에서 쓸 수 있는지는 확인하지 않았다(미확인).
+- `Codec`(제안): `TInput`, `TAction`, `TState`와 델타 `TDelta`를 직렬화할 Framework 코덱의 콘텐츠 타입 문자열이다. 기본은 JSON(`application/json`)이다. JSON·Protobuf·MessagePack 지원이 목표이다(확정: 07:53 코덱 지원). 현재 network-sync 서버와 Unity client는 JSON만 지원한다. Wire v1은 패킷과 게임 소유 `input`, `payload`, `state`를 JSON으로 인코딩하고, Unity client는 기본이 아닌 `PayloadCodec`을 거부한다. 구현 위치는 `plugins/network-sync/protocol/README.md`와 `plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/NetworkSyncClient.cs:103`이다.
 - 읽는 시점: 서버는 구성 단계에서 `Options`를 한 번만 읽고 값 전체를 검사한다(제안). 읽은 뒤에 `Options`가 돌려주는 값이 바뀌어도 반영하지 않는다. 정의되지 않은 열거형 값이거나 범위를 벗어나면 `ArgumentOutOfRangeException`이고, 같은 예외를 Spot 구성 밖으로 전달한다. `Options`가 `null`을 돌려주면 `ArgumentNullException`이다.
 - 옵션을 하나씩 한 번만 설정하는 규칙과 builder는 없다.
 - 옵션 객체는 `Options`를 구성 단계에서 한 번 읽어 쓴다. `Options`는 Spot이 재정의해 정한다(확정: 07:52 추천 결정).
@@ -129,7 +129,7 @@ public enum NetworkSyncRewindFailurePolicy { Reject, Current, Clamp }
 
 **되감기 기록(제안)**
 - 지연 보상을 쓰려는 게임은 매치 Spot에서 `INetworkSyncRewindable<TRewind>`도 구현한다. 서버는 시뮬레이션 틱 하나를 실행한 직후 `CaptureRewind()`를 불러 그 틱의 기록을 남긴다. 돌려주는 값은 이후 바뀌지 않는 불변 값이어야 한다. 기록은 틱 번호로 색인한 고정 크기 링이고, 시간축을 다시 맞추면 비워진다([지연 보상](07-lag-compensation.ko.md)).
-- `TRewind`는 서버가 구성 단계에서 Spot이 구현한 `INetworkSyncRewindable<T>`의 `T`를 읽어 정한다(확정: 07:52 추천 결정). 행동의 `TryGetRewound<T>`에서 `T`가 이 값과 다르면 서버는 구성 단계에서 예외를 던진다(확정: 07:52 추천 결정. 예외 형식은 정하지 않았다, §10). 한 Spot이 `INetworkSyncRewindable`을 두 가지 `T`로 구현하면 어느 `T`를 쓸지는 정하지 않았다(§10).
+- `TRewind`는 서버가 구성 단계에서 Spot이 구현한 `INetworkSyncRewindable<T>`의 `T`를 읽어 정한다(확정: 07:52 추천 결정). 행동의 `TryGetRewound<T>`에서 `T`가 이 값과 다르면 호출할 때 `InvalidOperationException`을 던진다(확정: PM 판정 2026-12-07). 한 Spot이 `INetworkSyncRewindable`을 서로 다른 `T`로 둘 이상 구현하는 경우는 미정이다(§10).
 - 구현하지 않은 게임은 기록을 남기지 않고 `TryGetRewound`가 항상 `false`이다. 지금처럼 builder로 기록 객체를 받아 Spot 필드에 보관하고 등록 전 `null`을 확인하는 단계가 없어진다. 예외 규칙(`null` capture, 두 번 등록)도 함께 없어진다.
 
 ```csharp
@@ -175,8 +175,8 @@ public readonly struct NetworkSyncAction<TAction>
 ```
 
 - `Epoch`는 시간축 번호이고 `Tick`은 서버가 센 틱 번호이다. 플레이어별 `LastAppliedInputTick`은 그 플레이어의 입력이 마지막으로 적용된 틱이며 아직 없으면 `null`이다. 둘 다 지금 구현의 값을 입력 뷰에 다시 넣은 것이다(확정: 07:52 추천 결정). 지금은 `Step(epoch, tick, inputs)`의 인자와 `NetworkSyncPlayerInput.LastAppliedInputTick`이다.
-- `Players`는 이 틱에 입력을 정한 플레이어들이다. `ReadOnlySpan`의 원소로 쓰려면 원소 타입이 `ref struct`일 수 없으므로 `NetworkSyncPlayerInput`을 `readonly struct`로 두고 `Players`는 `ReadOnlySpan`으로 둔다(확정: 07:52 추천 결정. v2 문서는 `NetworkSyncPlayerInput`을 `ref struct`로 두었다).
-- `DeltaTime`은 틱 하나의 길이이며 `1 / TickRate`초이다(제안). 게임은 이것으로 이동량을 계산하고 `TickRate`를 따로 알 필요가 없다. 반올림 규칙은 [틱 루프 §6](04-tick-loop.ko.md#6-미정)이 적는다.
+- `Players`와 각 플레이어의 `Actions` span은 `Step` 호출 안에서만 유효하다. 호출 뒤 보관할 복사본이 필요하면 게임이 만든다(확정: PM 판정 2026-12-07). `Players`는 이 틱에 입력을 정한 플레이어들이다. `ReadOnlySpan`의 원소로 쓰려면 원소 타입이 `ref struct`일 수 없으므로 `NetworkSyncPlayerInput`을 `readonly struct`로 두고 `Players`는 `ReadOnlySpan`으로 둔다(확정: 07:52 추천 결정. v2 문서는 `NetworkSyncPlayerInput`을 `ref struct`로 두었다).
+- `DeltaTime`은 틱 하나의 길이이며 `1 / TickRate`초를 100나노초 단위로 내림한 값이다(확정: PM 판정 2026-12-07). 게임은 이것으로 이동량을 계산하고 `TickRate`를 따로 알 필요가 없다.
 - `Input`은 이 틱에 받은 입력, 직전 입력을 유지한 값, `MissingInput`이 만든 값 중 하나이다. 어느 쪽인지는 `Source`(`Received`, `Held`, `Missing`)가 알려 준다(제안. `Source`가 지금의 `UsedFallbackInput`을 대신한다). wire의 `used_fallback_input`은 `Held`와 `Missing`일 때 참이다. 규칙은 [입력과 스냅샷 §3](05-input-and-snapshot.ko.md#3-틱에-쓰는-입력-정하기)이 소유한다.
 - `Actions`의 `Id`는 client가 붙인 `action_id`이다. `Validation`은 보기 시각(`view`)이 없는 행동이면 `null`이고, 있으면 서버의 검증 결과이다. 보기 시각을 실은 행동의 되감기 조회는 §4.2의 `TryGetRewound`로 한다.
 
@@ -187,7 +187,7 @@ public readonly record struct NetworkSyncRewindFrame<TRewind>(
     long FromTick, TRewind From, long ToTick, TRewind To, double Fraction);
 ```
 
-- `action.TryGetRewound(out frame)`(제안)는 행동이 보기 시각을 실었고, 서버의 검증 결과가 받아들임(`Accepted`) 또는 보정(`Clamped`)이며, 그 `FromTick`과 `ToTick`의 기록이 모두 남아 있을 때만 `true`를 돌려주고 `frame`에 두 기록과 비율을 채운다. 그 밖이면(보기 시각이 없음, `Rejected`, `Current`, 되감기 계약을 구현하지 않음, 기록이 밀려남) `false`이고 `frame`은 기본값이다. 예외를 던지지 않는다. 검증이 실패했을 때 어떻게 할지는 옵션 `RewindFailure`가 정한다. 결정 규칙은 [지연 보상](07-lag-compensation.ko.md)이 소유한다.
+- `action.TryGetRewound<TRewind>(out frame)`(제안)는 `TRewind`가 구성된 rewind 타입과 다르면 호출 시 `InvalidOperationException`을 던진다(확정: PM 판정 2026-12-07). 행동이 보기 시각을 실었고, 서버의 검증 결과가 받아들임(`Accepted`) 또는 보정(`Clamped`)이며, 그 `FromTick`과 `ToTick`의 기록이 모두 남아 있을 때만 `true`를 돌려주고 `frame`에 두 기록과 비율을 채운다. 그 밖의 조건을 만족하지 않으면(보기 시각이 없음, `Rejected`, `Current`, 되감기 계약을 구현하지 않음, 기록이 밀려남) `false`이고 `frame`은 기본값이다. 검증이 실패했을 때 어떻게 할지는 옵션 `RewindFailure`가 정한다. 결정 규칙은 [지연 보상](07-lag-compensation.ko.md)이 소유한다.
 - `NetworkSyncActionValidation`(`Status`, `FromTick`, `ToTick`, `Fraction`)은 공개 타입이고 `NetworkSyncAction.Validation`으로 노출한다(확정: 07:52 추천 결정). `TryGetRewound`가 `false`일 때 게임은 `Validation`의 `Status`로 `Rejected`와 `Current`를 구분한다. 관계는 이렇다. `Validation`은 서버가 내린 판정이고 `TryGetRewound`는 그 판정에 기록 조회를 합친 편의 호출이다. `Validation.Status`가 `Accepted`·`Clamped`여도 기록이 밀려났으면 `TryGetRewound`는 `false`이고, 이때 `Validation`은 그대로 남는다. `Validation`이 `null`이면 보기 시각이 없는 행동이다.
 - 지금은 `NetworkSyncAction`이 검증 결과(`ViewValidation`)를 담고 게임이 기록 객체의 `TryGet(validation, out frame)`을 부른다. 제안에서는 `ViewValidation`이 `Validation`으로 이름이 바뀌고 기록 조회는 `TryGetRewound` 하나가 된다.
 
@@ -220,7 +220,7 @@ public sealed class NetworkSyncClient<TInput, TAction, TState> : IDisposable
         TimeSpan deltaTime, TInput input, CancellationToken cancellationToken = default);
     public void Fire(TAction action);
     public void EnablePrediction(
-        INetworkSyncPredictor<TInput, TState> predictor, int maxRecordBytes = 1_048_576);
+        INetworkSyncPredictor<TInput, TAction, TState> predictor, int maxRecordBytes = 1_048_576);
     public void Dispose();
 }
 
@@ -239,33 +239,44 @@ public readonly struct NetworkSyncFrame<TState>
 
 - 생성자는 스냅샷 간격을 받지 않는다(확정: 07:05 승인, v2 §2.3). 서버가 스냅샷 간격을 앵커의 선택 필드 `snapshot_us`로 알리고(확정: 07:52 추천 결정. 필드 추가는 wire 변경이므로 wire 문서 부분은 제안, wire 문서 개정과 함께), 없으면(옛 서버) 50밀리초를 쓴다([타임라인 앵커 §1](03-timeline-anchor.ko.md#1-앵커)). 서버의 `SnapshotRate`를 바꿔도 client를 맞출 필요가 없다. 지금은 생성자 인자 `snapshotInterval`(기본 50밀리초)이다.
 - `Attach(connector, matchId)`: 매치의 pong과 스냅샷 handler를 등록하고 연결 상태 변화를 관찰한다. connector는 수동 dispatch(`ZlinkStreamDispatchMode.Manual`)와 기본 JSON codec이어야 한다. 오류는 이미 붙었으면 `InvalidOperationException`, `connector`가 `null`이면 `ArgumentNullException`, `matchId`가 비었거나 connector 옵션이 맞지 않으면 `ArgumentException`, 이미 `Dispose`했으면 `ObjectDisposedException`이다. `matchId`는 서버 Spot의 `SpotId`와 같아야 한다. 재접속 때 다시 부르지 않는다. 연결 상태 변화는 client가 알아서 처리한다([재접속 §2](08-reconnect.ko.md#2-다시-붙을-때)).
-- `Advance(deltaTime, input, ct)`(제안): 프레임마다 connector의 dispatch를 처리한 뒤 한 번 부른다. 지금의 `Update`, `SendInputAsync`, `TryGetClientTickInterval`, `TryGetInterpolation`, `TryGetPredictionTickInterval`을 합친 것이다. 안에서 보낼 때가 된 ping을 보내고, 틱 속도를 조절하고, 보낼 때가 되면 `input`을 입력 패킷으로 보내고, 지금 그릴 스냅샷을 돌려준다. 규칙은 [예측과 롤백 §2.1](06-prediction-and-rollback.ko.md#21-프레임-호출-advance제안)이 소유한다. `Advance`는 `ValueTask`로 유지하고(확정: 07:52 추천 결정. v2 문서는 동기 호출), connector의 dispatch는 지금처럼 게임이 `Advance` 앞에서 부른다(확정: 07:52 추천 결정. 예제 §7).
+- `Advance(deltaTime, input, ct)`(제안): 프레임마다 connector의 dispatch를 처리한 뒤 한 번 부른다. 지금의 `Update`, `SendInputAsync`, `TryGetClientTickInterval`, `TryGetInterpolation`, `TryGetPredictionTickInterval`을 합친 것이다. 안에서 보낼 때가 된 ping을 보내고, 틱 속도를 조절하고, 보낼 때가 되면 밀린 틱을 최대 4개까지 따라잡고 각 입력을 전송하며, 지금 그릴 스냅샷을 돌려준다. 4틱을 넘게 밀리면 추가 실행하지 않고 [예측과 롤백 §2](06-prediction-and-rollback.ko.md#2-틱-속도-조절)의 재동기화 규칙을 따른다(확정: 대표님 09:06·PM 09:08). 규칙은 [예측과 롤백 §2.1](06-prediction-and-rollback.ko.md#21-프레임-호출-advance제안)이 소유한다. `Advance`는 `ValueTask`로 유지하고(확정: 07:52 추천 결정. v2 문서는 동기 호출), connector의 dispatch는 지금처럼 게임이 `Advance` 앞에서 부른다(확정: 07:52 추천 결정. 예제 §7).
   - 붙지 않았거나 준비 전이면([시간 동기화 §7](02-time-synchronization.ko.md#7-준비-상태)) 입력을 보내지 않고 `HasState`가 `false`이다.
   - 목표 틱이 이미 보낸 목표 틱 이하이면 입력을 보내지 않는다.
   - `ct`가 이미 취소됐으면 `OperationCanceledException`이다. 목표 틱과 `action_id` 부여, 보기 시각 첨부 규칙은 [입력과 스냅샷](05-input-and-snapshot.ko.md)이 소유한다.
 - `Fire(action)`(제안): 한 번만 일어나는 행동(사격 등)을 낸다. 다음에 보내는 입력에 실린다. 서버로 가지 못한 행동은 client가 보관하고 다시 보낸다. 지금은 `SendInputAsync`의 `actions` 인자로 넘기고 `false`가 돌아오면 게임이 보관한다.
-- `NetworkSyncFrame`(제안): `Advance`가 돌려주는 한 프레임이다. `HasState`가 `false`이면 아직 그릴 상태가 없거나(준비 전, 새 스냅샷 없이 유지 시간이 끝남) 나머지 값을 쓰지 않는다. `true`이면 지금 그릴 두 스냅샷(`From`, `To`)과 그 사이 비율 `Ratio`이다. `FromTick`과 `ToTick`이 같으면(`IsHolding`) 마지막 스냅샷을 그대로 보여 준다는 뜻이고 `Ratio`는 0이다. 지금의 `SnapshotPair`와 같은 내용이다. 규칙은 [타임라인 앵커](03-timeline-anchor.ko.md)가 소유한다.
-- `RequiresResynchronization`: client의 틱 앞서감이 목표와 너무 떨어져 매치를 다시 시작해야 하면 `true`이다([예측과 롤백](06-prediction-and-rollback.ko.md)). 지금은 client의 속성이고 `TryGetClientTickInterval`을 부를 때 갱신된다. 제안에서는 `Advance`가 돌려주는 프레임에 담긴다.
+- `NetworkSyncFrame`(제안): `Advance`가 돌려주는 한 프레임이다. `HasState`가 `false`이면 아직 그릴 상태가 없거나(준비 전, 새 스냅샷 없이 유지 시간이 끝남) `RequiresResynchronization`을 제외한 나머지 값을 쓰지 않는다. `true`이면 지금 그릴 두 스냅샷(`From`, `To`)과 그 사이 비율 `Ratio`이다. `FromTick`과 `ToTick`이 같으면(`IsHolding`) 마지막 스냅샷을 그대로 보여 준다는 뜻이고 `Ratio`는 0이다. 지금의 `SnapshotPair`와 같은 내용이다. 규칙은 [타임라인 앵커](03-timeline-anchor.ko.md)가 소유한다.
+- `RequiresResynchronization`: `HasState` 값과 관계없이 항상 유효하다. 참이면 client를 `Dispose`하고 새 client를 만들어 `Attach`해 복구한다(확정: PM 판정 2026-12-07).
 - client의 internal 이벤트 `SnapshotRejected`(델타 적용에 실패한 스냅샷을 폐기할 때)는 공개하지 않는다. 공개 이벤트가 필요한지는 정하지 않았다(§10).
+- `Advance`를 동시에 두 번 호출하면 두 번째 호출은 `InvalidOperationException`이다. `Dispose` 중 호출하면 `ObjectDisposedException`이다(확정: PM 판정 2026-12-07).
 - `Dispose()`: handler 등록을 풀고 connector 참조를 놓는다. 여러 번 불러도 된다.
 
 ### 6.1 예측
 
 ```csharp
-public interface INetworkSyncPredictor<TInput, TState>
+public interface INetworkSyncPredictor<TInput, TAction, TState>
 {
     byte[] Save();
     void Restore(TState? server);
-    void RunTick(ulong tick, TInput input, bool replay);
+    void RunTick(in NetworkSyncPredictionTick<TInput, TAction> tick);
     bool Matches(TState? server, byte[] predicted);
+}
+
+public readonly ref struct NetworkSyncPredictionTick<TInput, TAction>
+{
+    public readonly ulong Tick;
+    public readonly TInput Input;
+    public readonly ReadOnlySpan<TAction> Actions;
+    public readonly TimeSpan DeltaTime;
+    public readonly bool IsReplay;
 }
 ```
 
 - `client.EnablePrediction(predictor, maxRecordBytes)`는 한 번의 호출로 예측을 켠다(확정: 07:52 추천 결정). 지금의 `Prediction(predictor)`가 돌려주는 builder와 `Enable()`을 대신한다. `predictor`가 `null`이면 `ArgumentNullException`이고, 이미 켰으면 `InvalidOperationException`이다.
-- `maxRecordBytes`: 예측 기록이 쓸 최대 바이트. 기본은 1 MiB(1,048,576)이다. 0 이하이면 `ArgumentOutOfRangeException`이다. 지금의 `MaxRecordBytes(bytes)`를 대신한다.
+- `maxRecordBytes`: 예측 기록이 쓸 최대 바이트이며 입력, 행동, 저장 상태의 바이트를 합산한다(확정: 대표님 09:06·PM 09:08). 기본은 1 MiB(1,048,576)이다. 0 이하이면 `ArgumentOutOfRangeException`이다. 지금의 `MaxRecordBytes(bytes)`를 대신한다.
+- `NetworkSyncPredictionTick<TInput,TAction>`은 `readonly ref struct`이며 callback 호출 안에서만 유효하다. (확정: 대표님 09:06·PM 09:08)
 - `Save()`: 틱을 실행한 뒤의 상태를 바이트 배열로 돌려준다. 플러그인이 그 배열을 보관하므로 같은 배열을 다시 쓰면 안 된다.
 - `Restore(server)`: 서버가 확정한 상태로 게임 상태를 되돌린다.
-- `RunTick(tick, input, replay)`: 시뮬레이션 한 틱을 실행한다. `replay`가 참이면 서버와 어긋난 것을 바로잡으려고 다시 실행하는 것이다.
+- `RunTick(in tick)`: `tick`의 `Tick`, `Input`, `Actions`, `DeltaTime`, `IsReplay`로 시뮬레이션 한 틱을 실행한다. 재생 때 기록한 같은 행동과 같은 틱 길이를 공급한다. (확정: 대표님 09:06·PM 09:08)
 - `Matches(server, predicted)`: 서버 상태와 저장한 예측이 게임이 정한 허용 오차 안에서 같으면 `true`를 돌려준다.
 - 예측을 켜면 `Advance`가 입력을 보내기 전에 목표 틱을 `RunTick`으로 먼저 실행한다. 예측이 실행할 다음 틱과 그때까지의 시간은 `Advance`가 정하므로 `TryGetPredictionTickInterval`은 없다(제안). 호출 순서와 재생 규칙은 [예측과 롤백](06-prediction-and-rollback.ko.md)이 소유한다.
 
@@ -397,15 +408,10 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 
 이 절에는 정하지 못한 것만 둔다. 다른 설계 결정은 위 본문에 승인 근거와 함께 적었고, 근거가 없는 것은 '(제안)'으로 표시했다.
 
-- 옵션 `Codec`으로 JSON 외 코덱(Protobuf, MessagePack)을 쓸 때의 wire 모양: wire v1은 패킷을 `framework-json-v1`로 인코딩하고 `input`, `payload`, `state`가 JSON이다. 이 세 필드만 코덱으로 인코딩한 바이트로 바꿀지, 패킷 전체를 코덱으로 바꿀지, wire 버전을 올릴지는 정하지 않았다.
-- client와 서버의 코덱 일치를 어떻게 맞출지: 서버가 앵커나 핸드셰이크로 코덱을 알릴지, client가 지정할지(connector 옵션인지 `NetworkSyncClient`의 인자인지 포함), 일치하지 않을 때 어떻게 알리고 거부할지, 옛 client·서버와의 호환은 정하지 않았다. 지금 Unity client는 기본이 아닌 `PayloadCodec`을 거부한다.
-- Unity client에서 Protobuf·MessagePack 코덱을 쓸 수 있는지(미확인).
-- `TryGetRewound<T>`의 `T`가 구성 단계에서 읽은 `TRewind`와 다를 때 던지는 예외의 형식, 한 Spot이 `INetworkSyncRewindable`을 서로 다른 `T`로 둘 이상 구현했을 때의 처리.
+- 한 Spot이 `INetworkSyncRewindable`을 서로 다른 `T`로 둘 이상 구현했을 때의 처리.
 - client가 델타 적용에 실패한 스냅샷을 폐기할 때 게임에 알리는 공개 이벤트가 필요한지(지금은 internal `SnapshotRejected`와 `FullSnapshotRequired` 플래그만 있다).
-- `TInput`이 참조 형식인데 `MissingInput`을 구현하지 않은 게임에 구성 단계에서 경고할지(또는 구현을 요구할지)는 정하지 않았다(결정은 구현 전에).
 - `Advance`를 동기 호출로 바꿀 수 있는지(미확인)와 `Advance`가 connector의 dispatch를 대신 부를지의 최종 형태([예측과 롤백 §5](06-prediction-and-rollback.ko.md#5-미정)). 제안은 `ValueTask`이고 dispatch는 게임이 부르는 것이다(확정: 07:52 추천 결정).
 - 같은 `epoch`에서 `snapshot_us`가 다른 앵커를 무시할지([타임라인 앵커 §5](03-timeline-anchor.ko.md#5-미정)). 생략 가능한 필드를 wire에 적는 규칙은 wire 소유 문서 [wire v1](../../../../../../plugins/network-sync/protocol/README.md)에 제안으로 적었다.
-- 한 Spot이 `INetworkSyncRewindable`과 관심 영역·델타를 함께 쓸 때 수신자별 되감기 기록 규칙([관심 영역 §4](13-area-of-interest.ko.md#4-client가-보는-상태)).
 
 ## 11. 검증 요구
 
@@ -417,15 +423,16 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 - `Options`를 재정의하지 않으면 값은 기본값(30, 20, 150밀리초, `Drop`, `Current`)이다(제안).
 - `Options`는 구성 단계에서 한 번만 읽는다(제안).
 - `INetworkSyncRewindable`을 구현하지 않은 게임에서 `TryGetRewound`는 항상 `false`이다(제안).
+- `TInput`이 참조 형식이고 `MissingInput`을 재정의하지 않으면 구성 시 경고 로그를 남긴다. 예외로 처리하지 않는다(확정: PM 판정 2026-12-07).
 - `INetworkSyncInterest`도 구현하지 않고 `Capture()`도 재정의하지 않은 Spot은 구성 단계에서 `InvalidOperationException`("Capture() 또는 INetworkSyncInterest 중 하나가 필요")이다(제안).
 - `Options.Codec`이 등록되지 않은 콘텐츠 타입이면 구성 단계에서 `ArgumentException`이다(제안).
-- `TryGetRewound<T>`의 `T`가 Spot이 구현한 `INetworkSyncRewindable<T>`의 `T`와 다르면 구성 단계에서 예외이다(제안).
+- `TryGetRewound<T>`의 `T`가 Spot이 구현한 `INetworkSyncRewindable<T>`의 `T`와 다르면 호출 시 `InvalidOperationException`이다(확정: PM 판정 2026-12-07).
 
 **서버 callback**
 - 입력을 보낸 플레이어의 `Step` 입력에 그 값이 실리고 `Source`가 `Received`이다. 입력이 없는 틱에는 유지 시간 안이면 `Held`, 그 뒤이면 `Missing`이다(제안).
 - `MissingInput`을 구현하지 않은 게임의 `Missing` 입력은 `default(TInput)`이다(제안).
-- `Step`의 입력 뷰 `DeltaTime`은 `1 / TickRate`초이다(제안).
-- 기반 클래스는 `OnActorJoinAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync`를 자기 처리 뒤 게임에 전달한다(제안).
+- `Step`의 입력 뷰 `DeltaTime`은 `1 / TickRate`초를 100나노초 단위로 내림한 값이다(확정: PM 판정 2026-12-07).
+- `OnActorJoinAsync`는 `abstract`이다. 초기화 순서는 기반 클래스의 handler 등록과 옵션 검사, `Configure`, `OnInitializeAsync`, 매치 시간축 생성, timer 등록이다(확정: PM 판정 2026-12-07).
 - `TryGetRewound`는 `Rejected`나 `Current` 검증 결과에 `false`를 돌려주고, 같은 행동의 `Validation.Status`는 `Rejected`나 `Current`로 구분된다(제안).
 - 입력 뷰의 `Epoch`와 플레이어별 `LastAppliedInputTick`은 서버의 값과 같다(제안).
 
@@ -458,7 +465,7 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 | 핵심 계약 | `NetworkSyncSpot`의 `abstract` `Step(epoch, tick, inputs)`와 `CaptureSnapshot()` | `INetworkSyncGame`의 `Step(in step)`와 `Capture()`(`virtual`)를 기반 클래스가 구현하고 게임이 재정의 | 재정의 시그니처가 바뀌어 컴파일 오류가 된다 | 07:05 승인(v2 §2.1) |
 | 생명주기 이름 | `ConfigureMatch`, `OnMatchInitializeAsync`, `AdmitPlayerAsync`, `OnPlayerJoinedAsync`, `OnPlayerLeftAsync`, `OnPlayerDisconnectedAsync`, `OnMatchClosingAsync` | Framework 이름 `Configure`, `OnInitializeAsync`, `OnActorJoinAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync` | 옛 이름은 제거되었다 | 이름: 07:05 승인(v2 §2.2). 옛 이름 제거: 대표님 결정 2026-12-07 08:27 |
 | 옵션 | builder 메서드 8개(`TickRate` 등), 하나당 한 번 | `protected virtual NetworkSyncOptions Options`를 재정의, 구성 단계에서 한 번 읽음 | builder는 제거되었다 | 07:05 승인(v2 §2.2), `Options` 재정의 07:52 추천 결정. builder 제거: 대표님 결정 2026-12-07 08:27 |
-| 코덱 | 서버·client 모두 JSON 고정 | 옵션 `Codec`(기본 JSON, Protobuf·MessagePack 지원이 목표) | 기본값이 JSON이라 기존 게임은 영향 없음. wire·client 변경은 미정(§10) | 07:53 코덱 지원. wire·client 변경은 제안 |
+| 코덱 | 서버·client 모두 JSON 고정 | 옵션 `Codec`(기본 JSON, JSON·Protobuf·MessagePack 지원이 목표) | 현재 network-sync 구현은 JSON만 지원하며 다른 코덱에는 wire와 client 변경이 필요하다 | 07:53 코덱 지원 |
 | 공개하지 않는 값 | `WakeupBudget`, `MaxInterpolationDelay`, `OverloadPolicy`를 게임이 바꿀 수 있다 | 내부 값 | 바꾸던 게임은 값을 잃는다. 이 값을 바꾸는 게임이 있는지는 확인하지 않았다(미확인) | 07:05 승인(v2 §2.2) |
 | 입력 유지 | 5틱 고정 | `InputHold` 150밀리초(`⌈InputHold / 틱 길이⌉` 틱) | 초당 틱 30에서는 같고 60에서는 9틱이 된다 | 07:05 승인(v2 §2.2) |
 | 빠진 입력 | `GetMissingInput`은 `abstract` | `MissingInput`, `virtual`, 기본 `default(TInput)` | 옛 이름은 제거되었다. 새로 작성하는 게임이 구현을 빠뜨려도 컴파일 오류가 나지 않고 `default(TInput)`이 쓰인다. `TInput`이 참조 형식이면 `null`이 되어 `Step`에서 `NullReferenceException`이 날 수 있다 | 07:05 승인(v2 §2.1). 옛 이름 제거: 대표님 결정 2026-12-07 08:27 |
@@ -468,6 +475,8 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 | 지연 보상 | builder의 `RewindHistory(capture)`가 돌려준 기록 객체를 Spot 필드에 보관하고 `NetworkSyncAction.ViewValidation`과 `TryGet`으로 조회 | `INetworkSyncRewindable<TRewind>.CaptureRewind()` 구현, `NetworkSyncAction.Validation`(공개 `NetworkSyncActionValidation`)과 `TryGetRewound` | 기록 객체와 등록 단계가 없어진다(builder의 `RewindHistory`는 제거되었다). `ViewValidation`은 `Validation`으로 이름이 바뀐다. `RewindFailurePolicy`는 `NetworkSyncRewindFailurePolicy`로 바뀐다 | 07:52 추천 결정(`TRewind` 읽기, `Validation` 공개) |
 | client 생성자 | `snapshotInterval` 인자 | 인자 없음, 서버가 앵커의 `snapshot_us`로 알림 | 인자를 넘기던 코드는 컴파일 오류. 서버가 `snapshot_us`를 보내지 않는 옛 서버에서는 50밀리초를 쓴다 | `snapshotInterval` 제거: 07:05 승인(v2 §2.3). 앵커 `snapshot_us`: 07:52 추천 결정. wire 필드 추가: 제안, wire 문서 개정과 함께 |
 | client 프레임 호출 | `Update`, `SendInputAsync`, `TryGetInterpolation`, `TryGetClientTickInterval`, `TryGetPredictionTickInterval`, `RequiresResynchronization` | `Advance`(`ValueTask`), `Fire`, `NetworkSyncFrame`. connector dispatch는 게임이 부름 | 다섯 호출이 없어진다. 게임의 틱 간격 대기와 보낸 행동 보관 코드를 걷어낸다 | `Advance`·`Fire`: 07:05 승인(v2 §2.3). `Advance`를 `ValueTask`로 하는 것과 dispatch를 게임이 부르는 것: 07:52 추천 결정(v2는 동기) |
+| 예측 callback | `RunTick(tick, input, replay)` | `RunTick(in NetworkSyncPredictionTick<TInput,TAction> tick)`; `readonly ref struct`가 `Tick`, `Input`, `Actions`, `DeltaTime`, `IsReplay` 제공 | 재생 기록에 행동을 저장하고 같은 행동과 틱 길이를 다시 공급하며 `maxRecordBytes`에 행동 바이트를 포함한다 | 확정: 대표님 09:06·PM 09:08 |
+| Advance 따라잡기 | 호출마다 입력 하나 | 한 호출에 최대 4틱 | 4틱 초과 밀림은 §2 재동기화 규칙 적용 | 확정: 대표님 09:06·PM 09:08 |
 | 예측 켜기 | `Prediction(predictor)`가 돌려준 builder에서 `MaxRecordBytes`와 `Enable()` | `EnablePrediction(predictor, maxRecordBytes)` 한 호출 | 옛 호출은 제거되었다 | `EnablePrediction`: 07:52 추천 결정. `maxRecordBytes` 인자: 확정, 대표님 추천안 승인 08:48(v2 서명에 없음) |
 | 델타·관심 영역 | 없음 | 선택 인터페이스 `INetworkSyncDeltaEncoder`, `INetworkSyncDeltaDecoder`, `INetworkSyncInterest` | 구현하지 않으면 영향 없음 | 07:08 승인(인터페이스 포함·구현), 07:52 추천 결정(`CaptureFor`, Encoder/Decoder 분리) |
 | wire | 앵커에 `snapshot_us` 없음 | 앵커에 선택 필드 `snapshot_us`(스냅샷 델타는 [12](12-delta-snapshot.ko.md)) | wire v1에 생략 가능한 필드를 적는 규칙이 없어 [wire v1](../../../../../../plugins/network-sync/protocol/README.md)에 선택 필드 규칙과 `snapshot_us`를 제안으로 적었다 | 제안, wire 문서 개정과 함께(같은 PR의 protocol README) |

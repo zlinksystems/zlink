@@ -16,9 +16,9 @@ title: "델타 스냅샷"
 
 ## 2. 기준 스냅샷과 확인
 
-- 델타는 client가 받았다고 확인한 기준 스냅샷의 틱(`base_tick`)을 기준으로 계산한다.
+- 델타는 client가 받았다고 확인한 기준 스냅샷의 틱(`base_tick`)을 기준으로 계산한다. ACK는 같은 match·epoch·연결 세대에서 client가 복원해 보관 중인 틱만 인정하며, 확인된 틱은 단조 증가한다(확정: PM 판정 2026-12-07).
 - 확인은 입력 패킷의 `last_snapshot_tick`을 쓴다. client가 마지막으로 받은 스냅샷의 틱이며, 서버는 이미 이 값으로 RTT 표본을 만든다(`RewindValidator.ObserveInput`, `RewindValidator.cs:71-74`). 새 확인 패킷을 만들지 않는다.
-- 서버는 수신자마다 확인된 가장 최근 틱을 기준으로 삼고, 그 틱의 상태를 보존한다. 보존 범위는 `최대 보간 지연 + 최대 되감기`와 같은 기간을 넘지 않는다(제안). 참고로 `RewindValidator.RecordSent`가 보낸 틱 기록을 남기는 기간이 이 값이다(`RewindValidator.cs:49`).
+- 서버는 수신자마다 확인된 가장 최근 틱을 기준으로 삼고, 그 틱의 상태를 보존한다. 서버가 보존하는 틱 수는 client가 보관하는 128개 이하이며 서버가 그 최솟값으로 제한한다(확정: PM 판정 2026-12-07).
 
 ## 3. 델타와 전체 스냅샷의 선택
 
@@ -31,16 +31,16 @@ title: "델타 스냅샷"
 
 그 밖에는 `base_tick`과 `delta`를 보낸다. 한 스냅샷은 `state`와 `delta` 중 하나만 가진다.
 
-## 4. wire 변경(제안)
+## 4. wire v1 변경
 
 - 스냅샷에 `base_tick`(ulong, 델타일 때만)과 `delta`(게임이 정한 델타 값)를 선택 필드로 추가한다. `state`는 델타일 때 없다.
-- wire 변경은 호환성 정책을 따른다([wire v1](../../../../../../plugins/network-sync/protocol/README.md)). 델타를 켜면(`INetworkSyncDeltaEncoder` 구현) 서버가 `state` 없는 스냅샷을 보내므로 서버와 client를 함께 올려야 한다. 델타를 모르는 옛 client + 델타 서버는 지원 대상이 아니다.
+- wire 변경은 호환성 정책을 따른다([wire v1](../../../../../../plugins/network-sync/protocol/README.md)). 델타 wire는 호환성 없이 기존 V1 이름을 유지하며 서버와 client를 함께 올린다(확정: PM 판정 2026-12-07).
 
 ## 5. client 적용과 복구
 
 - client는 `base_tick`의 상태를 보관하고 있어야 델타를 적용한다. 보관 중인 스냅샷은 최대 128개이며, 틱 번호가 늘어날 때만 보관한다(`plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/NetworkSyncClient.cs:44` `SnapshotCapacity`, `:347-352`, [예측과 롤백 §3](06-prediction-and-rollback.ko.md#3-보간)).
-- 기준을 가지고 있지 않으면 델타를 버리고 전체 재요청을 보낸다. 재요청 패킷의 모양은 정하지 않았다.
-- 적용한 결과는 전체 스냅샷과 같아야 한다. 같은 틱의 전체 상태와 다르면 client는 그 결과를 쓰지 않고 전체를 재요청한다(검증 요구 §8).
+- 기준을 가지고 있지 않으면 델타를 버리고 입력 패킷의 `last_snapshot_tick`을 `null`로 설정해 전체 재요청을 보낸다. 새 패킷은 없다(확정: PM 판정 2026-12-07). 서버는 ACK가 `null`이면 전체 상태를 보낸다.
+- `Diff`와 `Apply`는 입력 상태를 바꾸지 않고, 반환한 델타와 상태는 보관 기간 동안 불변이다(확정: PM 판정 2026-12-07). 적합성 조건은 `Apply(prev, Diff(prev, cur)) == cur`이며 런타임 체크섬 요구는 없다(확정: PM 판정 2026-12-07).
 
 ## 6. 공개 인터페이스(제안)
 
@@ -58,12 +58,11 @@ title: "델타 스냅샷"
 ## 8. 미정과 검증 요구
 
 **미정**
-- 전체 재요청 패킷, 보존 범위의 정확한 값
-- 델타 필드 이름(`base_tick`, `delta`)과 전체 재요청은 wire 제안이다. 앵커의 선택 필드 `snapshot_us`와 같은 wire 호환 규칙이 필요하다([타임라인 앵커 §5](03-timeline-anchor.ko.md#5-미정))
 
 **검증 요구(구현 시)**
 - `INetworkSyncDeltaEncoder`를 구현하지 않은 게임은 모든 스냅샷이 전체이다.
 - 확인된 기준이 있는 수신자에게는 `delta`가 가고 `state`는 가지 않는다.
 - 첫 스냅샷, 재접속, epoch 변경 뒤 첫 스냅샷은 전체이다.
 - 델타를 적용한 상태가 같은 틱의 전체 상태와 같다.
-- 기준을 잃은 client가 전체를 다시 받는다.
+- `Apply(prev, Diff(prev, cur))`는 `cur`와 같다. `Diff`·`Apply`는 입력을 바꾸지 않고 반환값은 보관 기간 동안 불변이다.
+- 기준을 잃은 client가 `last_snapshot_tick`이 `null`인 입력을 보내고 전체 상태를 다시 받는다.

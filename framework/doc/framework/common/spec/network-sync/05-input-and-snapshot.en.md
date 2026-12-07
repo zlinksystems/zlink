@@ -17,7 +17,7 @@ One input packet (`NetworkSyncInputV1`) carries two things.
 - Held input (`input`): The player's input state to apply at the target tick (`target_tick`). On a tick with no input, the previous value can be held.
 - One-shot actions (`actions`): A list of actions that must execute only once, such as firing. The previous value is not held. Each action has an `action_id`.
 
-The input packet also contains the current `match_id` and `epoch`, the time `t1_us` the client sent it, and the tick number `last_snapshot_tick` of the last snapshot received (which can be absent).
+The input packet also contains the current `match_id` and `epoch`, the time `t1_us` the client sent it, and the tick number `last_snapshot_tick` of the last snapshot received (which can be absent). A full resynchronization request sets this field to `null` ([Delta snapshot §5](12-delta-snapshot.ko.md#5-client-적용과-복구)).
 
 ## 2. Accepting input
 
@@ -32,8 +32,8 @@ When the server receives an input packet, it checks in the following order. If a
 7. If the target tick of the input has already started or equals the current time (the time remaining until the logical start time is 0 or less), the result is `Late`. [Overload and late actions](09-overload-and-late-actions.en.md) owns the details.
 8. If the target tick is ahead of the server's last executed tick by more than one second's worth (as many ticks as ticks per second), the result is `TooFarAhead`.
 9. If the same Actor already has an input for the same target tick, the result is `DuplicateTick`.
-10. If the `action_id` of a one-shot action is not greater than the last number this Actor had accepted in this epoch, or is not greater than the number of the preceding action in the same packet, the result is `DuplicateAction`. In this case the whole input is not accepted.
-11. If the input passes all of the above, the result is `Accepted`. The server puts the input and actions in the pending list of that tick.
+10. An action whose `action_id` was already accepted is skipped by itself. New `action_id` actions and the input in the same packet continue to be processed. If an `action_id` in the packet is not greater than that of the preceding action, the result is `DuplicateAction` and the whole input is not accepted. (decided: owner 09:06 · PM 09:08)
+11. If the input passes all of the above, the result is `Accepted`. The server puts the input and actions that were not skipped in the pending list of that tick (decided: owner 09:06 · PM 09:08).
 
 The server remembers only the largest `action_id` it has accepted. The actions in one input packet must be in increasing number order.
 

@@ -7,6 +7,8 @@ Every defined field is required. `?` allows an explicit `null`; omitting the fie
 
 Optional fields (proposal): as an extension rule of wire v1, a field that `wire-v1.json` declares optional may be omitted, and the receiver then uses the default stated for that field; this is the only exception to the rule above, and every other defined field stays required. The anchor field `snapshot_us` (`u64`, optional, proposal) is the interval in microseconds at which the server sends snapshots, `⌈1,000,000 / snapshots per second⌉`; when it is omitted the client uses 50000 (50 milliseconds). See [Timeline anchor §1](../../../framework/doc/framework/common/spec/network-sync/03-timeline-anchor.en.md#1-anchor). `wire-v1.json` and the fixtures do not carry it yet and change together with this proposal.
 
+The delta snapshot extension keeps the `NetworkSyncSnapshotV1` packet name and requires the server and client to be upgraded together without compatibility support (decided: PM ruling 2026-12-07). Delta snapshots are not implemented yet.
+
 | Definition type | Representation and range |
 |---|---|
 | `u64` | Decimal string without sign or leading zeros, 0..18446744073709551615 |
