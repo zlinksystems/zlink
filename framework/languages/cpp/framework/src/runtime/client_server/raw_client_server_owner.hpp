@@ -143,7 +143,6 @@ class raw_client_server_server_t
     std::string endpoint () const;
     protocol::client_server_server_admission_t descriptor () const;
     task_t<protocol::client_server_server_admission_t> descriptor_task () const;
-    void update_descriptor (protocol::client_server_server_admission_t descriptor);
     task_t<void> update_descriptor_task (protocol::client_server_server_admission_t descriptor);
     mesh::service_mailbox_t &mailbox () noexcept;
 

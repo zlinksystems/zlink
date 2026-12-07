@@ -15,6 +15,7 @@
   "dependencies": [
     "boost-asio",
     "boost-beast",
+    "boost-dll",
     "gtest",
     "lz4",
     "nlohmann-json",

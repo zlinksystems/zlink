@@ -686,62 +686,10 @@ func PrepareMeasurementPayload(size int) []byte {
 	return payload
 }
 
-func NewMessage(payload []byte) *zlink.Message {
-	msg, err := zlink.NewMessage(payload)
-	Must(err)
-	return msg
-}
-
 func NewMessageWithSize(size int) *zlink.Message {
 	msg, err := zlink.NewMessageWithSize(size)
 	Must(err)
 	return msg
-}
-
-func NewWindowMessageFromBuffer(payload []byte, activeAt time.Time) *zlink.Message {
-	StampWindowPayload(payload, activeAt)
-	return NewMessage(payload)
-}
-
-func NewActiveMessageFromBuffer(payload []byte, sequence uint64) *zlink.Message {
-	StampPayloadPhaseAtSequence(payload, PhaseActive, MonotonicNowNs(), sequence)
-	return NewMessage(payload)
-}
-
-func SubmitMessage(
-	message *zlink.Message,
-	submit func(*zlink.Message) (bool, error),
-) (bool, error) {
-	if message == nil {
-		return false, fmt.Errorf("nil perf message")
-	}
-	sent, err := submit(message)
-	if err != nil || !sent {
-		_ = message.Close()
-	}
-	return sent, err
-}
-
-func SubmitRoutedMessage(
-	message *zlink.Message,
-	submit func(*zlink.Message) error,
-) (bool, error) {
-	if message == nil {
-		return false, fmt.Errorf("nil perf message")
-	}
-	err := submit(message)
-	if err != nil {
-		_ = message.Close()
-		return false, err
-	}
-	return true, nil
-}
-
-func SubmitRoutedPayload(
-	payload []byte,
-	submit func(*zlink.Message) error,
-) (bool, error) {
-	return SubmitRoutedMessage(NewMessage(payload), submit)
 }
 
 func NewSingleContext() (*zlink.Context, error) {

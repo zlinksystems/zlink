@@ -66,10 +66,10 @@ func runRouterRouter(cfg benchmarkConfig) perfcommon.Result {
 	targetID := waitRouterRouterRouteReady(server, client, serverID, clientCompletionPoller, clientCompletionEvents)
 	clientCompletionPoller.Close()
 
-	result := runSingleRoutedOneWayWithTransient(cfg, server, client, func(message *zlink.Message) (zlink.SendSubmission, error) {
-		return perfcommon.SubmitMeasurementSendSubmission(context.Background(), client.SendTo(targetID), message)
-	}, func(message *zlink.Message) (zlink.SendSubmission, error) {
-		return client.SendTo(targetID).MoveMessage(message).Submit(context.Background())
+	result := runSingleRoutedOneWayWithTransient(cfg, server, client, func(payload []byte) (zlink.SendSubmission, error) {
+		return perfcommon.MeasurementParts(client.SendTo(targetID), payload).Submit(context.Background())
+	}, func(payload []byte) (zlink.SendSubmission, error) {
+		return client.SendTo(targetID).Bytes(payload).Submit(context.Background())
 	}, isRouterRouterSendTransient)
 	perfcommon.PrintSingleAutoHWMDetail(serverMon, cfg.pattern, cfg.transport, "receiver", zlink.SocketTypeRouter, cfg.msgSize)
 	perfcommon.PrintSingleAutoHWMDetail(clientMon, cfg.pattern, cfg.transport, "sender", zlink.SocketTypeRouter, cfg.msgSize)
@@ -114,9 +114,7 @@ func waitRouterRouterRouteReady(
 	clientEvents := make([]zlink.PollEvent, 1)
 
 	for time.Now().Before(stopAt) {
-		_, sendErr := perfcommon.SubmitRoutedMessage(perfcommon.NewMessage(ping), func(message *zlink.Message) error {
-			return perfcommon.SubmitSend(clientCompletionPoller, clientCompletionEvents, client.SendTo(serverID).MoveMessage(message))
-		})
+		sendErr := perfcommon.SubmitSend(clientCompletionPoller, clientCompletionEvents, client.SendTo(serverID).Bytes(ping))
 		if sendErr != nil && !perfcommon.IsTransient(sendErr) {
 			perfcommon.Must(sendErr)
 		}
@@ -156,9 +154,7 @@ func waitRouterRouterRouteReady(
 		if clientID.Size() == 0 {
 			continue
 		}
-		_, err := perfcommon.SubmitRoutedMessage(perfcommon.NewMessage(pong), func(message *zlink.Message) error {
-			return perfcommon.SubmitSend(serverCompletionPoller, serverCompletionEvents, server.SendTo(clientID).MoveMessage(message))
-		})
+		err := perfcommon.SubmitSend(serverCompletionPoller, serverCompletionEvents, server.SendTo(clientID).Bytes(pong))
 		perfcommon.Must(err)
 		remaining = time.Until(stopAt)
 		if remaining <= 0 {

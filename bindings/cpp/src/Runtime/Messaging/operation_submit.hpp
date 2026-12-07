@@ -61,9 +61,9 @@ inline bool submit_raw_send_state (operation_state_t &state_,
             restore_single_send_part_to_source (state_);
         throw submit_error_t (submit_result_t::invalid_argument, EINVAL);
     };
-    void *handle = nullptr;
+    std::optional<socket_call_t> call;
     try {
-        handle = submit_native_handle (state_.raw.socket);
+        call.emplace (submit_handle (state_.raw.socket));
     }
     catch (...) {
         if (restore_sources_on_failure_)
@@ -82,13 +82,13 @@ inline bool submit_raw_send_state (operation_state_t &state_,
           static_cast<zlink_send_flags_t> (static_cast<int> (state_.flags));
         switch (state_.kind) {
             case operation_kind_t::raw_send:
-                return zlink_send (handle, parts_, part_count_, flags,
+                return zlink_send (call->handle (), parts_, part_count_, flags,
                                    user_context_, completion_id_out_);
             case operation_kind_t::raw_routed_send:
-                return zlink_send_rid (handle, first_rid, parts_, part_count_, flags,
+                return zlink_send_rid (call->handle (), first_rid, parts_, part_count_, flags,
                                        user_context_, completion_id_out_);
             case operation_kind_t::raw_publish:
-                return zlink_publish (handle, state_.raw.topic.c_str (),
+                return zlink_publish (call->handle (), state_.raw.topic.c_str (),
                                       parts_, part_count_, flags);
             default:
                 return ZLINK_SUBMIT_INVALID_ARGUMENT;
@@ -138,9 +138,9 @@ inline bool submit_raw_request_state (
             && state_.kind != operation_kind_t::raw_routed_request)
         || !completion_id_out_)
         throw_invalid_argument ();
-    void *handle = nullptr;
+    std::optional<socket_call_t> call;
     try {
-        handle = submit_native_handle (state_.raw.socket);
+        call.emplace (submit_handle (state_.raw.socket));
     }
     catch (...) {
         restore_sources ();
@@ -160,7 +160,7 @@ inline bool submit_raw_request_state (
         : 0u;
     *completion_id_out_ = 0;
     auto submit_record = [&] (zlink_msg_t *parts_, size_t part_count_) {
-        return zlink_request (handle, target, parts_, part_count_,
+        return zlink_request (call->handle (), target, parts_, part_count_,
           static_cast<zlink_send_flags_t> (static_cast<int> (state_.flags)),
           timeout, user_context_, completion_id_out_);
     };

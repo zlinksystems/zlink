@@ -12,6 +12,14 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.28.0]
+
+### Fixed
+
+- Do not reserve a completion slot or register a WRITABLE wait token for a backpressured `DONTWAIT` SEND when both `user_context_` and `completion_id_out_` are NULL; the call still returns `ZLINK_SUBMIT_BACKPRESSURED` with `EAGAIN` (#6637; `152b3b84f1`, `e184ad5a8a`).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
 ## [1.27.0]
 
 ### Changed

@@ -6,7 +6,7 @@ Uses Core 1.28.0.
 
 ## Changes
 
-- Removed the send call reservation gate; Core now makes the close race decision in one place (#6627).
+- No C++ binding source changes since 1.27.0.
 
 ## Core 1.28.0 included
 
