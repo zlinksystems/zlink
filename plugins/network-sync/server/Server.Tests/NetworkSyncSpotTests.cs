@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text.Json;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using Zlink.Framework.Contracts.Actors;
@@ -63,6 +64,17 @@ public sealed class NetworkSyncSpotTests
     [Fact]
     public void NullOptionsFailConfiguration() =>
         Assert.Throws<ArgumentNullException>(() => Start(new GameSpot { Opts = null! }));
+
+    [Fact]
+    public void ReferenceInputWithoutMissingInputOverrideLogsOneWarning()
+    {
+        var logger = new CapturingLogger();
+        var spot = new ReferenceInputSpot(new Rig(), logger);
+
+        ((IZLinkSpot)spot).Configure();
+
+        Assert.Contains("MissingInput", Assert.Single(logger.Warnings));
+    }
 
     [Fact]
     public void UnregisteredCodecIsAnArgumentException() =>
@@ -290,6 +302,44 @@ public sealed class NetworkSyncSpotTests
         Assert.Equal(1007 - 1000, delta.Delta);
         // The Framework serializes by the static type, so both forms must be sent as their concrete types.
         Assert.DoesNotContain(typeof(object), FakeProxy.SentTypesOf(run.Session("a")));
+    }
+
+    [Fact]
+    public async Task DeltaAcknowledgementDoesNotMoveBackToAnOlderSnapshot()
+    {
+        var spot = new DeltaSpot { State = 100_000 };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(3);
+        var first = Assert.IsType<NetworkSyncSnapshotV1<int>>(run.Sent("a")[0]);
+
+        run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: first.Anchor.Tick);
+        run.Tick(3);
+        var second = run.Sent("a").OfType<NetworkSyncDeltaSnapshotV1<int>>().Last();
+
+        run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: second.Anchor.Tick);
+        run.Tick(3);
+        run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: first.Anchor.Tick);
+        var before = run.Sent("a").Count;
+        run.Tick(3);
+
+        var next = Assert.IsType<NetworkSyncDeltaSnapshotV1<int>>(run.Sent("a").Skip(before).Last());
+        Assert.Equal(second.Anchor.Tick, next.BaseTick);
+    }
+
+    [Fact]
+    public async Task DeltaBaselineExpiresAfterTheClientRetentionLimit()
+    {
+        var spot = new DeltaSpot { State = 100_000, Opts = new() { TickRate = 1_000, SnapshotRate = 1_000 } };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(1);
+        var first = Assert.IsType<NetworkSyncSnapshotV1<int>>(run.Sent("a")[0]);
+        run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: first.Anchor.Tick);
+
+        run.Tick(130, TimeSpan.FromMilliseconds(1));
+
+        Assert.IsType<NetworkSyncSnapshotV1<int>>(run.Sent("a").Last());
     }
 
     [Fact]
@@ -661,11 +711,11 @@ public sealed class NetworkSyncSpotTests
 
         public IReadOnlyList<object?> Sent(string id) => FakeProxy.SentBy(spot.Rig.Sessions[id]);
 
-        public void Tick(int count)
+        public void Tick(int count, TimeSpan? interval = null)
         {
             for (var i = 0; i < count; i++)
             {
-                spot.Rig.Clock.Advance(TickLength);
+                spot.Rig.Clock.Advance(interval ?? TickLength);
                 spot.RunTimer();
                 LatestTick = spot.LastTick;
             }
@@ -807,6 +857,36 @@ public sealed class NetworkSyncSpotTests
 
         public override void Step(in NetworkSyncStep<int, int> step)
         {
+        }
+    }
+
+    private sealed class ReferenceInputSpot(Rig rig, ILogger logger)
+        : NetworkSyncSpot<ReferenceInputSpot, IZLinkActor, string, int, int>(
+            rig.Context, logger, rig.SessionFor, rig.Clock)
+    {
+        protected override ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
+            string actorId, ZLinkMessage request, CancellationToken ct) =>
+            ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
+
+        public override void Step(in NetworkSyncStep<string, int> step)
+        {
+        }
+
+        public override int Capture() => 0;
+    }
+
+    private sealed class CapturingLogger : ILogger
+    {
+        public List<string> Warnings { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning)
+                Warnings.Add(formatter(state, exception));
         }
     }
 

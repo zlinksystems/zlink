@@ -20,6 +20,7 @@ public readonly ref struct NetworkSyncStep<TInput, TAction>
     /// <summary>One tick length, <c>1 / TickRate</c> seconds truncated to the 100 ns resolution of <see cref="TimeSpan"/>.</summary>
     public TimeSpan DeltaTime { get; }
 
+    /// <summary>The player inputs for this tick. The span is valid only during the <c>Step</c> callback.</summary>
     public ReadOnlySpan<NetworkSyncPlayerInput<TInput, TAction>> Players { get; }
 }
 
@@ -78,8 +79,8 @@ public readonly struct NetworkSyncAction<TAction>
 
     /// <summary>
     /// True only when the validation is Accepted or Clamped and both recorded ticks remain.
-    /// Throws <see cref="InvalidOperationException"/> when <typeparamref name="TRewind"/> differs from the
-    /// <c>INetworkSyncRewindable&lt;T&gt;</c> type of the Spot.
+    /// Throws <see cref="InvalidOperationException"/> on invocation when this Spot has rewind history and
+    /// <typeparamref name="TRewind"/> differs from its configured rewind type.
     /// </summary>
     public bool TryGetRewound<TRewind>(out NetworkSyncRewindFrame<TRewind> frame)
     {

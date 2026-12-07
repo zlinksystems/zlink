@@ -10,11 +10,14 @@ internal sealed class SnapshotRecipient<TState>(
     string actorId, IZLinkBoundSession initialSession, ILogger logger, RewindValidator rewind, ulong snapshotUs,
     ISnapshotDelta<TState>? delta, long retainTicks)
 {
+    internal const int MaximumRetainedTicks = 128;
+
     private IZLinkBoundSession _session = initialSession;
     private Task? _admission;
     private PendingSnapshot? _pending;
     // Snapshots already sent, kept for the delta baseline (12 spec section 2).
     private readonly List<(long Tick, TState State)> _sent = [];
+    private readonly long _retainTicks = Math.Min(retainTicks, MaximumRetainedTicks);
     private long _sentEpoch = long.MinValue;
     private long? _ackedTick;
 
@@ -59,8 +62,14 @@ internal sealed class SnapshotRecipient<TState>(
     /// </summary>
     public void Acknowledge(long epoch, ulong? lastSnapshotTick)
     {
-        _ackedTick = null;
-        if (lastSnapshotTick is not { } tick || epoch != _sentEpoch || tick > long.MaxValue)
+        if (epoch != _sentEpoch)
+            return;
+        if (lastSnapshotTick is not { } tick)
+        {
+            _ackedTick = null;
+            return;
+        }
+        if (tick > long.MaxValue || (_ackedTick is { } acked && tick <= (ulong)acked))
             return;
         foreach (var (sentTick, _) in _sent)
         {
@@ -118,8 +127,8 @@ internal sealed class SnapshotRecipient<TState>(
 
     private void Retain(long tick, TState state)
     {
-        _sent.RemoveAll(entry => entry.Tick <= tick - retainTicks);
-        if (_ackedTick is { } acked && acked <= tick - retainTicks)
+        _sent.RemoveAll(entry => entry.Tick <= tick - _retainTicks);
+        if (_ackedTick is { } acked && acked <= tick - _retainTicks)
             _ackedTick = null;
         _sent.Add((tick, state));
     }
