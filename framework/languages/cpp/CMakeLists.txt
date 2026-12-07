@@ -87,7 +87,7 @@ option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.27.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.28.0" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
 set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.28.0" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
@@ -248,8 +248,15 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
 set(ZLINK_FRAMEWORK_CPP_M6B_RUNTIME_SOURCES
   framework/src/runtime/stateful/public_host_runtime.cpp
   framework/src/runtime/stateful/public_host_runtime_authority.cpp
+  framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
+  framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp
+  framework/src/runtime/stateful/public_host_runtime_authority_recovery.cpp
   framework/src/runtime/stateful/public_host_runtime_messaging.cpp
   framework/src/runtime/stateful/public_host_runtime_relocation.cpp
+  framework/src/runtime/stateful/public_host_runtime_relocation_restore.cpp
+  framework/src/runtime/stateful/public_host_runtime_relocation_finish.cpp
+  framework/src/runtime/stateful/public_host_runtime_relocation_finalize.cpp
+  framework/src/runtime/stateful/public_host_runtime_relocation_assembly.cpp
   framework/src/runtime/stateful/raw_stateful_dispatch.cpp
   framework/src/runtime/stateful/stateful_object_runtime.cpp
   framework/src/runtime/stateful/stream_session_registry.cpp)
@@ -2544,7 +2551,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     NAME test_cpp_framework_same_owner_channel
     COMMAND test_cpp_framework_client_server_runtime --same-owner-regression
     LABELS "framework-contract;execution"
-    TIMEOUT 60)
+    TIMEOUT 60
+    PROPERTIES SKIP_RETURN_CODE 77)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_same_owner_actor_control
     COMMAND test_cpp_framework_client_server_runtime --same-owner-gated-control

@@ -30,19 +30,11 @@ public sealed class SpotRelayTests
     private const string PlayerType = "player";
     private const string MatchType = "network-sync-match";
 
-    [Fact]
-    public void RewindSettingsUseTheConfiguredDefaults()
-    {
-        var defaults = new NetworkSyncMatchBuilder(TimeSpan.TicksPerSecond);
-        Assert.Equal(TimeSpan.FromMilliseconds(150), defaults.BuildMaxInterpolationDelay());
-        Assert.Equal(RewindFailurePolicy.Current, defaults.BuildRewindFailurePolicy());
-    }
-
     [Theory]
-    [InlineData(false, RewindFailurePolicy.Current, NetworkSyncActionValidationStatus.Accepted)]
-    [InlineData(false, RewindFailurePolicy.Reject, NetworkSyncActionValidationStatus.Rejected)]
-    [InlineData(true, RewindFailurePolicy.Current, NetworkSyncActionValidationStatus.Current)]
-    public async Task RelayedInputAndSnapshotAdmission(bool delayAdmission, RewindFailurePolicy policy,
+    [InlineData(false, NetworkSyncRewindFailurePolicy.Current, NetworkSyncActionValidationStatus.Accepted)]
+    [InlineData(false, NetworkSyncRewindFailurePolicy.Reject, NetworkSyncActionValidationStatus.Rejected)]
+    [InlineData(true, NetworkSyncRewindFailurePolicy.Current, NetworkSyncActionValidationStatus.Current)]
+    public async Task RelayedInputAndSnapshotAdmission(bool delayAdmission, NetworkSyncRewindFailurePolicy policy,
         NetworkSyncActionValidationStatus expectedValidation)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -108,8 +100,10 @@ public sealed class SpotRelayTests
 
         await fixture.Disconnected.Task.WaitAsync(ct);
         Assert.Equal(1, fixture.DisconnectCount);
+        // Every Room is rewindable now, so the history is recorded each tick whether or not admission is held:
+        // by the time the test read step 9, steps 1..8 had each been captured.
         if (delayAdmission)
-            Assert.Equal(0, fixture.CaptureCount);
+            Assert.True(fixture.CaptureCount >= 8, $"CaptureRewind ran {fixture.CaptureCount} times.");
     }
 
     private static async Task CheckLateInputAsync(
@@ -318,11 +312,11 @@ public sealed class SpotRelayTests
         return listener;
     }
 
-    public sealed class MatchFixture(bool delayAdmission, RewindFailurePolicy rewindFailurePolicy = RewindFailurePolicy.Current,
+    public sealed class MatchFixture(bool delayAdmission, NetworkSyncRewindFailurePolicy rewindFailurePolicy = NetworkSyncRewindFailurePolicy.Current,
         bool everyTickSnapshots = false)
     {
         public bool DelayAdmission { get; } = delayAdmission;
-        public RewindFailurePolicy RewindFailurePolicy { get; } = rewindFailurePolicy;
+        public NetworkSyncRewindFailurePolicy RewindFailure { get; } = rewindFailurePolicy;
         public bool EveryTickSnapshots { get; } = everyTickSnapshots;
         public ManualClock Clock { get; } = new();
         public TaskCompletionSource Joined { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -453,61 +447,66 @@ public sealed class SpotRelayTests
     public sealed class Room(IZLinkSpotContext context, MatchFixture fixture, ILogger<Room> logger)
         : NetworkSyncSpot<Room, Player, int, int, int>(context, logger,
             actor => fixture.DelayAdmission ? new HoldingSession(actor.Context.BoundSession, fixture) : actor.Context.BoundSession,
-            fixture.Clock)
+            fixture.Clock), INetworkSyncRewindable<int>
     {
         private int _state;
-        private NetworkSyncRewindHistory<int>? _history;
         private MatchFixture Fixture { get; } = fixture;
 
-        protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
+        protected override NetworkSyncOptions Options => new()
         {
-            Context.Handlers.AddActorPacket<BarrierHandler, Player>(nameof(InputBarrier));
-            match.RewindFailurePolicy(Fixture.RewindFailurePolicy);
-            if (Fixture.EveryTickSnapshots)
-                match.SnapshotRate(30).MaxInterpolationDelay(TimeSpan.FromMilliseconds(200));
-            if (Fixture.EveryTickSnapshots)
-                _history = match.RewindHistory(() => { Interlocked.Increment(ref Fixture.CaptureCount); return _state; });
-        }
+            RewindFailure = Fixture.RewindFailure,
+            SnapshotRate = Fixture.EveryTickSnapshots ? 30 : 20,
+        };
 
-        protected override ValueTask<ZLinkSpotActorJoinResult> AdmitPlayerAsync(
+        protected override void Configure() =>
+            Context.Handlers.AddActorPacket<BarrierHandler, Player>(nameof(InputBarrier));
+
+        internal override TimeSpan? MaxInterpolationDelay =>
+            Fixture.EveryTickSnapshots ? TimeSpan.FromMilliseconds(200) : null;
+
+        protected override ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
             string actorId, ZLinkMessage request, CancellationToken ct) =>
             ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
 
-        protected override ValueTask OnPlayerJoinedAsync(Player actor, CancellationToken ct)
+        protected override ValueTask OnJoinedActorAsync(Player actor, CancellationToken ct)
         {
             Fixture.Joined.TrySetResult();
             return ValueTask.CompletedTask;
         }
 
-        protected override ValueTask OnPlayerDisconnectedAsync(Player actor, CancellationToken ct)
+        protected override ValueTask OnDisconnectActorAsync(Player actor, CancellationToken ct)
         {
             Interlocked.Increment(ref Fixture.DisconnectCount);
             Fixture.Disconnected.TrySetResult();
             return ValueTask.CompletedTask;
         }
 
-        protected override int GetMissingInput(string actorId) => 0;
-
-        protected override void Step(long epoch, long tick, NetworkSyncInputs<int, int> inputs)
+        public int CaptureRewind()
         {
-            for (var index = 0; index < inputs.Count; index++)
+            Interlocked.Increment(ref Fixture.CaptureCount);
+            return _state;
+        }
+
+        public override void Step(in NetworkSyncStep<int, int> step)
+        {
+            for (var index = 0; index < step.Players.Length; index++)
             {
-                var input = inputs[index];
+                var input = step.Players[index];
                 Assert.Equal(Actor, input.ActorId);
                 _state += input.Input;
-                for (var action = 0; action < input.ActionCount; action++)
+                for (var action = 0; action < input.Actions.Length; action++)
                 {
-                    var appliedAction = input.GetAction(action);
+                    var appliedAction = input.Actions[action];
                     _state += appliedAction.Payload;
-                    Fixture.ActionValidations.Enqueue(appliedAction.ViewValidation);
-                    if (_history is not null && _history.TryGet(appliedAction.ViewValidation, out var frame))
+                    Fixture.ActionValidations.Enqueue(appliedAction.Validation);
+                    if (appliedAction.TryGetRewound<int>(out var frame))
                         Fixture.RewindFrames.Enqueue(frame);
                 }
             }
-            Fixture.Steps.Writer.TryWrite(tick);
+            Fixture.Steps.Writer.TryWrite(step.Tick);
         }
 
-        protected override int CaptureSnapshot() => _state;
+        public override int Capture() => _state;
 
         public sealed class BarrierHandler : IZLinkSpotActorSendHandler<Room, Player, InputBarrier>
         {

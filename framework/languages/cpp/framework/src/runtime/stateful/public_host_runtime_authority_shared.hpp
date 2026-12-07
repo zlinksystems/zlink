@@ -1,0 +1,62 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+#pragma once
+
+#include "runtime/stateful/public_host_runtime_internal.hpp"
+#include "runtime/execution/task_result.hpp"
+
+namespace zlink::framework::runtime::host
+{
+using public_host_runtime_detail::trace_mesh_host_enabled;
+using ::zlink::framework::detail::mesh_trace_enabled;
+
+struct activation_terminal_t
+{
+    std::function<task_t<void> (bool)> preparation;
+    std::function<void ()> accepted;
+    task_t<void> finish (bool ready = true)
+    {
+        auto prepared = std::exchange (preparation, {});
+        auto terminal = std::exchange (accepted, {});
+        try {
+            if (terminal)
+                terminal ();
+        }
+        catch (...) {
+            if (prepared)
+                prepared (false);
+            throw;
+        }
+        if (prepared)
+            return prepared (ready);
+        return task_t<void> (result_t<void>::success ());
+    }
+    ~activation_terminal_t () noexcept
+    {
+        if (!preparation && !accepted)
+            return;
+        try {
+            auto cleanup = finish (false);
+            detail::observe_task_terminal (cleanup, [] (const result_t<void> &result) {
+                if (!result)
+                    trace_mesh_host ("instance-activation-terminal", result.error ()->what ());
+            });
+        }
+        catch (const std::exception &error) {
+            trace_mesh_host ("instance-activation-terminal", error.what ());
+        }
+        catch (...) {
+            trace_mesh_host ("instance-activation-terminal", "accepted terminal cleanup failed");
+        }
+    }
+};
+
+std::vector<std::byte> ready_user_spot_authority_payload (
+  const stateful::object_ref_t &object, const std::string &stable_type,
+  const object_creation_target_t &target);
+
+task_t<bool>
+release_authority_async (std::shared_ptr<zlink::framework::location_repository_t> store,
+                         authority_key_t authority_key,
+                         std::string expected_store_version,
+                         std::function<task_t<bool> ()> before_delete);
+} // namespace zlink::framework::runtime::host

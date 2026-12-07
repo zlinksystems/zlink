@@ -206,8 +206,8 @@ func runMultiRouterRouterClientRole(cfg multiConfig, endpoint string) perfcommon
 	for i, client := range clients {
 		targets[i] = client.socket
 	}
-	result := runMultiEcho(cfg, targets, func(index int, message *zlink.Message) (zlink.SendSubmission, error) {
-		return perfcommon.SubmitMeasurementSendSubmission(context.Background(), clients[index].socket.SendTo(serverID), message)
+	result := runMultiEcho(cfg, targets, func(index int, payload []byte) (zlink.SendSubmission, error) {
+		return perfcommon.MeasurementParts(clients[index].socket.SendTo(serverID), payload).Submit(context.Background())
 	})
 	if len(clients) > 0 {
 		perfcommon.PrintMultiSocketAutoHWMDetail(
@@ -233,9 +233,7 @@ func validateMultiRouterRoutes(serverID zlink.RoutingID, clients []multiRouterCl
 			if !probeSubmitted && pendingProbe == nil {
 				payload := perfcommon.PreparePayload(msgSize)
 				perfcommon.StampProbePayload(payload)
-				message := perfcommon.NewMessage(payload)
-				submission, sendErr := perfcommon.SubmitMeasurementSendSubmission(
-					context.Background(), client.socket.SendTo(serverID), message)
+				submission, sendErr := perfcommon.MeasurementParts(client.socket.SendTo(serverID), payload).Submit(context.Background())
 				if sendErr != nil {
 					if perfcommon.IsReadyProbeTransient(sendErr) {
 						continue
@@ -450,14 +448,11 @@ func sendMultiRouterStopToken(socket *zlink.RouterSocket, serverID zlink.Routing
 	perfcommon.Must(completionPoller.AddSocket(socket, zlink.PollCompletion, 0))
 	completionEvents := make([]zlink.PollEvent, 1)
 	for attempt := 0; attempt < perfcommon.StopTokenSendAttempts; attempt++ {
-		sent, err := perfcommon.SubmitRoutedPayload(perfcommon.StopToken, func(message *zlink.Message) error {
-			submission, submitErr := socket.SendTo(serverID).MoveMessage(message).Submit(context.Background())
-			if submitErr != nil {
-				return submitErr
-			}
-			return waitMultiSendAdmission(completionPoller, completionEvents, submission)
-		})
-		if err == nil && sent {
+		submission, err := socket.SendTo(serverID).Bytes(perfcommon.StopToken).Submit(context.Background())
+		if err == nil {
+			err = waitMultiSendAdmission(completionPoller, completionEvents, submission)
+		}
+		if err == nil {
 			return
 		}
 		if err != nil && !perfcommon.IsTransient(err) {
