@@ -17,7 +17,7 @@ title: "델타 스냅샷"
 ## 2. 기준 스냅샷과 확인
 
 - 델타는 client가 받았다고 확인한 기준 스냅샷의 틱(`base_tick`)을 기준으로 계산한다. ACK는 같은 match·epoch·연결 세대에서 client가 복원해 보관 중인 틱만 인정하며, 확인된 틱은 단조 증가한다(확정: PM 판정 2026-12-07).
-- 확인은 입력 패킷의 `last_snapshot_tick`을 쓴다. client가 마지막으로 받은 스냅샷의 틱이며, 서버는 이미 이 값으로 RTT 표본을 만든다(`RewindValidator.ObserveInput`, `RewindValidator.cs:71-74`). 새 확인 패킷을 만들지 않는다.
+- 확인은 입력 패킷의 `last_snapshot_tick`을 쓴다. client가 마지막으로 받은 스냅샷의 틱이며, 서버는 이미 이 값으로 RTT 표본을 만든다(`RewindValidator.ObserveInput`, `RewindValidator.cs:70-74`). 새 확인 패킷을 만들지 않는다.
 - 서버는 수신자마다 확인된 가장 최근 틱을 기준으로 삼고, 그 틱의 상태를 보존한다. 서버가 보존하는 틱 수는 `min(⌈(200밀리초 + 허용 보간 지연) × 초당 틱 수⌉ + 1, 128)`이다. 앞 항은 지연 보상 기록 길이(`RewindValidator.HistoryCapacity`), 128은 client가 보관하는 스냅샷 수이다(확정: PM 판정 2026-12-07).
 
 ## 3. 델타와 전체 스냅샷의 선택
@@ -38,7 +38,7 @@ title: "델타 스냅샷"
 
 ## 5. client 적용과 복구
 
-- client는 `base_tick`의 상태를 보관하고 있어야 델타를 적용한다. 보관 중인 스냅샷은 최대 128개이며, 틱 번호가 늘어날 때만 보관한다(`plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/NetworkSyncClient.cs:44` `SnapshotCapacity`, `:347-352`, [예측과 롤백 §3](06-prediction-and-rollback.ko.md#3-보간)).
+- client는 `base_tick`의 상태를 보관하고 있어야 델타를 적용한다. 보관 중인 스냅샷은 최대 128개이며, 틱 번호가 늘어날 때만 보관한다(`plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/NetworkSyncClient.cs:82` `SnapshotCapacity`, `:563-567`, [예측과 롤백 §3](06-prediction-and-rollback.ko.md#3-보간)).
 - 기준을 가지고 있지 않으면 델타를 버리고 입력 패킷의 `last_snapshot_tick`을 `null`로 설정해 전체 재요청을 보낸다. 새 패킷은 없다(확정: PM 판정 2026-12-07). 서버는 ACK가 `null`이면 전체 상태를 보낸다.
 - `Diff`와 `Apply`는 입력 상태를 바꾸지 않고, 반환한 델타와 상태는 보관 기간 동안 불변이다(확정: PM 판정 2026-12-07). 적합성 조건은 `Apply(prev, Diff(prev, cur)) == cur`이며 런타임 체크섬 요구는 없다(확정: PM 판정 2026-12-07).
 
@@ -55,11 +55,8 @@ title: "델타 스냅샷"
 - 관심 영역([13. 관심 영역](13-area-of-interest.ko.md))을 쓰면 수신자마다 `state`가 달라 기준과 델타도 수신자별로 정해야 한다.
 - 예측과 롤백([06](06-prediction-and-rollback.ko.md))은 델타를 적용해 만든 전체 상태로 비교한다.
 
-## 8. 미정과 검증 요구
+## 8. 검증 요구
 
-**미정**
-
-**검증 요구(구현 시)**
 - `INetworkSyncDeltaEncoder`를 구현하지 않은 게임은 모든 스냅샷이 전체이다.
 - 확인된 기준이 있는 수신자에게는 `delta`가 가고 `state`는 가지 않는다.
 - 첫 스냅샷, 재접속, epoch 변경 뒤 첫 스냅샷은 전체이다.

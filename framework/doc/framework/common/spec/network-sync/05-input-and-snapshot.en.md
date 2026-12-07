@@ -13,7 +13,7 @@ title: "Input and snapshot"
 One input packet (`NetworkSyncInputV1`) carries two things.
 
 - Held input (`input`): The player's input state to apply at the target tick (`target_tick`). On a tick with no input, the previous value can be held.
-- One-shot actions (`actions`): A list of actions that must execute only once, such as firing. The previous value is not held. Each action has an `action_id`.
+- One-shot actions (`actions`): A list of actions that must execute only once, such as firing. The previous value is not held. Each action has an `action_id`. Each action keeps the view at the moment it occurred and sends it, and a resend uses the first view ([Lag compensation §1](07-lag-compensation.en.md#1-view-time)).
 
 The input packet also contains the current `match_id` and `epoch`, the time `t1_us` the client sent it, and the tick number `last_snapshot_tick` of the last snapshot received (which can be absent). A full resynchronization request sets this field to `null` ([Delta snapshot §5](12-delta-snapshot.ko.md#5-client-적용과-복구)).
 
@@ -92,7 +92,7 @@ If there is no receiver, no snapshot is built.
 ## 6. Undecided
 
 - Duplicate sending of inputs and how the game changes the input limits are not decided. Delta snapshots and the area of interest are defined in the Korean-only documents 12 and 13.
-- The allowed range of `InputHold`, whether it is 0 or more or has an upper limit, and whether rounding up with `⌈ ⌉` is right are not decided. The default 150 milliseconds is 4.5 ticks at 30 ticks per second, so rounding up gives 5 ticks. Whether 9 ticks at 60 ticks per second is the right behavior has not been measured.
+- The upper limit of `InputHold` and whether rounding up with `⌈ ⌉` is right are not decided (the 0-or-more check is in [Public interface §3](11-public-interface.en.md#3-server-match-options)). The default 150 milliseconds is 4.5 ticks at 30 ticks per second, so rounding up gives 5 ticks. Whether 9 ticks at 60 ticks per second is the right behavior has not been measured.
 - The change of renaming `GetMissingInput` to `MissingInput` and making it optional (abstract to virtual) is in [Public interface §12](11-public-interface.en.md#12-changes-in-0360). Whether most games use `default(TInput)` as "press nothing" has not been checked (unverified).
 - The input size is checked in one place before the server plugin passes the input to the Spot. How the game changes the limit is not decided.
 

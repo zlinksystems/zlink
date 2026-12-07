@@ -83,7 +83,7 @@ client는 서버 스냅샷 사이를 보간해 그릴 상태를 정한다. 스�
 ## 5. 미정
 
 - 예측 기록이 비어 선행량부터 다시 쌓는 구간에서 client가 입력을 보내는 방식은 정하지 않았다.
-- 한 `Advance`가 끝나기 전에 동시에 두 번째 `Advance`를 부르면 두 번째 호출은 `InvalidOperationException`이다. `Dispose` 중 `Advance`를 부르면 `ObjectDisposedException`이다(확정: PM 판정 2026-12-07). `deltaTime`이 0 이하일 때의 동작, dispatch를 대신 부를지, 행동 보관 한도는 정하지 않았다.
+- 한 `Advance`가 끝나기 전에 동시에 두 번째 `Advance`를 부르면 두 번째 호출은 `InvalidOperationException`이다. `Dispose` 중 `Advance`를 부르면 `ObjectDisposedException`이다(확정: PM 판정 2026-12-07). `deltaTime`이 음수이면 `ArgumentOutOfRangeException`이고 0은 허용한다(`NetworkSyncClient.cs:216-217`). dispatch를 대신 부를지, 행동 보관 한도는 정하지 않았다.
 - `Advance`가 돌려주는 값의 재동기화 필요 표시는 지금의 이름 `RequiresResynchronization`을 쓴다. 이 표시는 연결 끊김이 아니라 틱 앞서감의 어긋남을 뜻하기 때문이다.
 
 ## 6. 검증 요구

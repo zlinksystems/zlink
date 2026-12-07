@@ -166,5 +166,5 @@ This section is checked using only the server plugin's public options, the wire 
 
 **Deferred techniques**
 - When the game has not implemented an optional interface, the server sends the same `state` to all receivers at a single snapshot time. A receiver whose previous send has not finished skips that snapshot and gets the latest one at the next time.
-- There is no field representing a delta in wire v1.
+- For a game that does not implement the optional interface, a snapshot carries only `state`.
 - All packets of this package are sent through STREAM.

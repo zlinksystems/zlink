@@ -83,7 +83,7 @@ The prediction record keeps `⌈(lead + interpolation delay + 1,000,000 microsec
 ## 5. Undecided
 
 - How the client sends input in the span where the prediction record is empty and accumulation restarts from the lead is not decided.
-- Calling a second `Advance` while one is still running throws `InvalidOperationException`. Calling `Advance` during `Dispose` throws `ObjectDisposedException` (decided: PM ruling 2026-12-07). Behavior when `deltaTime` is 0 or less, whether `Advance` calls connector dispatch, and the one-shot action storage limit are not decided.
+- Calling a second `Advance` while one is still running throws `InvalidOperationException`. Calling `Advance` during `Dispose` throws `ObjectDisposedException` (decided: PM ruling 2026-12-07). A negative `deltaTime` throws `ArgumentOutOfRangeException`, and 0 is allowed (`NetworkSyncClient.cs:216-217`). Whether `Advance` calls connector dispatch, and the one-shot action storage limit are not decided.
 - The resynchronization-needed flag in the value `Advance` returns keeps today's name `RequiresResynchronization`, because it means a mismatch of the tick lead, not a disconnection.
 
 ## 6. Verification requirements

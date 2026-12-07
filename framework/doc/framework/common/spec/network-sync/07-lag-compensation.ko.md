@@ -53,7 +53,7 @@ client는 일회성 행동을 보낼 때, 그 행동을 한 순간에 화면에 
 게임은 매치 Spot에서 `INetworkSyncRewindable<TRewind>`를 구현해 틱마다 상태를 돌려주는 `CaptureRewind()`를 줄 수 있다.
 
 - 서버는 틱을 실행할 때마다 그 틱의 상태를 `CaptureRewind()`로 저장한다. 보관 틱 수는 `⌈(200밀리초 + 허용 보간 지연) × 초당 틱 수⌉ + 1`이다. 그보다 오래된 틱은 같은 자리에 덮어쓴다.
-- 게임은 행동의 `TryGetRewound`로 기록을 조회한다(검증 결과는 `NetworkSyncAction.Validation`으로 볼 수 있다. 관계는 [공개 인터페이스 §4.2](11-public-interface.ko.md#42-지연-보상-조회)). 결과가 `Accepted` 또는 `Clamped`이고 `from_tick`과 `to_tick`의 기록이 모두 있을 때만 두 상태와 비율을 돌려준다. 그 밖이면 조회가 실패한다.
+- 게임은 행동의 `TryGetRewound`로 기록을 조회한다(`T`가 구성된 `TRewind`와 다르면 호출 시 `InvalidOperationException`이다(확정: PM 판정 2026-12-07). 검증 결과는 `NetworkSyncAction.Validation`으로 볼 수 있다. 관계는 [공개 인터페이스 §4.2](11-public-interface.ko.md#42-지연-보상-조회)). 결과가 `Accepted` 또는 `Clamped`이고 `from_tick`과 `to_tick`의 기록이 모두 있을 때만 두 상태와 비율을 돌려준다. 그 밖이면 조회가 실패한다.
 - 시간축을 다시 맞추면 기록을 모두 비운다.
 - 움직이는 벽이나 문처럼 판정에 영향을 주는 객체는 게임이 `CaptureRewind()`가 돌려주는 값에 포함해야 한다. 서버는 어떤 객체인지 판단하지 않는다.
 

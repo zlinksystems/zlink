@@ -119,7 +119,7 @@ public enum NetworkSyncRewindFailurePolicy { Reject, Current, Clamp }
 - `InputHold`: how long to hold the previous input when input stops arriving. Default 150 milliseconds. It must be 0 or more. The server holds for up to `⌈InputHold / tick length⌉` ticks. [Input and snapshot §3](05-input-and-snapshot.en.md#3-deciding-the-input-used-for-a-tick) owns the rule.
 - `LateAction`: the policy for a one-shot action that arrives after its target tick. The values are `Drop` and `NextTick`, and the default is `Drop`. [Overload and late actions §2](09-overload-and-late-actions.en.md#2-late-one-shot-actions) owns it.
 - `RewindFailure`: the policy when the view-time validation of an action fails. The values are `Reject`, `Current`, and `Clamp`, and the default is `Current`. [Lag compensation](07-lag-compensation.en.md) owns the meaning of the values. It matters only to a game that implements the rewind contract (`INetworkSyncRewindable`).
-- `Codec`: the content type string of the Framework codec that serializes `TInput`, `TAction`, `TState` (and the delta `TDelta`). The default is JSON (`application/json`). The codecs the Framework provides are JSON, Protobuf (`application/x-protobuf`, `ZLinkProtobufCodec`), and MessagePack (`application/x-msgpack`, `ZLinkMessagePackCodec`), and the codec registry finds a codec by the content type string (`framework/languages/dotnet/src/Zlink.Framework/Runtime/Codecs/ZLinkCodecRegistryBuilder.cs`, `framework/languages/dotnet/src/Zlink.Framework.Codecs.Protobuf/ZLinkProtobufCodec.cs`, `framework/languages/dotnet/src/Zlink.Framework.Codecs.MessagePack/ZLinkMessagePackCodec.cs`, on origin/main). Supporting JSON, Protobuf, and MessagePack is the goal (decided: 07:53 codec support). In 0.36.0 the network-sync server and Unity client support JSON only, and Protobuf and MessagePack are proposals (the server throws `NotSupportedException` in the configuration step, `plugins/network-sync/server/Server/NetworkSyncOptions.cs:57`). Wire v1 encodes the packets and game-owned `input`, `payload`, and `state` as JSON; the Unity client rejects a connector with a non-default `PayloadCodec`.
+- `Codec`: the content type string of the Framework codec that serializes `TInput`, `TAction`, `TState` (and the delta `TDelta`). The default is JSON (`application/json`). The accepted values are the three fixed Framework default codecs (`application/json`, `application/x-protobuf`, `application/x-msgpack`, case-insensitive); any other value throws `ArgumentException` in the configuration step (`NetworkSyncOptions.cs:20, 52-54`). The codecs the Framework provides are JSON, Protobuf (`application/x-protobuf`, `ZLinkProtobufCodec`), and MessagePack (`application/x-msgpack`, `ZLinkMessagePackCodec`), and the codec registry finds a codec by the content type string (`framework/languages/dotnet/src/Zlink.Framework/Runtime/Codecs/ZLinkCodecRegistryBuilder.cs`, `framework/languages/dotnet/src/Zlink.Framework.Codecs.Protobuf/ZLinkProtobufCodec.cs`, `framework/languages/dotnet/src/Zlink.Framework.Codecs.MessagePack/ZLinkMessagePackCodec.cs`, on origin/main). Supporting JSON, Protobuf, and MessagePack is the goal (decided: 07:53 codec support). In 0.36.0 the network-sync server and Unity client support JSON only, and Protobuf and MessagePack are proposals (the server throws `NotSupportedException` in the configuration step, `plugins/network-sync/server/Server/NetworkSyncOptions.cs:57`). Wire v1 encodes the packets and game-owned `input`, `payload`, and `state` as JSON; the Unity client rejects a connector with a non-default `PayloadCodec`.
 - When it is read: the server reads `Options` only once in the configuration step and checks all of its values. A change in what `Options` returns after it is read is not reflected. An undefined enum value or an out-of-range value is an `ArgumentOutOfRangeException`, and the same exception is passed out of Spot configuration. If `Options` returns `null`, it is an `ArgumentNullException`.
 - There is no rule of setting each option only once, and there is no builder.
 - The options object is used by reading `Options` once in the configuration step. The Spot sets `Options` by overriding it (decided: 07:52 recommended decision).
@@ -130,6 +130,7 @@ public enum NetworkSyncRewindFailurePolicy { Reject, Current, Clamp }
 **Rewind record**
 - A game that wants lag compensation also implements `INetworkSyncRewindable<TRewind>` on the match Spot. Right after running one simulation tick, the server calls `CaptureRewind()` and keeps the record of that tick. The returned value must be immutable afterward. The record is a fixed-size ring indexed by tick number, and it is cleared when the timeline is re-aligned ([Lag compensation](07-lag-compensation.en.md)).
 - The server decides `TRewind` in the configuration step by reading the `T` of `INetworkSyncRewindable<T>` that the Spot implements (decided: 07:52 recommended decision). If the `T` of an action's `TryGetRewound<T>` differs from this value, the call throws `InvalidOperationException` (decided: PM ruling 2026-12-07). If one Spot implements `INetworkSyncRewindable` with two different `T`, which `T` is used is undecided (§10).
+- If one Spot implements `INetworkSyncRewindable<T>` with two or more different `T`, the configuration step throws `InvalidOperationException` (`NetworkSyncSpot.cs:151-152`, decided: PM ruling 2026-12-08).
 - A game that does not implement it keeps no record, and `TryGetRewound` is always `false`.
 
 ```csharp
@@ -175,7 +176,7 @@ public readonly struct NetworkSyncAction<TAction>
 ```
 
 - `Epoch` is the timeline number and `Tick` is the tick number the server counts. `LastAppliedInputTick` is the tick at which that player's input was last applied, and it is `null` if there is none yet (decided: 07:52 recommended decision).
-- `Players` are the players whose input was decided for this tick. An element of a `ReadOnlySpan` cannot be a `ref struct`, so `NetworkSyncPlayerInput` is a `readonly struct` and `Players` is a `ReadOnlySpan` (decided: 07:52 recommended decision; the v2 document made `NetworkSyncPlayerInput` a `ref struct`).
+- The `Players` span and each player's `Actions` span are valid only inside the `Step` call. If a copy must be kept after the call, the game makes it (decided: PM ruling 2026-12-07). `Players` are the players whose input was decided for this tick. An element of a `ReadOnlySpan` cannot be a `ref struct`, so `NetworkSyncPlayerInput` is a `readonly struct` and `Players` is a `ReadOnlySpan` (decided: 07:52 recommended decision; the v2 document made `NetworkSyncPlayerInput` a `ref struct`).
 - `DeltaTime` is the length of one tick and is `1 / TickRate` seconds rounded down to 100-nanosecond units (decided: PM ruling 2026-12-07). The game uses it to compute movement and does not have to know `TickRate` separately.
 - `Input` is one of the input received on this tick, the held previous input, or the value `MissingInput` produced. `Source` (`Received`, `Held`, `Missing`) tells which. The wire's `used_fallback_input` is true for `Held` and `Missing`. [Input and snapshot §3](05-input-and-snapshot.en.md#3-deciding-the-input-used-for-a-tick) owns the rule.
 - The `Id` in `Actions` is the `action_id` the client attached. `Validation` is `null` for an action without a view time, and otherwise it is the server's validation result. The rewind query for an action that carries a view time is done with `TryGetRewound` of §4.2.
@@ -222,6 +223,7 @@ public sealed class NetworkSyncClient<TInput, TAction, TState> : IDisposable
         INetworkSyncPredictor<TInput, TAction, TState> predictor, int maxRecordBytes = 1_048_576);
     public NetworkSyncClient<TInput, TAction, TState> WithDeltaDecoder<TDelta>(
         INetworkSyncDeltaDecoder<TState, TDelta> decoder);
+    public bool RequiresResynchronization { get; }
     public void Dispose();
 }
 
@@ -248,7 +250,8 @@ public readonly struct NetworkSyncFrame<TState>
 - `NetworkSyncFrame`: the one frame that `Advance` returns. When `HasState` is `false`, there is no state to draw yet (before ready, or the hold time ended with no new snapshot), and values other than `RequiresResynchronization` are not used. When it is `true`, it holds the two snapshots to draw now (`From`, `To`) and the ratio `Ratio` between them. When `FromTick` equals `ToTick` (`IsHolding`), the last snapshot is shown as is and `Ratio` is 0. It has the same content as the 0.35.x `SnapshotPair`. [Timeline anchor](03-timeline-anchor.en.md) owns the rule.
 - `RequiresResynchronization` is always valid regardless of `HasState`. When true, dispose this client, create a new client, and call `Attach` (decided: PM ruling 2026-12-07).
 - The client's internal event `SnapshotRejected` (when a snapshot whose delta failed to apply is discarded) is not public. Whether a public event is needed is not decided (§10).
-- Calling a second `Advance` before the first completes throws `InvalidOperationException`. Calling `Advance` during `Dispose` throws `ObjectDisposedException` (decided: PM ruling 2026-12-07).
+- Calling a second `Advance` before the first completes throws `InvalidOperationException`. Calling `Advance` during `Dispose` throws `ObjectDisposedException` (decided: PM ruling 2026-12-07). A negative `deltaTime` throws `ArgumentOutOfRangeException`, and 0 is allowed.
+- `WithDeltaDecoder` throws `ArgumentNullException` when `decoder` is `null`, `InvalidOperationException` when a decoder is already registered, and `ObjectDisposedException` after `Dispose` (`NetworkSyncClient.cs:156-158`).
 - `Dispose()`: releases the handler registrations and the connector reference. It may be called more than once.
 
 ### 6.1 Prediction
@@ -359,7 +362,7 @@ while (running)
 
 ## 8. Optional interfaces
 
-The game opts in to the delta snapshot and the area of interest by implementing an interface. A game that does not implement them receives the full-state `Capture()` for every receiver. The delta snapshot and area of interest behavior is defined in the Korean-only drafts 12, Delta snapshot, and 13, Area of interest.
+The game opts in to the delta snapshot and the area of interest by implementing an interface. A game that does not implement them receives the full-state `Capture()` for every receiver. The delta snapshot and area of interest behavior is defined in the Korean-only documents 12, Delta snapshot, and 13, Area of interest.
 
 ```csharp
 public interface INetworkSyncInterest<TState>
@@ -381,9 +384,9 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 ```
 
 - `INetworkSyncInterest<TState>.CaptureFor(recipientActorId)`: returns a different state for each receiver. When the game implements this interface on the match Spot, the server calls it once per receiver at each snapshot time. The returned value must be immutable after capture. The name differs from `Capture` to avoid an overload (decided: 07:52 recommended decision). When this interface is implemented, the server does not call the argument-less `Capture()`, and because `Capture()` is `virtual` in the base class, the game is exempt from implementing `Capture()` (decided: approved 07:08).
-- `INetworkSyncDeltaEncoder<TState, TDelta>.Diff(previous, current)`: used by the server. It returns the difference between two states as `TDelta`. `INetworkSyncDeltaDecoder<TState, TDelta>.Apply(baseline, delta)`: used by the client. It returns the full state made by applying the delta to the base state. The applied result must equal the full state of the same tick. They are split in two so that the server and the client do not share one interface (decided: 07:52 recommended decision). One class may implement both.
+- `INetworkSyncDeltaEncoder<TState, TDelta>.Diff(previous, current)`: used by the server. It returns the difference between two states as `TDelta`. `INetworkSyncDeltaDecoder<TState, TDelta>.Apply(baseline, delta)`: used by the client. It returns the full state made by applying the delta to the base state. The applied result must equal the full state of the same tick. They are split in two so that the server and the client do not share one interface (decided: 07:52 recommended decision). One class may implement both. If the `TState` of the `INetworkSyncDeltaEncoder` the Spot implements differs from the Spot's `TState`, or the Spot implements it more than once, the configuration step throws `InvalidOperationException` (`NetworkSyncSpot.cs:151-152`, `:172-175`, decided: PM ruling 2026-12-08).
 - The server decides whether to use them by whether the game's match Spot implements `INetworkSyncDeltaEncoder`. The client registers an object that implements `INetworkSyncDeltaDecoder` with `WithDeltaDecoder<TDelta>(decoder)` (decided: the registration name approved at 08:48 was `UseDeltaDecoder`; the fluent name `WithDeltaDecoder`, which returns the client, was approved at 17:05 on 2026-12-07). `TDelta` is also serialized with the option `Codec`.
-- When both interfaces are implemented, the base of the delta differs for each receiver (Korean-only draft 13, Area of interest, §5).
+- When both interfaces are implemented, the base of the delta differs for each receiver (Korean-only document 13, Area of interest, §5).
 
 ## 9. Not in the public interface
 
@@ -411,11 +414,9 @@ A path where the game does not inherit the base class, implements only `INetwork
 
 This section holds only what could not be decided. Other design decisions are written in the body above with their approval basis, and those without one say so in place.
 
-- How to handle a Spot that implements `INetworkSyncRewindable` with two or more different `T`.
 - Whether a public event is needed for the client to tell the game when it discards a snapshot whose delta failed to apply (today there is only the internal `SnapshotRejected` and the `FullSnapshotRequired` flag).
-- Whether `Advance` can become a synchronous call (unverified), and the final form of whether `Advance` calls the connector's dispatch itself ([Prediction and rollback §5](06-prediction-and-rollback.en.md#5-undecided)). The proposal is a `ValueTask` and the game calls dispatch (decided: 07:52 recommended decision).
-- Whether to ignore an anchor with a different `snapshot_us` in the same `epoch` ([Timeline anchor §5](03-timeline-anchor.en.md#5-undecided)). The rule for writing an omittable field in the wire is written as a proposal in the wire-owning document [wire v1](../../../../../../plugins/network-sync/protocol/README.md).
-- The rewind record rule per receiver when one Spot uses `INetworkSyncRewindable` together with area of interest or delta (Korean-only draft 13, Area of interest, §4).
+- Whether `Advance` can become a synchronous call (unverified), and the final form of whether `Advance` calls the connector's dispatch itself ([Prediction and rollback §5](06-prediction-and-rollback.en.md#5-undecided)). 0.36.0 uses a `ValueTask` and the game calls dispatch (decided: 07:52 recommended decision).
+- Whether to ignore an anchor with a different `snapshot_us` in the same `epoch` ([Timeline anchor §5](03-timeline-anchor.en.md#5-undecided)). The rule for writing an omittable field in the wire is defined in the wire-owning document [wire v1](../../../../../../plugins/network-sync/protocol/README.md) and `wire-v1.json`.
 
 ## 11. Verification requirements
 
@@ -434,14 +435,14 @@ This section is checked only through the public options and callbacks of the ser
 **Server callbacks**
 - The value from a player who sent input appears in that player's `Step` input, and `Source` is `Received`. On a tick with no input, `Source` is `Held` within the hold time and `Missing` after it.
 - The `Missing` input of a game that does not implement `MissingInput` is `default(TInput)`. If `TInput` is a reference type and `MissingInput` is not overridden, configuration writes a warning log; it does not throw (decided: PM ruling 2026-12-07).
-- `DeltaTime` of the `Step` input view is `1 / TickRate` seconds.
+- `DeltaTime` of the `Step` input view is `1 / TickRate` seconds, rounded down to 100 nanoseconds (decided: PM ruling 2026-12-07).
 - `OnActorJoinAsync` is `abstract`. Initialization order is handler registration and option validation by the base class, `Configure`, `OnInitializeAsync`, match timeline creation, then timer registration (decided: PM ruling 2026-12-07).
 - `TryGetRewound` returns `false` for a `Rejected` or `Current` validation result, and `Validation.Status` of the same action tells `Rejected` from `Current`.
 - `Epoch` and the per-player `LastAppliedInputTick` of the input view equal the server's values.
 
 **Optional interfaces**
 - A game that implements neither `INetworkSyncInterest` nor `INetworkSyncDeltaEncoder` receives the same full state for every receiver.
-- The remaining checks are defined by the Korean-only drafts 12, Delta snapshot (§8), and 13, Area of interest (§6).
+- The remaining checks are defined by the Korean-only documents 12, Delta snapshot (§8), and 13, Area of interest (§6).
 
 **Session connection**
 - An input packet of length 0 is not passed to the Actor, and `TryRelayAsync` returns `true`.
@@ -476,11 +477,11 @@ This section records only what changed in the public interface from 0.35.x to 0.
 | Input source | `UsedFallbackInput` (bool) | `Source` (`Received`, `Held`, `Missing`) | The old property was removed. The wire `used_fallback_input` stays | Approved 07:05 (v2 §2.1). Removing the old property: the owner's decision 2026-12-07 08:27 |
 | Tick length | The game must know `TickRate` separately | `DeltaTime` of the input view | An addition, so no impact | Approved 07:05 (v2 §2.1) |
 | Lag compensation | The record object returned by `RewindHistory(capture)` of the builder is kept in a Spot field and queried with `NetworkSyncAction.ViewValidation` and `TryGet` | Implement `INetworkSyncRewindable<TRewind>.CaptureRewind()`, then `NetworkSyncAction.Validation` (public `NetworkSyncActionValidation`) and `TryGetRewound` | The record object and the registration step go away (`RewindHistory` of the builder was removed). `ViewValidation` is renamed `Validation`. `RewindFailurePolicy` becomes `NetworkSyncRewindFailurePolicy` | 07:52 recommended decision (reading `TRewind`, public `Validation`) |
-| Client constructor | `snapshotInterval` argument | No argument, the server announces it with `snapshot_us` of the anchor | Code that passed the argument becomes a compile error. An old server that does not send `snapshot_us` makes the client use 50 milliseconds | Removing `snapshotInterval`: approved 07:05 (v2 §2.3). Anchor `snapshot_us`: 07:52 recommended decision. Adding the wire field: proposal, together with the wire document revision |
+| Client constructor | `snapshotInterval` argument | No argument, the server announces it with `snapshot_us` of the anchor | Code that passed the argument becomes a compile error. An old server that does not send `snapshot_us` makes the client use 50 milliseconds | Removing `snapshotInterval`: approved 07:05 (v2 §2.3). Anchor `snapshot_us`: 07:52 recommended decision. Wire field: defined in the wire v1 README and `wire-v1.json` |
 | Client frame calls | `Update`, `SendInputAsync`, `TryGetInterpolation`, `TryGetClientTickInterval`, `TryGetPredictionTickInterval`, `RequiresResynchronization` | `Advance` (`ValueTask`), `Fire`, `NetworkSyncFrame`. The game calls connector dispatch | Five calls go away. The game's tick-interval wait and sent-action keeping code is removed | `Advance` and `Fire`: approved 07:05 (v2 §2.3). `Advance` as a `ValueTask` and the game calling dispatch: 07:52 recommended decision (v2 is synchronous) |
 | Prediction callback | `RunTick(tick, input, replay)` | `RunTick(in NetworkSyncPredictionTick<TInput,TAction> tick)`; `readonly ref struct` provides `Tick`, `Input`, `Actions`, `DeltaTime`, and `IsReplay` | The replay record stores actions and supplies the same actions and tick duration; action bytes count toward `maxRecordBytes` | Decided: owner 09:06 · PM 09:08 |
 | Advance catch-up | One input per call | Up to 4 ticks per call | More than 4 ticks behind follows the §2 resynchronization rule | Decided: owner 09:06 · PM 09:08 |
 | Turning on prediction | `MaxRecordBytes` and `Enable()` on the builder `Prediction(predictor)` returns | One call `WithPrediction(predictor, maxRecordBytes)` | The old calls were removed | Turning it on with one call (`EnablePrediction`): 07:52 recommended decision. The `maxRecordBytes` argument: approved at 08:48 (not in the v2 signature). The name `WithPrediction` (returns the client): 17:05 fluent approval |
 | Delta and area of interest | None | Optional interfaces `INetworkSyncDeltaEncoder`, `INetworkSyncDeltaDecoder`, `INetworkSyncInterest` | No impact if not implemented | Approved 07:08 (include and implement), 07:52 recommended decision (`CaptureFor`, Encoder/Decoder split) |
-| Wire | No `snapshot_us` in the anchor | Optional field `snapshot_us` in the anchor (the snapshot delta is Korean-only draft 12) | Wire v1 has no rule for writing an omittable field, so the optional-field rule and `snapshot_us` are written as a proposal in [wire v1](../../../../../../plugins/network-sync/protocol/README.md) | Proposal, together with the wire document revision (protocol README in the same PR) |
+| Wire | No `snapshot_us` in the anchor | Optional field `snapshot_us` in the anchor (the snapshot delta is Korean-only document 12) | Wire v1 has no rule for writing an omittable field, so the optional-field rule and `snapshot_us` are defined in [wire v1](../../../../../../plugins/network-sync/protocol/README.md) | Defined in the wire v1 README and `wire-v1.json` |
 | `Capture()` default | Compiles without the interface or an override (`abstract` becomes `virtual`) | Without the interface and without an override, the configuration step throws `InvalidOperationException` | A game that implements neither is stopped in the configuration step | Decided: the owner approved the recommendation at 08:48 |
