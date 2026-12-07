@@ -760,6 +760,12 @@ internal sealed class MeshReceiveBatch : IDisposable
     public int Count => _entries.Count;
     public MeshReceiveRecord this[int index] => CollectionsMarshal.AsSpan(_entries)[index].Record;
 
+    internal int GetMessageCount(int index)
+    {
+        ref var entry = ref CollectionsMarshal.AsSpan(_entries)[index];
+        return entry.Record.ApplicationPayloadView?.Count ?? entry.Parts.Count;
+    }
+
     public IReadOnlyList<Message> RetainMessage(int index)
     {
         ref var entry = ref CollectionsMarshal.AsSpan(_entries)[index];

@@ -104,7 +104,8 @@ class ReceivedMessage:
         return _msg_to_bytes(self._native_msg())
 
     def read_into(self, buffer, offset=0):
-        return _read_native_msg_into(self._native_msg(), buffer, offset)
+        # Defer the lifetime check until after the buffer exporter has run.
+        return _read_native_msg_into(self._native_msg, buffer, offset)
 
     def close(self):
         if self._closed:
@@ -140,7 +141,7 @@ class _OwnedReceivedMessage(ReceivedMessage):
 
 if _native_extension is not None:
     class _NativeReceivedMessage(_native_extension.ReceivedPartBase, ReceivedMessage):
-        pass
+        routing_id = None
 
 else:
     _NativeReceivedMessage = ReceivedMessage
