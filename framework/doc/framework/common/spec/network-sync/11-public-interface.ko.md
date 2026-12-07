@@ -442,7 +442,7 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 
 **선택 인터페이스**
 - `INetworkSyncInterest`와 `INetworkSyncDeltaEncoder`를 구현하지 않은 게임은 모든 수신자에게 같은 전체 상태를 받는다.
-- 확인 항목의 나머지는 [델타 스냅샷 §8](12-delta-snapshot.ko.md#8-미정과-검증-요구)과 [관심 영역 §6](13-area-of-interest.ko.md#6-미정과-검증-요구)이 정한다.
+- 확인 항목의 나머지는 [델타 스냅샷 §8](12-delta-snapshot.ko.md#8-검증-요구)과 [관심 영역 §6](13-area-of-interest.ko.md#6-미정과-검증-요구)이 정한다.
 
 **session 연결**
 - 길이가 0인 입력 패킷은 Actor로 넘어가지 않고 `TryRelayAsync`는 `true`를 돌려준다.
