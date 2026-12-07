@@ -59,16 +59,6 @@ typedef struct routed_send_op_t
     int submitted;
 } routed_send_op_t;
 
-typedef struct publisher_send_op_t
-{
-    PyObject_HEAD void *handle;
-    PyObject *topic;
-    PyObject *payload;
-    PyObject *parts;
-    int flags;
-    int submitted;
-} publisher_send_op_t;
-
 typedef struct native_parts_owner_t
 {
     PyObject_HEAD zlink_msg_t *parts;
@@ -973,94 +963,20 @@ static PyObject *validated_topic_bytes (PyObject *topic)
     return topic_bytes;
 }
 
-static int publisher_send_op_add_message (publisher_send_op_t *op, PyObject *payload)
+static PyObject *publish_payload_sync (void *handle, const char *topic,
+                                       PyObject *payload, int multipart, int flags)
 {
-    if (op->parts)
-        return PyList_Append (op->parts, payload);
-    if (!op->payload) {
-        Py_INCREF (payload);
-        op->payload = payload;
-        return 0;
-    }
-
-    PyObject *parts = PyList_New (2);
-    if (!parts)
-        return -1;
-    PyList_SET_ITEM (parts, 0, op->payload);
-    Py_INCREF (payload);
-    PyList_SET_ITEM (parts, 1, payload);
-    op->payload = NULL;
-    op->parts = parts;
-    return 0;
-}
-
-static void publisher_send_op_dealloc (publisher_send_op_t *op)
-{
-    Py_XDECREF (op->topic);
-    Py_XDECREF (op->payload);
-    Py_XDECREF (op->parts);
-    Py_TYPE (op)->tp_free ((PyObject *) op);
-}
-
-static PyObject *publisher_send_op_message (publisher_send_op_t *op, PyObject *payload)
-{
-    if (op->submitted)
-        return raise_submit_error (ZLINK_SUBMIT_INVALID_STATE, 0), NULL;
-    if (publisher_send_op_add_message (op, payload) != 0)
-        return NULL;
-    Py_INCREF (op);
-    return (PyObject *) op;
-}
-
-static PyObject *publisher_send_op_messages (publisher_send_op_t *op, PyObject *args)
-{
-    Py_ssize_t count = PyTuple_GET_SIZE (args);
-    if (op->submitted)
-        return raise_submit_error (ZLINK_SUBMIT_INVALID_STATE, 0), NULL;
-    for (Py_ssize_t i = 0; i < count; ++i) {
-        if (publisher_send_op_add_message (op, PyTuple_GET_ITEM (args, i)) != 0)
-            return NULL;
-    }
-    Py_INCREF (op);
-    return (PyObject *) op;
-}
-
-static PyObject *publisher_send_op_flags (publisher_send_op_t *op, PyObject *flags)
-{
-    long value = 0;
-    if (op->submitted)
-        return raise_submit_error (ZLINK_SUBMIT_INVALID_STATE, 0), NULL;
-    value = PyLong_AsLong (flags);
-    if (value == -1 && PyErr_Occurred ())
-        return NULL;
-    op->flags = (int) value;
-    Py_INCREF (op);
-    return (PyObject *) op;
-}
-
-static PyObject *publisher_send_op_submit (publisher_send_op_t *op, PyObject *Py_UNUSED (ignored))
-{
-    PyObject *payload = NULL;
     prepared_parts_t prepared;
-    Py_ssize_t close_from = 0;
-    const char *topic = NULL;
     int rc = ZLINK_SUBMIT_OK;
     int err = 0;
 
-    if (op->submitted)
-        return raise_submit_error (ZLINK_SUBMIT_INVALID_STATE, 0), NULL;
-    payload = op->parts ? op->parts : op->payload;
-    if (!payload)
-        return raise_submit_error (ZLINK_SUBMIT_INVALID_ARGUMENT, 0), NULL;
-
-    if (!op->parts) {
+    if (!multipart) {
         Py_buffer view = {0};
         const char *payload_data = NULL;
         Py_ssize_t payload_size = 0;
         int has_view = 0;
         zlink_msg_t part;
 
-        op->submitted = 1;
         if (PyByteArray_Check (payload)) {
             payload_data = PyByteArray_AS_STRING (payload);
             payload_size = PyByteArray_GET_SIZE (payload);
@@ -1089,84 +1005,66 @@ static PyObject *publisher_send_op_submit (publisher_send_op_t *op, PyObject *Py
         if (payload_size > 0)
             memcpy (zlink_msg_data (&part), payload_data, (size_t) payload_size);
 
-        topic = PyBytes_AS_STRING (op->topic);
         Py_BEGIN_ALLOW_THREADS rc = zlink_publish (
-          op->handle, topic, &part, 1, (zlink_send_flags_t) op->flags);
+          handle, topic, &part, 1, (zlink_send_flags_t) flags);
         if (rc != ZLINK_SUBMIT_OK)
             err = zlink_errno ();
         Py_END_ALLOW_THREADS
 
-          if (has_view) PyBuffer_Release (&view);
-        if (rc == ZLINK_SUBMIT_OK)
-            Py_RETURN_TRUE;
-        if ((op->flags & ZLINK_DONTWAIT) && rc == ZLINK_SUBMIT_BACKPRESSURED)
-            Py_RETURN_FALSE;
-        raise_submit_error (rc, err);
-        return NULL;
+        if (has_view)
+            PyBuffer_Release (&view);
+        goto project_result;
     }
 
-    if (prepare_parts (payload, &prepared) != 0)
+    /* Buffer exporters may reenter Python. Hold every staged part while
+     * preparing native storage, even if the caller changes its list. */
+    PyObject *parts = PyList_AsTuple (payload);
+    if (!parts)
         return NULL;
-    close_from = prepared.count;
-    topic = PyBytes_AS_STRING (op->topic);
-    op->submitted = 1;
+    int prepared_ok = prepare_parts (parts, &prepared);
+    Py_DECREF (parts);
+    if (prepared_ok != 0)
+        return NULL;
 
     Py_BEGIN_ALLOW_THREADS rc = zlink_publish (
-      op->handle, topic, prepared.parts, (size_t) prepared.count,
-      (zlink_send_flags_t) op->flags);
+      handle, topic, prepared.parts, (size_t) prepared.count,
+      (zlink_send_flags_t) flags);
     if (rc != ZLINK_SUBMIT_OK)
         err = zlink_errno ();
     Py_END_ALLOW_THREADS
 
-      release_prepared_parts (&prepared, close_from);
+    release_prepared_parts (&prepared, prepared.count);
+project_result:
     if (rc == ZLINK_SUBMIT_OK)
-        Py_RETURN_TRUE;
-    if ((op->flags & ZLINK_DONTWAIT) && rc == ZLINK_SUBMIT_BACKPRESSURED)
-        Py_RETURN_FALSE;
+        Py_RETURN_NONE;
+    if ((flags & ZLINK_DONTWAIT) && rc == ZLINK_SUBMIT_BACKPRESSURED)
+        err = EAGAIN;
     raise_submit_error (rc, err);
     return NULL;
 }
 
-static PyMethodDef publisher_send_op_methods[] = {
-  {"message", (PyCFunction) publisher_send_op_message, METH_O, "Add one payload part."},
-  {"messages", (PyCFunction) publisher_send_op_messages, METH_VARARGS, "Add payload parts."},
-  {"flags", (PyCFunction) publisher_send_op_flags, METH_O, "Set send flags."},
-  {"submit", (PyCFunction) publisher_send_op_submit, METH_NOARGS, "Submit topic payload parts."},
-  {NULL, NULL, 0, NULL},
-};
-
-static PyTypeObject publisher_send_op_type = {
-  PyVarObject_HEAD_INIT (NULL, 0).tp_name = "zlink._native._zlink_native.PublisherSendOp",
-  .tp_basicsize = sizeof (publisher_send_op_t),
-  .tp_dealloc = (destructor) publisher_send_op_dealloc,
-  .tp_flags = Py_TPFLAGS_DEFAULT,
-  .tp_methods = publisher_send_op_methods,
-};
-
-static PyObject *py_publisher_send_op (PyObject *self, PyObject *args)
+static PyObject *py_publish_payload_sync (PyObject *self, PyObject *const *args,
+                                          Py_ssize_t nargs)
 {
-    unsigned long long handle_value = 0;
-    PyObject *topic = NULL;
-    publisher_send_op_t *op = NULL;
-
     (void) self;
-    if (!PyArg_ParseTuple (args, "KO", &handle_value, &topic))
-        return NULL;
-    op = PyObject_New (publisher_send_op_t, &publisher_send_op_type);
-    if (!op)
-        return NULL;
-    op->handle = (void *) (uintptr_t) handle_value;
-    op->topic = NULL;
-    op->payload = NULL;
-    op->parts = NULL;
-    op->flags = 0;
-    op->submitted = 0;
-    op->topic = validated_topic_bytes (topic);
-    if (!op->topic) {
-        Py_DECREF (op);
+    if (nargs != 5) {
+        PyErr_SetString (PyExc_TypeError, "publish_payload_sync takes five arguments");
         return NULL;
     }
-    return (PyObject *) op;
+    unsigned long long handle = PyLong_AsUnsignedLongLongMask (args[0]);
+    if (handle == (unsigned long long) -1 && PyErr_Occurred ())
+        return NULL;
+    PyObject *topic_bytes = validated_topic_bytes (args[1]);
+    if (!topic_bytes)
+        return NULL;
+    long flags = PyLong_AsLong (args[4]);
+    PyObject *result = NULL;
+    if (flags != -1 || !PyErr_Occurred ())
+        result = publish_payload_sync ((void *) (uintptr_t) handle,
+                                       PyBytes_AS_STRING (topic_bytes), args[2],
+                                       args[3] == Py_True, (int) flags);
+    Py_DECREF (topic_bytes);
+    return result;
 }
 
 static void close_received_parts (received_parts_t *received)
@@ -1775,8 +1673,8 @@ static PyMethodDef zlink_native_methods[] = {
   {"socket_send_op", py_socket_send_op, METH_O, "Create a native simple socket send builder."},
   {"routed_send_op", py_routed_send_op, METH_VARARGS,
    "Create a native routed socket send builder."},
-  {"publisher_send_op", py_publisher_send_op, METH_VARARGS,
-   "Create a native publisher send builder."},
+  {"publish_payload_sync", (PyCFunction) (void (*)(void)) py_publish_payload_sync,
+   METH_FASTCALL, "Submit payload staged by PublishOp."},
   {"send_parts", py_send_parts, METH_VARARGS,
    "Submit multipart payload parts through zlink_send."},
   {"send_parts_rid", py_send_parts_rid, METH_VARARGS,
@@ -1810,8 +1708,6 @@ PyMODINIT_FUNC PyInit__zlink_native (void)
         return NULL;
     if (PyType_Ready (&routed_send_op_type) < 0)
         return NULL;
-    if (PyType_Ready (&publisher_send_op_type) < 0)
-        return NULL;
     if (PyType_Ready (&native_parts_owner_type) < 0)
         return NULL;
     if (PyType_Ready (&received_part_base_type) < 0)
@@ -1839,12 +1735,6 @@ PyMODINIT_FUNC PyInit__zlink_native (void)
     Py_INCREF (&routed_send_op_type);
     if (PyModule_AddObject (module, "TargetSendOp", (PyObject *) &routed_send_op_type) != 0) {
         Py_DECREF (&routed_send_op_type);
-        Py_DECREF (module);
-        return NULL;
-    }
-    Py_INCREF (&publisher_send_op_type);
-    if (PyModule_AddObject (module, "PublisherSendOp", (PyObject *) &publisher_send_op_type) != 0) {
-        Py_DECREF (&publisher_send_op_type);
         Py_DECREF (module);
         return NULL;
     }
