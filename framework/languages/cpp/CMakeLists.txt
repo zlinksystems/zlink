@@ -248,8 +248,15 @@ set(ZLINK_FRAMEWORK_CPP_M6A_RUNTIME_SOURCES
 set(ZLINK_FRAMEWORK_CPP_M6B_RUNTIME_SOURCES
   framework/src/runtime/stateful/public_host_runtime.cpp
   framework/src/runtime/stateful/public_host_runtime_authority.cpp
+  framework/src/runtime/stateful/public_host_runtime_authority_activation.cpp
+  framework/src/runtime/stateful/public_host_runtime_authority_batch.cpp
+  framework/src/runtime/stateful/public_host_runtime_authority_recovery.cpp
   framework/src/runtime/stateful/public_host_runtime_messaging.cpp
   framework/src/runtime/stateful/public_host_runtime_relocation.cpp
+  framework/src/runtime/stateful/public_host_runtime_relocation_restore.cpp
+  framework/src/runtime/stateful/public_host_runtime_relocation_finish.cpp
+  framework/src/runtime/stateful/public_host_runtime_relocation_finalize.cpp
+  framework/src/runtime/stateful/public_host_runtime_relocation_assembly.cpp
   framework/src/runtime/stateful/raw_stateful_dispatch.cpp
   framework/src/runtime/stateful/stateful_object_runtime.cpp
   framework/src/runtime/stateful/stream_session_registry.cpp)
