@@ -37,24 +37,23 @@ func MeasurementPartCount() int {
 	return measurementParts
 }
 
-func SubmitMeasurement(op zlink.PublishOp, message *zlink.Message, flags zlink.SendFlags) (bool, error) {
-	submit := op.MoveMessage(message)
+// MeasurementParts appends an already stamped payload and the benchmark tail.
+func MeasurementParts[S interface{ Bytes([]byte) S }](op interface{ Bytes([]byte) S }, payload []byte) S {
+	submit := op.Bytes(payload)
 	if MeasurementPartCount() == 2 {
-		tail := NewMessageWithSize(0)
-		defer tail.Close()
-		submit = submit.Message(tail)
+		submit = submit.Bytes(nil)
 	}
-	return submit.Flags(flags).Submit(context.Background())
+	return submit
 }
 
-func SubmitMeasurementSendSubmission(ctx context.Context, op zlink.SendOp, message *zlink.Message) (zlink.SendSubmission, error) {
-	submit := op.MoveMessage(message)
-	if MeasurementPartCount() == 2 {
-		tail := NewMessageWithSize(0)
-		defer tail.Close()
-		submit = submit.Message(tail)
+// ReplyMeasurement echoes the validated request parts through the reply token.
+func ReplyMeasurement(received *zlink.Received) error {
+	parts := received.Parts()
+	reply := received.Reply().Message(parts[0])
+	for _, part := range parts[1:] {
+		reply = reply.Message(part)
 	}
-	return submit.Submit(ctx)
+	return reply.Submit(context.Background())
 }
 
 func AdmitSubmission(poller *zlink.Poller, events []zlink.PollEvent, submission zlink.SendSubmission) error {
@@ -100,6 +99,10 @@ func MeasurementPayload(parts []*zlink.Message) (*zlink.Message, error) {
 
 func StampPayload(payload []byte) {
 	StampPayloadPhase(payload, PhaseActive)
+}
+
+func StampActivePayload(payload []byte, sequence uint64) {
+	StampPayloadPhaseAtSequence(payload, PhaseActive, MonotonicNowNs(), sequence)
 }
 
 func StampProbePayload(payload []byte) {
