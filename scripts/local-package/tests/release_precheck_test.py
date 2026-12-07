@@ -3,6 +3,8 @@
 import importlib.util
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -19,6 +21,42 @@ spec.loader.exec_module(sync_version)
 
 
 class ReleasePrecheckTests(unittest.TestCase):
+    def test_unity_webgl_bundle_check_rejects_stale_version(self):
+        node = shutil.which("node")
+        if node is None:
+            self.skipTest("node is unavailable")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "framework/languages/node/scripts"
+            scripts.mkdir(parents=True)
+            shutil.copy2(
+                SOURCE / "framework/languages/node/scripts/sync-unity-webgl-package.mjs",
+                scripts / "sync-unity-webgl-package.mjs",
+            )
+            bundle = root / "framework/languages/node/packages/stream-connector/dist/browser/index.global.js"
+            bundle.parent.mkdir(parents=True)
+            bundle.write_text("var ZlinkStreamConnectorBundle = {};\n")
+            package = root / "framework/languages/unity/com.zlink.stream-connector.webgl"
+            package.mkdir(parents=True)
+            (package / "package.json").write_text('{"version":"0.35.1"}\n')
+            (package / "package.json.meta").touch()
+            webgl = package / "Plugins/WebGL"
+            webgl.mkdir(parents=True)
+            (package / "Plugins.meta").touch()
+            (package / "Plugins/WebGL.meta").touch()
+            target = webgl / "zlink-stream-connector.jspre"
+            (webgl / "zlink-stream-connector.jspre.meta").touch()
+            command = [node, str(scripts / "sync-unity-webgl-package.mjs")]
+            subprocess.run(command, check=True, capture_output=True, text=True)
+            current = target.read_text()
+            target.write_text(current.replace("Package version: 0.35.1", "Package version: 0.34.0"))
+            stale = subprocess.run(command + ["--check"], capture_output=True, text=True)
+            self.assertNotEqual(stale.returncode, 0)
+            self.assertIn("is stale", stale.stderr)
+            target.write_text(current)
+            matching = subprocess.run(command + ["--check"], capture_output=True, text=True)
+            self.assertEqual(matching.returncode, 0, matching.stderr)
+
     def test_unity_upm_version_is_managed_and_detects_mismatch(self):
         field = next(
             item for item in sync_version.FRAMEWORK_SCALAR_FIELDS

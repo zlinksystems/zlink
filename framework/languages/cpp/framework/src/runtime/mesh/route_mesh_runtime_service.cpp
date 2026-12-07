@@ -13,9 +13,9 @@
 #include <algorithm>
 #include <array>
 #include <condition_variable>
+#include <exception>
 #include <numeric>
 #include <span>
-#include <stdexcept>
 #include <thread>
 #include <utility>
 
