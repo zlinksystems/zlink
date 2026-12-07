@@ -22,6 +22,25 @@
 
 namespace reqrep = zlink::socket_reqrep_internal;
 
+#ifdef ZLINK_BUILD_TESTS
+#include <atomic>
+
+namespace
+{
+std::atomic<reqrep::request_submit_failure_before_erase_hook_fn>
+  submit_failure_before_erase_hook (NULL);
+std::atomic<void *> submit_failure_before_erase_hook_userdata (NULL);
+}
+
+void reqrep::test_set_request_submit_failure_before_erase_hook (
+  request_submit_failure_before_erase_hook_fn hook_, void *userdata_)
+{
+    submit_failure_before_erase_hook_userdata.store (
+      userdata_, std::memory_order_release);
+    submit_failure_before_erase_hook.store (hook_, std::memory_order_release);
+}
+#endif
+
 namespace
 {
 struct pending_pair_observer_t
@@ -209,7 +228,7 @@ int submit_pull_dontwait_request (
   const std::shared_ptr<reqrep::socket_request_reply_state_t> &state_,
   const reqrep::pending_request_token_t &token_,
   zlink::socket_completion::request_writable_wait_t *request_wait_,
-  zlink::socket_public_send_scope_t *send_scope_ = NULL)
+  std::optional<zlink::socket_public_send_scope_t> &send_scope_)
 {
     if (!socket_ || !parts_ || part_count_ == 0 || !state_) {
         errno = EFAULT;
@@ -223,13 +242,9 @@ int submit_pull_dontwait_request (
     observer.accounted_bytes = request_correlation_accounted_bytes (
       parts_, part_count_ - 1, &parts_[part_count_ - 1]);
 
-    const int rc = send_scope_
-      ? socket_->request_admission_submit_scoped (
-          parts_, part_count_, peer_rid_, &publish_pending_pair_before_flush,
-          &observer, *send_scope_)
-      : socket_->request_admission_submit (
-          parts_, part_count_, peer_rid_, &publish_pending_pair_before_flush,
-          &observer);
+    const int rc = socket_->request_admission_submit (
+      parts_, part_count_, peer_rid_, &publish_pending_pair_before_flush,
+      &observer, send_scope_);
     // The transport admission enum does not classify observer allocation
     // failures. Preserve that error alongside the correlation refusal cause.
     const int saved_errno =
@@ -248,7 +263,8 @@ int submit_pull_blocking_request (
   zlink::socket_base_t *socket_, const zlink_routing_id_t *peer_rid_,
   zlink_msg_t *parts_, size_t part_count_,
   const std::shared_ptr<reqrep::socket_request_reply_state_t> &state_,
-  const reqrep::pending_request_token_t &token_)
+  const reqrep::pending_request_token_t &token_,
+  std::optional<zlink::socket_public_send_scope_t> &send_scope_)
 {
     if (!socket_ || !parts_ || part_count_ == 0 || !state_) {
         errno = EFAULT;
@@ -262,7 +278,7 @@ int submit_pull_blocking_request (
       parts_, part_count_ - 1, &parts_[part_count_ - 1]);
     if (socket_->request_admission_submit_blocking (
           parts_, part_count_, peer_rid_,
-          &publish_pending_pair_before_flush, &observer)
+          &publish_pending_pair_before_flush, &observer, send_scope_)
         != 0)
         return -1;
 
@@ -272,17 +288,34 @@ int submit_pull_blocking_request (
 zlink_submit_result_t finish_request_submit_failure (
   const std::shared_ptr<reqrep::socket_request_reply_state_t> &state_,
   const reqrep::pending_request_identity_t &identity_,
+  zlink_completion_id_t reserved_completion_id_,
+  zlink_completion_id_t *completion_id_out_,
   zlink_submit_result_t failure_)
 {
-    // A timeout or disconnect may remove the pending entry while the send
-    // operation is still unwinding. In that case Core has already retained a
-    // completion reservation and the caller must receive a successful submit
-    // result so the accepted operation remains owned by that completion.
-    if (!reqrep::erase_socket_pending_request (state_, identity_)) {
-        errno = 0;
-        return ZLINK_SUBMIT_OK;
+    // Another resolver may remove the pending entry while the send operation
+    // is still unwinding. Close publishes `closing` before it discards pending
+    // entries without a completion, so the call keeps its failure. Any other
+    // resolver publishes the reserved completion; the caller then receives a
+    // successful submit result with that completion id.
+#ifdef ZLINK_BUILD_TESTS
+    const reqrep::request_submit_failure_before_erase_hook_fn hook =
+      submit_failure_before_erase_hook.load (std::memory_order_acquire);
+    if (hook)
+        hook (state_, identity_,
+              submit_failure_before_erase_hook_userdata.load (
+                std::memory_order_acquire));
+#endif
+    if (reqrep::erase_socket_pending_request (state_, identity_))
+        return failure_;
+    {
+        std::lock_guard<std::mutex> lock (state_->mutex);
+        if (state_->closing)
+            return failure_;
     }
-    return failure_;
+    if (completion_id_out_)
+        *completion_id_out_ = reserved_completion_id_;
+    errno = 0;
+    return ZLINK_SUBMIT_OK;
 }
 
 // Bundles the fields that finish_dontwait_request_admission_failure needs to
@@ -296,8 +329,10 @@ struct request_admission_failure_ctx_t
     void *user_context;
     std::shared_ptr<reqrep::socket_request_reply_state_t> state;
     reqrep::pending_request_identity_t identity;
+    zlink_completion_id_t reserved_completion_id;
     zlink_completion_id_t *completion_id_out;
     zlink::socket_completion::request_writable_wait_t *request_wait;
+    std::optional<zlink::socket_public_send_scope_t> *send_scope;
 };
 
 zlink_submit_result_t finish_dontwait_request_admission_failure (
@@ -308,8 +343,12 @@ zlink_submit_result_t finish_dontwait_request_admission_failure (
       ctx_.peer_rid && failure_errno_ == ENOENT ? EHOSTUNREACH : failure_errno_;
     errno = normalized_errno;
     const zlink_submit_result_t failure = finish_request_submit_failure (
-      ctx_.state, ctx_.identity,
+      ctx_.state, ctx_.identity, ctx_.reserved_completion_id,
+      ctx_.completion_id_out,
       zlink::submit_result_internal::from_errno (normalized_errno));
+    // The pending entry is resolved under the request admission; the
+    // writable-wait registration below takes its own socket turn.
+    ctx_.send_scope->reset ();
     if (failure == ZLINK_SUBMIT_OK || normalized_errno != EAGAIN)
         return failure;
 
@@ -513,6 +552,11 @@ zlink_submit_result_t public_router_reply_submit (
     const int reply_timeout_ms = handle_.socket->send_timeout_ms ();
     const std::chrono::steady_clock::time_point reply_started_at =
       std::chrono::steady_clock::now ();
+    // Admission precedes every reply-state read: an accepted close then
+    // reports ESHUTDOWN instead of the state it already discarded.
+    std::optional<zlink::socket_public_send_scope_t> complete_scope;
+    if (!handle_.socket->begin_complete_send_scope (&complete_scope))
+        return zlink::submit_result_internal::from_errno (errno);
     std::shared_ptr<reqrep::socket_request_reply_state_t> request_state =
       reqrep::find_request_reply_state (handle_);
     if (!request_state) {
@@ -525,9 +569,6 @@ zlink_submit_result_t public_router_reply_submit (
         return zlink::submit_result_internal::from_errno (errno);
     router_reply_checkout_t reply_context (
       request_state, reply_token_, target);
-    std::optional<zlink::socket_public_send_scope_t> complete_scope;
-    if (!handle_.socket->begin_complete_send_scope (&complete_scope))
-        return zlink::submit_result_internal::from_errno (errno);
     if (message_has_group (&parts_[0])) {
         errno = EINVAL;
         return ZLINK_SUBMIT_INVALID_ARGUMENT;
@@ -586,6 +627,15 @@ zlink_submit_result_t submit_request_record (
         errno = EINVAL;
         return ZLINK_SUBMIT_INVALID_ARGUMENT;
     }
+    // The completion owner start runs under its own admission and may wait
+    // for the async owner, so it precedes this request's socket turn.
+    if (handle_.socket->ensure_completion_processing () != 0)
+        return zlink::submit_result_internal::from_errno (errno);
+    // Admission precedes every request-state read and write: an accepted
+    // close then reports ESHUTDOWN instead of racing its pending teardown.
+    std::optional<zlink::socket_public_send_scope_t> request_scope;
+    if (!handle_.socket->begin_complete_send_scope (&request_scope))
+        return zlink::submit_result_internal::from_errno (errno);
     std::shared_ptr<reqrep::socket_request_reply_state_t> request_state;
     reqrep::pending_request_token_t pending_token;
     zlink_completion_id_t reserved_completion_id = 0;
@@ -595,21 +645,28 @@ zlink_submit_result_t submit_request_record (
           &request_state, &pending_token, &reserved_completion_id) != 0)
         return zlink::submit_result_internal::from_errno (errno);
     if (attach_request_reply_metadata (
-          &parts_[0], zlink::request_reply::request_type, request_seq) != 0)
+          &parts_[0], zlink::request_reply::request_type, request_seq) != 0) {
+        // Failure cleanup keeps the admission but not the socket turn, as
+        // after a physical attempt.
+        request_scope->unlock_sync ();
         return finish_request_submit_failure (
-          request_state, pending_token.identity,
+          request_state, pending_token.identity, reserved_completion_id,
+          completion_id_out_,
           zlink::submit_result_internal::from_errno (errno));
+    }
 
     zlink::socket_completion::request_writable_wait_t request_wait;
     const int submit_rc = flags_ == ZLINK_SEND_FLAGS_DONTWAIT
       ? submit_pull_dontwait_request (
           handle_.socket, peer_rid_, parts_, part_count_, request_state,
-          pending_token, &request_wait)
+          pending_token, &request_wait, request_scope)
       : submit_pull_blocking_request (
           handle_.socket, peer_rid_, parts_, part_count_, request_state,
-          pending_token);
+          pending_token, request_scope);
     if (submit_rc != 0) {
         const int saved_errno = errno;
+        if (request_scope)
+            request_scope->unlock_sync ();
         if (flags_ == ZLINK_SEND_FLAGS_DONTWAIT) {
             request_admission_failure_ctx_t failure_ctx;
             failure_ctx.socket = handle_.socket;
@@ -617,13 +674,16 @@ zlink_submit_result_t submit_request_record (
             failure_ctx.user_context = user_context_;
             failure_ctx.state = request_state;
             failure_ctx.identity = pending_token.identity;
+            failure_ctx.reserved_completion_id = reserved_completion_id;
             failure_ctx.completion_id_out = completion_id_out_;
             failure_ctx.request_wait = &request_wait;
+            failure_ctx.send_scope = &request_scope;
             return finish_dontwait_request_admission_failure (
               failure_ctx, saved_errno);
         }
         return finish_request_submit_failure (
-          request_state, pending_token.identity,
+          request_state, pending_token.identity, reserved_completion_id,
+          completion_id_out_,
           zlink::submit_result_internal::from_errno (saved_errno));
     }
     if (completion_id_out_)

@@ -2,6 +2,7 @@
 
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#include <structmember.h>
 
 #include <errno.h>
 #include <stdint.h>
@@ -412,38 +413,54 @@ static PyTypeObject native_parts_owner_type = {
   .tp_getset = native_parts_owner_getset,
 };
 
-/* The builder selects this base only for native owners. */
-static PyObject *received_owner_name;
-static PyObject *received_index_name;
-/* The part's _owner is a mutable attribute; only a native owner is safe to cast. */
-static PyObject *received_part_owner (PyObject *part)
+typedef struct received_part_t
 {
-    PyObject *owner = PyObject_GetAttr (part, received_owner_name);
-    if (owner && Py_TYPE (owner) != &native_parts_owner_type) {
-        Py_DECREF (owner);
+    PyObject_HEAD
+    PyObject *owner;
+    Py_ssize_t index;
+} received_part_t;
+
+static int received_part_traverse (received_part_t *part, visitproc visit, void *arg)
+{
+    Py_VISIT (part->owner);
+    return 0;
+}
+
+static int received_part_clear (received_part_t *part)
+{
+    Py_CLEAR (part->owner);
+    return 0;
+}
+
+static void received_part_dealloc (received_part_t *part)
+{
+    PyObject_GC_UnTrack (part);
+    received_part_clear (part);
+    Py_TYPE (part)->tp_free ((PyObject *) part);
+}
+
+static native_parts_owner_t *received_part_owner (received_part_t *part)
+{
+    if (part->owner && Py_TYPE (part->owner) == &native_parts_owner_type)
+        return (native_parts_owner_t *) part->owner;
+    return NULL;
+}
+
+static native_parts_owner_t *require_received_part_owner (received_part_t *part)
+{
+    native_parts_owner_t *owner = received_part_owner (part);
+    if (!owner)
         PyErr_SetString (PyExc_TypeError, "received part owner is not a native owner");
-        return NULL;
-    }
     return owner;
 }
 
-static Py_ssize_t received_part_length (PyObject *part)
+static Py_ssize_t received_part_length (PyObject *object)
 {
-    PyObject *owner = received_part_owner (part);
-    PyObject *index = NULL;
-    Py_ssize_t length = -1;
-    if (!owner)
+    received_part_t *part = (received_part_t *) object;
+    native_parts_owner_t *owner = require_received_part_owner (part);
+    if (!owner || native_parts_owner_check_index (owner, part->index) < 0)
         return -1;
-    index = PyObject_GetAttr (part, received_index_name);
-    if (index) {
-        Py_ssize_t i;
-        if (native_parts_owner_index ((native_parts_owner_t *) owner, index, &i) == 0)
-            length = (Py_ssize_t) zlink_msg_size (
-              &((native_parts_owner_t *) owner)->parts[i]);
-    }
-    Py_XDECREF (index);
-    Py_DECREF (owner);
-    return length;
+    return (Py_ssize_t) zlink_msg_size (&owner->parts[part->index]);
 }
 
 static PyObject *received_part_copy (native_parts_owner_t *owner, Py_ssize_t index,
@@ -452,13 +469,16 @@ static PyObject *received_part_copy (native_parts_owner_t *owner, Py_ssize_t ind
     Py_buffer view;
     Py_ssize_t size, count;
     const char *data;
-    if (native_parts_owner_check_index (owner, index) != 0)
-        return NULL;
     if (PyObject_GetBuffer (buffer, &view, PyBUF_WRITABLE) != 0) {
         if (PyErr_ExceptionMatches (PyExc_BufferError)) {
             PyErr_Clear ();
             PyErr_SetString (PyExc_TypeError, "read_into requires a writable buffer");
         }
+        return NULL;
+    }
+    /* A buffer exporter can run Python code that closes the received part. */
+    if (native_parts_owner_check_index (owner, index) != 0) {
+        PyBuffer_Release (&view);
         return NULL;
     }
     data = zlink_msg_data (&owner->parts[index]);
@@ -475,30 +495,31 @@ static PyObject *received_part_copy (native_parts_owner_t *owner, Py_ssize_t ind
     return PyLong_FromSsize_t (count);
 }
 
-static PyObject *received_part_read_into (PyObject *part, PyObject *args,
+static PyObject *received_part_read_into (PyObject *object, PyObject *args,
                                           PyObject *kwargs)
 {
     static char *names[] = {"buffer", "offset", NULL};
-    PyObject *buffer, *owner, *index = NULL, *result = NULL;
+    PyObject *buffer;
     Py_ssize_t offset = 0;
     if (!PyArg_ParseTupleAndKeywords (args, kwargs, "O|n:read_into", names,
                                       &buffer, &offset))
         return NULL;
-    owner = received_part_owner (part);
+    received_part_t *part = (received_part_t *) object;
+    native_parts_owner_t *owner = require_received_part_owner (part);
     if (!owner)
         return NULL;
-    index = PyObject_GetAttr (part, received_index_name);
-    if (index) {
-        Py_ssize_t i = PyLong_AsSsize_t (index);
-        if (i != -1 || !PyErr_Occurred ())
-            result = received_part_copy ((native_parts_owner_t *) owner,
-                                         i, buffer, offset);
-    }
-    Py_XDECREF (index);
+    Py_INCREF (owner);
+    PyObject *result = received_part_copy (owner, part->index, buffer, offset);
     Py_DECREF (owner);
     return result;
 }
 
+/* Python lifecycle and snapshot methods use the same native fields. */
+static PyMemberDef received_part_members[] = {
+  {"_owner", T_OBJECT_EX, offsetof (received_part_t, owner), 0, NULL},
+  {"_index", T_PYSSIZET, offsetof (received_part_t, index), READONLY, NULL},
+  {NULL, 0, 0, 0, NULL},
+};
 static PyMethodDef received_part_methods[] = {
   {"read_into", (PyCFunction) received_part_read_into,
    METH_VARARGS | METH_KEYWORDS, "Copy bytes into a writable buffer."},
@@ -509,8 +530,12 @@ static PySequenceMethods received_part_sequence = {
 };
 static PyTypeObject received_part_base_type = {
   PyVarObject_HEAD_INIT (NULL, 0).tp_name = "zlink._native._zlink_native.ReceivedPartBase",
-  .tp_basicsize = sizeof (PyObject),
-  .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE,
+  .tp_basicsize = sizeof (received_part_t),
+  .tp_dealloc = (destructor) received_part_dealloc,
+  .tp_flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
+  .tp_traverse = (traverseproc) received_part_traverse,
+  .tp_clear = (inquiry) received_part_clear,
+  .tp_members = received_part_members,
   .tp_methods = received_part_methods,
   .tp_as_sequence = &received_part_sequence,
   .tp_new = PyType_GenericNew,
@@ -1802,12 +1827,6 @@ PyMODINIT_FUNC PyInit__zlink_native (void)
     if (!module)
         return NULL;
     if (init_hotpath_names () < 0) {
-        Py_DECREF (module);
-        return NULL;
-    }
-    received_owner_name = PyUnicode_InternFromString ("_owner");
-    received_index_name = PyUnicode_InternFromString ("_index");
-    if (!received_owner_name || !received_index_name) {
         Py_DECREF (module);
         return NULL;
     }

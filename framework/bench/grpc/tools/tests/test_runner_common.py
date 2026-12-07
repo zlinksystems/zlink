@@ -60,7 +60,7 @@ settle_and_capture source target /dev/null allPhaseMessages
         invocation = runner.read_text().split("bench_init kotlin", 1)[1].split('cd "${HERE}"', 1)[0]
         script = 'source "$1"; bench_init kotlin' + invocation + '\nIFS=,; printf "%s|%s" "${patterns[*]}" "${payloads[*]}"'
         base = {key: value for key, value in os.environ.items()
-                if key not in ("PATTERNS", "PAYLOAD_SIZES", "IMPLEMENTATIONS")}
+                if key not in ("PATTERNS", "PAYLOAD_SIZES", "IMPLEMENTATIONS", "QUICK_MEASURE")}
         for values, expected in [({}, "request-serial|1024"),
                                  ({"PATTERNS": "request-serial"}, "request-serial|1024"),
                                  ({"PATTERNS": "send-saturation", "PAYLOAD_SIZES": "1024,4096"},
@@ -73,8 +73,86 @@ settle_and_capture source target /dev/null allPhaseMessages
                                 env=base | {"PATTERNS": "bogus-pattern"}, capture_output=True)
         self.assertNotEqual(0, result.returncode)
 
+    def run_each_runner_init(self, values):
+        """Runs each runner's own bench_init line; yields (runner, warmup|payloads result)."""
+        runners = [*COMMON.parent.glob("*/run_local.sh"),
+                   COMMON.parent / "java" / "run_local_kotlin.sh"]
+        self.assertEqual(6, len(runners))
+        base = {key: value for key, value in os.environ.items()
+                if key not in ("PATTERNS", "PAYLOAD_SIZES", "IMPLEMENTATIONS", "QUICK_MEASURE",
+                               "WARMUP_SECONDS", "DURATION_SECONDS", "RUNS")}
+        for runner in sorted(runners):
+            lines = iter(runner.read_text().splitlines())
+            invocation = next(line for line in lines if line.startswith("bench_init "))
+            while invocation.endswith("\\"):
+                invocation += "\n" + next(lines)
+            script = ('source "$1"; ' + invocation +
+                      '\nIFS=,; printf "%s|%s" "$WARMUP_SECONDS" "${payloads[*]}"')
+            yield runner, subprocess.run(
+                ["bash", "-c", script, "_", str(COMMON)],
+                env=base | values, capture_output=True, text=True,
+            )
+
+    def test_all_runners_default_to_quick_profile(self):
+        for runner, result in self.run_each_runner_init({"QUICK_MEASURE": "1"}):
+            with self.subTest(runner=runner):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "3|64,1024,65536")
+
+    def test_all_runners_accept_every_spec_payload_in_both_modes(self):
+        # README §11 PAYLOAD_SIZES: one allowed set, 64/1024/4096/65536, in either mode.
+        for mode in ("0", "1"):
+            for runner, result in self.run_each_runner_init(
+                    {"QUICK_MEASURE": mode, "WARMUP_SECONDS": "3", "PAYLOAD_SIZES": "64,1024,4096,65536"}):
+                with self.subTest(runner=runner, quick_measure=mode):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout, "3|64,1024,4096,65536")
+
+    def test_quick_profile_controls_and_raw_marker(self):
+        script = '''
+set -e
+source "$1"
+unset DURATION_SECONDS WARMUP_SECONDS RUNS PAYLOAD_SIZES IMPLEMENTATIONS PATTERNS
+QUICK_MEASURE=1
+bench_init c grpc-c request-serial
+[[ "$WARMUP_SECONDS/$DURATION_SECONDS/$RUNS" == 3/5/1 ]]
+IFS=,
+[[ "${payloads[*]}" == 64,1024,65536 ]]
+sleep() { printf '%s\n' "$1"; }
+bench_begin_cell
+bench_begin_cell
+bench_record_quick_cell "$2"
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "results.json"
+            path.write_text(json.dumps({
+                "metadata": {"warmupSeconds": 3},
+                "cells": [{"payload_size": 65536}],
+            }), encoding="utf-8")
+            result = subprocess.run(
+                ["bash", "-c", script, "_", str(COMMON), str(path)],
+                capture_output=True, text=True, check=True,
+            )
+            self.assertEqual(result.stdout, "3\n")
+            result = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(result["metadata"], {
+                "warmupSeconds": 3, "measurementMode": "quick", "repetitions": 1,
+            })
+            self.assertEqual(result["cells"][0]["payload_size"], 65536)
+
+    def test_game_json_cell_uses_existing_payload_range(self):
+        script = '''
+source "$1"
+bench_skip_cell zlink-cpp-json request-serial 64 &&
+bench_skip_cell zlink-framework-java-json request-serial 65536 &&
+! bench_skip_cell zlink-cpp-json request-serial 1024 &&
+! bench_skip_cell zlink-cpp-json request-serial 4096 &&
+! bench_skip_cell zlink-cpp request-serial 64
+'''
+        subprocess.run(["bash", "-c", script, "_", str(COMMON)], check=True)
+
     def test_common_warmup_is_thirty_seconds(self):
-        result = subprocess.run(["bash", "-c", 'source "$1"; bench_init c grpc-c request-serial 1024; printf "%s" "$WARMUP_SECONDS"',
+        result = subprocess.run(["bash", "-c", 'source "$1"; unset QUICK_MEASURE WARMUP_SECONDS; bench_init c grpc-c request-serial; printf "%s" "$WARMUP_SECONDS"',
                                  "_", str(COMMON)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "30")
