@@ -6,7 +6,7 @@ Core 1.29.0을 사용합니다.
 
 ## 변경
 
-- 1.28.0 이후 C++ binding 소스 변경은 없습니다.
+- send·request·publish·reply는 native handle을 한 번만 읽고 호출마다 send 예약을 잡지 않습니다. close 경합은 Core가 한 곳에서 판정합니다(#6627).
 
 ## 포함된 Core 1.29.0 변경
 
