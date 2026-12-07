@@ -429,11 +429,11 @@ class _CompletionSocket:
         return SendSubmission(result, admitted)
 
     def close(self):
+        super().close()
         owner = getattr(self, "_completion_owner", None)
         if owner is not None:
+            # Core owns the close/submit race: only a successful close ends the owner.
             owner.shutdown()
-        super().close()
-        if owner is not None:
             owner.finish_shutdown()
 
 
