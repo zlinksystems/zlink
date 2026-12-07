@@ -204,8 +204,18 @@ if(ZLINK_CPP_ABLATION_LADDER)
   set_tests_properties(bench_cpp_ablation_permit PROPERTIES
     TIMEOUT 15 ENVIRONMENT "ZLINK_CPP_LADDER_LEVEL=1")
 
+  add_executable(bench_cpp_ablation_receive_turn_test tests/ablation_receive_turn_test.cpp ${BENCH_PROTO_CC})
+  target_include_directories(bench_cpp_ablation_receive_turn_test PRIVATE ${BENCH_PROTO_GEN_DIR})
+  target_link_libraries(bench_cpp_ablation_receive_turn_test PRIVATE zlink::framework_codec_protobuf)
+  bench_target(bench_cpp_ablation_receive_turn_test)
+  foreach(scenario IN ITEMS budget_and_fairness count_limit byte_limit time_limit)
+    add_test(NAME bench_cpp_ablation_receive_turn_${scenario}
+      COMMAND bench_cpp_ablation_receive_turn_test ${scenario})
+    set_tests_properties(bench_cpp_ablation_receive_turn_${scenario} PROPERTIES TIMEOUT 15)
+  endforeach()
+
   foreach(target IN ITEMS bench_cpp_framework_server bench_cpp_client
-      bench_cpp_submit_threads_test bench_cpp_ablation_permit_test)
+      bench_cpp_submit_threads_test bench_cpp_ablation_permit_test bench_cpp_ablation_receive_turn_test)
     target_include_directories(${target} PRIVATE
       "${BENCH_REPO_ROOT}/framework/languages/cpp/framework/src"
       "${BENCH_REPO_ROOT}/framework/runtime/protocol/generated/cpp")

@@ -4,6 +4,7 @@
 #include <zlink/codecs/protobuf.hpp>
 #include "ablation_ladder.hpp"
 #include "runtime/dispatch/application_job_queue_capacity.hpp"
+#include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
@@ -296,18 +297,29 @@ void receive_with_permit (fw::runtime::mesh::raw_mesh_node_owner_t &owner,
                         == 0)
             continue;
 
-        supply.ensure_waiter ();
-        auto permit = supply.take ();
-        while (!permit && !stop.load ()) {
+        supply.ensure_waiter (fw::runtime::dispatch_limits::receive_batch_messages);
+        auto permits = supply.take_budget ();
+        while (!permits && !stop.load ()) {
             // The transport masks ordinary receive and still services binding completion.
             if (owner.ablation_wait (stop_check, false))
-                permit = supply.take ();
+                permits = supply.take_budget ();
         }
-        if (permit && !stop.load ()
-            && owner.ablation_socket ().recv (received, zlink::recv_flags_t::dontwait) == 0) {
+        if (!permits)
+            break;
+
+        // Core keeps the per-peer cursor. Each bounded turn returns to the same poller.
+        fw::runtime::receive_batch_budget_t turn{.max_messages = permits->size ()};
+        while (!stop.load () && turn.can_receive ()) {
+            auto permit = permits->take ();
+            if (owner.ablation_socket ().recv (received, zlink::recv_flags_t::dontwait) != 0)
+                break;
+            std::size_t bytes = 0;
+            for (const auto &part : received.parts ())
+                bytes += part.size ();
+            turn.account (bytes);
             dispatch (received, [&] {
-                permit->mark_queued ();
-                permit->release_for_handler_entry ();
+                permit.mark_queued ();
+                permit.release_for_handler_entry ();
             });
         }
     }
