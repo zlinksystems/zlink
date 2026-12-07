@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(zlink_framework_cpp VERSION 0.35.1 LANGUAGES C CXX)
+project(zlink_framework_cpp VERSION 0.36.0 LANGUAGES C CXX)
 add_compile_definitions($<$<CONFIG:Debug>:ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD>)
 set(ZLINK_FRAMEWORK_CPP_DIR "${CMAKE_CURRENT_LIST_DIR}")
 # Reject an installable instrumented build before the defaults fetch any dependency.
@@ -89,7 +89,7 @@ set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACH
   "Root directory containing local package outputs")
 set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.27.0" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.27.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.28.0" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
 # The binding and Core package prefixes have three sources, in this order: the
 # two ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_*_PREFIX options, the repository's local
@@ -3669,6 +3669,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_core_path_threads.cpp
     "framework-integration;framework-contract;stream;stream-session"
     contract)
+  add_zlink_framework_test(
+    test_cpp_framework_stream_batch_permits
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_batch_permits.cpp
+    "framework-integration;framework-contract;stream;stream-session"
+    contract)
+  target_link_libraries(test_cpp_framework_stream_batch_permits PRIVATE zlink::stream_connector)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_stream_batch_permits_idle
+    COMMAND test_cpp_framework_stream_batch_permits idle
+    LABELS "framework-integration;framework-contract;stream;stream-session"
+    TIER contract
+    TIMEOUT 30)
   add_zlink_framework_test(test_cpp_framework_admission_ticket
     tests/Zlink.Framework.UnitTests/test_cpp_framework_admission_ticket.cpp
     "framework-unit;framework-contract;stream;admission" contract)

@@ -592,6 +592,11 @@ void configure_stream_dispatch_executor ()
     }
 }
 
+std::shared_ptr<runtime::offload_executor_t> stream_dispatch_executor_for_batch ()
+{
+    return stream_dispatch_executor ();
+}
+
 void shutdown_stream_dispatch_executor () noexcept
 {
     std::shared_ptr<runtime::offload_executor_t> executor;
