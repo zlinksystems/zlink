@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(zlink_framework_cpp VERSION 0.35.1 LANGUAGES C CXX)
+project(zlink_framework_cpp VERSION 0.36.0 LANGUAGES C CXX)
 add_compile_definitions($<$<CONFIG:Debug>:ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD>)
 set(ZLINK_FRAMEWORK_CPP_DIR "${CMAKE_CURRENT_LIST_DIR}")
 # Reject an installable instrumented build before the defaults fetch any dependency.
@@ -87,9 +87,9 @@ option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.27.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.28.0" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.27.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.28.0" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
 # The binding and Core package prefixes have three sources, in this order: the
 # two ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_*_PREFIX options, the repository's local
@@ -2503,11 +2503,43 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     test_cpp_framework_client_server_runtime
     tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_runtime.cpp
     "framework-unit;framework-regression;framework-client-server;framework-monitoring")
+  add_executable(test_cpp_framework_client_server_manual_snapshot
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_client_server_manual_snapshot.cpp)
+  zlink_framework_cpp_add_boost_headers(test_cpp_framework_client_server_manual_snapshot)
+  target_link_libraries(test_cpp_framework_client_server_manual_snapshot PRIVATE zlink::framework)
+  target_link_zlink_test_harness(test_cpp_framework_client_server_manual_snapshot)
+  target_include_directories(test_cpp_framework_client_server_manual_snapshot PRIVATE
+    ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
+    ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  zlink_framework_cpp_enable_test_assertions(test_cpp_framework_client_server_manual_snapshot)
+  zlink_framework_cpp_enable_test_unused_result_errors(test_cpp_framework_client_server_manual_snapshot)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_client_server_manual_without_store
     COMMAND test_cpp_framework_client_server_runtime --manual-client-without-store
     LABELS "framework-unit;framework-client-server"
     TIMEOUT 60)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 60)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot_stop
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-stop
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 5)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot_concurrent
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-concurrent
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 5)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot_wait_cycle
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-wait-cycle
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 5)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_same_owner_channel
     COMMAND test_cpp_framework_client_server_runtime --same-owner-regression
@@ -3668,6 +3700,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_core_path_threads.cpp
     "framework-integration;framework-contract;stream;stream-session"
     contract)
+  add_zlink_framework_test(
+    test_cpp_framework_stream_batch_permits
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_batch_permits.cpp
+    "framework-integration;framework-contract;stream;stream-session"
+    contract)
+  target_link_libraries(test_cpp_framework_stream_batch_permits PRIVATE zlink::stream_connector)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_stream_batch_permits_idle
+    COMMAND test_cpp_framework_stream_batch_permits idle
+    LABELS "framework-integration;framework-contract;stream;stream-session"
+    TIER contract
+    TIMEOUT 30)
   add_zlink_framework_test(test_cpp_framework_admission_ticket
     tests/Zlink.Framework.UnitTests/test_cpp_framework_admission_ticket.cpp
     "framework-unit;framework-contract;stream;admission" contract)

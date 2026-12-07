@@ -1,6 +1,6 @@
 {
   "name": "@zlink-systems/nestjs",
-  "version": "0.35.1",
+  "version": "0.36.0",
   "license": "Elastic-2.0",
   "repository": {
     "type": "git",
@@ -21,8 +21,8 @@
   },
   "dependencies": {
     "@nestjs/common": "^10.4.22",
-    "@zlink-systems/framework": "0.35.1",
-    "@zlink-systems/http-client": "0.35.1",
+    "@zlink-systems/framework": "0.36.0",
+    "@zlink-systems/http-client": "0.36.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2"
   },
