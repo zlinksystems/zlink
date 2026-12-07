@@ -12,6 +12,10 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.29.0]
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
 ## [1.28.0]
 
 ### Fixed
