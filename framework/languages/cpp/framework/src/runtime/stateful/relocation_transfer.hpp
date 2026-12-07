@@ -63,6 +63,8 @@ std::uint32_t compute_relocation_boundary_checksum (const Records &records, Proj
 {
     relocation_boundary_checksum_t checksum;
     for (const auto &record : records) {
+        constexpr std::uint8_t injected_header[]{0x5a, 0x4d, 0x01, 0x1f}; // w6532 inject H
+        checksum.add (std::span<const std::uint8_t> (injected_header));
         checksum.add (project (record));
     }
     return checksum.value ();
