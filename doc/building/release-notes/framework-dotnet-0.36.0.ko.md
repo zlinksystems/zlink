@@ -12,6 +12,10 @@ Framework 0.36.0은 .NET binding 1.27.0과 Core 1.27.0을 사용합니다.
 
 - membership과 공개 필드가 바뀌지 않은 RouteMesh 조회는 기존 peer·channel topology 투영을 재사용합니다. (#6581)
 
+## 소스 빌드
+
+- 저장소에서 .NET Framework를 빌드하려면 `framework/runtime/wire`의 wire 생성 source와 schema가 필요합니다. 프로젝트는 `ZLinkWireDir`를 통해 이를 참조합니다. .NET 빌드 지침은 빌드 전에 `scripts/wire/fetch-wire.sh`를 실행하도록 합니다. (#6606)
+
 ## 설치
 
 ```xml

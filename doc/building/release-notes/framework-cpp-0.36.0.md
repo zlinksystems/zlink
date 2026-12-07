@@ -22,6 +22,11 @@ Framework 0.36.0 uses the C++ binding 1.27.0 and Core 1.27.0.
 
 - Building the C++ Framework from the repository requires generated headers under `framework/runtime/wire`. CMake directs users to `scripts/wire/fetch-wire.sh` when they are missing. Source archives include the wire copy pinned by `framework/wire.lock`. (#6602)
 
+## Connect Token Verification
+
+- `stream_t` exposes `connect_tokens_t connect_tokens () const;`, whose `try_verify` API is `std::optional<connect_token_claims_t> try_verify (std::span<const std::uint8_t> token, std::uint64_t client_id) const;`. (#6568)
+- The runtime metrics include the `zlink.stream.connect_token.validations` counter. (#6614, #6616)
+
 ## Install
 
 Choose a Framework archive for your platform from the [GitHub Release](https://github.com/zlink-systems/zlink/releases/tag/framework-cpp%2Fv0.36.0).

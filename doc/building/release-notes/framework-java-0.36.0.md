@@ -12,6 +12,14 @@ Framework 0.36.0 uses the Java binding 1.27.0 and Core 1.27.0.
 
 - RouteMesh status reads reuse the existing peer and channel projections when the public state has not changed. (#6596)
 
+## Connect Token Verification
+
+- `ZLinkConnectTokens` exposes `Optional<ZLinkConnectTokenClaims> tryVerify(byte[] token, long clientId);` for STREAM connect-token verification; the stream-node builder configures it with `connectTokenVerification(ZLinkConnectTokenVerificationOptions options);`. (#6560, #6584, #6600)
+
+## Source Builds
+
+- The Java build uses generated sources, schema, and golden files under `framework/runtime/wire`. The Windows build script runs `scripts/wire/fetch-wire.sh` before building. (#6605)
+
 ## Install
 
 ```kotlin
