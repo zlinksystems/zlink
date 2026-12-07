@@ -8,8 +8,6 @@ title: "Input and snapshot"
 
 > This document defines the processing rules for the input the client sends to the server and the snapshot the server sends to the client. [wire v1](../../../../../../plugins/network-sync/protocol/README.md) owns the field names and notation, and this document defines only the meaning of the fields and the behavior of the server and client.
 
-> Items marked "(proposal)" are the parts that the interface redesign changes, and they are not implemented yet. Content without the mark is the same as the current implementation.
-
 ## 1. Two kinds of input
 
 One input packet (`NetworkSyncInputV1`) carries two things.
@@ -53,12 +51,12 @@ Inside the server, the result of accepting an input is one of eleven values (`In
 When the server executes a tick, it decides one input for each player.
 
 - If an input was accepted for that tick, it uses that input and its actions.
-- If not, and there is a tick at which an input was last applied and its difference from the current tick is within the hold time, it reuses that last input. The hold time is the option `InputHold`, which defaults to 150 milliseconds. In ticks it is `⌈InputHold / length of one tick⌉` (proposal; today it is a fixed 5 ticks). At 30 ticks per second, `⌈150 milliseconds / 33.33 milliseconds⌉ = 5` ticks, which is the same as today, and at 60 ticks per second it is 9 ticks.
-- Otherwise, it uses the value that the game's missing-input callback (`MissingInput`) builds. The game does not have to implement this callback, and if it does not, `default(TInput)` is used (proposal; today it is `GetMissingInput` and must be implemented).
+- If not, and there is a tick at which an input was last applied and its difference from the current tick is within the hold time, it reuses that last input. The hold time is the option `InputHold`, which defaults to 150 milliseconds. In ticks it is `⌈InputHold / length of one tick⌉`. At 30 ticks per second, `⌈150 milliseconds / 33.33 milliseconds⌉ = 5` ticks, and at 60 ticks per second it is 9 ticks.
+- Otherwise, it uses the value that the game's missing-input callback (`MissingInput`) builds. The game does not have to implement this callback, and if it does not, `default(TInput)` is used.
 
 An input decided without an accepted input is a substitute input. The server does not record a tick that used a substitute input as the last applied tick. The `used_fallback_input` of the next snapshot reports whether the input was a substitute.
 
-The server puts the input source `Source` in the input view of `Step` (proposal). It replaces today's `UsedFallbackInput` (true or false).
+The server puts the input source `Source` in the input view of `Step`.
 
 - `Received`: The input accepted for that tick.
 - `Held`: The previous input held over.
@@ -70,7 +68,7 @@ When the late action policy is `NextTick`, there are ticks where the input is dr
 
 ## 4. Snapshot
 
-When it is time to send a snapshot, the server builds the whole game-made state once and sends the same state to all receivers. It does not send deltas. This is the behavior when the game has not implemented an optional interface. When the game implements a per-receiver state (`INetworkSyncInterest`, area of interest) or a delta (`INetworkSyncDeltaEncoder` and `INetworkSyncDeltaDecoder`, delta snapshot), the behavior changes as the proposals for those features define (proposal; the delta snapshot and area of interest drafts exist in Korean only). The snapshot (`NetworkSyncSnapshotV1`) contains the following.
+When it is time to send a snapshot, the server builds the whole game-made state once and sends the same state to all receivers. It does not send deltas. This is the behavior when the game has not implemented an optional interface. When the game implements a per-receiver state (`INetworkSyncInterest`, area of interest) or a delta (`INetworkSyncDeltaEncoder` and `INetworkSyncDeltaDecoder`, delta snapshot), the behavior changes as the documents for those features define (the delta snapshot and area of interest documents exist in Korean only). The snapshot (`NetworkSyncSnapshotV1`) contains the following.
 
 - `anchor`: The reference point that [Timeline anchor](03-timeline-anchor.en.md) defines. `tick` is the tick of the state this snapshot carries.
 - `state`: The state the game built.
@@ -93,9 +91,9 @@ If there is no receiver, no snapshot is built.
 
 ## 6. Undecided
 
-- Duplicate sending of inputs and how the game changes the input limits are not decided. The delta snapshot and area of interest proposals are in the Korean-only drafts 12 and 13.
-- The allowed range of `InputHold` (proposal), whether it is 0 or more or has an upper limit, and whether rounding up with `⌈ ⌉` is right are not decided. The default 150 milliseconds is 4.5 ticks at 30 ticks per second, so rounding up gives the current 5 ticks. Whether 9 ticks at 60 ticks per second is the right behavior has not been measured.
-- The change of renaming `GetMissingInput` to `MissingInput` and making it optional (abstract to virtual) is in [Public interface §12](11-public-interface.en.md#12-differences-from-the-current-implementation-proposal). Whether most games use `default(TInput)` as "press nothing" has not been checked (unverified).
+- Duplicate sending of inputs and how the game changes the input limits are not decided. Delta snapshots and the area of interest are defined in the Korean-only documents 12 and 13.
+- The allowed range of `InputHold`, whether it is 0 or more or has an upper limit, and whether rounding up with `⌈ ⌉` is right are not decided. The default 150 milliseconds is 4.5 ticks at 30 ticks per second, so rounding up gives 5 ticks. Whether 9 ticks at 60 ticks per second is the right behavior has not been measured.
+- The change of renaming `GetMissingInput` to `MissingInput` and making it optional (abstract to virtual) is in [Public interface §12](11-public-interface.en.md#12-changes-in-0360). Whether most games use `default(TInput)` as "press nothing" has not been checked (unverified).
 - The input size is checked in one place before the server plugin passes the input to the Spot. How the game changes the limit is not decided.
 
 ## 7. Verification requirements
@@ -111,9 +109,9 @@ This section is verified with only wire v1 packets and the public surface of the
 - The 121st input within 1 second is `Rejected`.
 
 **Tick input**
-- On a tick with no input, the last input is reused within `InputHold` (5 ticks with the default at 30 ticks per second), and after that the value of `MissingInput` is used (proposal).
-- A game that does not implement `MissingInput` receives `default(TInput)` after the hold time (proposal).
-- `Source` of the input view is `Received` on a tick that received input, `Held` on a tick that held it, and `Missing` on a tick that substituted it (proposal).
+- On a tick with no input, the last input is reused within `InputHold` (5 ticks with the default at 30 ticks per second), and after that the value of `MissingInput` is used.
+- A game that does not implement `MissingInput` receives `default(TInput)` after the hold time.
+- `Source` of the input view is `Received` on a tick that received input, `Held` on a tick that held it, and `Missing` on a tick that substituted it.
 - The snapshot after a tick that used a substitute input (`Held` or `Missing`) has `used_fallback_input` true.
 
 **Snapshot**

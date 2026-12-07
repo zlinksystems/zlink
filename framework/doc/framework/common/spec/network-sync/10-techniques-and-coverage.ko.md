@@ -8,7 +8,7 @@ title: "기법과 적용 범위"
 
 > 이 문서는 네트워크 동기화가 다루는 기법 각각의 판정(채택·제외·보류)과 이유, 구현 위치와 현재 상태, 보류한 기법의 시작 조건, 아래층과 위층의 구분을 정한다. 각 기법의 동작은 해당 문서가 소유한다.
 
-> '(제안)' 표시는 인터페이스 재설계안으로 바뀌는 부분이며 아직 구현하지 않았다. 표시가 없는 내용은 지금 구현과 같다.
+> '(제안)' 표시는 아직 구현하지 않은 부분이다. 표시가 없는 내용은 0.36.0 구현(서버 #6672, Unity client #6711)과 같다.
 
 ## 1. 판정 요약
 
@@ -25,11 +25,11 @@ title: "기법과 적용 범위"
 | 재접속 | 채택 | 구현·시험(서버는 끊김 훅만) | [§3.5](#35-재접속) |
 | 결정론 lockstep | 제외 | 없음 | [§4.1](#41-결정론-lockstep) |
 | 물리 엔진 내장 | 제외 | 없음 | [§4.2](#42-물리-엔진-내장) |
-| 델타 스냅샷 | 필수 | 없음(전체 스냅샷만, 선택 인터페이스 제안) | [§5.1](#51-델타-스냅샷) |
+| 델타 스냅샷 | 채택(0.36.0) | 구현·시험(선택 인터페이스) | [§5.1](#51-델타-스냅샷) |
 | 상태 정의 코드 생성 | 보류 | 없음 | [§5.2](#52-상태-정의-코드-생성) |
 | 서버 물리 연동 | 보류 | 없음 | [§5.3](#53-서버-물리-연동) |
 | UDP 비신뢰 전송 | 보류 | 없음 | [§5.4](#54-udp-비신뢰-전송) |
-| 관심 영역 | 필수 | 없음(선택 인터페이스 제안) | [§5.5](#55-관심-영역) |
+| 관심 영역 | 채택(0.36.0) | 구현·시험(선택 인터페이스) | [§5.5](#55-관심-영역) |
 | desync 체크섬 | 필수 | 없음 | [§5.6](#56-desync-체크섬) |
 | 네트워크 조건 시뮬레이터 | 필수 | 없음 | [§5.7](#57-네트워크-조건-시뮬레이터) |
 | 공통 타입과 양자화 | 정하지 않음 | 일부(양자화는 `fraction_q16`만) | [§6](#6-판정이-없는-기법) |
@@ -68,15 +68,15 @@ title: "기법과 적용 범위"
 ### 3.4 히트박스 기록
 
 - 정의: 지연 보상 판정에 쓰도록 틱마다 판정 대상의 상태를 기록하는 패턴이다.
-- 판정: 기록 보관은 서버 플러그인이 맡고, 게임은 틱마다 기록할 값을 만드는 함수(capture)만 등록한다. 어떤 도형을 기록할지는 게임이 정한다. 위층의 편의 기능으로 도형 기록 패턴을 따로 제공할지는 정하지 않았다. 재설계안에서는 이 함수가 `INetworkSyncRewindable.CaptureRewind()`가 된다(제안).
-- 구현: [`NetworkSyncRewindHistory`](../../../../../../plugins/network-sync/server/Server/NetworkSyncRewindHistory.cs)와 builder의 `RewindHistory`이다(재설계안에서는 게임이 `INetworkSyncRewindable`을 구현하는 것으로 바뀐다, [공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)). 시험은 [`RewindHistoryTests`](../../../../../../plugins/network-sync/server/Server.Tests/RewindHistoryTests.cs)에 있다.
+- 판정: 기록 보관은 서버 플러그인이 맡고, 게임은 틱마다 기록할 값을 만드는 함수(capture)만 등록한다. 어떤 도형을 기록할지는 게임이 정한다. 위층의 편의 기능으로 도형 기록 패턴을 따로 제공할지는 정하지 않았다. 이 함수는 `INetworkSyncRewindable.CaptureRewind()`이다.
+- 구현: [`NetworkSyncRewindHistory`](../../../../../../plugins/network-sync/server/Server/NetworkSyncRewindHistory.cs)이고, 게임은 `INetworkSyncRewindable`을 구현해 기록할 값을 준다([공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)). 시험은 [`RewindHistoryTests`](../../../../../../plugins/network-sync/server/Server.Tests/RewindHistoryTests.cs)에 있다.
 - 동작 문서: [지연 보상 §3](07-lag-compensation.ko.md#3-과거-상태-기록)
 
 ### 3.5 재접속
 
 - 정의: 매치 중 연결이 끊겼다 다시 붙으면 서버의 전체 스냅샷에서 다시 시작한다.
 - 이유: 끝난 매치나 교체된 연결의 입력이 섞이지 않게 한다. 재접속 중 보낸 메시지는 connector가 보관하지 않고([Stream Connector](../stream-connector/README.ko.md)가 소유), client 플러그인도 끊기기 전 입력을 모아서 다시 보내지 않는다.
-- 구현: 서버 플러그인의 재접속 전용 동작은 끊김을 알리는 훅(`OnPlayerDisconnectedAsync`, 재설계안의 이름은 `OnDisconnectActorAsync`) 하나이고 나머지는 Framework의 session·Actor 계약을 따른다. client의 `NetworkSyncClient`가 연결 상태가 돌아오면 시간축을 처음부터 다시 만든다. 시험은 [`ReconnectLifecycleTests`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Tests/Managed~/ReconnectLifecycleTests.cs)와 [`ReconnectTests`](../../../../../../plugins/network-sync/tests/stream/ReconnectTests.cs)에 있다.
+- 구현: 서버 플러그인의 재접속 전용 동작은 끊김을 알리는 훅(`OnDisconnectActorAsync`) 하나이고 나머지는 Framework의 session·Actor 계약을 따른다. client의 `NetworkSyncClient`가 연결 상태가 돌아오면 시간축을 처음부터 다시 만든다. 시험은 [`ReconnectLifecycleTests`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Tests/Managed~/ReconnectLifecycleTests.cs)와 [`ReconnectTests`](../../../../../../plugins/network-sync/tests/stream/ReconnectTests.cs)에 있다.
 - 동작 문서: [재접속](08-reconnect.ko.md)
 
 ## 4. 제외한 기법
@@ -95,22 +95,21 @@ title: "기법과 적용 범위"
 
 ## 5. 구현하지 않은 기법과 시작 조건
 
-필수와 보류 기법은 모두 지금 구현하지 않았다. 시작 조건은 제안이다. 델타 스냅샷과 관심 영역은 게임이 구현해서 고르는 선택 인터페이스를 제안했다([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안)). 구현하지 않는 게임은 지금과 같은 전체 상태를 받는다. 각 기법은 크기가 큰 독립 작업이라 단계 밖에서 우선순위와 시작 시점을 따로 정한다.
+델타 스냅샷(§5.1)과 관심 영역(§5.5)은 0.36.0에서 게임이 구현해서 고르는 선택 인터페이스로 구현했고 판정을 채택으로 바꿨다([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스)). 구현하지 않는 게임은 전체 상태를 받는다. 나머지 필수와 보류 기법은 구현하지 않았고 시작 조건은 제안이다. 각 기법은 크기가 큰 독립 작업이라 단계 밖에서 우선순위와 시작 시점을 따로 정한다.
 
 ### 5.1 델타 스냅샷
 
 - 정의: 바뀐 상태만 보내는 방식이다.
-- 판정: 필수. 이 package가 기능을 갖추고, 쓸지는 게임이 선택 인터페이스(서버용 `INetworkSyncDeltaEncoder<TState, TDelta>`, client용 `INetworkSyncDeltaDecoder<TState, TDelta>`)를 구현해서 고른다(제안).
+- 판정: 채택(0.36.0). 이 package가 기능을 갖추고, 쓸지는 게임이 선택 인터페이스(서버용 `INetworkSyncDeltaEncoder<TState, TDelta>`, client용 `INetworkSyncDeltaDecoder<TState, TDelta>`)를 구현해서 고른다.
 - 이유: 델타는 client가 받았다고 확인한 기준 스냅샷이 있어야 풀 수 있다. 스냅샷 번호, 기준 번호, 수신 확인, 기준 보존, 전체 재요청을 함께 정해야 한다.
-- 현재 상태: 서버는 같은 전체 상태 하나를 모든 수신자에게 보낸다. 델타 필드가 wire에 없다. 공개 인터페이스(제안)는 [공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안)과 [델타 스냅샷](12-delta-snapshot.ko.md)에 있다.
-- 시작 조건(제안): 송신량 예산을 전체 스냅샷으로 맞출 수 없을 때이다.
+- 구현: 서버 [`SnapshotDelta.cs`](../../../../../../plugins/network-sync/server/Server/SnapshotDelta.cs)와 [`NetworkSyncSpot.cs`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs), wire의 `base_tick`·`delta`, client `WithDeltaDecoder`. 시험은 [`NetworkSyncSpotTests`](../../../../../../plugins/network-sync/server/Server.Tests/NetworkSyncSpotTests.cs)에 있다. 공개 인터페이스는 [공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스)과 [델타 스냅샷](12-delta-snapshot.ko.md)에 있다.
 
 ### 5.2 상태 정의 코드 생성
 
 - 정의: 게임이 상태를 정의하면 저장·복원, 바뀐 필드만 뽑는 비교(델타), 직렬화 코드를 언어별로 만드는 위층 기능이다.
-- 이유: 위층은 선택이므로 쓰지 않아도 된다. 이미 있는 callback을 대신 만들어 줄 뿐이다. 델타 비교와 적용은 선택 인터페이스 `INetworkSyncDeltaEncoder`·`INetworkSyncDeltaDecoder`(제안)의 구현을 생성 코드가 대신할 수 있다.
+- 이유: 위층은 선택이므로 쓰지 않아도 된다. 이미 있는 callback을 대신 만들어 줄 뿐이다. 델타 비교와 적용은 선택 인터페이스 `INetworkSyncDeltaEncoder`·`INetworkSyncDeltaDecoder`의 구현을 생성 코드가 대신할 수 있다.
 - 현재 상태: 구현 없음. 상태 직렬화는 게임이 정한다.
-- 시작 조건(제안): [델타 스냅샷](#51-델타-스냅샷)과 같다.
+- 시작 조건(제안): 게임이 델타 encoder·decoder를 손으로 쓰는 부담이 확인됐을 때이다.
 
 ### 5.3 서버 물리 연동
 
@@ -128,9 +127,9 @@ title: "기법과 적용 범위"
 ### 5.5 관심 영역
 
 - 정의: 플레이어 가까이 있는 객체만 보내는 필터이다.
-- 판정: 필수. 이 package가 기능을 갖추고, 쓸지는 게임이 선택 인터페이스(`INetworkSyncInterest<TState>`)를 구현해서 고른다(제안).
-- 현재 상태: 구현 없음. 서버는 필터 없이 같은 전체 상태 하나를 모든 수신자에게 보낸다. 수신자마다 다른 상태를 보내려면 이 구조를 바꿔야 한다. 공개 인터페이스(제안)는 [공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안)과 [관심 영역](13-area-of-interest.ko.md)에 있다.
-- 시작 조건(제안): [델타 스냅샷](#51-델타-스냅샷)과 같다. 수신자별 상태를 받는 인터페이스는 아래층(플러그인)에 둔다(제안). 영역 판정 보조(격자·거리)를 아래층과 위층 중 어디에 둘지는 정하지 않았다([§7](#7-미정)).
+- 판정: 채택(0.36.0). 이 package가 기능을 갖추고, 쓸지는 게임이 선택 인터페이스(`INetworkSyncInterest<TState>`)를 구현해서 고른다.
+- 구현: 서버 [`NetworkSyncSpot.cs`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs)가 수신자마다 `CaptureFor`를 부른다. 시험은 [`NetworkSyncSpotTests`](../../../../../../plugins/network-sync/server/Server.Tests/NetworkSyncSpotTests.cs)에 있다. 공개 인터페이스는 [공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스)과 [관심 영역](13-area-of-interest.ko.md)에 있다.
+- 수신자별 상태를 받는 인터페이스는 아래층(플러그인)에 둔다. 영역 판정 보조(격자·거리)를 아래층과 위층 중 어디에 둘지는 정하지 않았다([§7](#7-미정)).
 
 ### 5.6 desync 체크섬
 
@@ -153,8 +152,7 @@ title: "기법과 적용 범위"
 
 - 공통 타입과 양자화의 채택·제외·필수·보류와 시작 조건
 - 관심 영역의 영역 판정 보조를 아래층과 위층 중 어디에 둘지
-- 델타 스냅샷과 관심 영역의 선택 인터페이스(제안)를 구현하는 시점. 구현 전까지 판정은 '필수'를 유지한다.
-- 위층의 히트박스 기록 패턴을 따로 제공할지, 지금의 capture 등록 방식(제안에서는 `INetworkSyncRewindable`)이 그 역할을 하는지
+- 위층의 히트박스 기록 패턴을 따로 제공할지, `INetworkSyncRewindable`이 그 역할을 하는지
 
 ## 8. 검증 요구
 

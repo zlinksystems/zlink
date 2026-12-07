@@ -14,7 +14,7 @@ When the client sends a one-shot action, it puts in `view` the display time that
 
 - `view` is `from_tick`, `to_tick`, and `fraction_q16`. The screen was drawn by interpolating between the two snapshots `from_tick` and `to_tick`, and the ratio between them is `fraction_q16 / 65536`.
 - `from_tick` must be smaller than `to_tick`. `fraction_q16` is 0 to 65,535. The client multiplies the ratio by 65,536, rounds down, and clamps to between 0 and 65,535. If the ratio is 1, it sends 65,535. [wire v1](../../../../../../plugins/network-sync/protocol/README.md) defines the notation.
-- For each action, the client keeps the display time that was drawn at the moment it called `Fire` as that action's own `view` and puts it in the action (proposal). An action that is resent because it did not reach the server uses the `view` and `action_id` kept the first time. The server skips only actions with an already accepted `action_id` and processes new actions in the same packet. (decided: owner 09:06 · PM 09:08) Actions in one input packet can have different `view` values. A `Fire` called before ready, or when the two snapshots to draw are not of different ticks, is sent without `view`. The wire already has a `view` per action (`actions[].view`, optional), so there is no wire change ([wire v1](../../../../../../plugins/network-sync/protocol/README.md)).
+- For each action, the client keeps the display time that was drawn at the moment it called `Fire` as that action's own `view` and puts it in the action. An action that is resent because it did not reach the server uses the `view` and `action_id` kept the first time. The server skips only actions with an already accepted `action_id` and processes new actions in the same packet. (decided: owner 09:06 · PM 09:08) Actions in one input packet can have different `view` values. A `Fire` called before ready, or when the two snapshots to draw are not of different ticks, is sent without `view`. The wire already has a `view` per action (`actions[].view`, optional), so there is no wire change ([wire v1](../../../../../../plugins/network-sync/protocol/README.md)).
 - If a value of `view` is outside the field range or `from_tick` is `to_tick` or more, the server does not accept that packet.
 
 ## 2. Server validation
@@ -24,7 +24,7 @@ For each action that has `view`, the server decides the following and passes it 
 **Evidence**
 - The server records the tick and send time of the snapshots it sent for each receiver. It keeps the record for `200 milliseconds + allowed interpolation delay` and discards older records.
 - The server builds RTT samples. Only when the snapshot that the `last_snapshot_tick` of the input the client sent points to is one actually sent to this receiver in this epoch, and is greater than the snapshot tick of the previous sample, does it use `input arrival time − send time of that snapshot` as a sample. If it is less than 0, it is set to 0. Only the tick of a sent record the server still keeps becomes a sample. A repeat of the same tick does not add a sample. Only samples within 200 milliseconds are used, and the smallest among them is the minimum RTT the server measured.
-- The default allowed interpolation delay is 3 times the snapshot interval. It is an internal value the game cannot change (proposal, [Public interface §3](11-public-interface.en.md#3-server-match-options)).
+- The default allowed interpolation delay is 3 times the snapshot interval. It is an internal value the game cannot change ([Public interface §3](11-public-interface.en.md#3-server-match-options)).
 
 **Acceptance conditions**
 
@@ -50,10 +50,10 @@ An action without `view` is not validated and has no validation result.
 
 ## 3. Past state record
 
-The game can implement `INetworkSyncRewindable<TRewind>` on the match Spot and provide `CaptureRewind()`, which returns the state for each tick (proposal; today a capture is registered once in the builder).
+The game can implement `INetworkSyncRewindable<TRewind>` on the match Spot and provide `CaptureRewind()`, which returns the state for each tick.
 
 - Each time the server executes a tick, it stores the state of that tick with `CaptureRewind()`. The number of ticks kept is `⌈(200 milliseconds + allowed interpolation delay) × ticks per second⌉ + 1`. Older ticks are overwritten in the same slot.
-- The game queries the record with `TryGetRewound` of the action (proposal; if `T` differs from the configured `TRewind`, the call throws `InvalidOperationException` (decided: PM ruling 2026-12-07). The validation result is visible as `NetworkSyncAction.Validation`; for the relation see [Public interface §4.2](11-public-interface.en.md#42-rewind-query)). Only when the result is `Accepted` or `Clamped` and the records of both `from_tick` and `to_tick` exist does it return the two states and the ratio. Otherwise the query fails.
+- The game queries the record with `TryGetRewound` of the action (if `T` differs from the configured `TRewind`, the call throws `InvalidOperationException` (decided: PM ruling 2026-12-07). The validation result is visible as `NetworkSyncAction.Validation`; for the relation see [Public interface §4.2](11-public-interface.en.md#42-rewind-query)). Only when the result is `Accepted` or `Clamped` and the records of both `from_tick` and `to_tick` exist does it return the two states and the ratio. Otherwise the query fails.
 - When the time axis is realigned, all records are cleared.
 - The game must include in the value `CaptureRewind()` returns any object that affects validation, such as a moving wall or door. The server does not decide which objects those are.
 

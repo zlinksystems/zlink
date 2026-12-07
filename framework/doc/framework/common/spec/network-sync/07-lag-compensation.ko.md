@@ -14,7 +14,7 @@ client는 일회성 행동을 보낼 때, 그 행동을 한 순간에 화면에 
 
 - `view`는 `from_tick`, `to_tick`, `fraction_q16`이다. 화면은 두 스냅샷 `from_tick`과 `to_tick` 사이를 보간해 그렸고, 그 사이의 비율이 `fraction_q16 / 65536`이다.
 - `from_tick`은 `to_tick`보다 작아야 한다. `fraction_q16`은 0에서 65,535이다. client는 비율에 65,536을 곱해 내림하고 0에서 65,535 사이로 자른다. 비율이 1이면 65,535를 보낸다. 표기는 [wire v1](../../../../../../plugins/network-sync/protocol/README.md)이 정한다.
-- client는 행동마다 `Fire`를 부른 순간에 그리던 시점을 자기 `view`로 보관해 그 행동에 담는다(제안). 서버로 가지 못해 다시 보내는 행동도 처음 보관한 `view`와 `action_id`를 쓴다. 서버는 이미 받아들인 `action_id`의 행동만 건너뛰고 같은 패킷의 새 행동은 처리한다. (확정: 대표님 09:06·PM 09:08) 한 입력 패킷의 행동들이 서로 다른 `view`를 가질 수 있다. 준비 전에 부른 `Fire`나 그릴 두 스냅샷이 서로 다른 틱이 아닐 때 부른 `Fire`는 `view` 없이 보낸다. wire에는 이미 행동마다 `view`(`actions[].view`, 선택)가 있어 wire 변경은 없다([wire v1](../../../../../../plugins/network-sync/protocol/README.md)).
+- client는 행동마다 `Fire`를 부른 순간에 그리던 시점을 자기 `view`로 보관해 그 행동에 담는다. 서버로 가지 못해 다시 보내는 행동도 처음 보관한 `view`와 `action_id`를 쓴다. 서버는 이미 받아들인 `action_id`의 행동만 건너뛰고 같은 패킷의 새 행동은 처리한다. (확정: 대표님 09:06·PM 09:08) 한 입력 패킷의 행동들이 서로 다른 `view`를 가질 수 있다. 준비 전에 부른 `Fire`나 그릴 두 스냅샷이 서로 다른 틱이 아닐 때 부른 `Fire`는 `view` 없이 보낸다. wire에는 이미 행동마다 `view`(`actions[].view`, 선택)가 있어 wire 변경은 없다([wire v1](../../../../../../plugins/network-sync/protocol/README.md)).
 - 서버는 `view`의 값이 필드 범위를 벗어나거나 `from_tick`이 `to_tick` 이상이면 그 패킷을 받아들이지 않는다.
 
 ## 2. 서버의 검증
@@ -24,7 +24,7 @@ client는 일회성 행동을 보낼 때, 그 행동을 한 순간에 화면에 
 **근거 자료**
 - 서버는 수신자마다 보낸 스냅샷의 틱과 보낸 시각을 기록한다. 기록은 `200밀리초 + 허용 보간 지연`만큼 보관하고 더 오래된 기록은 버린다.
 - 서버는 RTT 표본을 만든다. client가 보낸 입력의 `last_snapshot_tick`이 가리키는 스냅샷이 이 epoch에서 이 수신자에게 실제로 보낸 것이고, 직전 표본의 스냅샷 틱보다 클 때만 `입력 도착 시각 − 그 스냅샷의 보낸 시각`을 표본으로 쓴다. 0보다 작으면 0으로 한다. 서버가 아직 보관 중인 보낸 기록의 틱만 표본이 된다. 같은 틱의 반복은 표본을 늘리지 않는다. 표본은 200밀리초 안의 것만 쓰고, 그 가운데 가장 작은 값이 서버가 잰 최소 RTT이다.
-- 허용 보간 지연의 기본값은 스냅샷 간격의 3배이다. 게임이 바꾸지 못하는 내부 값이다(제안, [공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)).
+- 허용 보간 지연의 기본값은 스냅샷 간격의 3배이다. 게임이 바꾸지 못하는 내부 값이다([공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)).
 
 **수용 조건**
 
@@ -50,10 +50,10 @@ client는 일회성 행동을 보낼 때, 그 행동을 한 순간에 화면에 
 
 ## 3. 과거 상태 기록
 
-게임은 매치 Spot에서 `INetworkSyncRewindable<TRewind>`를 구현해 틱마다 상태를 돌려주는 `CaptureRewind()`를 줄 수 있다(제안. 지금은 builder에 capture를 한 번 등록한다).
+게임은 매치 Spot에서 `INetworkSyncRewindable<TRewind>`를 구현해 틱마다 상태를 돌려주는 `CaptureRewind()`를 줄 수 있다.
 
 - 서버는 틱을 실행할 때마다 그 틱의 상태를 `CaptureRewind()`로 저장한다. 보관 틱 수는 `⌈(200밀리초 + 허용 보간 지연) × 초당 틱 수⌉ + 1`이다. 그보다 오래된 틱은 같은 자리에 덮어쓴다.
-- 게임은 행동의 `TryGetRewound`로 기록을 조회한다(제안. 검증 결과는 `NetworkSyncAction.Validation`으로 볼 수 있다. 관계는 [공개 인터페이스 §4.2](11-public-interface.ko.md#42-지연-보상-조회)). 결과가 `Accepted` 또는 `Clamped`이고 `from_tick`과 `to_tick`의 기록이 모두 있을 때만 두 상태와 비율을 돌려준다. 그 밖이면 조회가 실패한다.
+- 게임은 행동의 `TryGetRewound`로 기록을 조회한다(검증 결과는 `NetworkSyncAction.Validation`으로 볼 수 있다. 관계는 [공개 인터페이스 §4.2](11-public-interface.ko.md#42-지연-보상-조회)). 결과가 `Accepted` 또는 `Clamped`이고 `from_tick`과 `to_tick`의 기록이 모두 있을 때만 두 상태와 비율을 돌려준다. 그 밖이면 조회가 실패한다.
 - 시간축을 다시 맞추면 기록을 모두 비운다.
 - 움직이는 벽이나 문처럼 판정에 영향을 주는 객체는 게임이 `CaptureRewind()`가 돌려주는 값에 포함해야 한다. 서버는 어떤 객체인지 판단하지 않는다.
 

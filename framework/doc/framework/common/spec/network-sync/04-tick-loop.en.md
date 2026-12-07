@@ -8,8 +8,6 @@ title: "Tick loop"
 
 > This document defines the rules by which the server plugin counts and executes simulation ticks. [Overload and late actions](09-overload-and-late-actions.en.md) owns the default behavior when the server cannot keep up with ticks.
 
-> Items marked "(proposal)" are the parts that the interface redesign changes, and they are not implemented yet. Content without the mark is the same as the current implementation.
-
 ## 1. Ownership of the tick number
 
 - The server plugin counts the simulation tick number itself. The number of Spot timer calls is not the tick number. The timer is used only to wake the plugin.
@@ -28,12 +26,12 @@ Each time the timer wakes the plugin, the server processes in the following orde
 The defaults and ranges are as follows. The values the game changes through the options (`NetworkSyncOptions`, [Public interface §3](11-public-interface.en.md#3-server-match-options)) are ticks per second and snapshots per second. The rest are fixed or internal values that the game cannot change.
 
 - Ticks per second: 30. Greater than 0, at most 1,000,000, and at most the clock frequency.
-- Snapshots per second: 20. Greater than 0 and at most ticks per second (proposal; the current spec does not define an upper limit).
+- Snapshots per second: 20. Greater than 0 and at most ticks per second.
 - Maximum ticks per wake-up: 4 (fixed).
-- Execution budget: half the length of one tick. It is an internal value and is not public (proposal; today the builder can change it).
+- Execution budget: half the length of one tick. It is an internal value and is not public.
 - Allowed lag: 500 milliseconds (fixed). The allowed tick count is `max(1, floor(500 milliseconds × ticks per second))`, so at least one tick can always execute (decided: PM ruling 2026-12-07, Codex spec review finding).
 
-The option values are checked once right after the configuration step reads the game's `Options` (proposal). A value out of range throws `ArgumentOutOfRangeException`. There is no rule that each option can be set only once (proposal).
+The option values are checked once right after the configuration step reads the game's `Options`. A value out of range throws `ArgumentOutOfRangeException`. There is no rule that each option can be set only once.
 
 ## 3. Start time of a tick
 
@@ -42,9 +40,9 @@ The option values are checked once right after the configuration step reads the 
 ## 4. Simulation calls
 
 - The simulation's one-tick execution (`Step`) is a synchronous call. It does not wait inside the call.
-- The server also passes the length of one tick (`DeltaTime`) in the input view (proposal). The value is `1 / ticks per second` seconds, rounded down to 100-nanosecond units (decided: PM ruling 2026-12-07). The game does not need to know the ticks per second separately.
-- When it executes a tick, the server decides each player's input and passes it in. The input is one of the input received for that tick, the previous input held over, and the missing-input substitute value, and the input source (`Source`) tells which one (proposal). [Input and snapshot](05-input-and-snapshot.en.md) owns the rules for deciding it.
-- If the game uses a lag compensation record (it implements `INetworkSyncRewindable`, proposal; today it registers `RewindHistory` on the builder), the server records that tick immediately after executing one tick ([Lag compensation](07-lag-compensation.en.md)).
+- The server also passes the length of one tick (`DeltaTime`) in the input view. The value is `1 / ticks per second` seconds, rounded down to 100-nanosecond units (decided: PM ruling 2026-12-07). The game does not need to know the ticks per second separately.
+- When it executes a tick, the server decides each player's input and passes it in. The input is one of the input received for that tick, the previous input held over, and the missing-input substitute value, and the input source (`Source`) tells which one. [Input and snapshot](05-input-and-snapshot.en.md) owns the rules for deciding it.
+- If the game uses a lag compensation record (it implements `INetworkSyncRewindable`), the server records that tick immediately after executing one tick ([Lag compensation](07-lag-compensation.en.md)).
 
 ## 5. Spot registration
 
@@ -64,7 +62,7 @@ This section is verified with only the public options of the server plugin and w
 **Defaults**
 - A match with no settings runs with 30 ticks per second, 20 snapshots per second, at most 4 ticks per wake-up, and an allowed lag of 500 milliseconds.
 - The `Options` check in the configuration step rejects ticks per second of 0 or greater than 1,000,000.
-- Snapshots per second greater than ticks per second is rejected (proposal).
+- Snapshots per second greater than ticks per second is rejected.
 - `DeltaTime` of the `Step` input view is `1 / ticks per second` seconds, rounded down to 100-nanosecond units (decided: PM ruling 2026-12-07).
 
 **Wake-up**

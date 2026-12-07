@@ -6,13 +6,13 @@ title: "델타 스냅샷"
 
 # 델타 스냅샷
 
-> 이 문서는 서버가 바뀐 상태만 보내는 델타 스냅샷의 설계를 정한다. 지금은 구현이 없다([기법과 적용 범위 §5.1](10-techniques-and-coverage.ko.md#51-델타-스냅샷)). 이 문서의 내용은 구현 전에 정한 제안이며, 구현이 생기면 동작은 이 문서가 소유한다. 게임은 선택 인터페이스 `INetworkSyncDeltaEncoder<TState, TDelta>`(서버)와 `INetworkSyncDeltaDecoder<TState, TDelta>`(client)([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안))를 구현해서 델타를 고른다. 구현하지 않는 게임은 지금처럼 전체 상태를 받는다.
+> 이 문서는 서버가 바뀐 상태만 보내는 델타 스냅샷의 설계를 정한다. 0.36.0에서 구현했고([기법과 적용 범위 §5.1](10-techniques-and-coverage.ko.md#51-델타-스냅샷)) 동작은 이 문서가 소유한다. 게임은 선택 인터페이스 `INetworkSyncDeltaEncoder<TState, TDelta>`(서버)와 `INetworkSyncDeltaDecoder<TState, TDelta>`(client)([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스))를 구현해서 델타를 고른다. 구현하지 않는 게임은 전체 상태를 받는다.
 
-## 1. 현재 동작과 한계
+## 1. 델타를 고르지 않은 게임의 동작
 
-- 서버는 스냅샷을 보낼 때가 되면 `CaptureSnapshot()`(재설계안의 이름은 `Capture()`)을 한 번 불러 전체 상태를 만들고 모든 수신자에게 같은 값을 보낸다(`plugins/network-sync/server/Server/NetworkSyncSpot.cs:148-153`, [입력과 스냅샷 §4](05-input-and-snapshot.ko.md#4-스냅샷)).
-- 스냅샷 패킷(`NetworkSyncSnapshotV1`)에는 `anchor`, `state`, `last_action_id`, `last_applied_input_tick`, `used_fallback_input`, `input_feedback`만 있고 델타 필드가 없다(`plugins/network-sync/server/Server/WireMessages.cs:48-55`, [입력과 스냅샷 §4](05-input-and-snapshot.ko.md#4-스냅샷)).
-- 송신량은 `상태 크기 × 수신자 수 × 초당 스냅샷 수`로 늘어난다. 상태가 크거나 수신자가 많으면 [기법과 적용 범위 §5.1](10-techniques-and-coverage.ko.md#51-델타-스냅샷)의 시작 조건(송신량 예산 초과)이 된다.
+- 서버는 스냅샷을 보낼 때가 되면 `Capture()`를 한 번 불러 전체 상태를 만들고 모든 수신자에게 같은 값을 보낸다(`plugins/network-sync/server/Server/NetworkSyncSpot.cs:248-257`, [입력과 스냅샷 §4](05-input-and-snapshot.ko.md#4-스냅샷)).
+- 스냅샷 패킷(`NetworkSyncSnapshotV1`)에는 `anchor`, `state`, `last_action_id`, `last_applied_input_tick`, `used_fallback_input`, `input_feedback`이 있다(`plugins/network-sync/server/Server/WireMessages.cs:49`). 델타를 고른 게임에는 `state` 대신 `base_tick`과 `delta`를 싣는다(같은 파일 59행, [입력과 스냅샷 §4](05-input-and-snapshot.ko.md#4-스냅샷)).
+- 송신량은 `상태 크기 × 수신자 수 × 초당 스냅샷 수`로 늘어난다. 상태가 크거나 수신자가 많으면 게임이 델타를 고를 이유가 된다.
 
 ## 2. 기준 스냅샷과 확인
 
@@ -42,16 +42,16 @@ title: "델타 스냅샷"
 - 기준을 가지고 있지 않으면 델타를 버리고 입력 패킷의 `last_snapshot_tick`을 `null`로 설정해 전체 재요청을 보낸다. 새 패킷은 없다(확정: PM 판정 2026-12-07). 서버는 ACK가 `null`이면 전체 상태를 보낸다.
 - `Diff`와 `Apply`는 입력 상태를 바꾸지 않고, 반환한 델타와 상태는 보관 기간 동안 불변이다(확정: PM 판정 2026-12-07). 적합성 조건은 `Apply(prev, Diff(prev, cur)) == cur`이며 런타임 체크섬 요구는 없다(확정: PM 판정 2026-12-07).
 
-## 6. 공개 인터페이스(제안)
+## 6. 공개 인터페이스
 
-- 델타를 계산하고 적용하는 규칙은 게임의 상태 형식에 달려 있으므로 게임이 구현한다. 인터페이스는 서버용 `INetworkSyncDeltaEncoder<TState, TDelta>`의 `TDelta Diff(TState previous, TState current)`와 client용 `INetworkSyncDeltaDecoder<TState, TDelta>`의 `TState Apply(TState baseline, TDelta delta)` 둘로 나눈다([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스제안)). 서버는 `Diff`만, client는 `Apply`만 쓰므로 한쪽 패키지가 다른 쪽 함수를 갖지 않는다. 인터페이스 이름·메서드 이름은 확정이다.
+- 델타를 계산하고 적용하는 규칙은 게임의 상태 형식에 달려 있으므로 게임이 구현한다. 인터페이스는 서버용 `INetworkSyncDeltaEncoder<TState, TDelta>`의 `TDelta Diff(TState previous, TState current)`와 client용 `INetworkSyncDeltaDecoder<TState, TDelta>`의 `TState Apply(TState baseline, TDelta delta)` 둘로 나눈다([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스)). 서버는 `Diff`만, client는 `Apply`만 쓰므로 한쪽 패키지가 다른 쪽 함수를 갖지 않는다. 인터페이스 이름·메서드 이름은 확정이다.
 - 게임의 매치 Spot이 `INetworkSyncDeltaEncoder`를 구현하면 서버가 델타를 쓴다. 구현하지 않으면 §3의 전체 스냅샷만 보낸다. 모든 수신자가 기준을 잃어도 전체 스냅샷으로 돌아갈 수 있으므로 델타는 선택이다.
 - client는 `INetworkSyncDeltaDecoder`를 구현한 객체를 등록한다. 등록 호출은 `WithDeltaDecoder<TDelta>(decoder)`이다(확정: 08:48 추천안 승인 때 이름은 `UseDeltaDecoder`였고, fluent 이름 `WithDeltaDecoder`는 2026-12-07 17:05 승인. [공개 인터페이스 §6](11-public-interface.ko.md#6-클라이언트)). 서버와 client가 한 클래스로 두 인터페이스를 함께 구현해 공유하는 것은 막지 않는다.
 - 상태 정의 코드 생성([기법과 적용 범위 §5.2](10-techniques-and-coverage.ko.md#52-상태-정의-코드-생성))이 생기면 이 구현을 대신 만들어 줄 수 있으나, 이 문서는 구현이 있다고만 가정한다.
 
 ## 7. 다른 기능과의 관계
 
-- 지연 보상 기록(`INetworkSyncRewindable<TRewind>.CaptureRewind()`, 지금은 builder의 `RewindHistory`)은 게임이 정한 상태를 틱마다 기록하는 것이므로([공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)) 스냅샷 델타와 관계없다.
+- 지연 보상 기록(`INetworkSyncRewindable<TRewind>.CaptureRewind()`)은 게임이 정한 상태를 틱마다 기록하는 것이므로([공개 인터페이스 §3](11-public-interface.ko.md#3-서버-매치-옵션)) 스냅샷 델타와 관계없다.
 - 관심 영역([13. 관심 영역](13-area-of-interest.ko.md))을 쓰면 수신자마다 `state`가 달라 기준과 델타도 수신자별로 정해야 한다.
 - 예측과 롤백([06](06-prediction-and-rollback.ko.md))은 델타를 적용해 만든 전체 상태로 비교한다.
 
