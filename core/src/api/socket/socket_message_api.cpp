@@ -154,26 +154,30 @@ zlink_recv_result_t zlink_recv (
         && handle.socket->stream_mark_raw_part_receive () != 0)
         return zlink::recv_result_internal::from_errno (errno);
 
-    std::shared_ptr<zlink::part_helper_internal::handle_state_t> helper_state =
-      handle.socket->part_helper_state ();
-    zlink::part_helper_internal::recv_record_metadata_t staged_metadata;
-    size_t staged_part_count = 0;
-    const zlink::part_helper_internal::staged_recv_record_result_t staged_rc =
-      handle.socket->part_helper_recv_ready ()
-        ? zlink::part_helper_internal::try_take_staged_recv_record (
-            helper_state, parts_out_, parts_capacity_, &staged_part_count, &staged_metadata)
-        : zlink::part_helper_internal::staged_recv_record_none;
-    if (staged_rc == zlink::part_helper_internal::staged_recv_record_error) {
-        if (errno == ENOBUFS)
+    if (handle.socket->part_helper_recv_ready ()) {
+        // Taking a staged record never waits: admission precedes the
+        // part-helper state read, so an accepted close reports ESHUTDOWN.
+        std::optional<zlink::socket_public_api_scope_t> admission;
+        if (!handle.socket->begin_public_api_scope (&admission))
+            return zlink::recv_result_internal::from_errno (errno);
+        zlink::part_helper_internal::recv_record_metadata_t staged_metadata;
+        size_t staged_part_count = 0;
+        const zlink::part_helper_internal::staged_recv_record_result_t staged_rc =
+          zlink::part_helper_internal::try_take_staged_recv_record (
+            handle.socket->part_helper_state (), parts_out_, parts_capacity_,
+            &staged_part_count, &staged_metadata);
+        if (staged_rc == zlink::part_helper_internal::staged_recv_record_error) {
+            if (errno == ENOBUFS)
+                *part_count_out_ = staged_part_count;
+            return zlink::recv_result_internal::from_errno (errno);
+        }
+        if (staged_rc == zlink::part_helper_internal::staged_recv_record_taken) {
+            export_socket_owned_source_rid (
+              handle.socket, staged_metadata.return_source_rid_as_null
+                ? NULL : &staged_metadata.source_node_rid, source_rid_out_);
             *part_count_out_ = staged_part_count;
-        return zlink::recv_result_internal::from_errno (errno);
-    }
-    if (staged_rc == zlink::part_helper_internal::staged_recv_record_taken) {
-        export_socket_owned_source_rid (
-          handle.socket, staged_metadata.return_source_rid_as_null
-            ? NULL : &staged_metadata.source_node_rid, source_rid_out_);
-        *part_count_out_ = staged_part_count;
-        return ZLINK_RECV_OK;
+            return ZLINK_RECV_OK;
+        }
     }
 
     bool public_part_delivery_hold_acquired = false;
@@ -223,7 +227,10 @@ zlink_recv_result_t zlink_recv (
     }
 
     if (parts_capacity_ < part_count) {
-        if (!helper_state)
+        // Staging never waits: admission precedes the part-helper state.
+        std::optional<zlink::socket_public_api_scope_t> admission;
+        std::shared_ptr<zlink::part_helper_internal::handle_state_t> helper_state;
+        if (handle.socket->begin_public_api_scope (&admission))
             helper_state =
               zlink::part_helper_internal::find_or_create_socket_state (
                 handle.socket);
@@ -297,8 +304,11 @@ static zlink_recv_result_t subscribe_recv (void *subject_,
         return zlink::recv_result_internal::from_errno (errno);
     }
 
-    std::shared_ptr<zlink::part_helper_internal::handle_state_t> helper_state =
-      zlink::part_helper_internal::find_socket_state (handle.socket);
+    // Receiving the publication may wait; staging and taking it never do.
+    // Admission is taken after the receive and before any part-helper state
+    // access, so an accepted close reports ESHUTDOWN.
+    std::optional<zlink::socket_public_api_scope_t> admission;
+    std::shared_ptr<zlink::part_helper_internal::handle_state_t> helper_state;
     const bool sequence_active = handle.socket->part_helper_recv_ready ();
 
     if (!sequence_active) {
@@ -428,7 +438,7 @@ static zlink_recv_result_t subscribe_recv (void *subject_,
               (reinterpret_cast<const zlink::msg_t *> (&slot)->flags () & zlink::msg_t::more) != 0;
         }
 
-        if (!helper_state)
+        if (handle.socket->begin_public_api_scope (&admission))
             helper_state = zlink::part_helper_internal::find_or_create_socket_state (
               handle.socket);
         if (!helper_state) {
@@ -447,14 +457,20 @@ static zlink_recv_result_t subscribe_recv (void *subject_,
             errno = stage_errno;
             return zlink::recv_result_internal::from_errno (errno);
         }
+    } else {
+        if (!handle.socket->begin_public_api_scope (&admission))
+            return zlink::recv_result_internal::from_errno (errno);
+        helper_state = zlink::part_helper_internal::find_socket_state (handle.socket);
     }
 
+    // Under admission the staged record cannot be discarded by close.
     zlink::part_helper_internal::recv_record_metadata_t metadata;
     const zlink::part_helper_internal::staged_recv_record_result_t rc =
       zlink::part_helper_internal::try_take_staged_recv_record (
         helper_state, part_out_, parts_capacity_, part_count_out_, &metadata, topic_id_buf_,
         topic_id_capacity_, topic_id_len_out_);
-    if (rc != zlink::part_helper_internal::staged_recv_record_taken)
+    zlink_assert (rc != zlink::part_helper_internal::staged_recv_record_none);
+    if (rc == zlink::part_helper_internal::staged_recv_record_error)
         return zlink::recv_result_internal::from_errno (errno);
     for (size_t i = 0; i < *part_count_out_; ++i)
         zlink::request_reply::clear_request_reply_metadata (&part_out_[i]);
