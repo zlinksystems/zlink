@@ -30,6 +30,7 @@ struct iovec
 
 #include "sockets/proxy/proxy.hpp"
 #include "sockets/common/socket_base.hpp"
+#include "sockets/common/socket_public_handle.hpp"
 #include "api/monitoring/monitor_api_internal.hpp"
 #include "api/socket/part_helper_internal.hpp"
 #include "api/monitoring/poller_api_internal.hpp"
@@ -149,6 +150,9 @@ zlink_close_result_t zlink_close (void *s_)
         return zlink::close_result_internal::from_rc (-1);
     }
     const bool deferred_close = close_admission > 0;
+#ifdef ZLINK_BUILD_TESTS
+    zlink::socket_public_handle_t::test_point (1);
+#endif
 
     {
         monitor_pull_state_pin_t monitor_pin (handle.socket);

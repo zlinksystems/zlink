@@ -62,6 +62,7 @@ set(unittests
     unittest_connect_io_thread_choice
     unittest_socket_runtime
     unittest_close_pin_admission
+    unittest_recv_monitor_close_admission
     unittest_typed_option
     unittest_public_contract_headers
     unittest_socket_completion_queue
