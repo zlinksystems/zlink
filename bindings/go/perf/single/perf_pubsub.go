@@ -83,8 +83,8 @@ func runPubSub(cfg benchmarkConfig) perfcommon.Result {
 	payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
 	sequence := perfcommon.NextMetricSequence()
 	for time.Now().Before(window.StopAt) {
-		sent, err := perfcommon.SubmitMeasurement(publisher.Publish(singlePubSubTopic),
-			perfcommon.NewActiveMessageFromBuffer(payload, sequence), zlink.SendFlagsNone)
+		perfcommon.StampActivePayload(payload, sequence)
+		sent, err := perfcommon.MeasurementParts(publisher.Publish(singlePubSubTopic), payload).Submit(context.Background())
 		if err != nil {
 			if perfcommon.IsTransient(err) {
 				perfcommon.PollIdle(time.Millisecond)
@@ -187,9 +187,7 @@ func recvSinglePubSubOnce(
 // topic so it is delivered to subscribers that matched the active stream.
 func sendPubSubStopToken(publisher *zlink.PubSocket) bool {
 	for attempt := 0; attempt < perfcommon.StopTokenSendAttempts; attempt++ {
-		_, err := perfcommon.SubmitMessage(perfcommon.NewMessage(perfcommon.StopToken), func(message *zlink.Message) (bool, error) {
-			return publisher.Publish(singlePubSubTopic).MoveMessage(message).Submit(context.Background())
-		})
+		_, err := publisher.Publish(singlePubSubTopic).Bytes(perfcommon.StopToken).Submit(context.Background())
 		if err == nil {
 			return true
 		}

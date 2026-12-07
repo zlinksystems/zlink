@@ -31,7 +31,7 @@ connector는 서버 framework와 별도로 배포되므로, client project는 co
 
 ```kotlin
 dependencies {
-    implementation("systems.zlink:zlink-stream-connector:0.35.1")
+    implementation("systems.zlink:zlink-stream-connector:0.36.0")
 }
 ```
 
