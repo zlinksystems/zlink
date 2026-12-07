@@ -8,6 +8,7 @@ import static systems.zlink.framework.runtime.streams.ConnectTokenFixture.issue;
 import static systems.zlink.framework.runtime.streams.ConnectTokenFixture.key;
 import static systems.zlink.framework.runtime.streams.ConnectTokenFixture.options;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -41,6 +42,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
@@ -124,6 +126,78 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
         }
     }
 
+    /**
+     * One server instance keeps one consumption record (02-udp-transport.md:87,115): a TLS node and
+     * a WSS node that verify the same Spot address with the same key and protocol ID accept a token
+     * once between them.
+     */
+    @Test
+    void tokenAcceptedOnTlsNodeIsSpentOnWssNodeOfTheSameRuntime() throws Throwable {
+        String nativeDirectory = System.getenv("ZLINK_UDP_NATIVE_DIR");
+        assumeTrue(
+                nativeDirectory != null && !nativeDirectory.isBlank(),
+                "Set ZLINK_UDP_NATIVE_DIR to the directory with the Core UDP issuer");
+        Zlink.version();
+        byte[] current = key((byte) 1);
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addLocationStore(new ZLinkInMemoryLocationStore());
+        options.addRouteMesh("game")
+                .listen("tcp://127.0.0.1:0")
+                .objects()
+                .server()
+                .addEntrySpot(Entry.class)
+                .addActorFactory(
+                        "player", Player.class, PlayerFactory.class, f -> f.disableRelocation());
+        // A session type belongs to one node, so the WSS node registers a subclass.
+        for (var node :
+                Map.of("tls", TokenSession.class, "wss", WssTokenSession.class).entrySet()) {
+            options.addStreamNode("gateway-" + node.getKey())
+                    .bind(node.getKey() + "://127.0.0.1:0")
+                    .enableActorDispatch()
+                    .setTlsServer(
+                            CERTS.resolve("server.crt").toString(),
+                            CERTS.resolve("server.key").toString())
+                    .authenticationPacketName("Login")
+                    .connectTokenVerification(options(current, null, SPOT))
+                    .registerSession(node.getValue());
+        }
+
+        try (var metrics = ZLinkRuntimeMetricProbe.install();
+                var runtime =
+                        ZLinkFrameworkRuntimeTestAccess.startHost(
+                                options, new ZLinkJavaBackendAdapterFactory())) {
+            URI tls =
+                    URI.create(
+                            runtime.listenerStatus(ZLinkListenerKind.STREAM, "gateway-tls")
+                                    .endpoint());
+            URI wss =
+                    URI.create(
+                            runtime.listenerStatus(ZLinkListenerKind.STREAM, "gateway-wss")
+                                    .endpoint());
+            assertEquals("tls", tls.getScheme());
+            assertEquals("wss", wss.getScheme());
+            bound =
+                    ((ZLinkActorCreateResult.Created)
+                                    runtime.actorManager()
+                                            .create("token-tls-wss", "player")
+                                            .submit()
+                                            .toCompletableFuture()
+                                            .get(5, TimeUnit.SECONDS))
+                            .actor();
+            byte[] valid = issue(current, CLIENT, SPOT, Instant.now());
+
+            assertEquals("accepted", login(tls, valid, CLIENT));
+            assertEquals("rejected", login(wss, valid, CLIENT));
+
+            assertEquals(
+                    List.of("accepted", "spent"),
+                    metrics.samples.stream()
+                            .filter(sample -> sample.name().equals(METRIC))
+                            .map(sample -> sample.tags().get("result"))
+                            .toList());
+        }
+    }
+
     private static String login(URI endpoint, byte[] token, long clientId) throws Exception {
         var options =
                 new ZLinkStreamConnectorOptions(
@@ -155,7 +229,7 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
         }
     }
 
-    public static final class TokenSession implements ZLinkSession {
+    public static class TokenSession implements ZLinkSession {
         private final ZLinkSessionContext context;
 
         public TokenSession(ZLinkSessionContext context) {
@@ -193,6 +267,12 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
             return context.actors()
                     .bindOrGet(bound)
                     .thenCompose(actor -> context.client().reply("accepted").submit());
+        }
+    }
+
+    public static final class WssTokenSession extends TokenSession {
+        public WssTokenSession(ZLinkSessionContext context) {
+            super(context);
         }
     }
 

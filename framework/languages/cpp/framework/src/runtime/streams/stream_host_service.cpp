@@ -230,6 +230,7 @@ stream_host_service_t::listener_t::listener_t (
   detail::stream_runtime_t runtime,
   std::shared_ptr<const stream_snapshot_t> stream,
   bool fallback,
+  std::shared_ptr<detail::connect_token_verification_t> connect_token_verification,
   std::optional<std::string> advertise_host,
   detail::stream_session_factory_t session_factory,
   service_provider_t &services,
@@ -249,9 +250,7 @@ stream_host_service_t::listener_t::listener_t (
     _registration (std::move (stream)),
     _stream (*_registration),
     _endpoint (fallback ? _stream.fallback_endpoint : _stream.bind_endpoint),
-    _connect_token_verification (
-      stream_uses_udp (_endpoint) ? nullptr : detail::connect_token_verification_t::start (
-        _stream, _runtime.dispatch_options_ref (), monitoring)),
+    _connect_token_verification (std::move (connect_token_verification)),
     _metric_transport (stream_uses_udp (_endpoint)             ? "udp"
                        : _endpoint.starts_with ("wss://") ? "wss"
                        : stream_uses_websocket (_endpoint)     ? "ws"
@@ -605,6 +604,8 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
         });
         if (_monitoring)
             _ingress->connect_metrics (_monitoring->metric_provider);
+        std::vector<std::shared_ptr<detail::connect_token_verification_t>>
+          connect_token_verifications;
         for (const auto &stream : *_streams) {
             auto factory = _session_factories.find (stream.packet_session_name);
             if (factory == _session_factories.end ()) {
@@ -625,10 +626,15 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
                 }
                 validate_stream_listener_identity (stream, stream.fallback_endpoint, advertise_host);
             }
+            auto connect_token_verification = stream_uses_udp (stream.bind_endpoint)
+              && stream.fallback_endpoint.empty () ? nullptr : detail::connect_token_verification_t::start (
+                stream, _runtime.dispatch_options_ref (), _monitoring, connect_token_verifications);
+            if (connect_token_verification)
+                connect_token_verifications.push_back (connect_token_verification);
             const auto registration = std::shared_ptr<const stream_snapshot_t> (_streams, &stream);
             const auto start_listener = [&] (bool fallback) {
                 auto listener = std::make_shared<listener_t> (
-                  _runtime, registration, fallback, advertise_host, factory->second, services, _delay_owner,
+                  _runtime, registration, fallback, connect_token_verification, advertise_host, factory->second, services, _delay_owner,
                   *this, _drain_flag, _shutdown_cancellation, _monitoring, _runtime_failures,
                   _mesh_node, _core_context, _application_jobs, *_ingress,
                   _session_replacement_callback_timeout, _liveness_io);

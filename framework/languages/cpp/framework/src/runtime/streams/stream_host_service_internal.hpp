@@ -127,6 +127,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     listener_t (detail::stream_runtime_t runtime,
                 std::shared_ptr<const stream_snapshot_t> stream,
                 bool fallback,
+                std::shared_ptr<detail::connect_token_verification_t> connect_token_verification,
                 std::optional<std::string> advertise_host,
                 detail::stream_session_factory_t session_factory,
                 service_provider_t &services,
