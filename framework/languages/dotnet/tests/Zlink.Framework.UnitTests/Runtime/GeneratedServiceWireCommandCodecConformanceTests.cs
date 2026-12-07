@@ -79,6 +79,24 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         );
     }
 
+    // Golden H through the production boundary checksum: every .NET cutover sender
+    // (Spot retire, remote Actor join, standalone Actor) and the standalone Actor
+    // target compute boundaryChecksumCrc32c with ZLinkRelocationBoundaryBatch.
+    [Fact]
+    public void Cutover_boundary_batch_checksum_matches_golden()
+    {
+        using var fixture = ReadRegressionJson();
+        var vector = fixture.RootElement.GetProperty("H");
+        var records = vector.GetProperty("frozenRecordHex")
+            .EnumerateArray()
+            .Select(value => (ReadOnlyMemory<byte>)Convert.FromHexString(value.GetString()!))
+            .ToArray();
+        Assert.Equal(
+            vector.GetProperty("expected").GetProperty("boundaryChecksumCrc32c").GetUInt32(),
+            Zlink.Framework.Runtime.Locations.ZLinkRelocationBoundaryBatch.ComputeChecksum(records)
+        );
+    }
+
     [Fact]
     public void Bounded_generation_rejects_high_bit_after_optimized_decode()
     {
