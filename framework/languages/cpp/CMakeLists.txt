@@ -69,13 +69,19 @@ set(ZLINK_FRAMEWORK_CPP_COVERAGE_THRESHOLD 80 CACHE STRING
 include_directories(${ZLINK_FRAMEWORK_CPP_DIR}/common/include)
 set(ZLINK_FRAMEWORK_CPP_REPO_ROOT "${ZLINK_FRAMEWORK_CPP_DIR}/../../.." CACHE PATH
   "Path to the zlink repository root")
+set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR "" CACHE PATH
+  "Shared runtime inputs: wire, conformance, protocol (empty: detect from the source layout)")
 # Release staging places the shared runtime inputs next to this CMake project.
+# The layout also sets the Boost default; an explicit runtime directory moves only the runtime inputs.
 if(EXISTS "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/runtime/wire/generated/cpp/service_wire_constants.hpp")
-  set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/runtime")
+  set(_zlink_default_runtime_dir "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/runtime")
   set(_zlink_use_system_boost OFF)
 else()
-  set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR "${ZLINK_FRAMEWORK_CPP_DIR}/runtime")
+  set(_zlink_default_runtime_dir "${ZLINK_FRAMEWORK_CPP_DIR}/runtime")
   set(_zlink_use_system_boost ON)
+endif()
+if(NOT ZLINK_FRAMEWORK_CPP_RUNTIME_DIR)
+  set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR "${_zlink_default_runtime_dir}")
 endif()
 # zlink-wire output (bash scripts/wire/fetch-wire.sh); every wire path below derives from this.
 set(ZLINK_FRAMEWORK_CPP_WIRE_DIR "${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/wire")
