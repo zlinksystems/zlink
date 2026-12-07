@@ -23,6 +23,7 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.spots.ZLinkSpotKind;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -460,19 +461,12 @@ final class ZLinkStoreLocationResolversTest {
 
     @Test
     void objectLocationPagesFollowSharedFixture() throws Exception {
-        var root = java.nio.file.Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (root != null
-                && !java.nio.file.Files.isRegularFile(
-                        root.resolve(
-                                "framework/runtime/conformance/object-location-pages-v1.json")))
-            root = root.getParent();
-        assertNotNull(root);
         var fixture =
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(
                                 java.nio.file.Files.readString(
-                                        root.resolve(
-                                                "framework/runtime/conformance/object-location-pages-v1.json")));
+                                        ZLinkWireFiles.conformance(
+                                                "object-location-pages-v1.json")));
         for (var scenario : fixture.get("cases")) {
             var ids = new java.util.HashMap<String, String>();
             var entries = new java.util.ArrayList<ZLinkAuthorityEntry>();

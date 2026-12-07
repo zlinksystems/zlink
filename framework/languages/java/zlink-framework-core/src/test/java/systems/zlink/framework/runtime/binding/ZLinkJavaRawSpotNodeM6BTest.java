@@ -59,6 +59,7 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -92,8 +93,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
         var fixture =
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(
-                                java.nio.file.Path.of(
-                                                "../../../runtime/protocol/fixtures/bind-registration-v1.json")
+                                ZLinkWireFiles.protocolFixture("bind-registration-v1.json")
                                         .toFile());
         for (var vector : fixture.get("cases")) {
             try (var context = Zlink.createContext();
