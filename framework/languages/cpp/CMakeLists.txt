@@ -3668,6 +3668,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_core_path_threads.cpp
     "framework-integration;framework-contract;stream;stream-session"
     contract)
+  add_zlink_framework_test(
+    test_cpp_framework_stream_batch_permits
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_batch_permits.cpp
+    "framework-integration;framework-contract;stream;stream-session"
+    contract)
+  target_link_libraries(test_cpp_framework_stream_batch_permits PRIVATE zlink::stream_connector)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_stream_batch_permits_idle
+    COMMAND test_cpp_framework_stream_batch_permits idle
+    LABELS "framework-integration;framework-contract;stream;stream-session"
+    TIER contract
+    TIMEOUT 30)
   add_zlink_framework_test(test_cpp_framework_admission_ticket
     tests/Zlink.Framework.UnitTests/test_cpp_framework_admission_ticket.cpp
     "framework-unit;framework-contract;stream;admission" contract)
