@@ -4309,64 +4309,71 @@ internal sealed partial class ZLinkFrameworkRuntime
                 )
             )
             {
-                var staleSequence = new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.InvalidOperation,
-                    $"Actor '{actorId}' session relay sequence is stale."
-                );
-                if (
-                    inboundHeader.Kind == ZlinkStreamMessageKind.Request
-                    && inboundHeader.RequestSeq is not null
-                )
+                try
                 {
-                    if (Flow.DispatchErrorsEnabled)
-                        Flow.TraceDispatchError(
-                            new ZLinkDispatchFailure(
-                                ZLinkDispatchErrorSurface.StreamSession,
-                                ZLinkDispatchMessageKind.Request,
-                                ZLinkDispatchErrorReason.StaleTarget,
-                                ZLinkDispatchErrorAction.ReplyError,
-                                inboundHeader.Name,
-                                ActorId: actorId,
-                                SourceRid: sourceNodeRid.ToHex(),
-                                CorrelationId: inboundHeader.CorrelationId,
-                                Exception: staleSequence,
-                                StreamSessionId: sourceSessionRid.ToHex()
+                    var staleSequence = new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.InvalidOperation,
+                        $"Actor '{actorId}' session relay sequence is stale."
+                    );
+                    if (
+                        inboundHeader.Kind == ZlinkStreamMessageKind.Request
+                        && inboundHeader.RequestSeq is not null
+                    )
+                    {
+                        if (Flow.DispatchErrorsEnabled)
+                            Flow.TraceDispatchError(
+                                new ZLinkDispatchFailure(
+                                    ZLinkDispatchErrorSurface.StreamSession,
+                                    ZLinkDispatchMessageKind.Request,
+                                    ZLinkDispatchErrorReason.StaleTarget,
+                                    ZLinkDispatchErrorAction.ReplyError,
+                                    inboundHeader.Name,
+                                    ActorId: actorId,
+                                    SourceRid: sourceNodeRid.ToHex(),
+                                    CorrelationId: inboundHeader.CorrelationId,
+                                    Exception: staleSequence,
+                                    StreamSessionId: sourceSessionRid.ToHex()
+                                )
+                            );
+                        await ZLinkActorBoundSessionRelay
+                            .ReplyStaleActorAsync(
+                                this,
+                                actorRef,
+                                sourceNodeRid,
+                                sourceSessionRid,
+                                replyRequestId,
+                                replyFlags,
+                                replyCapability,
+                                inboundHeader,
+                                staleSequence,
+                                cancellationToken
                             )
-                        );
-                    await ZLinkActorBoundSessionRelay
-                        .ReplyStaleActorAsync(
-                            this,
-                            actorRef,
-                            sourceNodeRid,
-                            sourceSessionRid,
-                            replyRequestId,
-                            replyFlags,
-                            replyCapability,
-                            inboundHeader,
-                            staleSequence,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
+                            .ConfigureAwait(false);
+                    }
+                    else if (inboundHeader.Kind == ZlinkStreamMessageKind.Send)
+                    {
+                        if (Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
+                            Flow.Trace(
+                                new ZLinkMessageFlowEvent(
+                                    ZLinkMessageFlowOutcome.Dropped,
+                                    ZLinkDispatchErrorSurface.StreamSession,
+                                    ZLinkDispatchMessageKind.Send,
+                                    inboundHeader.Name,
+                                    CorrelationId: inboundHeader.CorrelationId,
+                                    SourceRid: sourceNodeRid.ToHex(),
+                                    ActorId: actorId,
+                                    Result: ZLinkMessageFlowResult.Dropped,
+                                    Reason: ZLinkMessageFlowReason.StaleTarget
+                                )
+                                {
+                                    StreamSessionId = sourceSessionRid.ToHex(),
+                                }
+                            );
+                    }
                 }
-                else if (inboundHeader.Kind == ZlinkStreamMessageKind.Send)
+                finally
                 {
-                    if (Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
-                        Flow.Trace(
-                            new ZLinkMessageFlowEvent(
-                                ZLinkMessageFlowOutcome.Dropped,
-                                ZLinkDispatchErrorSurface.StreamSession,
-                                ZLinkDispatchMessageKind.Send,
-                                inboundHeader.Name,
-                                CorrelationId: inboundHeader.CorrelationId,
-                                SourceRid: sourceNodeRid.ToHex(),
-                                ActorId: actorId,
-                                Result: ZLinkMessageFlowResult.Dropped,
-                                Reason: ZLinkMessageFlowReason.StaleTarget
-                            )
-                            {
-                                StreamSessionId = sourceSessionRid.ToHex(),
-                            }
-                        );
+                    ReleaseRejectedRemoteActorFrameParts(parts);
                 }
                 return;
             }
@@ -4415,6 +4422,14 @@ internal sealed partial class ZLinkFrameworkRuntime
                 CurrentOperation
             )
             .ConfigureAwait(false);
+    }
+
+    private static void ReleaseRejectedRemoteActorFrameParts(
+        IReadOnlyList<ZLinkBackendActorPart> parts
+    )
+    {
+        foreach (var part in parts)
+            part.Message.Dispose();
     }
 
     private async Task DispatchRemoteFrameAsync(
