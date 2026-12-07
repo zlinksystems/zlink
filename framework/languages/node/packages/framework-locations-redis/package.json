@@ -1,6 +1,6 @@
 {
   "name": "@zlink-systems/framework-locations-redis",
-  "version": "0.35.1",
+  "version": "0.36.0",
   "license": "Elastic-2.0",
   "repository": {
     "type": "git",
@@ -17,7 +17,7 @@
     }
   },
   "dependencies": {
-    "@zlink-systems/framework": "0.35.1",
+    "@zlink-systems/framework": "0.36.0",
     "@zlink-systems/zlink": "1.27.0",
     "redis": "^6.1.0"
   }

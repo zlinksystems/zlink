@@ -1,6 +1,6 @@
 {
   "name": "@zlink-systems/framework-locations-etcd",
-  "version": "0.35.1",
+  "version": "0.36.0",
   "engines": { "node": "^22.15.0 || >=23.10.0" },
   "license": "Elastic-2.0",
   "repository": {
@@ -19,7 +19,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@zlink-systems/framework": "0.35.1",
+    "@zlink-systems/framework": "0.36.0",
     "@grpc/grpc-js": "1.14.7",
     "@grpc/proto-loader": "0.8.1"
   }
