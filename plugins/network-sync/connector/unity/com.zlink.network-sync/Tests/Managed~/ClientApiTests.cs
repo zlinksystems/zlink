@@ -86,10 +86,35 @@ public sealed class ClientApiTests : IDisposable
         Assert.Single(SentInputs());
 
         _now = 140_000;
-        await _client.Advance(TimeSpan.FromMilliseconds(20), 8);
+        await _client.Advance(TimeSpan.FromMilliseconds(11), 8);
         var after = SentInputs();
         Assert.Equal(2, after.Count);
         Assert.True(ulong.Parse((string)after[1]["target_tick"]!) > ulong.Parse((string)after[0]["target_tick"]!));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AdvanceCatchesUpAtMostFourTicksAndCarriesTheRemainingTime(bool firstInputAlreadySent)
+    {
+        await PrepareAsync();
+        _now = 124_000;
+        if (firstInputAlreadySent)
+            await _client.Advance(TimeSpan.Zero, 6);
+        var before = SentInputs().Count;
+
+        await _client.Advance(TimeSpan.FromMilliseconds(100), 7);
+        Assert.Equal(before + 4, SentInputs().Count);
+
+        await _client.Advance(TimeSpan.Zero, 8);
+        Assert.Equal(before + 8, SentInputs().Count);
+
+        await _client.Advance(TimeSpan.Zero, 9);
+        var inputs = SentInputs();
+        Assert.Equal(before + 9, inputs.Count);
+        var ticks = inputs.Select(packet => ulong.Parse((string)packet["target_tick"]!)).ToArray();
+        Assert.Equal(Enumerable.Range(0, ticks.Length).Select(offset => ticks[0] + (ulong)offset), ticks);
+        Assert.Equal(new[] { 7, 7, 7, 7, 8, 8, 8, 8, 9 }, inputs.Skip(before).Select(packet => (int)packet["input"]!));
     }
 
     [Fact]
@@ -160,7 +185,7 @@ public sealed class ClientApiTests : IDisposable
         _client.Fire(5);                       // drawn between ticks 42 and 47 at ratio 0.5
         _now = 150_000;                        // later, the draw point has moved on
         await _client.Advance(TimeSpan.FromMilliseconds(40), 1);
-        var view = Assert.Single(SentInputs())["actions"]![0]!["view"]!;
+        var view = Assert.Single(SentInputs().SelectMany(input => input["actions"]!.AsArray()))!["view"]!;
         Assert.Equal("42", (string)view["from_tick"]!);
         Assert.Equal("47", (string)view["to_tick"]!);
         Assert.Equal("32768", (string)view["fraction_q16"]!);
@@ -180,9 +205,9 @@ public sealed class ClientApiTests : IDisposable
 
         _now = 160_000;
         await _client.Advance(TimeSpan.FromMilliseconds(40), 1);
-        var input = Assert.Single(SentInputs());
-        Assert.Equal(5, (int)input["actions"]![0]!["payload"]!);
-        Assert.Equal("0", (string)input["actions"]![0]!["action_id"]!);   // same action_id as when it was fired
+        var action = Assert.Single(SentInputs().SelectMany(input => input["actions"]!.AsArray()))!;
+        Assert.Equal(5, (int)action["payload"]!);
+        Assert.Equal("0", (string)action["action_id"]!);
         Assert.Equal(0, _client.PendingActionCount);
     }
 
@@ -231,9 +256,8 @@ public sealed class ClientApiTests : IDisposable
         await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
         Assert.Single(SentInputs());
 
-        // Plenty of accumulated time, but the clock did not move, so the target tick is the same.
-        await _client.Advance(TimeSpan.FromSeconds(1), 2);
-        await _client.Advance(TimeSpan.FromSeconds(1), 3);
+        // One tick is due, but the clock still selects the submitted target.
+        await _client.Advance(TimeSpan.FromMilliseconds(10), 2);
         Assert.Single(SentInputs());
     }
 
@@ -365,7 +389,7 @@ public sealed class ClientApiTests : IDisposable
     [Fact]
     public async Task AdvanceRunsPredictionTickBeforeSendingTheInput()
     {
-        var sim = new NoopPredictor();
+        var sim = new NoopPredictor { OnTick = () => Assert.Empty(SentInputs()) };
         _client.EnablePrediction(sim, 4096);
         await PrepareAsync();
         Assert.Equal(1, sim.Restores);   // prediction starts at the first snapshot
@@ -378,6 +402,50 @@ public sealed class ClientApiTests : IDisposable
     }
 
     [Fact]
+    public async Task AdvancePredictsFiredActionsAtTheirInputTickAndReplaysTheSameTickData()
+    {
+        var sim = new NoopPredictor { MatchState = false };
+        _client.EnablePrediction(sim);
+        await PrepareAsync();
+        _now = 124_000;
+        await _client.Advance(TimeSpan.Zero, 2);
+
+        _client.Fire(5);
+        _client.Fire(9);
+        _now += 100_000;
+        await _client.Advance(TimeSpan.FromMilliseconds(100), 3);
+
+        var inputs = SentInputs();
+        Assert.Equal(5, inputs.Count);
+        Assert.Equal(inputs.Select(packet => ulong.Parse((string)packet["target_tick"]!)), sim.Ticks);
+        var live = sim.TickData.ToArray();
+        var actions = inputs[1]["actions"]!.AsArray().Select(action => (int)action!["payload"]!).ToArray();
+        Assert.Equal(new[] { 5, 9 }, actions);
+        Assert.Equal(actions, live[1].Actions);
+        Assert.All(live.Skip(2), tick => Assert.Empty(tick.Actions));
+        Assert.All(live.Skip(1), tick => Assert.Equal(3, tick.Input));
+        Assert.All(live, tick =>
+        {
+            Assert.Equal(TimeSpan.FromMilliseconds(10), tick.DeltaTime);
+            Assert.False(tick.IsReplay);
+        });
+
+        await StateSnapshotAsync(sim.Ticks[0], "{}");
+
+        var replay = sim.TickData.Skip(live.Length).ToArray();
+        Assert.Equal(4, replay.Length);
+        for (var i = 0; i < replay.Length; i++)
+        {
+            Assert.True(replay[i].IsReplay);
+            Assert.Equal(live[i + 1].Tick, replay[i].Tick);
+            Assert.Equal(live[i + 1].Input, replay[i].Input);
+            Assert.Equal(live[i + 1].Actions, replay[i].Actions);
+            Assert.Equal(live[i + 1].DeltaTime, replay[i].DeltaTime);
+        }
+        Assert.Equal(inputs.Count, SentInputs().Count);
+    }
+
+    [Fact]
     public async Task FarOffTargetSetsRequiresResynchronizationOnTheFrame()
     {
         _client.EnablePrediction(new NoopPredictor());
@@ -387,6 +455,39 @@ public sealed class ClientApiTests : IDisposable
         _now = 10_000_000;
         var frame = await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
         Assert.True(frame.RequiresResynchronization);
+        Assert.False(frame.HasState);
+    }
+
+    [Fact]
+    public async Task DeltaFailureDoesNotAcknowledgeDroppedSnapshotAndFullSnapshotRecovers()
+    {
+        await PrepareAsync();
+        await DeltaSnapshotAsync(55, baseTick: 49, delta: "{}");
+        _now = 124_000;
+        await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
+        var input = Assert.Single(SentInputs());
+        Assert.Null(input["last_snapshot_tick"]);
+
+        await StateSnapshotAsync(60, "{}");
+        _now = 160_000;
+        await _client.Advance(TimeSpan.FromMilliseconds(40), 1);
+        Assert.Equal("60", (string?)SentInputs()[1]["last_snapshot_tick"]);
+    }
+
+    [Fact]
+    public async Task AdvanceRejectsOverlapAndCallsAfterDispose()
+    {
+        var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _transport.BlockNextSendStarted = started;
+        _transport.ReleaseBlockedSend = release;
+        var first = _client.Advance(TimeSpan.Zero, 1);
+        await started.Task;
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await _client.Advance(TimeSpan.Zero, 2));
+        _client.Dispose();
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () => await _client.Advance(TimeSpan.Zero, 3));
+        release.SetResult(true);
+        await first;
     }
 
     private List<JsonNode> SentInputs() => _transport.Sent
@@ -484,18 +585,23 @@ public sealed class ClientApiTests : IDisposable
         public JsonNode Apply(JsonNode baseline, JsonNode delta) => throw new InvalidOperationException("bad delta");
     }
 
-    private sealed class NoopPredictor : INetworkSyncPredictor<int, JsonNode>
+    private sealed class NoopPredictor : INetworkSyncPredictor<int, int, JsonNode>
     {
         public int Restores;
         public int LastInput;
         public List<ulong> Ticks { get; } = new();
+        public List<(ulong Tick, int Input, int[] Actions, TimeSpan DeltaTime, bool IsReplay)> TickData { get; } = new();
+        public bool MatchState { get; init; } = true;
+        public Action? OnTick { get; init; }
         public byte[] Save() => new byte[] { 1 };
         public void Restore(JsonNode? server) => Restores++;
-        public void RunTick(ulong tick, int input, bool replay)
+        public void RunTick(in NetworkSyncPredictionTick<int, int> tick)
         {
-            Ticks.Add(tick);
-            LastInput = input;
+            OnTick?.Invoke();
+            Ticks.Add(tick.Tick);
+            LastInput = tick.Input;
+            TickData.Add((tick.Tick, tick.Input, tick.Actions.ToArray(), tick.DeltaTime, tick.IsReplay));
         }
-        public bool Matches(JsonNode? server, byte[] predicted) => true;
+        public bool Matches(JsonNode? server, byte[] predicted) => MatchState;
     }
 }

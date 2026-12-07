@@ -8,6 +8,27 @@ namespace Zlink.NetworkSync.Tests;
 public sealed class PredictionTests
 {
     [Fact]
+    public void ByteLimitCountsTheJsonLengthOfEveryAction()
+    {
+        const int input = 1;
+        int[] actions = { 23, -456 };
+        var recordBytes = input.ToJson().Payload.Length + actions.Sum(action => action.ToJson().Payload.Length)
+            + sizeof(int);
+        var sim = new FakeSimulation();
+        var prediction = sim.Create(tickUs: 100_000, leadUs: 0, interpolationUs: 0, maxBytes: recordBytes);
+        prediction.Run(1, input, actions);
+        Assert.Equal(1, prediction.BufferedTickCount);
+        Assert.Equal(recordBytes, prediction.BufferedBytes);
+
+        var smaller = sim.Create(tickUs: 100_000, leadUs: 0, interpolationUs: 0, maxBytes: recordBytes - 1);
+        smaller.Run(1, input);
+        smaller.Run(2, input, actions);
+        Assert.Equal(2UL, smaller.CurrentTick);
+        Assert.Equal(0, smaller.BufferedTickCount);
+        Assert.Equal(0, smaller.BufferedBytes);
+    }
+
+    [Fact]
     public void MatchingSnapshotDoesNotRestoreOrReplay()
     {
         var sim = new FakeSimulation();
@@ -241,7 +262,7 @@ public sealed class PredictionTests
     private static string Pong(ulong tick) => $$"""{"anchor":{"match_id":"match-1","epoch":"1","tick":"{{tick}}","tick_us":"10000","since_tick_us":"0"},"probe_id":"0","t1_us":"0","hold_us":"5"}""";
     private static string Snapshot(ulong tick, int state) => $$"""{"anchor":{"match_id":"match-1","epoch":"1","tick":"{{tick}}","tick_us":"10000","since_tick_us":"0"},"state":{{state}},"last_action_id":null,"last_applied_input_tick":null,"used_fallback_input":false,"input_feedback":null}""";
 
-    private sealed class FakeSimulation : INetworkSyncPredictor<int, int>
+    private sealed class FakeSimulation : INetworkSyncPredictor<int, int, int>
     {
         public int State;
         public int RestoredServerState;
@@ -256,17 +277,17 @@ public sealed class PredictionTests
             State = server;
             RestoredServerState = State;
         }
-        public void RunTick(ulong tick, int input, bool replay)
+        public void RunTick(in NetworkSyncPredictionTick<int, int> tick)
         {
-            Ticks.Add((tick, replay));
-            if (replay) Replays++;
-            State += input;
+            Ticks.Add((tick.Tick, tick.IsReplay));
+            if (tick.IsReplay) Replays++;
+            State += tick.Input;
         }
         public bool Matches(int server, byte[] predicted) => server == BitConverter.ToInt32(predicted);
 
-        public NetworkSyncPrediction<int, int> Create(ulong tickUs, ulong leadUs, ulong interpolationUs, int maxBytes = 1024 * 1024)
+        public NetworkSyncPrediction<int, int, int> Create(ulong tickUs, ulong leadUs, ulong interpolationUs, int maxBytes = 1024 * 1024)
         {
-            return new NetworkSyncPrediction<int, int>(tickUs, leadUs, interpolationUs, maxBytes, this);
+            return new NetworkSyncPrediction<int, int, int>(tickUs, leadUs, interpolationUs, maxBytes, this);
         }
     }
 }
