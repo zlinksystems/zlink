@@ -6,7 +6,7 @@ Uses Core 1.28.0.
 
 ## Changes
 
-- Moved asynchronous REQUEST handling, receive parts, `recv_into`/send, ROUTER replies, request submission, and completion draining to native code, improving performance. The public API, exceptions, completion delivery order, and part lifetime are unchanged (#6618, #6625, #6635, #6654, #6655, #6662, #6668).
+- Moved asynchronous REQUEST handling, receive parts, `recv_into`/send, ROUTER replies, request submission, and completion draining to native code, and reduced call-format and dict-access overhead on the completion drain path, improving performance. The public API, exceptions, completion delivery order, and part lifetime are unchanged (#6618, #6625, #6635, #6654, #6655, #6662, #6668, #6685).
 
 ## Core 1.28.0 included
 
