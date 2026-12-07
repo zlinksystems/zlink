@@ -606,7 +606,7 @@ Layer judgment on the performance ladder (#1639) uses a quick measurement aligne
 | wait between cells | 3 seconds | `PERF_MULTI_RUN_COOLDOWN_MS` default 3000 (`bindings/c/perf/run_benchmarks_multi.sh:796`) |
 | payload | 64, 1024, 65536 bytes | Three of the bindings perf standard sizes (`doc/perf/PERF_MULTI_TEST_POLICY.md:1038`) |
 
-- Compare only two results whose recorded warmup, payload, and repetitions match the previous layer. Do not compare results that differ.
+- Compare only two results whose recorded warmup, payload, and repetitions match the previous layer. Do not compare results that differ. Do not compare raw data that lacks the quick-measurement mark.
 - Re-measure only the cells whose layer loss falls on the budget boundary (budget ±3 percentage points) under the §8.2 conditions (30-second warmup, three runs).
 - Mark the raw data and report as a quick measurement and record the warmup, repetitions, and payload used.
 
@@ -740,7 +740,8 @@ difference doesn't show in the result table.
 |----------|---------|---------|
 | `OUTPUT_DIR` | `framework/bench/grpc/log/<RUN_STAMP>/<lang>` | Result root. A relative path is resolved against the directory the runner was started from |
 | `RUN_STAMP` | Start time (`YYYYmmdd_HHMMSS`) | Name of the default `OUTPUT_DIR` |
-| `PAYLOAD_SIZES` | `1024,4096` | Payload sizes of §2 |
+| `PAYLOAD_SIZES` | `1024,4096` | Payload sizes of §2. Allowed values are 64, 1024, 4096, and 65536 (64 and 65536 are for the §8.4 quick measurement) |
+| `QUICK_MEASURE` | unset (0) | When 1, uses the §8.4 quick-measurement profile: `WARMUP_SECONDS` 3, `RUNS` 1, a 3-second wait between cells, and a default `PAYLOAD_SIZES` of `64,1024,65536`. The raw cell JSON and the report record that this is a quick measurement. `run_all.sh`, which produces the 0.60 judgment report, rejects any value other than 0 |
 | `WARMUP_SECONDS` | `30` | Same-pattern warmup duration for every language and pattern (positive integer seconds, §8.2). Cells with another recorded value are not judged |
 | `DURATION_SECONDS` | `5` | Active window of each cell (§3) |
 | `PATTERNS` | `request-serial,request-backpressure,send-saturation` | Patterns of §2 |
