@@ -54,6 +54,8 @@ public class DeferredJoinPublicIntegrationTest {
             var t = target.getBean(ZLinkFrameworkRuntime.class);
             ZLinkHostServing.await(s);
             ZLinkHostServing.await(t);
+            // Serving and peer readiness are separate conditions. This three-second cap is
+            // the fixture's observation bound for peer readiness, not the Join deadline.
             awaitPeer(s, "target");
             awaitPeer(t, "source");
             var room =
@@ -66,6 +68,7 @@ public class DeferredJoinPublicIntegrationTest {
             var result =
                     s.actorManager()
                             .create("player", "player")
+                            .timeout(Duration.ofSeconds(3))
                             .submit()
                             .toCompletableFuture()
                             .get(3, TimeUnit.SECONDS);
