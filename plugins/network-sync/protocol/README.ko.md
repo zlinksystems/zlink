@@ -3,9 +3,7 @@
 
 `wire-v1.json`은 packet 이름과 payload 필드의 단일 정의입니다. 기존 STREAM의 typed application one-way 메시지이며 기본 `framework-json-v1`을 사용합니다. fixture의 `packet`은 STREAM packet 이름이고 `payload`는 실제 JSON payload 텍스트입니다. fixture 바깥의 메타데이터는 wire에 포함되지 않습니다.
 
-모든 정의된 필드는 필수입니다. `?`는 명시적인 null을 허용하며 필드 생략은 허용하지 않습니다. 알 수 없는 필드는 무시하고, 모든 객체의 중복 필드는 거부합니다. 문자열은 대소문자를 구분합니다. `json`은 게임이 정하는 JSON payload이며 그 구조와 null 허용 여부는 게임 DTO가 정합니다. byte sequence는 기본 profile의 padding된 base64 문자열입니다.
-
-선택 필드(제안): wire v1의 확장 규칙으로, `wire-v1.json`이 선택으로 선언한 필드는 생략할 수 있으며 받는 쪽은 그 필드에 적힌 기본값을 씁니다. 이것이 위 규칙의 유일한 예외이고 그 밖의 정의된 필드는 모두 필수입니다. 앵커의 `snapshot_us`(`u64`, 선택, 제안)는 서버가 스냅샷을 보내는 간격(마이크로초, `⌈1,000,000 / 초당 스냅샷 수⌉`)이며 생략하면 client는 50000(50밀리초)을 씁니다. [타임라인 앵커 §1](../../../framework/doc/framework/common/spec/network-sync/03-timeline-anchor.ko.md#1-앵커)을 보십시오. `wire-v1.json`과 fixture에는 아직 없고 이 제안과 함께 바뀝니다.
+모든 정의된 필드는 필수입니다. `?`는 명시적인 null을 허용하며 필드 생략은 허용하지 않습니다. `wire-v1.json`의 `optional`에 적힌 필드는 생략할 수 있으며, 있으면 그 필드의 타입을 따릅니다(타입이 `?`로 끝나지 않으면 null 불가). 생략하면 받는 쪽은 그 필드에 적힌 기본값을 씁니다. 모르는 선택 필드는 읽는 쪽이 무시하므로 선택 필드를 더해도 wire 버전은 바뀌지 않습니다. 알 수 없는 필드는 무시하고, 모든 객체의 중복 필드는 거부합니다. 문자열은 대소문자를 구분합니다. `json`은 게임이 정하는 JSON payload이며 그 구조와 null 허용 여부는 게임 DTO가 정합니다. byte sequence는 기본 profile의 padding된 base64 문자열입니다.
 
 델타 스냅샷 확장은 `NetworkSyncSnapshotV1` packet 이름을 유지하고 호환성 없이 서버와 client를 함께 올린다(확정: PM 판정 2026-12-07). 현재 구현에는 델타 snapshot이 없다.
 
@@ -27,3 +25,5 @@
 서버의 입력 판정 사유는 `InputDisposition` 하나로 대응합니다(`plugins/network-sync/server/Simulation/InputFeedback.cs`의 `ToWire`): `Accepted` → `Accepted`, `Late` → `Late`, `DuplicateTick`·`DuplicateAction` → `Duplicate`, `WrongMatch`·`WrongEpoch`·`UnknownActor`·`InvalidSize`·`RateLimited`·`InvalidTick`·`TooFarAhead` → `Rejected`. `action_id`는 Actor마다 같은 epoch 안에서 증가해야 하며, 같거나 작은 ID는 `Duplicate`입니다. Actor가 나갔다가 다시 들어오거나 새 epoch가 시작되면 새 순서로 시작합니다.
 
 검증: `python3 plugins/network-sync/protocol/validate.py`. 이 검증은 정의와 fixture만 검사하며 실제 언어별 serializer의 적합성 시험을 대신하지 않습니다.
+
+`snapshot_us`(`Anchor`의 선택 필드, `u64`)는 서버가 스냅샷을 보내는 간격(마이크로초, `⌈1,000,000 / 초당 스냅샷 수⌉`)이며, 생략하면 client는 50000(50밀리초)을 씁니다. [타임라인 앵커 §1](../../../framework/doc/framework/common/spec/network-sync/03-timeline-anchor.ko.md#1-앵커)을 보십시오. `Snapshot`은 `state`를 담거나, 또는 `base_tick`과 `delta`(client가 `last_snapshot_tick`으로 확인한 `base_tick` 스냅샷 상태에 대한 델타)를 담으며 둘을 함께 담지 않습니다. 델타를 적용하지 못하는 client가 보낼 전체 재요청 패킷은 아직 정의하지 않았습니다.

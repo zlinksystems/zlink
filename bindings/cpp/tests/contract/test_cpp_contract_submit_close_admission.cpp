@@ -128,35 +128,38 @@ void terminated (fixture_t &fixture_, int kind_)
     assert (message.valid () && message.to_string () == "rejected");
 }
 
-void close_between_snapshot_and_core_entry (int kind_)
+void reserved_calls_are_concurrent (int kind_)
 {
-    for (int iteration = 0; iteration != 40; ++iteration) {
-        fixture_t fixture;
-        auto &socket = fixture.socket (kind_);
-        hook_t hook;
-        hook.socket = zlink::detail::native_handle (socket);
-        active = &hook;
-        const int before = native_submits.load ();
-        std::thread submitter ([&] {
-            auto message = zlink_cpp_contract::make_message ("before-core");
-            try {
-                fixture.submit (kind_, message);
-                assert (false);
-            }
-            catch (const zlink::submit_error_t &error) {
-                assert (error.result () == zlink::submit_result_t::terminated);
-                assert (error.internal_errno () == ESHUTDOWN);
-            }
-            assert (message.valid () && message.to_string () == "before-core");
+    fixture_t fixture;
+    auto &socket = fixture.socket (kind_);
+    hook_t hook;
+    hook.socket = zlink::detail::native_handle (socket);
+    active = &hook;
+    std::array<std::thread, 2> threads;
+    for (int i = 0; i != 2; ++i) {
+        threads[i] = std::thread ([&, i] {
+            auto message = zlink_cpp_contract::make_message ("accepted");
+            fixture.submit (kind_, message, i);
+            assert (!message.valid ());
         });
-        hook.wait (1);
-        assert (native_submits.load () == before + 1);
-        socket.close ();
-        assert (!socket.valid ());
-        hook.release ();
-        submitter.join ();
-        active = nullptr;
     }
+    // Both native entries must reach the hook before either is released.
+    hook.wait (2);
+    try {
+        socket.close ();
+        assert (false);
+    }
+    catch (const zlink::close_error_t &error) {
+        assert (error.result () == zlink::close_result_t::busy);
+        assert (error.internal_errno () == EBUSY);
+    }
+    assert (socket.valid ());
+    hook.release ();
+    for (auto &thread : threads)
+        thread.join ();
+    active = nullptr;
+    socket.close ();
+    terminated (fixture, kind_);
 }
 
 void closing_waits_for_outcome (int kind_, bool busy_)
@@ -188,18 +191,32 @@ void closing_waits_for_outcome (int kind_, bool busy_)
         assert (error.internal_errno () == EBUSY);
     }
     const int before = native_submits.load ();
+    std::promise<void> started;
+    auto ready = started.get_future ();
+    std::promise<void> finished;
+    auto done = finished.get_future ();
+    std::thread submitter ([&] {
+        started.set_value ();
+        if (busy_) {
+            auto message = zlink_cpp_contract::make_message ("after-busy");
+            fixture.submit (kind_, message);
+        } else {
+            terminated (fixture, kind_);
+        }
+        finished.set_value ();
+    });
+    ready.wait ();
+    assert (done.wait_for (std::chrono::milliseconds (100)) == std::future_status::timeout);
+    assert (native_submits.load () == before);
     hook.release ();
     closer.join ();
+    submitter.join ();
     active = nullptr;
+    assert (native_submits.load () == before + (busy_ ? 1 : 0));
     if (busy_) {
         assert (socket.valid ());
-        auto message = zlink_cpp_contract::make_message ("after-busy");
-        fixture.submit (kind_, message);
         socket.close ();
-    } else {
-        assert (!socket.valid ());
     }
-    assert (native_submits.load () == before + (busy_ ? 1 : 0));
     terminated (fixture, kind_);
 }
 
@@ -459,7 +476,7 @@ extern "C" zlink_recv_result_t __wrap_zlink_completion_recv (void *socket_,
 int main ()
 {
     for (int kind = 0; kind != 4; ++kind) {
-        close_between_snapshot_and_core_entry (kind);
+        reserved_calls_are_concurrent (kind);
         closing_waits_for_outcome (kind, false);
         closing_waits_for_outcome (kind, true);
     }

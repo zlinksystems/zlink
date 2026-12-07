@@ -717,27 +717,28 @@ public sealed class ReconnectTests
     {
         private int _state;
 
-        protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
+        protected override NetworkSyncOptions Options => new() { TickRate = 20, SnapshotRate = 20 };
+
+        protected override void Configure()
         {
-            match.TickRate(20).SnapshotRate(20);
             Context.Handlers.AddActorPacket<ReconnectBarrierHandler, TestPlayer>(
                 nameof(ReconnectBarrier)
             );
         }
 
-        protected override ValueTask<ZLinkSpotActorJoinResult> AdmitPlayerAsync(
+        protected override ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
             string actorId,
             ZLinkMessage request,
             CancellationToken ct
         ) => ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
 
-        protected override ValueTask OnPlayerJoinedAsync(TestPlayer actor, CancellationToken ct)
+        protected override ValueTask OnJoinedActorAsync(TestPlayer actor, CancellationToken ct)
         {
             Interlocked.Increment(ref fixture.JoinCount);
             return ValueTask.CompletedTask;
         }
 
-        protected override ValueTask OnPlayerDisconnectedAsync(
+        protected override ValueTask OnDisconnectActorAsync(
             TestPlayer actor,
             CancellationToken ct
         )
@@ -746,18 +747,18 @@ public sealed class ReconnectTests
             return ValueTask.CompletedTask;
         }
 
-        protected override int GetMissingInput(string actorId) => 0;
+        public override int MissingInput(string actorId) => 0;
 
-        protected override void Step(long epoch, long tick, NetworkSyncInputs<int, int> inputs)
+        public override void Step(in NetworkSyncStep<int, int> step)
         {
-            for (var i = 0; i < inputs.Count; i++)
+            for (var i = 0; i < step.Players.Length; i++)
             {
-                var player = inputs[i];
+                var player = step.Players[i];
                 _state += player.Input;
             }
         }
 
-        protected override int CaptureSnapshot() => _state;
+        public override int Capture() => _state;
     }
 
     public sealed class ReconnectBarrierHandler(ReconnectFixture fixture)

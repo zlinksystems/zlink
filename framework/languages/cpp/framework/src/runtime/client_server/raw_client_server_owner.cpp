@@ -349,12 +349,6 @@ protocol::client_server_server_admission_t raw_client_server_server_t::descripto
     return _options.descriptor;
 }
 
-void raw_client_server_server_t::update_descriptor (
-  protocol::client_server_server_admission_t descriptor)
-{
-    update_descriptor_task (std::move (descriptor)).result ().value ();
-}
-
 task_t<void> raw_client_server_server_t::update_descriptor_task (
   protocol::client_server_server_admission_t descriptor)
 {

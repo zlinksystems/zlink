@@ -46,8 +46,13 @@ std::optional<std::string> socket_endpoint_text (const tcp::endpoint &endpoint)
 
 bool stream_trace_enabled ()
 {
-    const char *value = std::getenv ("ZLINK_CPP_STREAM_TRACE");
-    return value != nullptr && std::string_view (value) != "0" && std::string_view (value) != "";
+    // The trace is opt-in for the whole process: read the environment once, as the
+    // connector runtime does, instead of on every received packet.
+    static const bool enabled = [] {
+        const char *value = std::getenv ("ZLINK_CPP_STREAM_TRACE");
+        return value != nullptr && std::string_view (value) != "0" && std::string_view (value) != "";
+    }();
+    return enabled;
 }
 
 namespace
