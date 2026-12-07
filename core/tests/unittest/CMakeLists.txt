@@ -32,6 +32,7 @@ set(unittests
     unittest_publish_rollback
     unittest_monitor_ready_drain
     unittest_proxy_metadata
+    unittest_proxy_close
     unittest_monitor_queue_accounting
     unittest_monitor_close_socket
     unittest_monitor_event_wake
