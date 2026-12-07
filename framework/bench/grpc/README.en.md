@@ -594,6 +594,22 @@ This procedure changes neither JVM compiler policy nor measured product code. C+
 Node.js retain their driver, completion-count, and throughput definitions. Kotlin shares Java's
 driver and HTTP listener, so the completion response and common warmup path below apply to it too.
 
+### 8.4 Quick Measurement for Ladder Layer Judgment
+
+Layer judgment on the performance ladder (#1639) uses a quick measurement aligned with the bindings perf method (user decision, 2026-12-07). Its results are not inputs to the 0.60 judgment in §7.2 or to the G5 reproducibility judgment.
+
+| Item | Quick measurement | Basis |
+|------|-------------------|-------|
+| warmup | 3 seconds | C bench `BENCH_MULTI_WARMUP_SECONDS` default (`framework/bench/grpc/c/BENCH_POLICY.md:607`) |
+| active | 5 seconds | §3 |
+| repetitions | 1 | `doc/perf/PERF_POLICY.md` `--runs` default 1 |
+| wait between cells | 3 seconds | `PERF_MULTI_RUN_COOLDOWN_MS` default 3000 (`bindings/c/perf/run_benchmarks_multi.sh:796`) |
+| payload | 64, 1024, 65536 bytes | Three of the bindings perf standard sizes (`doc/perf/PERF_MULTI_TEST_POLICY.md:1038`) |
+
+- Compare only two results whose recorded warmup, payload, and repetitions match the previous layer. Do not compare results that differ.
+- Re-measure only the cells whose layer loss falls on the budget boundary (budget ±3 percentage points) under the §8.2 conditions (30-second warmup, three runs).
+- Mark the raw data and report as a quick measurement and record the warmup, repetitions, and payload used.
+
 ## 9. Port Bands
 
 One implementation needs four ports (A trigger, A stats, B endpoint, B stats; the raw binding needs

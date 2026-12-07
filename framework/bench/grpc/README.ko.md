@@ -548,6 +548,22 @@ request 완료 판정과 처리량 분모, JFR의 `measure.Phase`가 같은 구�
 driver·완료 수·처리량 정의는 그대로다. Java와 같은 driver·HTTP listener를 쓰는 Kotlin에는
 아래 완료 응답과 공통 예열 경로가 함께 적용된다.
 
+### 8.4 사다리 층 판정용 빠른 측정
+
+성능 사다리(#1639)의 층 판정은 bindings perf의 측정 방식에 맞춘 빠른 측정으로 한다(2026-12-07 사용자 결정). 이 결과는 §7.2의 0.60 판정과 G5 재현성 판정의 입력으로 쓰지 않는다.
+
+| 항목 | 빠른 측정 | 기준 |
+|------|-----------|------|
+| warmup | 3초 | C bench `BENCH_MULTI_WARMUP_SECONDS` 기본값(`framework/bench/grpc/c/BENCH_POLICY.md:607`) |
+| active | 5초 | §3 |
+| 반복 | 1회 | `doc/perf/PERF_POLICY.md` `--runs` 기본값 1 |
+| 셀 사이 대기 | 3초 | `PERF_MULTI_RUN_COOLDOWN_MS` 기본값 3000(`bindings/c/perf/run_benchmarks_multi.sh:796`) |
+| payload | 64, 1024, 65536 bytes | bindings perf 표준 크기(`doc/perf/PERF_MULTI_TEST_POLICY.md:1038`)에서 고른 세 가지 |
+
+- 직전 층과 기록된 warmup·payload·반복이 같은 두 결과만 비교한다. 다르면 비교하지 않는다.
+- 층 손실이 예산 경계(예산 ±3%p)에 걸린 셀만 §8.2 조건(warmup 30초, run 3개)으로 다시 잰다.
+- 결과 원본과 보고서에 빠른 측정임을 표시하고 사용한 warmup·반복·payload를 남긴다.
+
 ## 9. 포트 대역
 
 구현 하나에 A trigger, A stats, B endpoint, B stats 네 포트가 필요하고(raw binding은 B의 request·
