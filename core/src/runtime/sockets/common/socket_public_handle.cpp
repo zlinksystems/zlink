@@ -20,6 +20,26 @@ void zlink::socket_public_handle_t::set_acquire_hook (acquire_hook_fn hook_,
     acquire_hook_userdata.store (userdata_, std::memory_order_release);
     acquire_hook.store (hook_, std::memory_order_release);
 }
+
+namespace
+{
+std::atomic<zlink::socket_public_handle_t::test_point_fn> test_point_hook (NULL);
+std::atomic<void *> test_point_userdata (NULL);
+}
+
+void zlink::socket_public_handle_t::set_test_point_hook (test_point_fn hook_,
+                                                          void *userdata_)
+{
+    test_point_userdata.store (userdata_, std::memory_order_release);
+    test_point_hook.store (hook_, std::memory_order_release);
+}
+
+void zlink::socket_public_handle_t::test_point (int id_)
+{
+    test_point_fn hook = test_point_hook.load (std::memory_order_acquire);
+    if (hook)
+        hook (id_, test_point_userdata.load (std::memory_order_acquire));
+}
 #endif
 
 zlink::socket_public_handle_t::socket_public_handle_t (socket_base_t *socket_) :
