@@ -210,7 +210,8 @@ class channel_host_service_t::server_loop_t
               listener_kind_t::client_server, _channel_name,
               transport::advertised_tcp_endpoint (_router->options ().last_endpoint (),
                                                   std::move (advertise_host), "ClientServer"),
-              _source->descriptor_owned ());
+              std::make_shared<const protocol::client_server_server_admission_t> (
+                _source->descriptor_owned ()));
     }
 
     ~server_loop_t () { stop (); }
@@ -565,8 +566,9 @@ class channel_host_service_t::server_loop_t
         descriptor.weight = static_cast<std::uint32_t> (*peer_weight);
         _source->update_descriptor_owned (std::move (descriptor));
         if (_listener_statuses)
-            _listener_statuses->update_client_server_descriptor (_channel_name,
-                                                                 _source->descriptor_owned ());
+            _listener_statuses->update_client_server_descriptor (
+              _channel_name, std::make_shared<const protocol::client_server_server_admission_t> (
+                               _source->descriptor_owned ()));
         _applied_peer_weight = *peer_weight;
     }
 

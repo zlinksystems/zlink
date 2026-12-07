@@ -5,7 +5,6 @@
 
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/execution/state_lane.hpp"
-#include "runtime/protocol/service_wire_codec.hpp"
 
 #include <chrono>
 #include <map>
@@ -14,14 +13,25 @@
 #include <string>
 #include <vector>
 
+namespace zlink::framework::runtime::protocol
+{
+// Defined in runtime/protocol/service_wire_codec.hpp; this header only holds it by
+// pointer so its includers do not inherit the wire codec's include set.
+struct client_server_server_admission_t;
+} // namespace zlink::framework::runtime::protocol
+
 namespace zlink::framework::runtime
 {
 class listener_status_registry_t final
 {
   public:
+    // Published ClientServer Server descriptor: an immutable value replaced as a whole.
+    using client_server_descriptor_ptr_t =
+      std::shared_ptr<const protocol::client_server_server_admission_t>;
+
     void update (
       listener_kind_t kind, std::string name, std::string endpoint,
-      std::optional<protocol::client_server_server_admission_t> client_server_descriptor = {})
+      client_server_descriptor_ptr_t client_server_descriptor = {})
     {
         if (name.empty () || endpoint.empty ())
             return;
@@ -36,7 +46,7 @@ class listener_status_registry_t final
     }
 
     void update_client_server_descriptor (
-      const std::string &name, protocol::client_server_server_admission_t descriptor)
+      const std::string &name, client_server_descriptor_ptr_t descriptor)
     {
         _lane
           .run ([&] {
@@ -81,17 +91,17 @@ class listener_status_registry_t final
           .get ();
     }
 
-    std::optional<protocol::client_server_server_admission_t>
-    client_server_descriptor (const std::string &name) const
+    // Null when no Server descriptor is published under this name.
+    client_server_descriptor_ptr_t client_server_descriptor (const std::string &name) const
     {
         return _lane
-          .run ([&] () -> std::optional<protocol::client_server_server_admission_t> {
+          .run ([&] () -> client_server_descriptor_ptr_t {
               const auto kind = _listeners.find (listener_kind_t::client_server);
               if (kind == _listeners.end ())
-                  return std::nullopt;
+                  return nullptr;
               const auto found = kind->second.find (name);
-              if (found == kind->second.end () || !found->second.client_server_descriptor)
-                  return std::nullopt;
+              if (found == kind->second.end ())
+                  return nullptr;
               return found->second.client_server_descriptor;
           })
           .get ();
@@ -116,7 +126,7 @@ class listener_status_registry_t final
     struct entry_t
     {
         listener_status_t status;
-        std::optional<protocol::client_server_server_admission_t> client_server_descriptor;
+        client_server_descriptor_ptr_t client_server_descriptor;
     };
 
     mutable runtime::state_lane_t _lane;

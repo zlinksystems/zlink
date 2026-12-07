@@ -457,8 +457,10 @@ client_server_location_runtime_t::snapshot_source_locked (const std::string &cha
     const auto local_server = _servers.find (channel_name);
     if (local_server != _servers.end ())
         source.local_server = local_server->second->owner;
-    else if (_listener_statuses)
-        source.local_admission = _listener_statuses->client_server_descriptor (channel_name);
+    else if (_listener_statuses) {
+        if (const auto published = _listener_statuses->client_server_descriptor (channel_name))
+            source.local_admission = *published;
+    }
     const auto sequence = _snapshot_sequences.find (channel_name);
     source.sequence = sequence == _snapshot_sequences.end () ? 0 : sequence->second;
     return source;

@@ -2,6 +2,7 @@
 #include "../support/network_probe_fixture.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
+#include "runtime/protocol/service_wire_codec.hpp"
 #include <zlink/framework.hpp>
 
 #include <atomic>
@@ -159,7 +160,8 @@ void verify_manual_snapshot_registry_raw_wait_cycle ()
     state_lane_t raw_lane (*executor);
     listener_status_registry_t registry;
     registry.update (zlink::framework::listener_kind_t::client_server, descriptor.channel_name,
-                     descriptor.advertised_endpoint, descriptor);
+                     descriptor.advertised_endpoint,
+                     std::make_shared<const protocol::client_server_server_admission_t> (descriptor));
 
     std::atomic_bool entered{false};
     std::atomic_bool release{false};
@@ -186,8 +188,10 @@ void verify_manual_snapshot_registry_raw_wait_cycle ()
     auto revised = descriptor;
     ++revised.descriptor_revision;
     revised.weight = 17;
-    registry.update_client_server_descriptor (descriptor.channel_name, revised);
-    assert (registry.client_server_descriptor (descriptor.channel_name) == revised);
+    registry.update_client_server_descriptor (
+      descriptor.channel_name, std::make_shared<const protocol::client_server_server_admission_t> (revised));
+    const auto republished = registry.client_server_descriptor (descriptor.channel_name);
+    assert (republished && *republished == revised);
     registry.remove (zlink::framework::listener_kind_t::client_server, descriptor.channel_name);
 }
 
