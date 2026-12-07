@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { describe, test } = require('node:test');
+const { test } = require('node:test');
 const deferred = require('./helpers/deferred.cjs');
 const {
   actor,
@@ -9,8 +9,10 @@ const {
   nativeSkip
 } = require('./helpers/stream-connect-token-fixture.cjs');
 
-describe('STREAM connect token reservations', { skip: nativeSkip }, () => {
-  test('bind and handler success commit after reply submission, with concurrent attempts excluded', async (t) => {
+test(
+  'bind and handler success commit after reply submission, with concurrent attempts excluded',
+  { skip: nativeSkip },
+  async (t) => {
     const { connect, results } = fixture(t);
     const token = issue();
     const continued = deferred();
@@ -43,17 +45,21 @@ describe('STREAM connect token reservations', { skip: nativeSkip }, () => {
     await later.dispatch();
     assert.deepEqual(later.errors, []);
     assert.deepEqual(results, ['accepted', 'spent', 'spent']);
-  });
+  }
+);
 
-  for (const ending of [
-    'rejection',
-    'exception',
-    'exception after reply',
-    'cancellation',
-    'bind failure',
-    'disconnect'
-  ]) {
-    test(`${ending} releases a reservation and allows the same token on another session`, async (t) => {
+for (const ending of [
+  'rejection',
+  'exception',
+  'exception after reply',
+  'cancellation',
+  'bind failure',
+  'disconnect'
+]) {
+  test(
+    `${ending} releases a reservation and allows the same token on another session`,
+    { skip: nativeSkip },
+    async (t) => {
       const { connect, results } = fixture(t);
       const token = issue();
       const held = deferred();
@@ -109,6 +115,6 @@ describe('STREAM connect token reservations', { skip: nativeSkip }, () => {
         resume.resolve();
         await done;
       }
-    });
-  }
-});
+    }
+  );
+}

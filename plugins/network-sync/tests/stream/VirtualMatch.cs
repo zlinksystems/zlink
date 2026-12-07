@@ -165,6 +165,7 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
             return TestProxy.Create<IZlinkStreamConnector>((method, args) => method.Name switch
             {
                 "get_Options" => options,
+                "get_State" => ZlinkStreamConnectionState.Connected,
                 nameof(IZlinkStreamConnector.On) => On((string)args[0]!,
                     (Func<ZlinkStreamMessage<ZlinkStreamEncodedPayload>, CancellationToken, ValueTask>)args[1]!),
                 nameof(IZlinkStreamConnector.OnConnectionStateChanged) => OnConnectionStateChanged(

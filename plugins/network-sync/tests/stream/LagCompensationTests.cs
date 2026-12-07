@@ -163,7 +163,7 @@ public sealed class LagCompensationTests
     private static async Task<(VirtualMatch Match, LagMatch Spot, NetworkSyncClient<int, int, int> Client,
         VirtualMatch.Peer Shooter)> StartAsync(NetworkProfile profile)
     {
-        var match = new VirtualMatch(20, profile, (context, settings, logger) => new LagMatch(context, settings, logger));
+        var match = new VirtualMatch(20, profile, (context, settings, logger) => new LagMatch(context, settings, logger, snapshotRate: 20));
         await match.StartAsync();
         var shooter = await match.JoinAsync("shooter");
         await match.JoinAsync("target");
