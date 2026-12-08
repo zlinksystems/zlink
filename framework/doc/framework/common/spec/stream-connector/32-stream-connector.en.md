@@ -492,7 +492,8 @@ identifier into the payload for that.
   `binding_generation:u16`. It is set in one place, the server Framework's
   bind path. Within a session a slot's first bind gets 1, each later bind of
   the same slot after an unbind adds 1, and 65535 is followed by 1 (0 is never
-  used). Generation 0 means "a packet without an Actor slot". The connector
+  used). Generation 0 means "a packet without an Actor slot".
+  Because [Session–Actor Binding §4](../server/04-session/02-session-actor-binding.en.md#4-what-binding-connects-and-what-it-stores) never reissues a slot whose binding ended within one physical session (the Actor slot row), the generation is always 1 in 0.36.0; the rebind and wrap rules stay for a future change that allows slot reuse (PM decision 2026-12-08 13:14). The connector
   uses only the value received in `$zlink.actor.generation`, never makes
   one up, and clears the slot's generation when it receives
   `$zlink.actor.unbound`. An unreliable packet for that slot that arrives

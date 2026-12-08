@@ -203,7 +203,7 @@ public static class NetworkSyncSession
 
 - The game's session handler calls `TryRelayAsync` first for each packet it receives. `actor` is the authenticated Actor of the current binding that the game selects. The Framework is not changed, so this call is still the game's in the redesign.
 - A return of `true` means the packet belongs to network sync, so the game does not process it further. `false` means it is not a network sync packet, so the game processes it.
-- It returns `true` when the packet name is `NetworkSyncInputV1` or `NetworkSyncPingV1`. Among them, the following are dropped without being passed to the Actor: when `actor` is `null`, when `dispatch.CanReply` is true (a packet that arrived as a call awaiting a response), and when the byte length of an input packet is 0 or exceeds 4,096. The rest are passed to the match Spot with `actor.RelayAsync(payload)`.
+- It returns `true` when the packet name is `NetworkSyncInputV1`, `NetworkSyncActionsV1`, or `NetworkSyncPingV1`. Among them, the following are dropped without being passed to the Actor: when `actor` is `null`, when `dispatch.CanReply` is true (a packet that arrived as a call awaiting a response), and when the byte length of an input or action packet is 0 or exceeds 4,096. The rest are passed to the match Spot with `actor.RelayAsync(payload)`.
 - An exception that `RelayAsync` throws is passed through as is.
 
 ## 6. Client
@@ -246,7 +246,7 @@ public readonly struct NetworkSyncFrame<TState>
   - When it is not attached or not ready ([Time synchronization §7](02-time-synchronization.en.md#7-ready-state)), it does not send an input and `HasState` is `false`.
   - When the target tick is at or below the target tick already sent, it does not send an input.
   - If `ct` is already canceled, it throws `OperationCanceledException`. [Input and snapshot](05-input-and-snapshot.en.md) owns the target tick, the `action_id` assignment, and the rule for attaching a view time.
-- `Fire(action)`: submits a one-shot action (such as firing). It goes in the next input sent. The client keeps an action that has not reached the server and sends it again.
+- `Fire(action)`: submits a one-shot action (such as firing). The next `Advance` submits it with reliable Send in an action packet for the next target tick. If the submission fails, the client keeps it with the same `action_id` and its original view and submits it again on the next `Advance`. On reconnect or an epoch change, kept actions are dropped ([Reconnect §2](08-reconnect.en.md#2-when-reattaching)). A failed held input send does not block action submission.
 - `NetworkSyncFrame`: the one frame that `Advance` returns. When `HasState` is `false`, there is no state to draw yet (before ready, or the hold time ended with no new snapshot), and values other than `RequiresResynchronization` are not used. When it is `true`, it holds the two snapshots to draw now (`From`, `To`) and the ratio `Ratio` between them. When `FromTick` equals `ToTick` (`IsHolding`), the last snapshot is shown as is and `Ratio` is 0. It has the same content as the 0.35.x `SnapshotPair`. [Timeline anchor](03-timeline-anchor.en.md) owns the rule.
 - `RequiresResynchronization` is always valid regardless of `HasState`. When true, dispose this client, create a new client, and call `Attach` (decided: PM ruling 2026-12-07).
 - The client's internal event `SnapshotRejected` (when a snapshot whose delta failed to apply is discarded) is not public. Whether a public event is needed is not decided (§10).
@@ -445,12 +445,12 @@ This section is checked only through the public options and callbacks of the ser
 - The remaining checks are defined by the Korean-only documents 12, Delta snapshot (§8), and 13, Area of interest (§6).
 
 **Session connection**
-- An input packet of length 0 is not passed to the Actor, and `TryRelayAsync` returns `true`.
+- An input or action packet of length 0 is not passed to the Actor, and `TryRelayAsync` returns `true`.
 - It returns `false` for a packet that does not belong to network sync.
 
 **Client**
 - Before ready, `Advance` does not send an input and `HasState` is `false`.
-- An action of `Fire` that did not reach the server goes in the next input.
+- An action of `Fire` whose submission failed is submitted once more with the same `action_id` on the next `Advance` and applied once on the server.
 - When the anchor has no `snapshot_us`, the client uses 50 milliseconds (decided: 07:52 recommended decision).
 - Attaching a connector that is not manual dispatch throws `ArgumentException`.
 - Calling `Attach` twice throws `InvalidOperationException`.
