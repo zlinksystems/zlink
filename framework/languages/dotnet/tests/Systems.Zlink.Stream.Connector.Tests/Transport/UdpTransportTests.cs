@@ -49,6 +49,7 @@ public sealed partial class StreamConnectorTests
             ZlinkStreamCloseReason.TransportError,
             (await disconnected.Task.WaitAsync(UdpTestTimeout)).CloseReason
         );
+        await native.Disposed.Task.WaitAsync(UdpTestTimeout);
         Assert.Equal(1, native.Disposals);
     }
 
@@ -88,24 +89,42 @@ public sealed partial class StreamConnectorTests
             UdpOptions(new Uri("tls://127.0.0.1:1"), new byte[2048]),
             native
         );
+        var received = ObserveUdpEcho(connector);
         var error = new TaskCompletionSource<ZlinkStreamError>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        using var subscription = connector.OnErrorReceived(
+        var disconnected = new TaskCompletionSource<ZlinkStreamDisconnected>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var errorSubscription = connector.OnErrorReceived(
             (failure, _) =>
             {
                 error.TrySetResult(failure);
                 return ValueTask.CompletedTask;
             }
         );
-
-        await connector.Connect.Async();
-        native.Events.Enqueue(new(ZlinkUdpEventType.Message, Data: new byte[4]));
-        native.Events.Enqueue(new(ZlinkUdpEventType.Message, Data: new byte[2]));
-        Assert.Equal(
-            ZlinkStreamErrorCode.FrameDecodeFailed,
-            (await error.Task.WaitAsync(UdpTestTimeout)).Code
+        using var disconnectSubscription = connector.OnDisconnected(
+            (reason, _) =>
+            {
+                disconnected.TrySetResult(reason);
+                return ValueTask.CompletedTask;
+            }
         );
+
+        var frame = PushFrame("udp-echo", "payload"u8.ToArray(), compressed: false);
+        var split = frame.Length / 2;
+        await connector.Connect.Async();
+        native.Events.Enqueue(new(ZlinkUdpEventType.Message, Data: frame[..split]));
+        native.Events.Enqueue(new(ZlinkUdpEventType.Message, Data: frame[split..]));
+
+        Assert.Same(error.Task, await Task.WhenAny(error.Task, received).WaitAsync(UdpTestTimeout));
+        Assert.Equal(ZlinkStreamErrorCode.FrameDecodeFailed, (await error.Task).Code);
+        Assert.Equal(
+            ZlinkStreamCloseReason.ProtocolError,
+            (await disconnected.Task.WaitAsync(UdpTestTimeout)).CloseReason
+        );
+        await native.Disposed.Task.WaitAsync(UdpTestTimeout);
+        Assert.False(received.IsCompleted, "The split STREAM frame reached the packet handler.");
     }
 
     [Fact]
@@ -223,6 +242,131 @@ public sealed partial class StreamConnectorTests
         Assert.Contains("UDP connection denied", failure.Error.Message);
         Assert.False(listener.Pending());
         Assert.Equal(1, native.Disposals);
+    }
+
+    [Fact]
+    public async Task UdpDenialAfterFallbackStartsFailsTheAttemptAndClosesTls()
+    {
+        var native = new FakeUdpClient();
+        var tls = new RecordingCloseConnection();
+        var connecting = StartUdpFallback(
+            native,
+            token => CompleteTlsOnCancellationAsync(tls, token)
+        );
+
+        native.Events.Enqueue(new(ZlinkUdpEventType.Disconnected, ConnectionDenied: true));
+
+        var failure = await Assert.ThrowsAsync<ZlinkStreamException>(() =>
+            connecting.WaitAsync(UdpTestTimeout)
+        );
+        Assert.Equal(ZlinkStreamErrorCode.Disconnected, failure.Error.Code);
+        Assert.Contains("UDP connection denied", failure.Error.Message);
+        Assert.Equal(1, native.Disposals);
+        Assert.Equal(1, tls.CloseCount);
+    }
+
+    [Fact]
+    public async Task TlsSuccessBeforeLateUdpDenialKeepsTls()
+    {
+        var tls = new RecordingCloseConnection();
+        // Complete TLS inline before the fake returns the denial to the UDP attempt.
+        var tlsConnected = new TaskCompletionSource<IZlinkStreamConnection>();
+        var native = new FakeUdpClient
+        {
+            OnEventPolled = entry =>
+            {
+                if (entry.ConnectionDenied)
+                    tlsConnected.SetResult(tls);
+            },
+        };
+        var connecting = StartUdpFallback(native, _ => new(tlsConnected.Task));
+
+        native.Events.Enqueue(new(ZlinkUdpEventType.Disconnected, ConnectionDenied: true));
+
+        Assert.Same(tls, await connecting.WaitAsync(UdpTestTimeout));
+        Assert.Equal(1, native.Disposals);
+        Assert.Equal(0, tls.CloseCount);
+        await tls.CloseAsync(CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task UdpSuccessClosesTlsWhenBothConnectionsSucceed()
+    {
+        var native = new FakeUdpClient();
+        var tls = new RecordingCloseConnection();
+        var connecting = StartUdpFallback(
+            native,
+            token => CompleteTlsOnCancellationAsync(tls, token)
+        );
+
+        native.Events.Enqueue(new(ZlinkUdpEventType.Connected));
+
+        var winner = await connecting.WaitAsync(UdpTestTimeout);
+        try
+        {
+            Assert.IsType<UdpStreamConnection>(winner);
+            Assert.Equal(0, native.Disposals);
+            Assert.Equal(1, tls.CloseCount);
+        }
+        finally
+        {
+            await winner.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ExternalCancellationDuringUdpFallbackClosesTheSuccessfulConnection()
+    {
+        var native = new FakeUdpClient();
+        var tls = new RecordingCloseConnection();
+        using var cancellation = new CancellationTokenSource();
+        var connecting = StartUdpFallback(
+            native,
+            token => CompleteTlsOnCancellationAsync(tls, token),
+            cancellationToken: cancellation.Token
+        );
+
+        cancellation.Cancel();
+
+        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            connecting.WaitAsync(UdpTestTimeout)
+        );
+        Assert.Equal(cancellation.Token, failure.CancellationToken);
+        Assert.Equal(1, native.Disposals);
+        Assert.Equal(1, tls.CloseCount);
+    }
+
+    [Fact]
+    public async Task TlsStartsOnlyAfterTheUdpFallbackDelay()
+    {
+        var tlsStarts = 0;
+        var tls = new RecordingCloseConnection();
+        ValueTask<IZlinkStreamConnection> ConnectTls(CancellationToken _)
+        {
+            Interlocked.Increment(ref tlsStarts);
+            return ValueTask.FromResult<IZlinkStreamConnection>(tls);
+        }
+
+        var beforeDelay = new FakeUdpClient();
+        var connecting = StartUdpFallback(beforeDelay, ConnectTls, Timeout.InfiniteTimeSpan);
+        beforeDelay.Events.Enqueue(new(ZlinkUdpEventType.Connected));
+        var winner = await connecting.WaitAsync(UdpTestTimeout);
+        try
+        {
+            Assert.IsType<UdpStreamConnection>(winner);
+            Assert.Equal(0, Volatile.Read(ref tlsStarts));
+        }
+        finally
+        {
+            await winner.CloseAsync(CancellationToken.None);
+        }
+
+        var afterDelay = new FakeUdpClient();
+        connecting = StartUdpFallback(afterDelay, ConnectTls, TimeSpan.Zero);
+        Assert.Same(tls, await connecting.WaitAsync(UdpTestTimeout));
+        Assert.Equal(1, Volatile.Read(ref tlsStarts));
+        Assert.Equal(1, afterDelay.Disposals);
+        await tls.CloseAsync(CancellationToken.None);
     }
 
     [Theory]
@@ -346,6 +490,41 @@ public sealed partial class StreamConnectorTests
                 )
         );
 
+    private static Task<IZlinkStreamConnection> StartUdpFallback(
+        FakeUdpClient native,
+        Func<CancellationToken, ValueTask<IZlinkStreamConnection>> connectTls,
+        TimeSpan udpFallbackDelay = default,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var options = UdpOptions(new Uri("tls://127.0.0.1:1"), new byte[2048]);
+        return ZlinkStreamUdpFallback
+            .ConnectAsync(
+                options.Udp!,
+                options.MaxReceivePayloadSize,
+                (_, _, _) => native,
+                connectTls,
+                udpFallbackDelay,
+                cancellationToken
+            )
+            .AsTask();
+    }
+
+    private static async ValueTask<IZlinkStreamConnection> CompleteTlsOnCancellationAsync(
+        IZlinkStreamConnection connection,
+        CancellationToken cancellationToken
+    )
+    {
+        // The TLS handshake is pending until cancellation, then reports a connection that
+        // has completed despite cancellation. The caller must close that connection.
+        var connected = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var registration = cancellationToken.Register(() => connected.SetResult());
+        await connected.Task;
+        return connection;
+    }
+
     private static Task<byte[]> ObserveUdpEcho(IZlinkStreamConnector connector)
     {
         var received = new TaskCompletionSource<byte[]>(
@@ -373,6 +552,9 @@ public sealed partial class StreamConnectorTests
         internal System.Collections.Concurrent.ConcurrentQueue<ZlinkUdpEvent> Events { get; } =
             new();
         internal List<byte[]> Frames { get; } = [];
+        internal TaskCompletionSource Disposed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal Action<ZlinkUdpEvent>? OnEventPolled { get; init; }
         internal bool ConnectImmediately { get; init; }
         internal bool FailUpdate { get; init; }
         internal int BusySends { get; init; }
@@ -393,7 +575,14 @@ public sealed partial class StreamConnectorTests
                 throw new IOException("Fake UDP update failed.");
         }
 
-        public ZlinkUdpEvent Poll() => Events.TryDequeue(out var entry) ? entry : default;
+        public ZlinkUdpEvent Poll()
+        {
+            if (!Events.TryDequeue(out var entry))
+                return default;
+
+            OnEventPolled?.Invoke(entry);
+            return entry;
+        }
 
         public bool TrySendReliable(ReadOnlyMemory<byte> frame)
         {
@@ -405,6 +594,10 @@ public sealed partial class StreamConnectorTests
             return true;
         }
 
-        public void Dispose() => Disposals++;
+        public void Dispose()
+        {
+            Disposals++;
+            Disposed.TrySetResult();
+        }
     }
 }
