@@ -922,11 +922,25 @@ const CRC32C_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
 });
 
 export function crc32c(payload: Uint8Array): number {
-  let crc = 0xffff_ffff;
-  for (const byte of payload) {
-    crc = CRC32C_TABLE[(crc ^ byte) & 0xff]! ^ (crc >>> 8);
+  return (updateCrc32c(0xffff_ffff, payload) ^ 0xffff_ffff) >>> 0;
+}
+
+export function computeBoundaryChecksum(
+  records: readonly { readonly frozenRecord: { readonly canonicalBytes: Uint8Array } }[],
+  from = 0
+): number {
+  let state = 0xffff_ffff;
+  for (let index = from; index < records.length; index++) {
+    state = updateCrc32c(state, records[index]!.frozenRecord.canonicalBytes);
   }
-  return (crc ^ 0xffff_ffff) >>> 0;
+  return (state ^ 0xffff_ffff) >>> 0;
+}
+
+function updateCrc32c(state: number, bytes: Uint8Array): number {
+  for (const byte of bytes) {
+    state = CRC32C_TABLE[(state ^ byte) & 0xff]! ^ (state >>> 8);
+  }
+  return state;
 }
 
 function requireText(value: unknown, label: string): string {

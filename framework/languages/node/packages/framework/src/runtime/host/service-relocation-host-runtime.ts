@@ -125,7 +125,7 @@ import {
 } from '../foundation/service-relocation-object-owner';
 import {
   ServiceRelocationAuthorityPayloadCodec,
-  crc32c,
+  computeBoundaryChecksum,
   decodeServiceRelocationEnvelope,
   encodeServiceRelocationEnvelope,
   serviceRelocationIdFromWire,
@@ -3004,7 +3004,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
 
         const boundaryBatch: Array<{
           readonly frame: Buffer;
-          readonly canonicalBytes: Buffer;
+          readonly frozenRecord: ServiceWireFrozenRecord;
         }> = [];
         const appendRelay = (
           object: ServiceWireRelocationObject,
@@ -3021,7 +3021,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           } satisfies ServiceMaintenanceRelocationData;
           boundaryBatch.push({
             frame: encodeServiceRelocationControlRequest(data),
-            canonicalBytes: frozenRecord.canonicalBytes
+            frozenRecord
           });
         };
         if (freezeSpotRelay !== undefined) {
@@ -3057,9 +3057,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           senderRole: 'source',
           object,
           boundaryRecordCount: BigInt(boundaryBatch.length),
-          boundaryChecksumCrc32c: crc32c(
-            Buffer.concat(boundaryBatch.map((value) => value.canonicalBytes))
-          )
+          boundaryChecksumCrc32c: computeBoundaryChecksum(boundaryBatch)
         });
         // The cutover submit result is not the authority result. The memory
         // copy of the boundary batch and cutover stays until the authority
@@ -4052,15 +4050,13 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
     // The batch is the last `boundaryRecordCount` records: the source sends
     // the whole batch right before this cutover on the ordered connection,
     // so a retransmission replaces an earlier partial span as a whole.
-    if (staged.length >= expectedCount) {
-      const batch = staged.slice(staged.length - expectedCount);
-      if (
-        crc32c(Buffer.concat(batch.map((value) => value.frozenRecord.canonicalBytes))) ===
-        request.boundaryChecksumCrc32c
-      ) {
-        staged.splice(0, staged.length - expectedCount);
-        return;
-      }
+    const batchStart = staged.length - expectedCount;
+    if (
+      batchStart >= 0 &&
+      computeBoundaryChecksum(staged, batchStart) === request.boundaryChecksumCrc32c
+    ) {
+      staged.splice(0, batchStart);
+      return;
     }
     // Spec 28 §4.4 — on an ordered connection this comparison always holds on
     // the normal path; a mismatch signals an implementation defect.
