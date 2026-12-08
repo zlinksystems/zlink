@@ -10,10 +10,12 @@ title: "Input and snapshot"
 
 ## 1. Two kinds of input
 
-One input packet (`NetworkSyncInputV1`) carries two things.
+The client sends input as two packets (UDP channel assignment is in §6).
 
-- Held input (`input`): The player's input state to apply at the target tick (`target_tick`). On a tick with no input, the previous value can be held.
-- One-shot actions (`actions`): A list of actions that must execute only once, such as firing. The previous value is not held. Each action has an `action_id`. Each action keeps the view at the moment it occurred and sends it, and a resend uses the first view ([Lag compensation §1](07-lag-compensation.en.md#1-display-time)).
+- Held input (`input` of `NetworkSyncInputV1`): The player's input state to apply at the target tick (`target_tick`). On a tick with no input, the previous value can be held.
+- One-shot actions (`actions` of `NetworkSyncActionsV1`): A list of actions that must execute only once, such as firing. The previous value is not held. Each action has an `action_id`. Each action keeps the view at the moment it occurred and sends it, and a resend uses the first view ([Lag compensation §1](07-lag-compensation.en.md#1-display-time)).
+
+The action packet contains `match_id`, `epoch`, `target_tick`, and a non-empty action array. The `actions` of a held input packet is always an empty array. If it is not empty, the server treats the packet as a decode error and drops it. The action packet is the only path for actions (0.36.0, no compatibility).
 
 The input packet also contains the current `match_id` and `epoch`, the time `t1_us` the client sent it, and the tick number `last_snapshot_tick` of the last snapshot received (which can be absent). A full resynchronization request sets this field to `null` ([Delta snapshot §5](12-delta-snapshot.ko.md#5-client-적용과-복구)).
 
@@ -32,6 +34,8 @@ When the server receives an input packet, it checks in the following order. If a
 9. If the same Actor already has an input for the same target tick, the result is `DuplicateTick`.
 10. An action whose `action_id` was already accepted is skipped by itself. New `action_id` actions and the input in the same packet continue to be processed. If an `action_id` in the packet is not greater than that of the preceding action, the result is `DuplicateAction` and the whole input is not accepted. (decided: owner 09:06 · PM 09:08)
 11. If the input passes all of the above, the result is `Accepted`. The server puts the input and actions that were not skipped in the pending list of that tick (decided: owner 09:06 · PM 09:08).
+
+A held input packet carries no actions, so check 10 is skipped for it. An action packet is checked in the same order, with three differences. Check 6 counts action packets separately from held input (120 each in the last 1 second). Check 9 does not apply, so held input and actions for the same target tick are accepted in either arrival order and merged on that tick. If no action remains after check 10 skips accepted ones, the result is `DuplicateAction`. For check 7 (`Late`), actions follow the late action policy ([Overload and late actions](09-overload-and-late-actions.en.md)).
 
 The server remembers only the largest `action_id` it has accepted. The actions in one input packet must be in increasing number order.
 
@@ -83,13 +87,30 @@ Only one snapshot is sent to a receiver at a time. If a new snapshot is built wh
 
 If there is no receiver, no snapshot is built.
 
+## 6. Transport channels
+
+On a STREAM UDP connection, packets take the paths below (the UDP contract is owned by [STREAM socket §4](../../../../../../core/doc/spec/core/socket/08-stream.en.md#4-routed-send) and docs `zlink/draft/framework/server/02-udp-transport.md`).
+
+| Packet | Path |
+|---|---|
+| Held input (`NetworkSyncInputV1`) | Unreliable channel 0 |
+| Periodic snapshot (full or delta) | Unreliable channel 1 |
+| Actions (`NetworkSyncActionsV1`) | Reliable Send |
+| First full snapshot after join, reconnect, or epoch change, and full snapshot for baseline recovery ([Delta snapshot §3](12-delta-snapshot.ko.md#3-델타와-전체-스냅샷의-선택)) | Reliable Send |
+| Ping and Pong | Reliable Send |
+
+- If held input is lost, the server fills the tick with the hold rule in §3. Actions use reliable Send and are not lost.
+- Send queuing for periodic snapshots is the same as §4. Because the channel is unreliable, snapshots can reach the client reordered or duplicated. The client drops a snapshot whose tick is older than or equal to the latest tick it has received in the current epoch.
+- If the UDP layer rejects an unreliable packet for size (header plus payload over the Core limit, currently 890 bytes), the sender sends the same packet with reliable Send. The same rule applies to held input (client) and periodic snapshots (server). The decision uses only the size rejection result returned by Core and does not compare against a copied limit. The server then adds 1 to `zlink.network_sync.snapshots.oversize_reliable`.
+- On a connection that downgrades the unreliable modifier to plain Send (TCP, TLS, WebSocket, remote relay), every packet goes through plain Send.
+
 ## 5. Limits for input and snapshot
 
-- Size of one input packet: 4,096 bytes
-- Number of inputs per Actor: 120 in the last 1 second
+- Size of one input packet or action packet: 4,096 bytes
+- Number of inputs and of action packets per Actor: 120 each in the last 1 second
 - Limit by which the target tick can be ahead: as many ticks as ticks per second
 
-## 6. Undecided
+## 7. Undecided
 
 - Duplicate sending of inputs and how the game changes the input limits are not decided. Delta snapshots and the area of interest are defined in the Korean-only documents 12 and 13.
 - The upper limit of `InputHold` and whether rounding up with `⌈ ⌉` is right are not decided (the 0-or-more check is in [Public interface §3](11-public-interface.en.md#3-server-match-options)). The default 150 milliseconds is 4.5 ticks at 30 ticks per second, so rounding up gives 5 ticks. Whether 9 ticks at 60 ticks per second is the right behavior has not been measured.

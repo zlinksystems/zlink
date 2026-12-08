@@ -48,7 +48,8 @@ typedef enum zlink_stream_option_t
     ZLINK_STREAM_OPT_UDP_PRIVATE_KEY          = 0x3503, // udp:// current connect token key, 32 bytes, required before bind
     ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY = 0x3504, // udp:// previous key, 32 bytes; NULL and 0 clear it
     ZLINK_STREAM_OPT_UDP_PROTOCOL_ID          = 0x3505, // udp:// protocol ID (uint64_t, host order), required before bind
-    ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY  = 0x3506  // read-only uint32_t, §4.1
+    ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY  = 0x3506, // read-only uint32_t, §4.1
+    ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS       = 0x3507  // udp:// server address in the connect token (string host:port), required for a wildcard bind
 } zlink_stream_option_t;
 
 typedef enum zlink_stream_recv_mode_t {
@@ -152,6 +153,9 @@ without endpoint side effects. The connect token and connection layer rules belo
   If either is missing, a `udp://` bind fails with `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`. `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY` is set only during key rotation
   and is cleared with NULL and length 0. A key whose length is not 32 fails with `ZLINK_CONFIG_INVALID_ARGUMENT`+`EINVAL`. Key values are never written to logs, diagnostics, or getters.
   The values are the same key and protocol ID the Framework uses to issue and verify connect tokens.
+  `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS` is the server address (`host:port`) written in the connect tokens clients receive; a connection whose token does not list it is not accepted.
+  It can differ from the bind address (for example `udp://0.0.0.0:port`), so it is set separately. The Framework passes it from the one Spot address (`SpotAddress`, Framework UDP transport spec §3.1) and keeps no copy.
+  If the bind address is a wildcard (`0.0.0.0`, `::`) and this option is missing, a `udp://` bind fails with `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`; with a concrete bind address the bind address is used when it is missing.
 - **Reliable channel:** one message on the connection layer's reliable channel (yojimbo channel 0) carries one PACKET frame of [§6.1](#61-wire-framing) byte for byte.
   The receive, send, completion, and connection-termination contracts are the same as for a TCP connection (`zlink_send_rid`, `zlink_stream_recv_packet`).
 - **Events:** a connection that presents an accepted token raises `ZLINK_EVENT_ACCEPTED` and `ZLINK_EVENT_CONNECTION_READY`; a closed one raises `ZLINK_EVENT_DISCONNECTED`.
@@ -289,6 +293,39 @@ discarded with the connection. Other peers' decoders and queues are unaffected.
 RID is preserved; packets from different sources are returned in Core receive-queue admission order.
 The queue follows `RCVHWM`; when full, Core stops pipe reads and propagates backpressure. It neither
 silently drops packets nor creates a separate unbounded queue.
+
+### 6.4 Packet receive info: channel and binding generation of unreliable packets
+
+```c
+typedef struct zlink_stream_udp_message_info_t
+{
+    uint32_t size;               // the caller sets sizeof(zlink_stream_udp_message_info_t)
+    uint32_t sequence;           // per-channel seq of an unreliable packet (§4.1)
+    uint16_t binding_generation; // the binding generation the sender put in the prefix
+    uint8_t channel;             // unreliable channel number
+    uint8_t unreliable;          // 0: reliable path, 1: unreliable path
+} zlink_stream_udp_message_info_t;
+
+ZLINK_EXPORT zlink_config_result_t zlink_stream_get_udp_message_info (
+  const zlink_msg_t *header_, zlink_stream_udp_message_info_t *info_);
+```
+
+Packets are received as today with `zlink_stream_recv_packet` (§6). Its signature, behavior, and ownership do not change, and unreliable packets come from the same function and the same queue.
+A caller that needs the path information passes the received `header_out_` message to `zlink_stream_get_udp_message_info`. The core does not interpret the binding generation;
+dropping and counting packets whose generation differs from the current one is done by the Framework, which owns the generation (Framework UDP transport spec §3.3).
+
+| Case | Result | `info_` |
+|---|---|---|
+| Header from the unreliable path | `ZLINK_CONFIG_OK` | `unreliable = 1`; `channel`, `sequence`, `binding_generation` copied from the prefix |
+| Header from a reliable path (TCP, TLS, WS, WSS connection, UDP reliable channel) | `ZLINK_CONFIG_OK` | every field except `size` is 0 |
+| Core built without `ZLINK_HAVE_UDP` | `ZLINK_CONFIG_OK` | always the reliable case (every field 0) |
+| `header_` or `info_` is NULL | `ZLINK_CONFIG_INVALID_ARGUMENT` | unchanged, `errno == EINVAL` |
+| `info_->size` smaller than this version (12 bytes) | `ZLINK_CONFIG_INVALID_ARGUMENT` | unchanged, `errno == EINVAL` |
+
+- **Existing callers:** a caller that uses only `zlink_stream_recv_packet` sees no change; it receives unreliable packets as ordinary packets.
+- **Structure size:** before the call the caller sets `info_->size` to `sizeof(zlink_stream_udp_message_info_t)` (12 bytes in this version). The core writes only within `size`.
+  The caller zero-fills the whole structure before the call and sets `size`. The core writes only the fields it knows within `size` and leaves the remaining bytes untouched.
+  New fields are added only at the end and `size` tells the versions apart, so a newer caller that passes a larger `size` to an older core reads 0 for the fields that core does not know.
 
 ## 7. Completion and thread safety
 
