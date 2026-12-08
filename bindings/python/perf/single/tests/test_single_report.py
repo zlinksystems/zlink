@@ -499,7 +499,7 @@ def test_release_core_runtime_marks_dirty_package(release_core):
     assert perf_report.resolve_core_runtime_meta(runtime) == ("Release", f"{CORE_REVISION}-dirty")
 
 
-@pytest.mark.parametrize("bad", ["nan", "abc", "0", "-1.5", "inf"])
+@pytest.mark.parametrize("bad", ["nan", "abc", "0", "-1.5", "inf", "invalid:latency"])
 def test_render_single_fails_case_on_invalid_metric_value(single_report_inputs, bad):
     args, report, _ = single_report_inputs
     metrics = Path(args[args.index("--metrics") + 1])
