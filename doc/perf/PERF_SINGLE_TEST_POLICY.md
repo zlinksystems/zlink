@@ -289,7 +289,9 @@ status                = (expected_result_lines == actual_result_lines) ? "comple
 1. `## Effective Options (start)` — 불릿 목록 형식 (lang, suite, runs, patterns, transports, msg_sizes, pin_cpu)
 2. 패턴/트랜스포트별 실행 로그 및 테이블
 3. `## Socket Options` — 모든 single 패턴에서 benchmark process 가 실제로 적용한
-   socket SNDHWM·RCVHWM(둘 다 0이어야 한다)과 묶음 크기 N.
+   socket SNDHWM·RCVHWM(둘 다 0이어야 한다)과 묶음 크기 N. benchmark는 소켓마다 stderr에
+   `SOCKET_OPTIONS,<sender|receiver>,<sndhwm>,<rcvhwm>,<N>` 한 줄을 내고, runner는 그 앞에
+   `pattern,transport,size,run`을 붙여 공유 렌더러(`bindings/python/perf/perf_report.py`)에 넘긴다.
 4. `## Effective Options (result)` — 불릿 목록 형식
 5. `## Result Data` — 성공한 조합이 있을 때만 기록한다. 성공한 조합의
    `RESULT,current,...` 라인만 넣고, `UNSUPPORTED`, `SKIP`, `FAIL` 토큰은

@@ -300,7 +300,9 @@ Write the following to the result file in order.
 1. `## Effective Options (start)` — Bulleted list (lang, suite, runs, patterns, transports, msg_sizes, pin_cpu)
 2. Execution logs and tables by pattern and transport
 3. `## Socket Options` — Socket SNDHWM and RCVHWM (both must be 0) and batch size N
-   actually applied by the benchmark process for each single pattern.
+   actually applied by the benchmark process for each single pattern. The benchmark prints one
+   `SOCKET_OPTIONS,<sender|receiver>,<sndhwm>,<rcvhwm>,<N>` line per socket to stderr, and the runner prefixes it
+   with `pattern,transport,size,run` and passes it to the shared renderer (`bindings/python/perf/perf_report.py`).
 4. `## Effective Options (result)` — Bulleted list
 5. `## Result Data` — Include this section only when a combination succeeds. Include
    only `RESULT,current,...` lines for successful combinations. Exclude `UNSUPPORTED`,
