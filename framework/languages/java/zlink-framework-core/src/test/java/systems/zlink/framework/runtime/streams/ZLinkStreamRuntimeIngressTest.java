@@ -271,6 +271,10 @@ final class ZLinkStreamRuntimeIngressTest {
     @CsvSource({"true, false", "false, false", "true, true", "false, true"})
     void udpAndTlsShareTokenConsumption(boolean udpWins, boolean closeLoserBeforeLogin)
             throws Throwable {
+        // UDP startup loads the Core issuer, like the other UDP startup tests in this class.
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getenv("ZLINK_UDP_NATIVE_DIR") != null,
+                "Set ZLINK_UDP_NATIVE_DIR to the directory with the Core UDP issuer");
         byte[] key = ConnectTokenFixture.key((byte) 1);
         var tokenOptions = ConnectTokenFixture.options(key, null, ConnectTokenFixture.SPOT);
         var options = new DefaultZLinkFrameworkOptions();
