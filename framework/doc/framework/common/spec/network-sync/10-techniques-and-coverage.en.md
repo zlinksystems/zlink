@@ -28,7 +28,7 @@ There are four verdicts. Adopted means this package defined and implemented it. 
 | Delta snapshot | Adopted (0.36.0) | Implemented and tested (optional interface) | [§5.1](#51-delta-snapshot) |
 | State definition code generation | Deferred | None | [§5.2](#52-state-definition-code-generation) |
 | Server physics integration | Deferred | None | [§5.3](#53-server-physics-integration) |
-| UDP unreliable transport | Deferred | None | [§5.4](#54-udp-unreliable-transport) |
+| UDP unreliable transport | Adopted | Implemented and tested (devices unverified) | [§5.4](#54-udp-unreliable-transport) |
 | Area of interest | Adopted (0.36.0) | Implemented and tested (optional interface) | [§5.5](#55-area-of-interest) |
 | Desync checksum | Required | None | [§5.6](#56-desync-checksum) |
 | Network condition simulator | Required | None | [§5.7](#57-network-condition-simulator) |
@@ -121,8 +121,8 @@ The delta snapshot (§5.1) and the area of interest (§5.5) were implemented in 
 
 - Definition: A method that sends movement input and snapshots through a transport that tolerates loss.
 - Reason: In STREAM (TCP, TLS, WebSocket), if one packet is late, the packets behind it wait too. On a network with loss, momentary stalls occur.
-- Current status: This package has no UDP path, and all packets go through STREAM. The behavior of this package does not wait for a UDP transport.
-- Direction (proposal): When a UDP transport is introduced, the held input and snapshots move to the unreliable transport, and one-shot actions such as firing are sent through the reliable path. A separate document defines the transport contract.
+- Decision: Adopted in 0.36.0 (#6533 scope 5). Held input and periodic snapshots use unreliable channels; actions and the first and recovery full snapshots use reliable Send. Channel assignment and size rejection handling are defined in [Input and snapshot §6](05-input-and-snapshot.en.md#6-transport-channels).
+- Verified scope: managed server and client tests and loopback UDP round trips. Real networks, Unity devices, and the frequency of oversize snapshots are not verified.
 
 ### 5.5 Area of interest
 
