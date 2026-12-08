@@ -418,8 +418,7 @@ class actor_gateway_runtime_t
                                std::uint64_t binding_token,
                                const std::optional<actor_ref_t> &actor_ref,
                                std::uint16_t actor_slot,
-                               const std::function<void ()> &publish,
-                               std::uint16_t udp_generation = 0);
+                               const std::function<void ()> &publish);
     actor_session_binding_snapshot_t
     bind_session_stream (std::string actor_id,
                          stream_t stream,

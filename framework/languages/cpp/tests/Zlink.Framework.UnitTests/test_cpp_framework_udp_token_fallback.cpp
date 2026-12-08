@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime_failure_fixture.hpp"
+#include "runtime_metric_contract.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/streams/stream_host_service.hpp"
 
@@ -9,10 +10,10 @@
 #include <zlink_udp_client.h>
 #include <zlink_udp_issuer.h>
 
-#include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/ip/udp.hpp>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <ctime>
 #include <iostream>
@@ -25,6 +26,7 @@ using namespace zlink::framework;
 using namespace zlink::framework::detail;
 using namespace std::chrono_literals;
 namespace connector = zlink::stream_connector;
+using boost::asio::ip::udp;
 
 constexpr std::uint64_t protocol_id = 0x6533;
 constexpr std::uint64_t client_id = 99;
@@ -37,9 +39,57 @@ void require (bool condition, const char *description)
         throw std::runtime_error (description);
 }
 
+// The token names a public endpoint while listener status reports the Core bind.
+// Keep the public socket bound and forward datagrams to the actual listener.
+class udp_relay_t
+{
+  public:
+    udp_relay_t () : _socket (_io, {boost::asio::ip::address_v4::loopback (), 0})
+    {
+        _socket.non_blocking (true);
+    }
+
+    std::string address () const
+    {
+        return "127.0.0.1:" + std::to_string (_socket.local_endpoint ().port ());
+    }
+
+    void start (const udp::endpoint &server)
+    {
+        _worker = std::jthread ([this, server] (std::stop_token stop) {
+            std::array<std::uint8_t, 65536> bytes{};
+            udp::endpoint client;
+            while (!stop.stop_requested ()) {
+                udp::endpoint sender;
+                boost::system::error_code error;
+                const auto received = _socket.receive_from (boost::asio::buffer (bytes), sender, 0, error);
+                if (error == boost::asio::error::would_block || error == boost::asio::error::try_again) {
+                    std::this_thread::sleep_for (1ms);
+                    continue;
+                }
+                if (error)
+                    return;
+                if (sender != server)
+                    client = sender;
+                _socket.send_to (boost::asio::buffer (bytes.data (), received),
+                                 sender == server ? client : server, 0, error);
+                if (error)
+                    return;
+            }
+        });
+    }
+
+  private:
+    boost::asio::io_context _io;
+    udp::socket _socket;
+    std::jthread _worker;
+};
+
 class session_t final : public packet_stream_session_t
 {
   public:
+    std::atomic_bool size_error{false};
+
     task_t<void> on_connected (stream_t &) override { co_return; }
     task_t<void> on_disconnected (stream_t &) override { co_return; }
     task_t<void> on_error (stream_t &, const stream_error_t &) override { co_return; }
@@ -55,6 +105,15 @@ class session_t final : public packet_stream_session_t
             const auto actor = actor_ref_access_t::make (
               node_rid_t::from_string ("node"), "player", "token-actor", 1);
             co_await stream.actors ().bind (actor).async ();
+        }
+        if (context.packet_name == "Oversize") {
+            try {
+                co_await stream.write_packet (message_t::from (std::string (2048, 'x')))
+                  .packet_name ("OversizePush").unreliable (3).async ();
+            }
+            catch (const framework_exception_t &error) {
+                size_error = error.code () == std::errc::message_size;
+            }
         }
         co_await stream.reply_packet (message_t::from (std::string ("ok"))).async ();
     }
@@ -132,6 +191,49 @@ auto reliable_request (connector::connector_t &client, const char *name, const s
     packet.payload.assign (json.begin (), json.end ());
     return client.request (std::move (packet)).timeout (2s).submit<std::string> ();
 }
+
+void verify_udp_drops (zlink_udp_client &client, const stream_runtime_t &runtime,
+                       metric_test::provider_t &metrics)
+{
+    const auto submit = [&] (const stream_header_t &header, std::uint8_t channel,
+                             std::uint16_t generation) {
+        const auto frame = runtime.encode_frame (header, zlink::message_t::from ("{}")).value ();
+        const auto header_size = static_cast<std::uint16_t> ((frame[0] << 8) | frame[1]);
+        require (zlink_udp_client_send_unreliable (&client, channel, generation, header_size,
+                                                   frame.data () + 6, frame.size () - 6)
+                   == ZLINK_UDP_SUBMIT_OK,
+                 "submit UDP drop probe");
+    };
+    submit (stream_header_t (stream_message_kind_t::request, stream_codec_t::json,
+                            stream_header_flags_t::has_request_seq, 4, "InvalidKind"), 4, 0);
+    stream_header_t stale (stream_message_kind_t::send, stream_codec_t::json,
+                           stream_header_flags_t::none, std::nullopt, "StaleBinding");
+    stale.with_actor_slot (1);
+    submit (stale, 5, 2);
+
+    const auto deadline = std::chrono::steady_clock::now () + 3s;
+    while (std::chrono::steady_clock::now () < deadline) {
+        require (zlink_udp_client_update_now (&client) == 0, "drive UDP drop probes");
+        std::set<std::string> reasons;
+        const auto data = metrics.collect ();
+        for (const auto &metric : data) {
+            if (metric.instrument_descriptor.name_ != "zlink.stream.unreliable.dropped")
+                continue;
+            metric_test::validate_metric_contract ({metric});
+            for (const auto &point : metric.point_data_attr_) {
+                const auto &sum = opentelemetry::nostd::get<metric_test::sdk::SumPointData> (
+                  point.point_data);
+                require (opentelemetry::nostd::get<double> (sum.value_) == 1,
+                         "each UDP drop must be counted once");
+                reasons.insert (opentelemetry::nostd::get<std::string> (point.attributes.at ("reason")));
+            }
+        }
+        if (reasons == std::set<std::string>{"invalid_kind", "stale_binding"})
+            return;
+        std::this_thread::sleep_for (1ms);
+    }
+    throw std::runtime_error ("UDP drop counter must emit invalid_kind and stale_binding");
+}
 } // namespace
 
 int main (int argc, char **argv)
@@ -143,10 +245,8 @@ try {
     require (udp_first || close_loser || scenario == "reliable-replay", "unknown scenario");
 
     const completion_owner_t completion_owner;
-    boost::asio::io_context io;
-    boost::asio::ip::udp::socket reservation (io, {boost::asio::ip::udp::v4 (), 0});
-    const auto address = "127.0.0.1:" + std::to_string (reservation.local_endpoint ().port ());
-    reservation.close ();
+    metric_test::provider_t metrics;
+    udp_relay_t relay;
 
     service_collection_t services;
     handler_registry_t handlers;
@@ -157,9 +257,9 @@ try {
     verification.enabled = true;
     verification.key.resize (32, 1);
     verification.protocol_id = protocol_id;
-    verification.spot_address = address;
+    verification.spot_address = relay.address ();
     framework.add_stream_node ("game")
-      .bind ("udp://" + address)
+      .bind ("udp://127.0.0.1:0")
       .set_fallback_endpoint (argv[1])
       .set_tls_server (argv[2], argv[3], false)
       .set_authentication_packet_name (auth_packet)
@@ -183,12 +283,21 @@ try {
     {
         ~executor_guard_t () { shutdown_stream_dispatch_executor (); }
     } guard;
+    auto statuses = std::make_shared<zlink::framework::runtime::listener_status_registry_t> ();
     zlink::framework::runtime::stream_host_service_t host (
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
       runtime, runtime.snapshots (),
       {{"game", [&] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
-      1s);
+      1s, nullptr, {}, statuses);
+    host.bind_monitoring (zlink::framework::test::runtime_failure_monitoring ());
     host.start (provider).result ().value ();
+    const auto actual = statuses->find (listener_kind_t::stream, "game").value ().endpoint;
+    constexpr std::string_view loopback_udp = "udp://127.0.0.1:";
+    require (actual.starts_with (loopback_udp) && actual != "udp://" + verification.spot_address,
+             "listener status must report the actual UDP bind rather than the public endpoint");
+    const auto port = std::stoi (actual.substr (loopback_udp.size ()));
+    require (port > 0 && port <= 65535, "UDP listener reported an assigned port");
+    relay.start ({boost::asio::ip::address_v4::loopback (), static_cast<std::uint16_t> (port)});
 
     const auto token = issue (verification);
     const auto json = nlohmann::json (token).dump ();
@@ -200,7 +309,8 @@ try {
                  "establish UDP transport");
 
     connector::connector_options_t options;
-    options.endpoint = argv[1];
+    options.endpoint =
+      zlink::framework::runtime::stream_host_service_test_access_t::fallback_endpoint (host);
     options.reconnect.enabled = false;
     options.skip_server_certificate_validation = true;
     auto reliable = connector::connector_factory_t::create (options);
@@ -214,6 +324,10 @@ try {
             reliable.close ();
         require (udp_request (*udp, runtime, auth_packet, 1, json) == stream_message_kind_t::response,
                  "UDP authentication must accept an unspent token");
+        require (udp_request (*udp, runtime, "Oversize", 3, "{}") == stream_message_kind_t::response
+                   && session.size_error,
+                 "oversize UDP submission must report message_size without closing the session");
+        verify_udp_drops (*udp, runtime, metrics);
         if (!close_loser) {
             require (udp_request (*udp, runtime, "Barrier", 2, "{}")
                        == stream_message_kind_t::response,

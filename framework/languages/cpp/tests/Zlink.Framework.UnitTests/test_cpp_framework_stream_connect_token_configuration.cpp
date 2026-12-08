@@ -234,7 +234,7 @@ void configuration ()
     const auto reject_udp = [] (connect_token_verification_options_t verification,
                                 std::string bind, std::string fallback,
                                 std::string_view expected) {
-        host_fixture_t fixture (std::move (verification), false, false,
+        host_fixture_t fixture (std::move (verification), true, false,
                                 std::move (bind), std::move (fallback));
         try {
             fixture.start ();
@@ -244,19 +244,21 @@ void configuration ()
             require (error.kind () == framework_error_kind_t::protocol_error
                        && message.find (expected) != std::string_view::npos
                        && message.find (std::string (31, 'K')) == std::string_view::npos,
-                     "UDP configuration error reports its reason without the key");
+                     "UDP configuration reports '" + std::string (expected) + "' without the key");
             return;
         }
         require (false, "invalid UDP configuration was accepted");
     };
     auto udp = options ();
     udp.key.assign (31, 'K');
-    reject_udp (udp, "udp://127.0.0.1:0", {}, "verification settings");
+    reject_udp (udp, "udp://127.0.0.1:0", "tls://127.0.0.1:0", "verification settings");
     udp = options ();
     udp.enabled = false;
-    reject_udp (udp, "udp://127.0.0.1:0", {}, "verification settings");
+    reject_udp (udp, "udp://127.0.0.1:0", "tls://127.0.0.1:0",
+                "requires connect token verification");
     reject_udp (options (), "udp://127.0.0.1:0", "tcp://127.0.0.1:0",
                 "TLS or WSS");
+    reject_udp (options (), "udp://127.0.0.1:0", {}, "TLS or WSS");
     reject_udp (options (), "tcp://127.0.0.1:0", "tls://127.0.0.1:0",
                 "requires a UDP bind");
     auto invalid = options ();

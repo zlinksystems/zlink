@@ -179,16 +179,24 @@ parsed_tcp_endpoint_t parse_stream_endpoint (const std::string &endpoint)
 }
 
 void validate_stream_listener_identity (const stream_snapshot_t &stream,
-                                        const std::string &bind_endpoint,
                                         const std::optional<std::string> &advertise_host)
 {
-    const auto endpoint = parse_stream_endpoint (bind_endpoint);
-    if (stream_uses_udp (bind_endpoint)) {
+    const auto udp = stream_uses_udp (stream.bind_endpoint);
+    if (udp) {
+        (void) parse_stream_endpoint (stream.bind_endpoint);
         if (!stream.authentication.connect_token_verification.enabled)
             throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                         "Invalid STREAM connect token verification settings");
-        return;
+                                         "STREAM UDP requires connect token verification");
+        if (!stream_uses_tls (stream.fallback_endpoint))
+            throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                         "STREAM UDP requires a TLS or WSS fallback endpoint");
     }
+    else if (!stream.fallback_endpoint.empty ())
+        throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                     "STREAM fallback requires a UDP bind");
+
+    const auto &bind_endpoint = udp ? stream.fallback_endpoint : stream.bind_endpoint;
+    const auto endpoint = parse_stream_endpoint (bind_endpoint);
     if (!stream_uses_tls (bind_endpoint)
         && (!stream.tls_certificate_file.empty () || !stream.tls_private_key_file.empty ())) {
         throw framework_exception_t (framework_error_kind_t::protocol_error,
@@ -285,11 +293,17 @@ stream_host_service_t::listener_t::listener_t (
         _closed_metric =
           meter.CreateDoubleCounter ("zlink.stream.connections.closed", "", "{connection}");
         if (stream_uses_udp (_endpoint))
-            _stale_unreliable_metric =
-              meter.CreateDoubleCounter ("zlink.stream.unreliable.stale_binding", "", "{message}");
+            _unreliable_drop_metric =
+              meter.CreateDoubleCounter ("zlink.stream.unreliable.dropped", "", "{packet}");
         if (_active_metric)
             _active_metric->Add (0, {{"transport", _metric_transport}});
     }
+}
+
+void stream_host_service_t::listener_t::record_unreliable_drop (const char *reason)
+{
+    if (_unreliable_drop_metric)
+        _unreliable_drop_metric->Add (1, {{"reason", reason}});
 }
 
 bool stream_host_service_t::listener_t::start_ingress ()
@@ -402,8 +416,7 @@ std::string stream_host_service_t::listener_t::listener_endpoint () const
 {
     std::lock_guard lock (_ready_mutex);
     if (stream_uses_udp (_endpoint))
-        return _bound_endpoint.empty ()
-          ? std::string{} : "udp://" + _stream.authentication.connect_token_verification.spot_address;
+        return _bound_endpoint;
     return stream_listener_advertised_endpoint (_bound_endpoint, _advertise_host);
 }
 
@@ -475,6 +488,12 @@ void stream_host_service_t::listener_t::mark_start_failed (std::string message)
         _start_error = std::move (message);
     }
     _ready_cv.notify_all ();
+}
+
+std::string
+stream_host_service_test_access_t::fallback_endpoint (stream_host_service_t &service)
+{
+    return service.listener_snapshot ().at (1)->listener_endpoint ();
 }
 
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
@@ -605,8 +624,7 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
         });
         if (_monitoring)
             _ingress->connect_metrics (_monitoring->metric_provider);
-        std::vector<std::shared_ptr<detail::connect_token_verification_t>>
-          connect_token_verifications;
+        std::vector<std::shared_ptr<detail::connect_token_verification_t>> connect_token_verifications;
         for (const auto &stream : *_streams) {
             auto factory = _session_factories.find (stream.packet_session_name);
             if (factory == _session_factories.end ()) {
@@ -616,26 +634,16 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
             const auto advertise_host = advertise == _advertise_hosts.end ()
                                           ? std::optional<std::string>{}
                                           : advertise->second;
-            validate_stream_listener_identity (stream, stream.bind_endpoint, advertise_host);
-            if (!stream.fallback_endpoint.empty ()) {
-                if (!stream_uses_udp (stream.bind_endpoint)
-                    || (!stream.fallback_endpoint.starts_with ("tls://")
-                        && !stream.fallback_endpoint.starts_with ("wss://"))) {
-                    throw framework_exception_t (
-                      framework_error_kind_t::protocol_error,
-                      "STREAM fallback requires a UDP bind and a TLS or WSS endpoint");
-                }
-                validate_stream_listener_identity (stream, stream.fallback_endpoint, advertise_host);
-            }
-           auto verification = detail::connect_token_verification_t::start (
-             stream, _runtime.dispatch_options_ref (), _monitoring, connect_token_verifications);
-           if (verification)
-               connect_token_verifications.push_back (verification);
-           const auto registration = std::shared_ptr<const stream_snapshot_t> (_streams, &stream);
-           const auto start_listener = [&] (bool fallback) {
-               auto listener = std::make_shared<listener_t> (
-                 _runtime, registration, fallback, verification, advertise_host,
-                 factory->second, services, _delay_owner,
+            validate_stream_listener_identity (stream, advertise_host);
+            auto verification = detail::connect_token_verification_t::start (
+              stream, _runtime.dispatch_options_ref (), _monitoring, connect_token_verifications);
+            if (verification)
+                connect_token_verifications.push_back (verification);
+            const auto registration = std::shared_ptr<const stream_snapshot_t> (_streams, &stream);
+            const auto start_listener = [&] (bool fallback) {
+                auto listener = std::make_shared<listener_t> (
+                  _runtime, registration, fallback, verification, advertise_host,
+                  factory->second, services, _delay_owner,
                   *this, _drain_flag, _shutdown_cancellation, _monitoring, _runtime_failures,
                   _mesh_node, _core_context, _application_jobs, *_ingress,
                   _session_replacement_callback_timeout, _liveness_io);

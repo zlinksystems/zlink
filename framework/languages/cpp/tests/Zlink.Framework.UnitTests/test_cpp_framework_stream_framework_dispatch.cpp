@@ -755,14 +755,17 @@ int stream_dispatch_cases (metric_test::provider_t &metric_provider)
     const auto bound_control_deadline =
       std::chrono::steady_clock::now () + std::chrono::seconds (2);
     auto bound_headers = runtime.written_headers (actor_stream);
-    while (bound_headers.empty () && std::chrono::steady_clock::now () < bound_control_deadline) {
+    while (bound_headers.size () < 2 && std::chrono::steady_clock::now () < bound_control_deadline) {
         std::this_thread::yield ();
         bound_headers = runtime.written_headers (actor_stream);
     }
-    if (!first_bind || !repeated_bind || bound_headers.size () != 1
+    if (!first_bind || !repeated_bind || bound_headers.size () != 2
         || bound_headers[0].kind () != stream_message_kind_t::control
         || bound_headers[0].packet_name () != "$zlink.actor.bound"
-        || bound_headers[0].actor_slot ()) {
+        || bound_headers[0].actor_slot ()
+        || bound_headers[1].kind () != stream_message_kind_t::control
+        || bound_headers[1].packet_name () != "$zlink.actor.generation"
+        || bound_headers[1].actor_slot ()) {
         std::cerr << "bound control count=" << bound_headers.size () << '\n';
         return 296;
     }
@@ -780,9 +783,9 @@ int stream_dispatch_cases (metric_test::provider_t &metric_provider)
         return 298;
     }
     const auto actor_written_headers = runtime.written_headers (actor_stream);
-    if (actor_session.last_actor_id != "slot-actor" || actor_written_headers.size () != 2
-        || actor_written_headers[1].kind () != stream_message_kind_t::response
-        || actor_written_headers[1].actor_slot () != 1) {
+    if (actor_session.last_actor_id != "slot-actor" || actor_written_headers.size () != 3
+        || actor_written_headers[2].kind () != stream_message_kind_t::response
+        || actor_written_headers[2].actor_slot () != 1) {
         return 299;
     }
     const auto actor_error_header =

@@ -134,8 +134,7 @@ class bound_session_delivery_fence_t
 
 namespace
 {
-constexpr std::uint16_t udp_actor_generation = 1;
-
+constexpr std::uint16_t actor_binding_generation = 1;
 
 void require_valid_raw_message (const zlink::message_t &message)
 {
@@ -2121,7 +2120,6 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
     detail::session_connect_tokens_t::reservation_t reservation;
     std::uint64_t token = 0;
     std::uint16_t actor_slot = 0;
-    std::uint16_t udp_generation = 0;
     std::optional<stream_t> stream;
     std::string session_id;
     std::function<request_task_t<void> (actor_ref_t, std::uint64_t, std::uint16_t,
@@ -2193,8 +2191,6 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
             throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                          "Session Actor slots are exhausted");
         actor_slot = static_cast<std::uint16_t> (binding_context->next_actor_slot++);
-        if (binding_context->stream_state->udp)
-            udp_generation = udp_actor_generation;
         token = state->next_binding_token++;
         if (current != binding_context->actor_tokens.end ())
             previous_context_token = current->second;
@@ -2220,12 +2216,12 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         co_return bound_actor ();
     }
     try {
-        auto publish_stream = [state, actor_ref, actor_slot, udp_generation, token, actor_id,
+        auto publish_stream = [state, actor_ref, actor_slot, token, actor_id,
                                publication,
                                stream = *stream, codec, session_id] {
             publication->previous = detail::actor_gateway_runtime_t::bind_session_stream_owned (
               state, actor_id, stream, codec, session_id, token, actor_ref, actor_slot,
-              [stream, actor_slot, udp_generation, actor_id, publication] () mutable {
+              [stream, actor_slot, actor_id, publication] () mutable {
                   const auto payload =
                     detail::stream_runtime_t::encode_actor_bound_payload (actor_slot, actor_id);
                   stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
@@ -2237,17 +2233,15 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                         std::move (header),
                         zlink::message_t::from (std::string (payload.begin (), payload.end ())))
                       .async ());
-                  if (udp_generation != 0) {
-                      const auto generation = detail::stream_runtime_t::encode_actor_generation_payload (
-                        actor_slot, udp_generation);
-                      stream_header_t generation_header (
-                        stream_message_kind_t::control, stream_codec_t::raw, stream_header_flags_t::none,
-                        std::nullopt, "$zlink.actor.generation", {});
-                      publication->generation_submitted.emplace (
-                        stream.write_packet_with_header (
-                          std::move (generation_header), zlink::message_t::from (generation)).async ());
-                  }
-              }, udp_generation);
+                  const auto generation = detail::stream_runtime_t::encode_actor_generation_payload (
+                    actor_slot, actor_binding_generation);
+                  stream_header_t generation_header (
+                    stream_message_kind_t::control, stream_codec_t::raw, stream_header_flags_t::none,
+                    std::nullopt, "$zlink.actor.generation", {});
+                  publication->generation_submitted.emplace (
+                    stream.write_packet_with_header (
+                      std::move (generation_header), zlink::message_t::from (generation)).async ());
+              });
         };
         if (native_binder)
             co_await detail::request_submission (
@@ -2382,7 +2376,8 @@ detail::session_actor_manager_access_t::find_slot (session_actor_manager_t &mana
         return std::nullopt;
     return manager._state->sync ([&] () -> std::optional<session_actor_t> {
         if (generation
-            && (!manager._binding_context->stream_state->udp || *generation != udp_actor_generation))
+            && (!manager._binding_context->stream_state->udp
+                || *generation != actor_binding_generation))
             return std::nullopt;
         return find_slot_on_lane (manager, actor_slot);
     });
@@ -3107,8 +3102,7 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
   std::uint64_t binding_token,
   const std::optional<actor_ref_t> &actor_ref,
   std::uint16_t actor_slot,
-  const std::function<void ()> &publish,
-  std::uint16_t udp_generation)
+  const std::function<void ()> &publish)
 {
     assert (state->lane.is_on_lane ());
     actor_session_binding_snapshot_t previous;
@@ -3166,7 +3160,7 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
     found->second.actor_slot = actor_slot;
     found->second.bound_stream = stream;
     state->bound_session_sinks[actor_id] = std::make_shared<detail::bound_session_sink_t> (
-      [stream = std::move (stream), actor_slot, udp_generation] (
+      [stream = std::move (stream), actor_slot] (
         std::string packet_name, stream_codec_t payload_codec, const zlink::message_t &payload,
         std::optional<std::uint8_t> channel) mutable {
           stream_header_t header (stream_message_kind_t::send, payload_codec,
@@ -3174,8 +3168,10 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
                                   std::move (packet_name));
           if (actor_slot != 0)
               header.with_actor_slot (actor_slot);
-          if (channel)
-              header.unreliable = stream_unreliable_t{*channel, udp_generation};
+          if (channel) {
+              const std::uint16_t generation = actor_slot != 0 ? actor_binding_generation : 0;
+              header.unreliable = stream_unreliable_t{*channel, generation};
+          }
           return stream.write_packet_with_header (std::move (header), payload).async ();
       });
 

@@ -52,7 +52,6 @@ std::optional<stream_udp_message_info_t> stream_packet_t::udp_message_info () co
     if (!_header)
         return std::nullopt;
     zlink_stream_udp_message_info_t info{};
-    static_assert (sizeof (info) == 12);
     info.size = sizeof (info);
     const auto result = static_cast<config_result_t> (
       zlink_stream_get_udp_message_info (detail::native_handle (*_header), &info));

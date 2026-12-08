@@ -608,7 +608,8 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     opentelemetry::nostd::unique_ptr<opentelemetry::metrics::Counter<double>> _opened_metric,
       _closed_metric;
     opentelemetry::nostd::unique_ptr<opentelemetry::metrics::Counter<double>>
-      _stale_unreliable_metric;
+      _unreliable_drop_metric;
+    void record_unreliable_drop (const char *reason);
     opentelemetry::nostd::unique_ptr<opentelemetry::metrics::UpDownCounter<double>> _active_metric;
     std::optional<std::string> _advertise_host;
     detail::stream_session_factory_t _session_factory;

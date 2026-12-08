@@ -514,8 +514,8 @@ stream_host_service_t::listener_t::get_or_create_core_session (
     auto stream = _runtime.open_session (_stream.name, {}, _connect_token_verification);
     if (stream_host_detail::stream_uses_udp (_endpoint)) {
         _runtime.attach_udp_transport (stream, [listener = weak_from_this ()] {
-            if (const auto owner = listener.lock (); owner && owner->_stale_unreliable_metric)
-                owner->_stale_unreliable_metric->Add (1);
+            if (const auto owner = listener.lock ())
+                owner->record_unreliable_drop ("stale_binding");
         });
     }
     _runtime.mark_connection_open (stream);
@@ -991,8 +991,10 @@ bool stream_host_service_t::listener_t::process_core_packet (
         return false;
     }
     if (udp) {
-        if (decoded.value ().kind () != stream_message_kind_t::send)
+        if (decoded.value ().kind () != stream_message_kind_t::send) {
+            record_unreliable_drop ("invalid_kind");
             return false;
+        }
         decoded.value ().unreliable = detail::stream_unreliable_t{
           udp->channel, udp->binding_generation};
     }

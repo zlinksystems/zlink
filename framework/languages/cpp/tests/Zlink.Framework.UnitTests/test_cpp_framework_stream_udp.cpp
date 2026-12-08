@@ -2,9 +2,11 @@
 
 #include "runtime_failure_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/streams/stream_host_service.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 
 #include <zlink/framework/contracts/configuration/framework_options.hpp>
+#include <zlink/stream_connector.hpp>
 #include <future>
 #include <iostream>
 #include <limits>
@@ -14,6 +16,8 @@ namespace
 {
 using namespace zlink::framework;
 using namespace zlink::framework::detail;
+using namespace std::chrono_literals;
+namespace connector = zlink::stream_connector;
 
 template <typename Call>
 concept accepts_unreliable = requires (Call &call) { call.unreliable (std::uint8_t{0}); };
@@ -29,7 +33,7 @@ void require (bool condition, const char *description)
         throw std::runtime_error (description);
 }
 
-class session_t final : public packet_stream_session_t
+class session_t : public packet_stream_session_t
 {
   public:
     task_t<void> on_connected (stream_t &) override { return success (); }
@@ -52,6 +56,95 @@ class session_t final : public packet_stream_session_t
   private:
     static task_t<void> success () { return task_t<void> (result_t<void>::success ()); }
 };
+
+class reliable_session_t final : public session_t
+{
+  public:
+    explicit reliable_session_t (actor_gateway_runtime_t &gateway) : _gateway (gateway) {}
+
+    task_t<void> on_packet (stream_t &stream, const session_message_context_t &,
+                            const message_t &) override
+    {
+        const auto actor = actor_ref_access_t::make (
+          node_rid_t::from_string ("node"), "player", "reliable-actor", 1);
+        co_await stream.actors ().bind (actor).async ();
+        co_await stream.write_packet (message_t::from (std::string (2048, 's')))
+          .packet_name ("SessionPush").unreliable (1).async ();
+        co_await _gateway.actor_context (actor).bound_session ().send (std::string (2048, 'b'))
+          .unreliable (2).async ();
+        co_await stream.reply_packet (message_t::from (std::string ("ok"))).async ();
+    }
+
+  private:
+    actor_gateway_runtime_t &_gateway;
+};
+
+void reliable_send (std::string_view scheme, const char *cert, const char *key)
+{
+    service_collection_t services;
+    handler_registry_t handlers;
+    serializer_registry_t serializers;
+    auto builder = zlink::framework::test::runtime_failure_builder ();
+    zlink_framework_options_t framework (services, handlers, serializers, builder);
+    auto node = framework.add_stream_node ("reliable");
+    node.bind (std::string (scheme) + "://127.0.0.1:0").register_session ("reliable");
+    const bool secure = scheme == "tls" || scheme == "wss";
+    if (secure)
+        node.set_tls_server (cert, key, false);
+    framework.apply ();
+    bind_stream_serializers (builder, serializers);
+    services.add_singleton<actor_gateway_runtime_t> ();
+    services.add_factory<session_actor_manager_t> (
+      [] (service_provider_t &provider) {
+          return std::make_unique<session_actor_manager_t> (
+            provider.get_required<actor_gateway_runtime_t> ().manager ());
+      },
+      service_lifetime_t::scoped);
+    auto provider = services.build_provider ();
+    auto &gateway = provider.get_required<actor_gateway_runtime_t> ();
+    gateway.bind_serializers (serializers);
+    reliable_session_t session (gateway);
+    auto runtime = stream_runtime_t::from (builder);
+    auto statuses = std::make_shared<zlink::framework::runtime::listener_status_registry_t> ();
+    zlink::framework::runtime::stream_host_service_t host (
+      std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (),
+      runtime, runtime.snapshots (),
+      {{"reliable", [&] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
+      1s, nullptr, {}, statuses);
+    host.start (provider).result ().value ();
+
+    connector::connector_options_t options;
+    options.endpoint = statuses->find (listener_kind_t::stream, "reliable").value ().endpoint;
+    options.skip_server_certificate_validation = secure;
+    options.reconnect.enabled = false;
+    options.dispatch_mode = connector::dispatch_mode_t::immediate;
+    std::promise<connector::message_t<std::string>> session_push;
+    std::promise<connector::message_t<std::string>> bound_push;
+    auto client = connector::connector_factory_t::create (options);
+    require (static_cast<bool> (client.connect ()), "connect reliable STREAM client");
+    auto session_subscription = client.on<std::string> (
+      "SessionPush", [&] (const auto &message) { session_push.set_value (message); });
+    auto bound_subscription = client.on<std::string> (
+      message_name<std::string> (), [&] (const auto &message) { bound_push.set_value (message); });
+    const auto reply = client.request (connector::packet_t{
+      .name = "Probe", .codec = connector::codec_t::json, .payload = {'{', '}'}})
+                         .timeout (2s).submit<std::string> ();
+    require (reply && reply.value () == "ok", "reliable send probe completed");
+    auto session_result = session_push.get_future ();
+    auto bound_result = bound_push.get_future ();
+    require (session_result.wait_for (2s) == std::future_status::ready
+               && bound_result.wait_for (2s) == std::future_status::ready,
+             "both unreliable calls must arrive as ordinary Send");
+    const auto session_message = session_result.get ();
+    const auto bound_message = bound_result.get ();
+    require (session_message.payload == std::string (2048, 's') && !session_message.actor_id
+               && bound_message.payload == std::string (2048, 'b')
+               && bound_message.actor_id == std::optional<std::string> ("reliable-actor"),
+             "ordinary Send preserves payload and Actor binding");
+    client.close ();
+    host.stop ();
+    std::cout << "PASS " << scheme << " session and bound calls received as ordinary Send\n";
+}
 
 void generation_dispatch ()
 {
@@ -121,6 +214,7 @@ void generation_dispatch ()
 
 void slots_are_not_reused ()
 {
+    const auto started = std::chrono::steady_clock::now ();
     auto builder = zlink::framework::test::runtime_failure_builder ();
     builder.stream ("udp").bind ("udp://127.0.0.1:44555");
     auto runtime = stream_runtime_t::from (builder);
@@ -159,7 +253,35 @@ void slots_are_not_reused ()
     next_manager.bind (actor).async ().result ().value ();
     require (generation_control == std::vector<std::uint8_t>{1, 0, 1, 0, 1},
              "a new UDP session must start at slot 1 and generation 1");
-    std::cout << "PASS UDP slot exhaustion and new-session generation\n";
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds> (
+      std::chrono::steady_clock::now () - started);
+    std::cout << "PASS slots_are_not_reused (" << elapsed.count () << " ms)\n";
+}
+
+void reliable_generation_control ()
+{
+    auto builder = zlink::framework::test::runtime_failure_builder ();
+    builder.stream ("tcp").bind ("tcp://127.0.0.1:0");
+    auto runtime = stream_runtime_t::from (builder);
+    auto stream = runtime.open_session ("tcp");
+    actor_gateway_runtime_t gateway;
+    auto manager = gateway.manager ();
+    session_actor_manager_access_t::attach (manager, stream);
+    std::vector<std::pair<stream_header_t, zlink::message_t>> sent;
+    runtime.attach_transport_writer (
+      stream, [&] (const stream_header_t &header, const zlink::message_t &payload) {
+          sent.emplace_back (header, payload);
+          return task_t<void> (result_t<void>::success ());
+      });
+
+    const auto actor = actor_ref_access_t::make (
+      node_rid_t::from_string ("node"), "player", "tcp-actor", 1);
+    manager.bind (actor).async ().result ().value ();
+    require (sent.size () == 2 && sent[0].first.packet_name () == "$zlink.actor.bound"
+               && sent[1].first.packet_name () == "$zlink.actor.generation"
+               && !sent[1].first.unreliable
+               && sent[1].second.to_bytes () == std::vector<std::uint8_t>{1, 0, 1, 0, 1},
+             "TCP bind must publish generation 1 immediately after bound");
 }
 
 void remote_send ()
@@ -190,17 +312,23 @@ void remote_send ()
 }
 } // namespace
 
-int main ()
+int main (int argc, char **argv)
 {
+    const completion_owner_t completion_owner;
     configure_stream_dispatch_executor ();
     struct executor_guard_t
     {
         ~executor_guard_t () { shutdown_stream_dispatch_executor (); }
     } guard;
     try {
+        if (argc > 1) {
+            reliable_send (argv[1], argc == 4 ? argv[2] : "", argc == 4 ? argv[3] : "");
+            return 0;
+        }
         generation_dispatch ();
         slots_are_not_reused ();
         remote_send ();
+        reliable_generation_control ();
     }
     catch (const std::exception &error) {
         std::cerr << error.what () << '\n';

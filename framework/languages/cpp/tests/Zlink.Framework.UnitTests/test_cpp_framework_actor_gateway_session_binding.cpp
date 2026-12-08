@@ -178,11 +178,13 @@ int bind_or_get_reuses_same_physical_session_generation ()
     auto old_stream_copy = old_stream;
     std::atomic_int old_stream_writes{0};
     std::atomic_int old_bound_controls{0};
+    std::atomic_int old_generation_controls{0};
     old_runtime.attach_transport_writer (
-      old_stream_copy, [&old_stream_writes, &old_bound_controls] (const stream_header_t &header,
-                                                                  const zlink::message_t &) {
+      old_stream_copy, [&](const stream_header_t &header, const zlink::message_t &) {
           if (header.packet_name () == "$zlink.actor.bound")
               ++old_bound_controls;
+          else if (header.packet_name () == "$zlink.actor.generation")
+              ++old_generation_controls;
           else
               ++old_stream_writes;
           return task_t<void> (result_t<void>::success ());
@@ -211,11 +213,13 @@ int bind_or_get_reuses_same_physical_session_generation ()
     auto new_stream_copy = new_stream;
     std::atomic_int new_stream_writes{0};
     std::atomic_int new_bound_controls{0};
+    std::atomic_int new_generation_controls{0};
     new_runtime.attach_transport_writer (
-      new_stream_copy, [&new_stream_writes, &new_bound_controls] (const stream_header_t &header,
-                                                                  const zlink::message_t &) {
+      new_stream_copy, [&](const stream_header_t &header, const zlink::message_t &) {
           if (header.packet_name () == "$zlink.actor.bound")
               ++new_bound_controls;
+          else if (header.packet_name () == "$zlink.actor.generation")
+              ++new_generation_controls;
           else
               ++new_stream_writes;
           return task_t<void> (result_t<void>::success ());
@@ -233,7 +237,8 @@ int bind_or_get_reuses_same_physical_session_generation ()
     const auto delivered = gateway.dispatch_bound_session_send (
       actor, "reconnected-push", stream_codec_t::message_pack, zlink::message_t::from ("payload"));
     if (!delivered || old_stream_writes.load () != 0 || new_stream_writes.load () != 1
-        || old_bound_controls.load () != 1 || new_bound_controls.load () != 1)
+        || old_bound_controls.load () != 1 || new_bound_controls.load () != 1
+        || old_generation_controls.load () != 1 || new_generation_controls.load () != 1)
         return 5;
     return 0;
 }
