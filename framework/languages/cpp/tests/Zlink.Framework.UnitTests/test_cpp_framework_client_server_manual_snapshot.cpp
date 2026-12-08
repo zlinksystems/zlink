@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <future>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -137,11 +138,29 @@ bool verify_manual_client_server_listener_with_client (const char *client_channe
     const auto external_snapshot = external_runtime.snapshot (server_channel);
     assert (external_snapshot.targets.size () == 1);
     assert (external_snapshot.targets.front ().state == peer_state_t::ready);
-    const auto local_rid = external_snapshot.targets.front ().node_rid;
-    const auto mixed_snapshot =
-      mixed_services.get_required<client_server_runtime_t> ().snapshot (server_channel);
+    const auto external_rid = external_snapshot.targets.front ().node_rid;
+    const bool same_channel = std::string_view (client_channel) == server_channel;
+    const auto &mixed_runtime = mixed_services.get_required<client_server_runtime_t> ();
+    auto mixed_snapshot = mixed_runtime.snapshot (server_channel);
+    if (same_channel) {
+        while (mixed_snapshot.ready_target_count < 2
+               && std::chrono::steady_clock::now () < deadline) {
+            std::this_thread::sleep_for (1ms);
+            mixed_snapshot = mixed_runtime.snapshot (server_channel);
+        }
+        assert (mixed_snapshot.ready_target_count == 2);
+        const auto peer_snapshot =
+          peer_services.get_required<client_server_runtime_t> ().snapshot (client_channel);
+        assert (peer_snapshot.targets.size () == 1);
+        const auto peer_rid = peer_snapshot.targets.front ().node_rid;
+        assert (external_rid != peer_rid);
+        assert (std::count_if (mixed_snapshot.targets.begin (), mixed_snapshot.targets.end (),
+                               [&] (const auto &target) { return target.node_rid == peer_rid; })
+                == 1);
+    }
+    assert (mixed_snapshot.targets.size () == (same_channel ? 2u : 1u));
     assert (std::count_if (mixed_snapshot.targets.begin (), mixed_snapshot.targets.end (),
-                           [&] (const auto &target) { return target.node_rid == local_rid; })
+                           [&] (const auto &target) { return target.node_rid == external_rid; })
             == 1);
     return true;
 }
