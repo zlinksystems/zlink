@@ -326,8 +326,14 @@ jobs:
       - name: Run the tutorial StreamClient receiving check
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
         working-directory: framework/languages/node/tutorial/StreamClient
+        # The tutorial pins the release version, which is not on npm until the
+        # release is published. Install the checkout packages instead.
         run: |
-          npm ci
+          pack_dir="$(mktemp -d)"
+          for package_dir in stream-wire stream-connector framework-codec-protobuf; do
+            npm pack --silent "../../packages/${package_dir}" --pack-destination "${pack_dir}" >/dev/null
+          done
+          npm install --no-save --no-audit --no-fund "${pack_dir}"/*.tgz
           npm run receiving:check
 
       # Packs every published workspace package and installs the tarballs into
@@ -340,9 +346,10 @@ jobs:
       - name: Build and test Node framework perf
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
         working-directory: framework/languages/node/perf
+        # Local mode links the checkout packages and resolves the rest from the
+        # workspace node_modules, so the release pins are never fetched from npm.
         run: |
           npm --prefix .. run use:bindings-source
-          npm ci --no-audit --no-fund
           export ZLINK_PERF_FRAMEWORK_VERSION="$(node -p 'require("../packages/framework/package.json").version')"
           export ZLINK_PERF_PACKAGE_SOURCE=local
           npm run build

@@ -8,6 +8,7 @@ import errno
 
 import pytest
 import zlink
+from zlink._native.ffi import ZLINK_COMPLETION_REQUEST, ZlinkCompletion
 from zlink._runtime.messaging import routed_async
 from zlink._runtime.messaging.routed_async import lib
 from zlink.contracts.errors.errors import RecvError
@@ -92,3 +93,37 @@ def test_ctypes_wrapped_python_callable_takes_the_ctypes_path():
         calls.clear()
         owner.drain()
         assert not calls
+
+
+def test_drain_closes_record_if_capture_lookup_fails():
+    class BrokenCapture(routed_async._RequestEntry):
+        @property
+        def capture(self):
+            raise RuntimeError("capture lookup failed")
+
+    closed = []
+
+    def receive(_handle, pointer, _flags):
+        record = ctypes.cast(pointer, ctypes.POINTER(ZlinkCompletion)).contents
+        record.kind = ZLINK_COMPLETION_REQUEST
+        record.user_context = entry.context
+        record.completion_id = 71
+        return int(zlink.RecvResult.OK)
+
+    def close(pointer):
+        record = ctypes.cast(pointer, ctypes.POINTER(ZlinkCompletion)).contents
+        closed.append(record.completion_id)
+
+    entry = BrokenCapture(None, 1000)
+    with _owner_with_null_socket() as owner:
+        owner._register(entry)
+        try:
+            with (
+                _patched("zlink_completion_recv", receive),
+                _patched("zlink_completion_close", close),
+                pytest.raises(RuntimeError, match="capture lookup failed"),
+            ):
+                owner.drain()
+            assert closed == [71]
+        finally:
+            owner._unregister(entry)

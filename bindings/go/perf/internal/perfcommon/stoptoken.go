@@ -1,7 +1,5 @@
-// Wire-level stop token used by sender goroutines to signal phase end to
-// receivers waiting on a poller. PERF_SINGLE_TEST_POLICY § 1.4 and
-// PERF_MULTI_TEST_POLICY § 1.3.1 mandate this pattern instead of an
-// atomic flag / cancellation channel + short polling fallback.
+// Multi benchmark sender goroutines use the wire-level stop token to signal
+// phase end to receivers waiting on a poller (PERF_MULTI_TEST_POLICY § 1.3.1).
 
 package perfcommon
 

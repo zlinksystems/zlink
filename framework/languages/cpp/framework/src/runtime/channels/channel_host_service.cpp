@@ -21,6 +21,7 @@
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/fanout/fanout_subscription.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/locations/location_auto_connect_host_service.hpp"
 #include "runtime/transport/listener_identity.hpp"
 
 #include <zlink/Contracts/Core/context.hpp>
@@ -859,7 +860,8 @@ channel_host_service_t::channel_host_service_t (
   serializer_registry_t &serializers,
   std::map<std::string, std::string> advertise_hosts,
   std::shared_ptr<application_job_queue_t> application_jobs,
-  std::shared_ptr<listener_status_registry_t> listener_statuses) :
+  std::shared_ptr<listener_status_registry_t> listener_statuses,
+  const location_auto_connect_host_service_t *auto_connect) :
     hosted_service_lifecycle_t (std::move (failures)),
     _bus (std::move (bus)),
     _channels (std::move (channels)),
@@ -873,7 +875,8 @@ channel_host_service_t::channel_host_service_t (
         : std::make_shared<application_job_queue_t> (application_job_queue_configuration_t{
             application_job_queue_profile_t::balanced, std::nullopt, 1,
             static_cast<std::uint32_t> (std::numeric_limits<std::int32_t>::max ())})),
-    _listener_statuses (std::move (listener_statuses))
+    _listener_statuses (std::move (listener_statuses)),
+    _auto_connect (auto_connect)
 {
 }
 
@@ -883,13 +886,11 @@ task_t<void> channel_host_service_t::start (service_provider_t &services)
 {
     _services = &services;
     auto manager = detail::channel_runtime_manager_t::from (_bus);
-    const bool shared_client_server_runtime_active =
-      detail::channel_runtime_t::from (_bus).auto_connect_active ();
     _stop.store (false, std::memory_order_release);
     try {
         for (const auto &channel : _channels) {
-            if (!channel.server.enabled || shared_client_server_runtime_active
-                || channel.server.bind_endpoints.empty ()) {
+            if (!channel.server.enabled || channel.server.bind_endpoints.empty ()
+                || (_auto_connect && _auto_connect->serves_client_server (channel))) {
                 continue;
             }
             const auto advertise_host = _advertise_hosts.find (channel.name);

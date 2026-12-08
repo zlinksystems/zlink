@@ -130,7 +130,7 @@ class actor_placement_watcher_t final : public fw::hosted_service_t
         _thread = std::thread ([this, mesh] {
             while (!_stop.load () && _role.measurement.phase () == "setup") {
                 {
-                    const auto placement = mesh->snapshot (*_role.config.mesh_name).placement;
+                    const auto placement = mesh->snapshot (*_role.config.mesh_name)->placement;
                     const auto expected = _role.config.actor_ids.size ();
                     _role.objects->set (
                       placement.is_available && placement.active_actor_count == expected,

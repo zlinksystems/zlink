@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REPO_ROOT="$(cd "$ROOT_DIR/../.." && pwd)"
+NODE_ADDON_PATH="build/Release/zlink.node"
 
 CORE_VERSION_OPTION=""
 PART_COUNT="${PERF_PART_COUNT:-2}"
@@ -61,7 +62,7 @@ CLEAN_BUILD=0
 for arg in "$@"; do
   case "${arg}" in
     --build-dir|--build-dir=*)
-      echo "Error: --build-dir is not supported by the Node perf runner because TypeScript and native artifacts use fixed package paths (dist, dist-tools, build/Release, and prebuilds/<platform>-<arch>)." >&2
+      echo "Error: --build-dir is not supported by the Node perf runner because TypeScript and native artifacts use fixed package paths (dist, dist-tools, ${NODE_ADDON_PATH}, and prebuilds/<platform>-<arch>)." >&2
       exit 1
       ;;
     --reuse-build) REUSE_BUILD=1 ;;
@@ -126,10 +127,10 @@ else
     fi
   done
   PREBUILD_PLATFORM="$(node -p '`${process.platform}-${process.arch}`')"
-  if [ ! -f "$ROOT_DIR/build/Release/zlink.node" ] \
+  if [ ! -f "$ROOT_DIR/$NODE_ADDON_PATH" ] \
       && [ ! -f "$ROOT_DIR/prebuilds/$PREBUILD_PLATFORM/zlink.node" ]; then
     MISSING_BUILD_ARTIFACTS+=(
-      "build/Release/zlink.node or prebuilds/$PREBUILD_PLATFORM/zlink.node"
+      "$NODE_ADDON_PATH or prebuilds/$PREBUILD_PLATFORM/zlink.node"
     )
   fi
   if [ "${#MISSING_BUILD_ARTIFACTS[@]}" -ne 0 ]; then
@@ -154,10 +155,7 @@ fi
 
 echo "Perf runtime libzlink: $(realpath "$CORE_RUNTIME")"
 echo "Perf Node runtime: ${NODE_VERSION}"
-export ZLINK_PERF_RUNTIME_LIBZLINK
-ZLINK_PERF_RUNTIME_LIBZLINK="$(realpath "$CORE_RUNTIME")"
 export PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}"
 export PERF_CORE_VERSION="${ZLINK_CORE_VERSION}"
-export PERF_CORE_RUNTIME="${ZLINK_PERF_RUNTIME_LIBZLINK}"
 
 node dist-tools/perf/single/run_benchmarks.js "$@"
