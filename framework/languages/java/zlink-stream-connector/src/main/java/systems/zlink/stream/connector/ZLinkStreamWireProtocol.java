@@ -196,8 +196,11 @@ final class ZLinkStreamWireProtocol {
         if (header.length > MAX_UNSIGNED_SHORT) {
             throw new IllegalArgumentException("header exceeds u16 header_size");
         }
-        ByteBuffer buffer =
-                ByteBuffer.allocate(Math.toIntExact((long) FRAME_PREFIX_BYTES + header.length + payload.length));
+        long frameLength = (long) FRAME_PREFIX_BYTES + header.length + payload.length;
+        if (frameLength > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("frame exceeds the range of Java buffers");
+        }
+        ByteBuffer buffer = ByteBuffer.allocate((int) frameLength);
         buffer.putShort((short) header.length);
         buffer.putInt(payload.length);
         buffer.put(header);

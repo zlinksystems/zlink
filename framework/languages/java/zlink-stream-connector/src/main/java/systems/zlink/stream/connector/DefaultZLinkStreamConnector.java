@@ -685,8 +685,8 @@ final class DefaultZLinkStreamConnector implements ZLinkStreamConnector {
             ZLinkStreamConnectionLifecycle.FrameEnqueue<T> enqueue) {
         //  The wire codec is internal and reports structural problems with
         //  plain exceptions. This is the connector boundary, so a rejection
-        //  the caller can act on (metadata limits, correlation id, send
-        //  payload limit) leaves here as ValidationFailed (spec 32 9, 9.2).
+        //  the caller can act on (metadata limits, correlation id, wire
+        //  length fields) leaves here as ValidationFailed (spec 32 9, 9.2).
         byte[] encodedHeader;
         byte[] frame;
         try {
