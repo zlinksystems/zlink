@@ -30,7 +30,7 @@
 | Item | Rule |
 |------|------|
 | Purpose | Measure the **cost to the binding** of sending and receiving one message under the same conditions across languages |
-| Measurement model | ready + active(duration). The active window repeats **batch sends and receives** |
+| Measurement model | ready + warmup + active(duration). The active window repeats **batch sends and receives** |
 | Execution unit | **One process and one thread** own both the send and receive sockets and drive their progress |
 | Backpressure | **Off**. Both sockets use `SNDHWM 0` and `RCVHWM 0` (unlimited, core/doc/spec/core/socket/README.ko.md:364·1395). Batch size N bounds the backlog |
 | throughput | One-way uses `active receive count / active duration (seconds)` (msg/s). Request-reply uses `active round-trip completion count / active duration (seconds)` (ops/s) |
@@ -101,7 +101,14 @@ while now < active_deadline:
 
 #### 1.1.3 Batch Size and Measurement Window
 
-<!-- N·창·warmup 값은 C 기준 시제품 측정(#6740 cbatch) 결과로 채운다 -->
+| Value | Rule | Basis (#6740 C prototype, ws2, Core 1.28.0, 666 cells × 3 runs) |
+|-------|------|------|
+| Batch size N | `N = min(1024, max(1, floor(4 MiB / msg_size)))` — 1024 for 64, 256, 1024 and 4096 B; 256 for 16384 B; 64 for 65536 B | 64 B saturates at N=1024 (+1.8% over the previous N); at 1024 B, N=1024 reaches 98% of the observed peak; at 16384 B, N=256 is the peak. Across the measured sizes the RSS increase over N=1 was at most 12.5 MiB (16384 B, N=256) |
+| Warmup | 1,000 ms. After ready (and settle for PUBSUB), run the same batch loop without counting it | Among 0, 250, 500 and 1,000 ms, the only value with CV at or below 2% in all four combinations |
+| Measurement window | `--duration`, default 5 seconds (unchanged) | No window among 1, 3 and 5 seconds met CV 2% in every cell, and the differences between windows were within noise. Variance is reduced by the runs median |
+
+- Every language uses the same N, warmup and window. C and the binding are measured with the same values, so the lang÷C ratio is what is compared.
+- At 65536 B, C throughput with N=64 is lower than with N=1 (58% of the observed peak). This does not affect comparisons that use the same N, and is accepted so that one rule covers every size.
 
 #### 1.1.4 Common Rules
 
@@ -154,15 +161,16 @@ expresses the end of a phase.
 
 ```text
 [single phase]:
-raw pattern      = [ready] -> [active(duration)] -> [batch finish] -> [done]
-PUBSUB            = [ready] -> [post_ready_settle] -> [active(duration)] -> [batch finish] -> [done]
+raw pattern      = [ready] -> [warmup] -> [active(duration)] -> [batch finish] -> [done]
+PUBSUB            = [ready] -> [post_ready_settle] -> [warmup] -> [active(duration)] -> [batch finish] -> [done]
 ```
 
 | Phase | Method | Default | Environment Variable |
 |-------|------|--------|-----------|
 | ready | event-based | raw socket `CONNECTION_READY` | `PERF_CONNECT_READY_TIMEOUT_MS` family of timeouts |
 | post-ready settle | bounded stabilization | PUBSUB only | `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` |
-| active | time-based, repeated batches | §1.1.3 | `PERF_SINGLE_DURATION_SECONDS` |
+| warmup | time-based, same batch loop, not counted | 1,000 ms (§1.1.3) | none (fixed) |
+| active | time-based, repeated batches | 5 seconds (§1.1.3) | `PERF_SINGLE_DURATION_SECONDS` |
 | batch finish | receive the remaining messages in the in-progress batch (complete them for REQREP) | all patterns | timeout bound from the `PERF_SINGLE_RCVTIMEO_MS` family |
 
 ### 2.0.1 Fixed Handshake per Single Pattern
@@ -494,6 +502,8 @@ diagnostic runs and exclude them from baseline comparisons.
     2,164 / send in a separate process 1,239 / Node 1,308 ns).
   - Reduced role placement rules (per language) from 7 to 1 and exit signals
     from 2 (stop token and idle drain) to 0.
+  - Set batch size N (one rule based on message size) and a 1,000 ms warmup from
+    the C prototype measurement (§1.1.3).
 
 - **v2.3 (2026-09-07)**
   - **Reverted** the revision that removed the request-reply model from the single

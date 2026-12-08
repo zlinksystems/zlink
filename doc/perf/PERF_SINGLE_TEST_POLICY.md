@@ -28,7 +28,7 @@
 | 항목 | 기준 |
 |------|------|
 | 목적 | 메시지 하나를 보내고 받는 데 **바인딩이 쓰는 비용**을 언어 간 같은 조건으로 잰다 |
-| 측정 모델 | ready + active(duration). active는 **묶음 송수신**을 반복한다 |
+| 측정 모델 | ready + warmup + active(duration). active는 **묶음 송수신**을 반복한다 |
 | 실행 단위 | **한 프로세스·한 스레드**가 송신 소켓과 수신 소켓을 모두 소유하고 진행한다 |
 | 역압 | **끔**: 두 소켓 모두 `SNDHWM 0`·`RCVHWM 0`(무제한, core/doc/spec/core/socket/README.ko.md:364·1395). 쌓이는 양은 묶음 크기 N이 정한다 |
 | throughput | one-way는 `active 수신 건수 / active 시간(초)` (msg/s), request-reply는 `active 왕복 완료 수 / active 시간(초)` (ops/s) |
@@ -92,7 +92,15 @@ while now < active_deadline:
 
 #### 1.1.3 묶음 크기와 측정 창
 
-<!-- N·창·warmup 값은 C 기준 시제품 측정(#6740 cbatch) 결과로 채운다 -->
+| 값 | 규칙 | 근거(#6740 C 시제품 측정, ws2 Core 1.28.0, 666칸×3회) |
+|----|------|------|
+| 묶음 크기 N | `N = min(1024, max(1, floor(4 MiB / msg_size)))` — 64·256·1024·4096 B는 1024, 16384 B는 256, 65536 B는 64 | 64 B는 N=1024에서 포화(직전 N 대비 +1.8%), 1024 B는 N=1024가 관측 최고의 98%, 16384 B는 N=256이 최고. 측정한 크기에서 N=1 대비 RSS 증가는 최대 12.5 MiB(16384 B, N=256)였다 |
+| warmup | 1,000 ms. ready(PUBSUB는 settle) 뒤 같은 묶음 루프를 돌리고 집계하지 않는다 | 0·250·500·1,000 ms 비교에서 네 조합 모두 CV 2% 이하인 유일한 값 |
+| 측정 창 | `--duration` 기본 5초(변경 없음) | 1·3·5초 모두 전 칸 CV 2%를 만족하지 못했고 창 사이 차이가 잡음 안이었다. 편차는 runs median으로 줄인다 |
+
+- 모든 언어가 같은 N·warmup·창을 쓴다. C와 바인딩을 같은 값으로 재므로 lang÷C 비율이 비교 대상이다.
+- 65536 B에서 N=64의 C 처리량은 N=1보다 낮다(관측 최고의 58%). 같은 N을 쓰는 비교에는 영향이 없고,
+  규칙 하나로 모든 크기를 정하기 위해 받아들인다.
 
 #### 1.1.4 공통
 
@@ -142,15 +150,16 @@ while now < active_deadline:
 
 ```text
 [single phase]:
-raw pattern      = [ready] -> [active(duration)] -> [batch finish] -> [done]
-PUBSUB            = [ready] -> [post_ready_settle] -> [active(duration)] -> [batch finish] -> [done]
+raw pattern      = [ready] -> [warmup] -> [active(duration)] -> [batch finish] -> [done]
+PUBSUB            = [ready] -> [post_ready_settle] -> [warmup] -> [active(duration)] -> [batch finish] -> [done]
 ```
 
 | Phase | 방식 | 기본값 | 환경 변수 |
 |-------|------|--------|-----------|
 | ready | event-based | raw socket `CONNECTION_READY` | `PERF_CONNECT_READY_TIMEOUT_MS` 계열 timeout |
 | post-ready settle | bounded stabilization | PUBSUB만 수행 | `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` |
-| active | time-based, 묶음 반복 | §1.1.3 | `PERF_SINGLE_DURATION_SECONDS` |
+| warmup | time-based, 같은 묶음 루프, 집계 안 함 | 1,000 ms(§1.1.3) | 없음(고정) |
+| active | time-based, 묶음 반복 | 5초(§1.1.3) | `PERF_SINGLE_DURATION_SECONDS` |
 | batch finish | 진행 중 묶음의 남은 메시지 수신(REQREP는 완료) | 모든 패턴 | `PERF_SINGLE_RCVTIMEO_MS` 계열 timeout bound |
 
 ### 2.0.1 Single 패턴별 handshake 고정
@@ -474,6 +483,7 @@ single perf의 기본 `PERF_IO_THREADS`는 모든 언어와 모든 패턴에서 
     섞이던 문제(#5748: PAIR 64B Python 두 스레드 2,164 / 송신 별도 프로세스 1,239 / Node 1,308 ns)를
     없앤다.
   - 규칙 수: 역할 배치 규칙(언어별) 7 → 1, 종료 신호 2(stop token·idle drain) → 0.
+  - 묶음 크기 N(메시지 크기로 정하는 규칙 하나)과 warmup 1,000 ms를 C 시제품 측정으로 정했다(§1.1.3).
 
 - **v2.3 (2026-09-07)**
   - request/reply 모델을 single suite에서 제외했던 개정(D-BP3)을 **철회**하고
