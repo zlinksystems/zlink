@@ -604,7 +604,7 @@ def render_single_report(
                 value = env_get(f"PERF_SINGLE_{name}")
                 if value:
                     cmd.append(f"--{flag}={value}")
-        return subprocess.run(cmd).returncode
+        return subprocess.run(cmd, cwd=ROOT_DIR).returncode
 
 
 def parse_args() -> argparse.Namespace:
@@ -657,9 +657,12 @@ def main() -> int:
         auto_build_dir, _ = resolve_linux_paths()
         build_dir = normalize_build_dir(args.build_dir or auto_build_dir)
 
-    runtime_path = os.path.abspath(args.core_runtime)
+    if not (os.path.isfile(args.core_runtime) or os.path.isdir(args.core_runtime)):
+        print("Error: --core-runtime must name an existing Core runtime file or directory.", file=sys.stderr)
+        return 1
+    args.core_runtime = os.path.abspath(args.core_runtime)
     current_lib_dir = (
-        runtime_path if os.path.isdir(runtime_path) else os.path.dirname(runtime_path)
+        args.core_runtime if os.path.isdir(args.core_runtime) else os.path.dirname(args.core_runtime)
     )
     # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
     default_timeout_sec = max(30, args.duration * 6 + 15)
