@@ -36,7 +36,7 @@ The game chooses which state to capture and how to interpolate it. The plugin ow
 
 ## Metrics
 
-The server plugin owns the `zlink.network_sync` meter (versioned with the plugin assembly). Subscribe with `MeterListener` or OpenTelemetry `AddMeter("zlink.network_sync")`.
+The server plugin owns the `zlink.network_sync` meter (versioned with the plugin assembly). The counters have no tags. Subscribe with `MeterListener` or OpenTelemetry `AddMeter("zlink.network_sync")`.
 
 - `zlink.network_sync.actions.late_dropped` counts actions discarded under `LateActionPolicy.Drop` after the target tick.
 - `zlink.network_sync.snapshots.oversize_reliable` counts periodic snapshots submitted via reliable Send after the UDP body-size check rejects the unreliable submission.

@@ -228,6 +228,12 @@
     "valid": false
   },
   {
+    "name": "standalone-actions-empty",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":[]}",
+    "valid": false
+  },
+  {
     "name": "standalone-actions-null",
     "packet": "NetworkSyncActionsV1",
     "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":null}",

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #nullable enable
+using System;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -22,8 +23,9 @@ namespace Zlink.NetworkSync
         Rejected,
     }
 
-    internal sealed class NetworkSyncInputV1<TInput, TAction>
+    internal sealed class NetworkSyncInputV1<TInput>
     {
+        private static readonly JsonElement EmptyArray = JsonSerializer.SerializeToElement(Array.Empty<JsonElement>());
         [JsonRequired, JsonPropertyName("match_id")]
         public string MatchId { get; set; } = null!;
 
@@ -43,7 +45,15 @@ namespace Zlink.NetworkSync
         public TInput? Input { get; set; }
 
         [JsonRequired, JsonPropertyName("actions")]
-        public NetworkSyncAction<TAction>[] Actions { get; set; } = null!;
+        public JsonElement EmptyActions
+        {
+            get => EmptyArray;
+            set
+            {
+                if (value.ValueKind != JsonValueKind.Array || value.GetArrayLength() != 0)
+                    throw new JsonException("actions must be an empty array.");
+            }
+        }
     }
 
     internal sealed class NetworkSyncActionsV1<TAction> : IJsonOnDeserialized

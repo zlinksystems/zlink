@@ -152,7 +152,7 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
         public int SnapshotsSubmitted { get; private set; }
         public ulong ObservedJitterUs { get; private set; }
         public ulong MaxSpotWaitUs { get; private set; }
-        public NetworkSyncInputV1<int, int>? LastInput { get; private set; }
+        public NetworkSyncInputV1<int>? LastInput { get; private set; }
         public NetworkSyncActionsV1<int>? LastActions { get; private set; }
         public int ActionBatchesBeforeDeadline { get; private set; }
         public List<NetworkSyncSnapshotV1<int>> Snapshots { get; } = [];
@@ -196,7 +196,7 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
         {
             match.PayloadBytes += payload.Payload.Length;
             if (name == NetworkSyncPackets.Input)
-                LastInput = payload.FromJson<NetworkSyncInputV1<int, int>>();
+                LastInput = payload.FromJson<NetworkSyncInputV1<int>>();
             else if (name == NetworkSyncPackets.Actions)
                 LastActions = payload.FromJson<NetworkSyncActionsV1<int>>();
 

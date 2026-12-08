@@ -195,7 +195,7 @@ public sealed class LagCompensationTests
     private static void SendInputAndAction(VirtualMatch.Peer peer, NetworkSyncSnapshotV1<int> snapshot,
         ulong now, ulong actionId, NetworkSyncView view, ulong? t1Us = null)
     {
-        var input = new NetworkSyncInputV1<int, int>
+        var input = new NetworkSyncInputV1<int>
         {
             MatchId = MatchSettings.MatchId,
             Epoch = snapshot.Anchor.Epoch,
@@ -203,7 +203,6 @@ public sealed class LagCompensationTests
             T1Us = t1Us ?? now,
             LastSnapshotTick = snapshot.Anchor.Tick,
             Input = 0,
-            Actions = [],
         };
         peer.Send(NetworkSyncPackets.Input, input.ToJson());
         peer.Send(NetworkSyncPackets.Actions, new NetworkSyncActionsV1<int>

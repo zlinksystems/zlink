@@ -258,7 +258,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
                 }
             }
 
-            // Flush calls the game's delta encoder, so it is inside the same guard as Step and Capture.
+            // Flush prepares snapshots and observes completed submissions inside the timer guard.
             foreach (var recipient in _recipients.Values)
                 recipient.Flush(Context.SpotId, TickUs, _clock);
         }
@@ -294,7 +294,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         var result = _match.SubmitInput(message.MatchId, inputEpoch, actorId,
             unchecked((long)message.TargetTick), IngressAdmittedSize, message.Input);
 
-        // A late held input can still confirm a snapshot. Keep duplicate and older inputs from changing the ACK.
+        // Only accepted and late held inputs can acknowledge snapshots (12-delta-snapshot.ko.md:20).
         if (result.Disposition is InputDisposition.Accepted or InputDisposition.Late)
             recipient.Acknowledge(inputEpoch, message.TargetTick, message.LastSnapshotTick);
 

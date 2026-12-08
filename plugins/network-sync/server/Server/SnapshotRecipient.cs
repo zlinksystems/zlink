@@ -1,4 +1,6 @@
 using Microsoft.Extensions.Logging;
+using Systems.Zlink;
+using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.NetworkSync.Simulation;
 
@@ -13,10 +15,10 @@ internal sealed class SnapshotRecipient<TState>(
     internal const int MaximumRetainedTicks = 128;
     // Channel 0 carries held input client-to-server. Channel 1 replaces snapshots for this recipient.
     private const byte SnapshotChannel = 1;
-    private const int MaxUnreliableBodyBytes = 890;
+    private static readonly string? BindingAssemblyName = typeof(RoutingId).Assembly.GetName().Name;
 
     private IZLinkBoundSession _session = initialSession;
-    private Admission? _admission;
+    private Task? _admission;
     private PendingSnapshot? _pending;
     // Snapshots already sent, kept for the delta baseline (12 spec section 2).
     private readonly List<(long Tick, TState State)> _sent = [];
@@ -94,7 +96,7 @@ internal sealed class SnapshotRecipient<TState>(
 
     public void Flush(string matchId, ulong tickUs, TimeProvider clock)
     {
-        if (!IsAvailable() || _pending is not { } snapshot)
+        if (!CompleteAdmission() || _pending is not { } snapshot)
             return;
 
         var now = clock.GetTimestamp();
@@ -118,14 +120,15 @@ internal sealed class SnapshotRecipient<TState>(
             new NetworkSyncSnapshotV1<TState>(anchor, snapshot.State, snapshot.LastActionId,
                 snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback), reliableFull);
 
-        _needsReliableFull = false;
+        _admission = submission.Value.AsTask();
+        CompleteAdmission();
 
+        _needsReliableFull = false;
         _pending = null;
         Rewind.RecordSent(tick.Epoch, tick.Tick, now);
         Feedback = null;
         if (delta is not null)
             Retain(tick.Tick, snapshot.State);
-        _admission = new(submission.Value.AsTask(), reliableFull);
     }
 
     private (long Tick, TState State)? Find(long tick)
@@ -150,57 +153,60 @@ internal sealed class SnapshotRecipient<TState>(
     public void ReplyToPing(NetworkSyncPingV1 ping, TickContext tick, ulong tickUs,
         long receivedAt, TimeProvider clock)
     {
-        if (_pending.HasValue || !IsAvailable())
+        if (_pending.HasValue || _admission is { IsCompletedSuccessfully: false })
             return;
 
         var now = clock.GetTimestamp();
         var call = _session.Send(new NetworkSyncPongV1(
             Anchor(ping.MatchId, tick, tickUs, snapshotUs, now, clock), ping.ProbeId, ping.T1Us,
             ElapsedUs(clock, receivedAt, now)));
-        _admission = new(call.Async().AsTask(), ReliableFull: false);
+        _admission = ObserveAsync(call.Async().AsTask());
     }
 
-    public void Retire() => _ = ObserveAsync(_admission?.Task, logger, actorId);
+    public void Retire() => _ = ObserveAsync(_admission);
 
-    private bool IsAvailable()
+    private bool CompleteAdmission()
     {
-        if (_admission is { } admission)
-        {
-            if (!admission.Task.IsCompleted)
-                return false;
-            if (admission.ReliableFull && !admission.Task.IsCompletedSuccessfully)
-                _needsReliableFull = true;
-        }
+        if (_admission is not { } admission)
+            return true;
+        if (!admission.IsCompleted)
+            return false;
 
-        _ = ObserveAsync(_admission?.Task, logger, actorId);
         _admission = null;
+        try
+        {
+            // Observe completed faults inside the timer's close-and-rethrow guard.
+            admission.GetAwaiter().GetResult();
+        }
+        catch (Exception error) when (error is ZLinkFrameworkException or ZlinkSubmitException or OperationCanceledException)
+        {
+            LogAdmissionFailure(error);
+        }
         return true;
     }
 
-    internal static async ValueTask SubmitSnapshot<TSnapshot>(
-        IZLinkBoundSession session, TSnapshot snapshot, bool reliable = false)
+    internal static ValueTask SubmitSnapshot<TSnapshot>(
+        IZLinkBoundSession session, TSnapshot snapshot, bool reliable = false) =>
+        reliable ? session.Send(snapshot).Async() : SubmitPeriodicSnapshotAsync(session, snapshot);
+
+    private static async ValueTask SubmitPeriodicSnapshotAsync<TSnapshot>(
+        IZLinkBoundSession session, TSnapshot snapshot)
     {
-        if (!reliable)
+        try
         {
-            try
-            {
-                await session.Send(snapshot).Unreliable(SnapshotChannel).Async().ConfigureAwait(false);
-                return;
-            }
-            catch (ArgumentOutOfRangeException error) when (
-                error.ParamName == "body" && error.ActualValue is int bytes && bytes > MaxUnreliableBodyBytes)
-            {
-                // The STREAM binding measures the encoded header and payload before admitting the message.
-                NetworkSyncMetrics.RecordOversizeSnapshot();
-            }
+            await session.Send(snapshot).Unreliable(SnapshotChannel).Async().ConfigureAwait(false);
+            return;
+        }
+        // The binding reports EMSGSIZE as an out-of-range encoded byte count.
+        catch (ArgumentOutOfRangeException error) when (error.ActualValue is int && error.Source == BindingAssemblyName)
+        {
+            NetworkSyncMetrics.RecordOversizeSnapshot();
         }
 
         await session.Send(snapshot).Async().ConfigureAwait(false);
     }
 
-    private readonly record struct Admission(Task Task, bool ReliableFull);
-
-    private static async Task ObserveAsync(Task? admission, ILogger logger, string actorId)
+    private async Task ObserveAsync(Task? admission)
     {
         if (admission is null)
             return;
@@ -211,9 +217,12 @@ internal sealed class SnapshotRecipient<TState>(
         }
         catch (Exception error)
         {
-            logger.LogWarning(error, "Network sync send admission failed for Actor {ActorId}.", actorId);
+            LogAdmissionFailure(error);
         }
     }
+
+    private void LogAdmissionFailure(Exception error) =>
+        logger.LogWarning(error, "Network sync send admission failed for Actor {ActorId}.", actorId);
 
     private readonly record struct PendingSnapshot(
         TickContext Tick, TState State, ulong? LastActionId, ulong? LastAppliedInputTick, bool UsedFallbackInput);

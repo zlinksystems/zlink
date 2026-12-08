@@ -16,7 +16,7 @@ public sealed class WireTests
         foreach (var row in document.RootElement.EnumerateArray())
         {
             // The server fixture test covers inbound constraints on the connector's send-only DTOs.
-            if (row.GetProperty("name").GetString() is "numeric-fraction-q16" or "input-with-actions")
+            if (row.GetProperty("name").GetString() is "numeric-fraction-q16")
                 continue;
             yield return new object[]
             {
@@ -51,7 +51,7 @@ public sealed class WireTests
         var payload = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json));
         return packet switch
         {
-            NetworkSyncPackets.Input => payload.FromJson<NetworkSyncInputV1<JsonElement, JsonElement>>().ToJson(),
+            NetworkSyncPackets.Input => payload.FromJson<NetworkSyncInputV1<JsonElement>>().ToJson(),
             NetworkSyncPackets.Actions => payload.FromJson<NetworkSyncActionsV1<JsonElement>>().ToJson(),
             NetworkSyncPackets.Ping => payload.FromJson<NetworkSyncPingV1>().ToJson(),
             NetworkSyncPackets.Snapshot => payload.FromJson<NetworkSyncSnapshotV1<JsonElement>>().ToJson(),

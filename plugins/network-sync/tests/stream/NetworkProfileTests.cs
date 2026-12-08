@@ -80,13 +80,12 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
         Assert.True(slowClient.TryGetInterpolation(out var recovered) && !recovered.IsHolding);
 
         // Repeat both packets before the deadline and verify the action changes state once.
-        var input = new NetworkSyncInputV1<int, int>
+        var input = new NetworkSyncInputV1<int>
         {
             MatchId = MatchSettings.MatchId,
             Epoch = 1,
             TargetTick = 16,
             T1Us = match.Now,
-            Actions = [],
         };
         var actions = new NetworkSyncActionsV1<int>
         {
@@ -129,7 +128,7 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
         Assert.True(await fastClient.SendInputAsync(0, [11]));
         var current = fast.LastInput!;
         Assert.Equal(2UL, current.Epoch);
-        Assert.Empty(current.Actions);
+        Assert.Equal(0, current.EmptyActions.GetArrayLength());
         Assert.Equal(current.TargetTick, fast.LastActions!.TargetTick);
         Assert.Equal(0UL, fast.LastActions.Actions.Single().ActionId);
         for (var tick = 5UL; tick <= current.TargetTick + 1; tick++)
@@ -148,7 +147,7 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
         var peer = await match.JoinAsync("player");
         using var client = Attach(peer, match);
         var clock = (MatchClock)ClientClock.GetValue(client)!;
-        var sent = new List<NetworkSyncInputV1<int, int>>(InputSamples);
+        var sent = new List<NetworkSyncInputV1<int>>(InputSamples);
         var renders = 0;
         var missing = 0;
         var maxErrorUs = 0m;

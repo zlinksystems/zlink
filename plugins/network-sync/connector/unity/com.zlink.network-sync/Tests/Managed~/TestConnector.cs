@@ -16,6 +16,7 @@ public class TestConnector : DispatchProxy
 
     public List<(string Name, ZlinkStreamEncodedPayload Payload)> Sent { get; } = new();
     public List<(string Name, byte? Channel)> SendChannels { get; } = new();
+    public List<(byte? Channel, ZlinkStreamEncodedPayload Payload)> RejectedInputs { get; } = new();
     public int Subscriptions => _handlers.Count;
     /// <summary>When set, the next input send throws this exception instead of being recorded.</summary>
     public Exception? FailNextInputSend { get; set; }
@@ -108,6 +109,7 @@ public class TestConnector : DispatchProxy
             if (_name == "NetworkSyncInputV1" && transport.FailNextInputSend is { } failure)
             {
                 transport.FailNextInputSend = null;
+                transport.RejectedInputs.Add((_channel, payload));
                 throw failure;
             }
             if (_name == "NetworkSyncActionsV1" && transport.FailNextActionSend is { } actionFailure)

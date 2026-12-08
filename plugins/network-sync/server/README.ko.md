@@ -36,7 +36,7 @@ public override void Step(in NetworkSyncStep<Input, Action> step)
 
 ## Metrics
 
-서버 plugin은 plugin 어셈블리 버전을 사용하는 `zlink.network_sync` Meter를 소유합니다. `zlink.network_sync.actions.late_dropped` counter는 단위 `{action}`이며, target tick보다 늦게 도착해 `LateActionPolicy.Drop`으로 버린 일회성 행동 수를 셉니다. `zlink.network_sync.snapshots.oversize_reliable`은 UDP 크기 한도를 넘어 신뢰 Send로 제출한 정기 snapshot 수를 셉니다. `MeterListener` 또는 OpenTelemetry `AddMeter("zlink.network_sync")`로 구독할 수 있습니다.
+서버 plugin은 plugin 어셈블리 버전을 사용하는 `zlink.network_sync` Meter를 소유합니다. `zlink.network_sync.actions.late_dropped` counter는 단위 `{action}`이며, target tick보다 늦게 도착해 `LateActionPolicy.Drop`으로 버린 일회성 행동 수를 셉니다. `zlink.network_sync.snapshots.oversize_reliable`은 UDP 크기 한도를 넘어 신뢰 Send로 제출한 정기 snapshot 수를 셉니다. 각 counter에 tag는 없습니다. `MeterListener` 또는 OpenTelemetry `AddMeter("zlink.network_sync")`로 구독할 수 있습니다.
 
 ## 검증
 

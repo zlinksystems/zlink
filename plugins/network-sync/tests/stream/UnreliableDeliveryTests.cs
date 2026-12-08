@@ -13,7 +13,7 @@ public sealed class UnreliableDeliveryTests
         var peer = await match.JoinAsync("actor");
         peer.UnreliableDelays = (name, payload) => name switch
         {
-            NetworkSyncPackets.Input => payload.FromJson<NetworkSyncInputV1<int, int>>().TargetTick switch
+            NetworkSyncPackets.Input => payload.FromJson<NetworkSyncInputV1<int>>().TargetTick switch
             {
                 5 => [],
                 6 => [25_000],
@@ -40,7 +40,7 @@ public sealed class UnreliableDeliveryTests
         client.Fire(7);
         await client.Advance(TimeSpan.Zero, 9);
         Assert.Equal(5UL, peer.LastInput!.TargetTick);
-        Assert.Empty(peer.LastInput.Actions);
+        Assert.Equal(0, peer.LastInput.EmptyActions.GetArrayLength());
         var actions = Assert.IsType<NetworkSyncActionsV1<int>>(peer.LastActions);
         Assert.Equal(5UL, actions.TargetTick);
         // Duplicate delivery keeps the same action ID.
@@ -48,10 +48,10 @@ public sealed class UnreliableDeliveryTests
 
         foreach (var target in new[] { 6UL, 7UL })
         {
-            var input = new NetworkSyncInputV1<int, int>
+            var input = new NetworkSyncInputV1<int>
             {
                 MatchId = MatchSettings.MatchId, Epoch = 1, TargetTick = target,
-                T1Us = target, LastSnapshotTick = 3, Input = (int)target, Actions = [],
+                T1Us = target, LastSnapshotTick = 3, Input = (int)target,
             };
             await connector.Send(input).PacketName(NetworkSyncPackets.Input).Unreliable(0).Async();
         }

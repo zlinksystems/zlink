@@ -431,7 +431,7 @@ namespace Zlink.NetworkSync
             }
 
             var sentAt = _now();
-            var packet = new NetworkSyncInputV1<TInput, TAction>
+            var packet = new NetworkSyncInputV1<TInput>
             {
                 MatchId = _matchId!,
                 Epoch = _epoch!.Value,
@@ -439,7 +439,6 @@ namespace Zlink.NetworkSync
                 T1Us = sentAt,
                 LastSnapshotTick = FullSnapshotRequired ? null : _latestSnapshotTick,
                 Input = input,
-                Actions = Array.Empty<NetworkSyncAction<TAction>>(),
             };
             _lastTargetTick = packet.TargetTick;
             _nextProbeAt = sentAt + IdleProbeIntervalUs;
@@ -463,10 +462,19 @@ namespace Zlink.NetworkSync
         }
 
         private static async ValueTask SubmitHeldInput(
-            IZlinkStreamConnector connector, NetworkSyncInputV1<TInput, TAction> packet, CancellationToken cancellationToken)
+            IZlinkStreamConnector connector, NetworkSyncInputV1<TInput> packet, CancellationToken cancellationToken)
         {
-            await connector.Send(packet).PacketName(NetworkSyncPackets.Input).Unreliable(InputChannel)
-                .Async(cancellationToken).ConfigureAwait(false);
+            var payload = packet.ToJson();
+            try
+            {
+                await connector.Send(payload).PacketName(NetworkSyncPackets.Input).Unreliable(InputChannel)
+                    .Async(cancellationToken).ConfigureAwait(false);
+            }
+            catch (ZlinkStreamException error) when (error.Error.Code == ZlinkStreamErrorCode.FrameTooLarge)
+            {
+                await connector.Send(payload).PacketName(NetworkSyncPackets.Input)
+                    .Async(cancellationToken).ConfigureAwait(false);
+            }
         }
 
         private async ValueTask SubmitActions(

@@ -145,7 +145,7 @@ public sealed class DemoPredictionTests
 
             if (name == NetworkSyncPackets.Input)
             {
-                var input = payload.FromJson<NetworkSyncInputV1<Point, Point>>();
+                var input = payload.FromJson<NetworkSyncInputV1<Point>>();
                 PositionAtInput = Predictor!.Position;
                 await Deliver(NetworkSyncPackets.Snapshot, Snapshot(input.TargetTick));
             }

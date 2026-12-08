@@ -510,6 +510,25 @@ public sealed class NetworkSyncSpotTests
     }
 
     [Fact]
+    public async Task FaultedSnapshotSubmissionClosesTheSpotAndRethrows()
+    {
+        var spot = new GameSpot();
+        var run = Start(spot);
+        var submission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        spot.Rig.Sessions.Add("a", FakeProxy.Make<IZLinkBoundSession>(
+            ("Send", FakeProxy.Make<IZLinkBoundSessionSendCall>(("Async", new ValueTask(submission.Task))))));
+        await run.Join("a");
+        run.Tick(3);
+
+        var failure = new JsonException("Snapshot serialization failed.");
+        submission.SetException(failure);
+
+        var error = Assert.Throws<TargetInvocationException>(() => run.Tick(1));
+        Assert.Same(failure, error.InnerException);
+        Assert.Contains("CloseAsync", FakeProxy.CallsOf(spot.Rig.Context));
+    }
+
+    [Fact]
     public async Task DiffThrowingSendsNothingForThatTick()
     {
         // The failed snapshot is neither sent nor recorded as sent.
@@ -586,9 +605,10 @@ public sealed class NetworkSyncSpotTests
     }
 
     [Theory]
-    [InlineData("other-match", 1UL)]
-    [InlineData("match", 7UL)]
-    public async Task RejectedInputDoesNotChangeTheDeltaBaseline(string matchId, ulong epoch)
+    [InlineData("other-match", 1UL, 2UL)]
+    [InlineData("match", 7UL, 2UL)]
+    [InlineData("match", 1UL, 100UL)]
+    public async Task RejectedInputDoesNotChangeTheDeltaBaseline(string matchId, ulong epoch, ulong targetOffset)
     {
         var spot = new DeltaSpot { State = 100_000 };
         var run = Start(spot);
@@ -596,13 +616,32 @@ public sealed class NetworkSyncSpotTests
         run.Tick(3);
         var first = (NetworkSyncSnapshotV1<int>)run.Sent("a")[0]!;
         run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: first.Anchor.Tick);
-        // A rejected input that claims to hold no snapshot must not reset the acknowledged baseline.
+        // Use a newer target tick so ACK ordering alone cannot dismiss this input.
         spot.Deliver(run.Actor("a"), new NetworkSyncInputV1<int>(
-            matchId, epoch, (ulong)run.LatestTick + 1, 1, null, 1));
+            matchId, epoch, (ulong)run.LatestTick + targetOffset, 1, null, 1));
         spot.State = 100_001;
         var before = run.Sent("a").Count;
         run.Tick(3);
         Assert.Contains(run.Sent("a").Skip(before), message => message is NetworkSyncDeltaSnapshotV1<int>);
+    }
+
+    [Fact]
+    public async Task LateInputCanAcknowledgeTheDeltaBaseline()
+    {
+        var spot = new DeltaSpot { State = 100_000 };
+        var run = Start(spot);
+        await run.Join("a");
+        run.Tick(3);
+        var first = Assert.IsType<NetworkSyncSnapshotV1<int>>(run.Sent("a")[0]);
+
+        run.Input("a", run.LatestTick, 1, lastSnapshotTick: first.Anchor.Tick);
+        spot.State = 100_001;
+        var before = run.Sent("a").Count;
+        run.Tick(3);
+
+        var delta = Assert.IsType<NetworkSyncDeltaSnapshotV1<int>>(run.Sent("a")[before]);
+        Assert.Equal(first.Anchor.Tick, delta.BaseTick);
+        Assert.Equal(WireInputDisposition.Late, delta.InputFeedback?.Disposition);
     }
 
     [Fact]

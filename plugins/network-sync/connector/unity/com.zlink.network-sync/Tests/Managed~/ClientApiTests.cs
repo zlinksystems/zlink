@@ -217,6 +217,23 @@ public sealed class ClientApiTests : IDisposable
     }
 
     [Fact]
+    public async Task OversizeHeldInputUsesReliableSendWithTheSamePayload()
+    {
+        await PrepareAsync();
+        _now = 124_000;
+        _transport.FailNextInputSend = new ZlinkStreamException(
+            new(ZlinkStreamErrorCode.FrameTooLarge, "UDP rejected the body."));
+
+        await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
+
+        var rejected = Assert.Single(_transport.RejectedInputs);
+        Assert.Equal((byte?)0, rejected.Channel);
+        Assert.Null(Assert.Single(_transport.SendChannels.Where(send => send.Name == NetworkSyncPackets.Input)).Channel);
+        var sent = Assert.Single(_transport.Sent.Where(send => send.Name == NetworkSyncPackets.Input));
+        Assert.Equal(rejected.Payload.Payload.ToArray(), sent.Payload.Payload.ToArray());
+    }
+
+    [Fact]
     public async Task InputSubmissionFailureDoesNotSuppressActionsOrRepeatThem()
     {
         await PrepareAsync();
