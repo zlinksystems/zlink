@@ -52,13 +52,19 @@ test('single finishes each batch and counts only valid active receives before th
   const envelope = { parts: [] as ReturnType<typeof message>[] };
   const payloads: Buffer[] = [];
   const sendPhases: number[] = [];
+  const sendSequences: bigint[] = [];
+  const sendTimestamps: bigint[] = [];
   const events: string[] = [];
   const metrics = await runOneWay(64, { transport: 'inproc', duration: 1 },
     socket, socket, envelope,
     (payload: Buffer) => {
       events.push('send');
       payloads.push(Buffer.from(payload));
-      sendPhases.push(decodeMetricHeader(payload).phase);
+      const header = decodeMetricHeader(payload);
+      sendPhases.push(header.phase);
+      sendSequences.push(header.seq);
+      sendTimestamps.push(header.sentTsNs);
+      now += 1n;
     },
     (flags: number) => {
       const index = events.filter((event) => event === 'receive').length;
@@ -82,6 +88,10 @@ test('single finishes each batch and counts only valid active receives before th
   assert.equal(wait.mock.callCount(), 3);
   assert.deepEqual(events, [...batch, ...batch]);
   assert.deepEqual(sendPhases, [...Array(batchSize).fill(0), ...Array(batchSize).fill(1)]);
+  const offsets = Array.from({ length: batchSize }, (_, index) => BigInt(index));
+  assert.deepEqual(sendSequences, [...offsets.map(offset => offset + 1n),
+    ...offsets.map(offset => offset + BigInt(batchSize) + 1n)]);
+  assert.deepEqual(sendTimestamps, [...offsets, ...offsets.map(offset => second + offset)]);
   assert.equal(metrics.accepted, 1);
   assert.deepEqual(metrics.latenciesNs, [999_999_999]);
 });
