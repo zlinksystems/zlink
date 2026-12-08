@@ -13,8 +13,8 @@ constexpr std::pair<size_t, size_t> SINGLE_REQREP_BATCH[] = {
     {4096, 466}, {16384, 7}, {65536, 1}
 };
 
-// core/doc/spec/core/socket/README.en.md § Request: 0 selects the socket's
-// unmodified Core request timeout (5,000 ms).
+// core/doc/spec/core/socket/README.en.md#request-and-reply documents the
+// socket's default request timeout selected by 0.
 constexpr uint32_t USE_CORE_REQUEST_TIMEOUT = 0;
 
 inline size_t reqrep_batch_size (size_t size)

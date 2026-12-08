@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
+import json
 import os
 import platform
 import re
@@ -49,18 +50,16 @@ PATTERN_TO_BINARY = {
     "ROUTER_ROUTER_REQREP": "perf_router_router_reqrep",
 }
 
-SINGLE_RECV_MODE = "recv"
-
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3. Matches the C benchmark constant.
 SINGLE_WARMUP_MS = 1000
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2. Matches the C benchmark constant.
+SINGLE_DEFAULT_SOCKET_TIMEOUT_MS = 200
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS (#6755).
 SINGLE_WS_TO_INPROC_COOLDOWN_MS = 30000
 
 DEFAULT_MSG_SIZES_STANDARD = [64, 256, 1024, 4096, 16384, 65536]
 DEFAULT_MSG_SIZES_STREAM = [64, 256, 1024, 65536]
-DEFAULT_SOCKET_TRANSPORTS = ["tcp", "tls", "ws", "wss", "inproc"]
-if not IS_WINDOWS:
-    DEFAULT_SOCKET_TRANSPORTS.append("ipc")
+DEFAULT_SOCKET_TRANSPORTS = ["tcp", "tls", "ws", "wss", "inproc", "ipc"]
 DEFAULT_STREAM_TRANSPORTS = ["tcp", "tls", "ws", "wss"]
 STREAM_TRANSPORT_PATTERNS = set()
 STREAM_SIZE_PATTERNS = set()
@@ -212,19 +211,6 @@ def build_result_filename(tag: str = "") -> str:
 
 def single_result_dir(results_root: str) -> str:
     return os.path.join(results_root, "single", "report")
-
-
-def parse_raw_csv_list(value: str, cast_fn=str) -> List:
-    items = []
-    for part in (value or "").split(","):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            items.append(cast_fn(part))
-        except ValueError:
-            return []
-    return items
 
 
 def enforce_file_retention(
@@ -441,6 +427,38 @@ def run_cmake_build(cmake_build_dir: str, targets: List[str]) -> int:
         return 127
 
 
+def detect_build_type(build_dir: str) -> str:
+    config = os.path.basename(build_dir)
+    if config in BUILD_CONFIG_DIRS:
+        return config
+    cmake_dir = derive_cmake_build_dir(build_dir)
+    if cmake_dir:
+        return read_cmake_cache_value(cmake_dir, "CMAKE_BUILD_TYPE") or "Release"
+    return "Release"
+
+
+def detect_core_revision(build_dir: str) -> str:
+    revision = env_get("PERF_CORE_REVISION").strip()
+    if revision and revision.lower() != "unknown":
+        return revision
+    cmake_dir = derive_cmake_build_dir(build_dir)
+    core_dir = read_cmake_cache_value(cmake_dir, "ZLINK_C_CORE_BUILD_DIR") if cmake_dir else ""
+    if core_dir:
+        manifest = os.path.join(core_dir, "share", "zlink", "core-package-provenance.json")
+        try:
+            with open(manifest, encoding="utf-8") as stream:
+                revision = json.load(stream).get("source", {}).get("revision")
+        except (OSError, ValueError, AttributeError):
+            return ""
+        if isinstance(revision, str) and revision.strip().lower() != "unknown":
+            return revision.strip()
+    return ""
+
+
+def windows_ipc(transport: str) -> bool:
+    return IS_WINDOWS and transport == "ipc"
+
+
 def select_transports(pattern: str) -> List[str]:
     base = (
         DEFAULT_STREAM_TRANSPORTS
@@ -449,7 +467,7 @@ def select_transports(pattern: str) -> List[str]:
     )
     env_transports = parse_env_list("PERF_TRANSPORTS", str)
     if not env_transports:
-        return list(base)
+        return [t for t in base if not windows_ipc(t)]
     return [t for t in base if t in env_transports]
 
 
@@ -726,6 +744,8 @@ def render_single_report(
     case_rows: List[tuple],
     metric_rows: List[tuple],
     socket_option_rows: List[tuple],
+    timeout_sec: int,
+    build_dir: str,
 ) -> int:
     result_file = os.path.abspath(result_file)
     output_file = os.path.abspath(args.output) if args.output else ""
@@ -741,9 +761,11 @@ def render_single_report(
         "--transports", ",".join(transports),
         "--msg-sizes", ",".join(map(str, sizes)),
         "--runs", str(args.runs),
-        "--duration", str(parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5)),
-        "--sndtimeo-ms", str(parse_env_int("PERF_SINGLE_SNDTIMEO_MS", 200)),
-        "--rcvtimeo-ms", str(parse_env_int("PERF_SINGLE_RCVTIMEO_MS", 200)),
+        "--duration", str(args.duration),
+        "--timeout-seconds", str(timeout_sec),
+        "--build-type", detect_build_type(build_dir),
+        "--sndtimeo-ms", str(args.sndtimeo_ms),
+        "--rcvtimeo-ms", str(args.rcvtimeo_ms),
         "--warmup-ms", str(SINGLE_WARMUP_MS),
         "--results-tag", args.results_tag,
         "--fail-fast", str(int(FAIL_FAST)),
@@ -751,6 +773,9 @@ def render_single_report(
         "--io-threads", str(max(1, parse_env_int("PERF_IO_THREADS", 1))),
         "--batch", env_get("PERF_SINGLE_BATCH"),
     ]
+    core_revision = detect_core_revision(build_dir)
+    if core_revision:
+        command.extend(["--core-revision", core_revision])
     if output_file:
         os.makedirs(os.path.dirname(output_file), exist_ok=True)
         command.extend(["--output", output_file])
@@ -789,6 +814,19 @@ def positive_batch(value: str) -> int:
 
 
 
+def parse_socket_timeout(parser: argparse.ArgumentParser, name: str, default: int) -> int:
+    value = env_get(name)
+    if not value:
+        return default
+    try:
+        timeout = positive_batch(value)
+    except argparse.ArgumentTypeError:
+        timeout = 0
+    if not 1 <= timeout <= 2147483647:
+        parser.error(f"{name} must be an integer from 1 to 2147483647")
+    return timeout
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Measure current zlink single-pattern benchmarks from bindings/c/build."
@@ -813,6 +851,13 @@ def parse_args() -> argparse.Namespace:
     sizes = env_get("PERF_MSG_SIZES")
     if sizes and any(not size.isascii() or not size.isdecimal() for size in sizes.split(",")):
         parser.error("PERF_MSG_SIZES must be a comma-separated list of unsigned decimal integers")
+    args.sndtimeo_ms = parse_socket_timeout(
+        parser, "PERF_SINGLE_SNDTIMEO_MS", SINGLE_DEFAULT_SOCKET_TIMEOUT_MS
+    )
+    args.rcvtimeo_ms = parse_socket_timeout(
+        parser, "PERF_SINGLE_RCVTIMEO_MS", SINGLE_DEFAULT_SOCKET_TIMEOUT_MS
+    )
+    parse_socket_timeout(parser, "PERF_SINGLE_PUBSUB_RCVTIMEO_MS", args.rcvtimeo_ms)
     if args.batch is not None:
         os.environ["PERF_SINGLE_BATCH"] = str(args.batch)
     return args
@@ -834,6 +879,10 @@ def main() -> int:
         return 1
     if args.duration is not None:
         os.environ["PERF_SINGLE_DURATION_SECONDS"] = str(args.duration)
+    else:
+        args.duration = parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5)
+        if args.duration < 1:
+            args.duration = 5
 
     try:
         patterns = parse_pattern_arg(args.pattern)
@@ -851,10 +900,8 @@ def main() -> int:
         build_dir = normalize_build_dir(args.build_dir or auto_build_dir)
 
     current_lib_dir = derive_current_lib_dir(build_dir)
-    default_timeout_sec = max(
-        30,
-        parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5) * 6 + 15,
-    )
+    # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
+    default_timeout_sec = max(30, args.duration * 6 + 15)
     timeout_sec = max(
         1,
         parse_env_int(
@@ -867,7 +914,12 @@ def main() -> int:
         or env_flag_enabled("PERF_SKIP_AUTO_BUILD")
     )
 
-    missing_patterns = collect_missing_patterns(build_dir, patterns)
+    pattern_transports = {pattern: select_transports(pattern) for pattern in patterns}
+    runnable_patterns = [
+        pattern for pattern, transports in pattern_transports.items()
+        if any(not windows_ipc(transport) for transport in transports)
+    ]
+    missing_patterns = collect_missing_patterns(build_dir, runnable_patterns)
     if missing_patterns:
         if no_autobuild:
             print(
@@ -886,13 +938,13 @@ def main() -> int:
             print("  missing: " + ", ".join(missing_patterns), file=sys.stderr)
             return 1
 
-        targets = collect_missing_build_targets(build_dir, patterns)
+            targets = collect_missing_build_targets(build_dir, runnable_patterns)
         build_rc = run_cmake_build(cmake_build_dir, targets)
         if build_rc != 0:
             print(f"Error: auto-build failed with exit code {build_rc}", file=sys.stderr)
             return build_rc
 
-    missing_patterns = collect_missing_patterns(build_dir, patterns)
+    missing_patterns = collect_missing_patterns(build_dir, runnable_patterns)
     if missing_patterns:
         print(
             "Error: current benchmark binaries are missing for patterns: "
@@ -908,13 +960,15 @@ def main() -> int:
         result_file = os.path.join(
             result_dir, build_result_filename(args.results_tag)
         )
-    pattern_transports = {pattern: select_transports(pattern) for pattern in patterns}
     pattern_sizes = {
         pattern: list(dict.fromkeys(msg_sizes_for_pattern(pattern)))
         for pattern in patterns
     }
     cases = {
-        (pattern, transport, size): ("fail", "stopped by fail-fast")
+        (pattern, transport, size): (
+            ("skip", "skip: Windows ipc") if windows_ipc(transport)
+            else ("fail", "stopped by fail-fast")
+        )
         for pattern in patterns
         for transport in pattern_transports[pattern]
         for size in pattern_sizes[pattern]
@@ -928,9 +982,10 @@ def main() -> int:
     transport_transition_ms = max(0, parse_env_int("PERF_TRANSPORT_TRANSITION_MS", 3000))
     abort = False
 
-    for pattern in patterns:
+    for pattern in runnable_patterns:
         binary_name = resolve_binary_name(pattern)
-        transports = pattern_transports[pattern]
+        transports = [transport for transport in pattern_transports[pattern]
+                      if not windows_ipc(transport)]
         sizes = pattern_sizes[pattern]
 
         for transport_idx, transport in enumerate(transports):
@@ -1014,6 +1069,8 @@ def main() -> int:
         [(*key, *status) for key, status in cases.items()],
         metric_rows,
         socket_option_rows,
+        timeout_sec,
+        build_dir,
     )
     if rc in (0, 1):
         enforce_file_retention(os.path.dirname(os.path.abspath(result_file)))

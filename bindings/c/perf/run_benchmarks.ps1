@@ -588,6 +588,14 @@ if ($OutputFile) {
 }
 
 $RunEnv = @{}
+if ($CoreSource -eq "release") {
+    $RunEnv["PERF_CORE_REVISION"] = $CoreManifest.source.revision
+} elseif (Get-Command git -ErrorAction SilentlyContinue) {
+    $LocalRevision = & git -C $RootDir rev-parse HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and $LocalRevision) {
+        $RunEnv["PERF_CORE_REVISION"] = $LocalRevision
+    }
+}
 if (-not $IoThreads) { $IoThreads = $env:PERF_IO_THREADS }
 if (-not $MsgSizes) { $MsgSizes = $env:PERF_MSG_SIZES }
 if (-not $Transports) { $Transports = $env:PERF_TRANSPORTS }
@@ -684,8 +692,8 @@ function Show-EffectiveOption {
 
 $EffectiveSendHwm = if ($SendHwm) { $SendHwm } elseif ($Hwm) { $Hwm } else { "" }
 $EffectiveRecvHwm = if ($RecvHwm) { $RecvHwm } elseif ($Hwm) { $Hwm } else { "" }
-$EffectiveSndTimeout = Get-ValueOrDefault -Value $env:PERF_SINGLE_SNDTIMEO_MS -DefaultValue "200"
-$EffectiveRcvTimeout = Get-ValueOrDefault -Value $env:PERF_SINGLE_RCVTIMEO_MS -DefaultValue "200"
+$EffectiveSndTimeout = Get-ValueOrDefault -Value $env:PERF_SINGLE_SNDTIMEO_MS -DefaultValue "default(§7.2)"
+$EffectiveRcvTimeout = Get-ValueOrDefault -Value $env:PERF_SINGLE_RCVTIMEO_MS -DefaultValue "default(§7.2)"
 $EffectiveIoThreads = if ($IoThreads) { $IoThreads } else { "default(binary=1)" }
 
 Write-Host ""

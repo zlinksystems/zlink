@@ -25,8 +25,10 @@ inline zlink_recv_result_t receive_batch_finish (void *socket, int timeout, Rece
     require_single (set_sockopt_int (socket, ZLINK_OPT_RCVTIMEO, timeout, "ZLINK_OPT_RCVTIMEO"),
                     "configure batch finish timeout");
     const auto result = receive (ZLINK_RECV_FLAGS_NONE);
+    const int receive_errno = zlink_errno ();
     require_single (set_sockopt_int (socket, ZLINK_OPT_RCVTIMEO, -1, "ZLINK_OPT_RCVTIMEO"),
                     "restore blocking receive");
+    errno = receive_errno;
     return result;
 }
 
@@ -128,20 +130,27 @@ struct batch_t
 };
 
 template <typename Receive>
-inline zlink_recv_result_t receive_batch_item (const batch_t &batch, bool first,
-                                                void *socket, int finish_timeout,
-                                                Receive receive)
+inline zlink_recv_result_t receive_batch_blocking (const batch_t &batch, void *socket,
+                                                   int finish_timeout, Receive receive)
 {
-    // §1.4 requires the first receive to block. Consult the active deadline
-    // only when a nonblocking drain cannot make progress.
-    if (first)
-        return receive (ZLINK_RECV_FLAGS_NONE);
-    const auto result = receive (ZLINK_RECV_FLAGS_DONTWAIT);
-    if (result != ZLINK_RECV_NO_DATA)
-        return result;
     if (batch.finishing ())
         return receive_batch_finish (socket, finish_timeout, receive);
     return receive (ZLINK_RECV_FLAGS_NONE);
+}
+
+template <typename Receive>
+inline zlink_recv_result_t receive_batch_item (const batch_t &batch, bool first,
+                                               void *socket, int finish_timeout,
+                                               Receive receive)
+{
+    // A nonblocking drain already has a zero wait. Check the deadline before
+    // the first blocking receive and before blocking on a stalled drain.
+    if (!first) {
+        const auto result = receive (ZLINK_RECV_FLAGS_DONTWAIT);
+        if (result != ZLINK_RECV_NO_DATA)
+            return result;
+    }
+    return receive_batch_blocking (batch, socket, finish_timeout, receive);
 }
 
 template <typename Receive>
@@ -153,7 +162,7 @@ inline void receive_one (received_parts_t &message, const batch_t &batch, bool f
     // can advance and the caller can exclude this record from measurement.
     if (result == ZLINK_RECV_BUFFER_TOO_SMALL && message.count > message.capacity ()) {
         message.grow ();
-        result = receive (ZLINK_RECV_FLAGS_NONE);
+        result = receive_batch_blocking (batch, socket, finish_timeout, receive);
     }
     require_single (result == ZLINK_RECV_OK, "receive batch message");
     message.owns_parts = true;
@@ -248,6 +257,12 @@ inline int run_case (int argc, char **argv, const char *pattern,
         if (requested_size == 0 || requested_size > (std::numeric_limits<uint32_t>::max) ())
             throw std::invalid_argument ("invalid message size");
         size = static_cast<size_t> (requested_size);
+#if defined(_WIN32)
+        if (transport == "ipc") {
+            std::cout << "SKIP," << lib << ',' << pattern << ',' << transport << ",Windows ipc\n";
+            return 0;
+        }
+#endif
         if (!transport_available (transport))
             throw std::invalid_argument ("transport unavailable");
 

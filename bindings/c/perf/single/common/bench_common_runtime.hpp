@@ -165,13 +165,26 @@ inline int parse_single_byte_size_token (const char *value_, int default_value_)
     return static_cast<int> (parsed * multiplier);
 }
 
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2.
+constexpr int SINGLE_DEFAULT_SOCKET_TIMEOUT_MS = 200;
+
+inline int parse_single_socket_timeout (const char *name, int default_value)
+{
+    const uint64_t value = parse_single_u64_env (name, default_value);
+    if (value == 0 || value > INT_MAX)
+        throw std::invalid_argument (std::string (name) + " must be a positive int");
+    return static_cast<int> (value);
+}
+
 struct single_socket_options_t
 {
     explicit single_socket_options_t (bool pubsub) :
         allow_manual_overrides (bench_single_manual_socket_overrides_allowed ()),
-        sndtimeo (parse_positive_env ("PERF_SINGLE_SNDTIMEO_MS", 200)),
-        rcvtimeo (parse_positive_env ("PERF_SINGLE_RCVTIMEO_MS", 200)),
-        sub_rcvtimeo (pubsub ? parse_positive_env ("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", rcvtimeo)
+        sndtimeo (parse_single_socket_timeout ("PERF_SINGLE_SNDTIMEO_MS",
+                                              SINGLE_DEFAULT_SOCKET_TIMEOUT_MS)),
+        rcvtimeo (parse_single_socket_timeout ("PERF_SINGLE_RCVTIMEO_MS",
+                                              SINGLE_DEFAULT_SOCKET_TIMEOUT_MS)),
+        sub_rcvtimeo (pubsub ? parse_single_socket_timeout ("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", rcvtimeo)
                            : rcvtimeo)
     {
         if (allow_manual_overrides) {

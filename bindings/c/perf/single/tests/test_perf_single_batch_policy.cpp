@@ -97,6 +97,16 @@ void check_receive_timeout ()
                  == ZLINK_CONFIG_OK && actual == expected,
                "unexpected receive timeout");
     };
+    const auto check_first = [&] (batch_t &window, int expected) {
+        const auto result = receive_batch_item (
+          window, true, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
+              check (flags == ZLINK_RECV_FLAGS_NONE, "first receive must block");
+              check_timeout (expected);
+              return ZLINK_RECV_OK;
+          });
+        check (result == ZLINK_RECV_OK, "expected first receive to succeed");
+        check_timeout (-1);
+    };
     const auto check_drain = [&] (batch_t &window, int expected) {
         int attempts = 0;
         const auto result = receive_batch_item (
@@ -116,25 +126,21 @@ void check_receive_timeout ()
     batch_t batch (64, 2);
     int windows = 0;
     batch.measure (1, [&] (batch_t &window) {
+        check_first (window, -1);
         check_drain (window, -1);
         // Carry one batch past each window. Only the active window has a
         // batch finish phase.
         perf_idle_wait_ms (SINGLE_WARMUP_MS + 1);
-        check_drain (window, ++windows == 2 ? 1 : -1);
-        const auto result = receive_batch_item (
-          window, true, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
-              check (flags == ZLINK_RECV_FLAGS_NONE, "first receive must block");
-              check_timeout (-1);
-              return ZLINK_RECV_OK;
-          });
-        check (result == ZLINK_RECV_OK, "expected first receive to succeed");
-        if (windows == 2) {
+        const bool finished_active = ++windows == 2;
+        check_first (window, finished_active ? 1 : -1);
+        check_drain (window, finished_active ? 1 : -1);
+        if (finished_active) {
             received_parts_t missing;
             check (receive_batch_item (
-                     window, false, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
+                     window, true, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
                          return receive_raw (receiver.get (), missing, flags);
                      }) == ZLINK_RECV_NO_DATA,
-                   "batch finish must time out when the remaining message never arrives");
+                   "batch finish must time out when the first message never arrives");
             check_timeout (-1);
         }
     });

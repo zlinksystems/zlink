@@ -109,12 +109,15 @@ fails the case. Single defaults to one Core I/O thread. Use `--io-threads` or
 
 The measured wire message has two application parts, a payload with the
 29-byte measurement header and an empty tail. Use `--part-count 1` only for
-direct-send diagnostics. Socket send and receive timeouts default to 200 ms
-and can be set with `PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS`.
+direct-send diagnostics. The
+[single test policy §7.2](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout)
+defines the socket send and receive timeout defaults.
+`PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` accept positive integers.
 Receive waits, including REQREP request and completion waits, block
-indefinitely within the measurement window. `RCVTIMEO` bounds receive waits
-when an in-progress batch crosses the window deadline. REQREP uses the
-Core default request timeout.
+indefinitely within the measurement window. `RCVTIMEO` bounds every receive
+started after the deadline, including the first receive of an in-progress batch.
+REQREP uses the
+[Core default request timeout](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` overrides the SUB batch finish timeout.
 `PERF_SINGLE_TIMEOUT_SECONDS` bounds the whole case. The
 [single test policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout)
