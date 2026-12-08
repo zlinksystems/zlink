@@ -132,7 +132,7 @@ def test_reqrep_submits_then_replies_then_harvests(
 
 
 @pytest.mark.parametrize("phase,recv_timeout,poll_timeouts", [
-    (0, -1, [-1]), (1, 17, [17]),
+    (0, -1, [-1]), (1, 10, [5, 3]),
 ])
 @pytest.mark.parametrize("send_crosses_deadline", [False, True])
 def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
@@ -155,7 +155,7 @@ def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
             def submit():
                 nonlocal now_ns
                 if send_crosses_deadline:
-                    now_ns = deadline_ns
+                    now_ns = deadline_ns + 3_000_000
                 future = asyncio.get_running_loop().create_future()
                 futures.append(future)
                 return zlink.RequestSubmission(zlink.SubmitResult.OK, None, future)
@@ -165,8 +165,10 @@ def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
         def recv(storage, *, flags):
             nonlocal now_ns
             recv_trace.append((flags, options.receive_timeout_ms))
-            now_ns = deadline_ns
-            return flags != zlink.RecvFlags.DONT_WAIT
+            if flags == zlink.RecvFlags.DONT_WAIT:
+                return False
+            now_ns = deadline_ns + (7 if len(recv_trace) == 1 else 12) * 1_000_000
+            return True
 
         def wait(events, timeout_ms):
             nonlocal now_ns
@@ -175,7 +177,8 @@ def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
                 for future in futures:
                     future.set_result(())
                 return 1
-            now_ns += timeout_ms * 1_000_000
+            elapsed_ms = 2 if len(poll_trace) == 1 else timeout_ms
+            now_ns += elapsed_ms * 1_000_000
             return 0
 
         def exchange():
@@ -187,14 +190,14 @@ def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
             )
 
         if phase:
-            with pytest.raises(TimeoutError, match="batch completion"):
+            with pytest.raises(TimeoutError):
                 exchange()
         else:
             exchange()
 
     asyncio.run(run())
     block, drain = zlink.RecvFlags.NONE, zlink.RecvFlags.DONT_WAIT
-    first_timeout = recv_timeout if send_crosses_deadline else -1
+    first_timeout = 14 if phase and send_crosses_deadline else -1
     assert recv_trace == [(block, first_timeout), (drain, -1), (block, recv_timeout)]
     assert poll_trace == poll_timeouts
     assert options.receive_timeout_ms == -1

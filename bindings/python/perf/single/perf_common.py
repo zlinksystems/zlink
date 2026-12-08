@@ -161,8 +161,16 @@ def connect_pair(binder, connector, args, prefix, *, bind_sender=False):
         raise RuntimeError(f"expected single socket HWM (0, 0), got {bound_hwm}")
 
 
-def recv_batch_finish(recv_into, storage, options, timeout_ms):
-    options.receive_timeout_ms = timeout_ms
+def remaining_batch_finish_ms(timeout_ms, deadline_ns, current_ns):
+    # Policy §2: the active deadline and RCVTIMEO fix the end of batch finish.
+    remaining_ns = deadline_ns + timeout_ms * 1_000_000 - current_ns
+    if remaining_ns <= 0:
+        raise TimeoutError("timed out waiting for single batch finish")
+    return (remaining_ns + 999_999) // 1_000_000
+
+
+def recv_batch_finish(recv_into, storage, options, timeout_ms, deadline_ns, current_ns):
+    options.receive_timeout_ms = remaining_batch_finish_ms(timeout_ms, deadline_ns, current_ns)
     try:
         recv_into(storage, flags=zlink.RecvFlags.NONE)
     finally:
@@ -225,8 +233,10 @@ def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, rout
             submit(outgoing)
         for index in range(batch_size):
             if not index or not recv_into(storage, flags=drain):
-                if phase and now_ns() >= deadline_ns:
-                    recv_batch_finish(recv_into, storage, recv_options, finish_timeout_ms)
+                if phase and (current_ns := now_ns()) >= deadline_ns:
+                    recv_batch_finish(
+                        recv_into, storage, recv_options, finish_timeout_ms, deadline_ns, current_ns,
+                    )
                 else:
                     recv_into(storage, flags=block)
             if not phase:

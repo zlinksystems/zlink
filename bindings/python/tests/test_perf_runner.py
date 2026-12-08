@@ -98,8 +98,6 @@ def single_runner(monkeypatch):
         "PERF_SINGLE_RCVTIMEO_MS",
         "PERF_SINGLE_SNDTIMEO_MS",
         "PERF_SINGLE_TIMEOUT_SECONDS",
-        "PERF_CORE_REVISION",
-        "PERF_BUILD_TYPE",
     ):
         monkeypatch.delenv(option, raising=False)
     return runner
@@ -192,22 +190,31 @@ def test_single_runner_rejects_invalid_socket_timeout(single_runner, monkeypatch
     assert variable in capsys.readouterr().err
 
 
-def test_single_runner_records_windows_ipc_skip(single_runner, monkeypatch):
+def test_single_runner_records_windows_ipc_skip(single_runner, monkeypatch, tmp_path):
     runner = single_runner
     monkeypatch.setattr(runner, "sys", SimpleNamespace(
         platform="win32", executable=sys.executable, stderr=sys.stderr,
     ))
 
-    def verify_renderer_input(command, **_kwargs):
+    real_run = subprocess.run
+
+    def verify_renderer_input(command, **kwargs):
         assert command[2] == "render-single"
         cases = Path(command[command.index("--cases") + 1])
         assert cases.read_text(encoding="utf-8") == "PAIR,ipc,64,skip,windows_ipc_unsupported\n"
-        return subprocess.CompletedProcess(command, 0)
+        return real_run(command, **kwargs)
 
     monkeypatch.setattr(runner.subprocess, "run", verify_renderer_input)
+    output = tmp_path / "report.txt"
     assert runner.main([
         "--pattern", "PAIR", "--transports", "ipc", "--msg-sizes", "64", "--smoke",
+        "--output", str(output),
     ]) == 0
+    report = output.read_text(encoding="utf-8")
+    assert "| 64B | SKIP | SKIP | SKIP | SKIP | SKIP |" in report
+    assert "- status: complete" in report
+    assert "META,build,unknown" in report
+    assert "META,core_revision,unknown" in report
 
 
 def test_single_runner_reports_effective_timeouts_and_build_metadata(single_runner, monkeypatch, tmp_path):
@@ -215,7 +222,6 @@ def test_single_runner_reports_effective_timeouts_and_build_metadata(single_runn
     monkeypatch.setenv("PERF_SINGLE_SNDTIMEO_MS", "17")
     monkeypatch.setenv("PERF_SINGLE_RCVTIMEO_MS", "23")
     monkeypatch.setenv("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", "31")
-    monkeypatch.setenv("PERF_BUILD_TYPE", "Debug")
     monkeypatch.setenv("PERF_TRANSPORT_TRANSITION_MS", "0")
     runtime = SimpleNamespace(path=tmp_path / "lib" / "libzlink.so", sha256="abc")
     manifest = tmp_path / "share" / "zlink" / "core-package-provenance.json"
@@ -223,6 +229,11 @@ def test_single_runner_reports_effective_timeouts_and_build_metadata(single_runn
     manifest.write_text(json.dumps({
         "runtime": {"sha256": runtime.sha256}, "source": {"revision": "core-release-revision"},
     }), encoding="utf-8")
+    core_config = tmp_path / "lib" / "cmake" / "zlink" / "zlinkTargets-relwithdebinfo.cmake"
+    core_config.parent.mkdir(parents=True)
+    core_config.write_text(
+        'IMPORTED_LOCATION_RELWITHDEBINFO "${_IMPORT_PREFIX}/lib/libzlink.so"\n', encoding="utf-8",
+    )
     monkeypatch.setattr(runner, "configure_runtime", lambda *_: runtime)
     timeouts = []
 
@@ -240,6 +251,31 @@ def test_single_runner_reports_effective_timeouts_and_build_metadata(single_runn
     report = output.read_text(encoding="utf-8")
     assert report.count("- timeout_seconds: 33") == 2
     assert report.count("- sndtimeo_ms: 17") == 2
-    assert report.count("- rcvtimeo_ms: 23 (PUBSUB: 31 via PERF_SINGLE_PUBSUB_RCVTIMEO_MS)") == 2
-    assert "META,build,Debug" in report
+    assert report.count("- rcvtimeo_ms: 23") == 2
+    assert report.count("- pubsub_rcvtimeo_ms: 31") == 2
+    assert "META,build,RelWithDebInfo" in report
     assert "META,core_revision,core-release-revision" in report
+    assert runner._core_metadata(SimpleNamespace(path=runtime.path, sha256="wrong")) == (
+        "unknown", "unknown",
+    )
+
+
+@pytest.mark.parametrize("status", ("", " M core/src/socket.cpp\n"))
+def test_single_runner_reads_workspace_core_metadata(single_runner, monkeypatch, tmp_path, status):
+    runner = single_runner
+    monkeypatch.setattr(runner, "REPO_ROOT", tmp_path)
+    core = tmp_path / "core"
+    build = core / "build"
+    build.mkdir(parents=True)
+    (build / "CMakeCache.txt").write_text("CMAKE_BUILD_TYPE:STRING=Debug\n", encoding="utf-8")
+    revision = "1234567890abcdef1234567890abcdef12345678"
+
+    def git(command, **_kwargs):
+        assert command[:3] == ["git", "-C", str(core)]
+        return {("rev-parse", "HEAD"): revision + "\n", ("status", "--porcelain"): status}[
+            tuple(command[3:])
+        ]
+
+    monkeypatch.setattr(runner.subprocess, "check_output", git)
+    runtime = SimpleNamespace(path=build / "lib" / "libzlink.so", sha256="unused")
+    assert runner._core_metadata(runtime) == (revision + ("-dirty" if status else ""), "Debug")

@@ -112,11 +112,11 @@ sets the runner pause between transports. See
 for defaults, including the transition from `ws` or `wss` to `inproc`.
 `PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` default to 200 ms.
 Both accept values from 1 to 2,147,483,647 ms.
-`PERF_SINGLE_RCVTIMEO_MS` bounds blocking receives while finishing an active
-batch at or after its deadline. This includes the first receive of a batch and
-the REQREP replier's receive. PUBSUB can override the same bound with
-`PERF_SINGLE_PUBSUB_RCVTIMEO_MS`. Blocking receives during warmup and before
-the active deadline use an infinite socket timeout. REQREP uses the
+`PERF_SINGLE_RCVTIMEO_MS` sets one budget for finishing a batch after its
+active deadline. Each blocking receive and REQREP completion wait uses the time
+remaining until the active deadline plus that budget. PUBSUB uses
+`PERF_SINGLE_PUBSUB_RCVTIMEO_MS` when set. Blocking receives during warmup and
+before the active deadline wait indefinitely. REQREP uses the
 [Core default request timeout](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
 The runner's case timeout bounds a stalled case.
 Each socket waits up to `PERF_CONNECT_READY_TIMEOUT_MS` (default 1000 ms) for readiness.
@@ -126,7 +126,9 @@ and uses `PERF_SINGLE_PUBSUB_XPUB_NODROP` (default 1).
 `PERF_MAX_SOCKETS` can override the context's socket limit.
 
 The runner reports combinations outside the policy transport matrix as
-`UNSUPPORTED`. Runtime errors on defined transports are failures.
+`UNSUPPORTED` and skips IPC on Windows. Runtime errors on defined transports
+are failures. The shared renderer records the loaded Core's revision and build
+type. It displays `unknown` when the runtime metadata cannot establish a value.
 
 ## Multi Suite
 

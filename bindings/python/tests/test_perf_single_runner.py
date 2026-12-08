@@ -125,7 +125,7 @@ def test_batch_measurement_discards_invalid_shape_and_counts_next_frame(active_b
 def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common, monkeypatch):
     monkeypatch.setenv("PERF_SINGLE_RCVTIMEO_MS", "17")
     args = perf_common.parse_single_args(
-        ["--msg-size", "64", "--batch", "3", "--duration", "0.001"], pattern="PAIR",
+        ["--msg-size", "64", "--batch", "4", "--duration", "0.001"], pattern="PAIR",
     )
     monkeypatch.setattr(perf_common, "_MEASUREMENT_PART_COUNT", 2)
     monkeypatch.setattr(perf_common, "SINGLE_WARMUP_MS", 1)
@@ -135,7 +135,7 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
     monkeypatch.setattr(perf_common, "print_result_lines", lambda *args: results.append(args))
 
     submitted = []
-    arrivals = iter((8, 9, 10, 19, 20, 21))
+    arrivals = iter((7, 8, 9, 10, 19, 20, 71, 82))
     calls = []
     options = SimpleNamespace(receive_timeout_ms=-1)
 
@@ -147,7 +147,7 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
         nonlocal now
         calls.append((flags, options.receive_timeout_ms))
         assert submitted
-        if now in (19, 20) and flags == zlink.RecvFlags.DONT_WAIT:
+        if now in (19, 20, 71) and flags == zlink.RecvFlags.DONT_WAIT:
             return False
         storage.parts = tuple(Part(part) for part in submitted.pop(0))
         now = next(arrivals)
@@ -157,9 +157,9 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
 
     block, drain = zlink.RecvFlags.NONE, zlink.RecvFlags.DONT_WAIT
     assert calls == [
-        "send", "send", "send", (block, -1), (drain, -1), (drain, -1),
-        "send", "send", "send", (block, -1), (drain, -1), (block, -1),
-        (drain, -1), (block, 17),
+        "send", "send", "send", "send", (block, -1), (drain, -1), (drain, -1), (drain, -1),
+        "send", "send", "send", "send", (block, -1), (drain, -1), (block, -1),
+        (drain, -1), (block, 17), (drain, -1), (block, 12),
     ]
     assert not submitted
     assert options.receive_timeout_ms == -1
@@ -170,8 +170,9 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
 
 
 @pytest.mark.parametrize("pattern,timeout_ms", [("PAIR", 17), ("PUBSUB", 29)])
+@pytest.mark.parametrize("elapsed_ms", [3, 30])
 def test_first_receive_after_deadline_has_batch_timeout(
-    perf_common, monkeypatch, pattern, timeout_ms,
+    perf_common, monkeypatch, pattern, timeout_ms, elapsed_ms,
 ):
     monkeypatch.setenv("PERF_SINGLE_RCVTIMEO_MS", "17")
     monkeypatch.setenv("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", "29")
@@ -184,18 +185,23 @@ def test_first_receive_after_deadline_has_batch_timeout(
         lambda _measurement, _pattern, batch: batch(1, 1, deadline_ns),
     )
     options = SimpleNamespace(receive_timeout_ms=-1)
+    calls = []
 
     def submit(parts):
         nonlocal now_ns
-        now_ns = deadline_ns
+        now_ns = deadline_ns + elapsed_ms * 1_000_000
 
     def recv_into(storage, *, flags):
-        assert flags == zlink.RecvFlags.NONE
-        assert options.receive_timeout_ms == timeout_ms
+        calls.append((flags, options.receive_timeout_ms))
         raise TimeoutError("receiver stalled")
 
-    with pytest.raises(TimeoutError, match="receiver stalled"):
+    expected_error = "receiver stalled" if elapsed_ms < timeout_ms else "batch finish"
+    with pytest.raises(TimeoutError, match=expected_error):
         perf_common.run_one_way(pattern, args, submit, recv_into, SimpleNamespace(), options)
+    expected_calls = (
+        [(zlink.RecvFlags.NONE, timeout_ms - elapsed_ms)] if elapsed_ms < timeout_ms else []
+    )
+    assert calls == expected_calls
     assert options.receive_timeout_ms == -1
 
 

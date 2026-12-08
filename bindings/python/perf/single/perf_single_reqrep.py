@@ -11,6 +11,7 @@ from perf_common import (
     parse_single_args,
     perf_context,
     recv_batch_finish,
+    remaining_batch_finish_ms,
 )
 
 from perf_metrics import HEADER_MAGIC, _HEADER_UNPACK_FROM, stamp_single_payload
@@ -51,24 +52,20 @@ def _exchange(
 
         for index in range(len(pending)):
             if not index or not recv(storage, flags=drain):
-                if phase and now_ns() >= deadline_ns:
-                    recv_batch_finish(recv, storage, recv_options, finish_timeout_ms)
+                if phase and (current_ns := now_ns()) >= deadline_ns:
+                    recv_batch_finish(
+                        recv, storage, recv_options, finish_timeout_ms, deadline_ns, current_ns,
+                    )
                 else:
                     recv(storage, flags=block)
             storage.reply().messages(*storage.parts).submit()
 
-        finish_deadline_ns = None
         while pending:
             reply = pending[0]
             while not reply.done():
                 timeout_ms = -1
                 if phase and (current_ns := now_ns()) >= deadline_ns:
-                    if finish_deadline_ns is None:
-                        finish_deadline_ns = current_ns + finish_timeout_ms * 1_000_000
-                    remaining_ns = finish_deadline_ns - current_ns
-                    if remaining_ns <= 0:
-                        raise TimeoutError("timed out waiting for request-reply batch completion")
-                    timeout_ms = (remaining_ns + 999_999) // 1_000_000
+                    timeout_ms = remaining_batch_finish_ms(finish_timeout_ms, deadline_ns, current_ns)
                 poller.wait(events, timeout_ms)
             parts = pending.popleft().result()
             try:
