@@ -35,8 +35,10 @@ public:
         std::vector<uint8_t> copy;
         if (body_size) copy.assign(body, body + body_size);
         auto &sequence = next_sequence_[channel];
-        auto [entry, inserted] = pending_.try_emplace(channel);
-        if (!inserted) ++metrics_.replaced;
+        // yojimbo requires only cxx_std_11 (CMakeLists.txt), so targets may build this header as C++11.
+        auto entry = pending_.find(channel);
+        if (entry == pending_.end()) entry = pending_.emplace(channel, Pending()).first;
+        else ++metrics_.replaced;
         auto &slot = entry->second;
         slot.sequence = sequence++;
         slot.binding_generation = bind_generation;
