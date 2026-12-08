@@ -237,8 +237,9 @@ void verify_manual_client_server_drain (bool server_has_store)
     } while (!observed_draining && std::chrono::steady_clock::now () < drain_deadline);
     assert (observed_draining);
     auto late_send = channels.send (server_channel, request_t{99}).async ();
-    const auto late_result = late_send.result_for (100ms);
-    assert (!late_result || !*late_result);
+    const auto late_result = late_send.result_for (5s);
+    assert (late_result && !*late_result
+            && late_result->error_kind () == framework_error_kind_t::unavailable);
     assert (!shutdown.await_ready ());
 
     drain_request_handler_t::release.complete (result_t<reply_t>::success (reply_t{42}));
