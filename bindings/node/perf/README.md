@@ -66,8 +66,9 @@ Requests use the [Core request timeout default](../../../core/doc/spec/core/sock
 Both sockets use `SNDHWM=0` and `RCVHWM=0` by default. A backpressured
 submission fails the case. The single runner uses `python3` and the repository's
 shared report renderer. `## Socket Options` records each socket's applied HWM
-values and batch size for each case and repetition. Windows IPC cases are
-marked SKIP. A run with no valid measured case exits with an error.
+values and batch size for each case and repetition. Windows defaults omit IPC.
+An explicit Windows IPC request is marked SKIP. The shared renderer fails a
+run with no valid measured case.
 
 The single test policy specifies the warmup, one-way and request/reply batch
 sizes, supported request/reply message sizes, and transport cooldown.

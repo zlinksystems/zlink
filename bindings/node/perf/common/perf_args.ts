@@ -317,7 +317,10 @@ function defaultMultiMsgSizes(patternNames, explicitMsgSizes) {
 }
 
 function defaultSingleTransports() {
-  return parseStringList(process.env.PERF_TRANSPORTS, DEFAULT_SINGLE_TRANSPORTS.slice());
+  const defaults = DEFAULT_SINGLE_TRANSPORTS.filter(
+    (transport) => process.platform !== 'win32' || transport !== 'ipc'
+  );
+  return parseStringList(process.env.PERF_TRANSPORTS, defaults);
 }
 
 function defaultMultiTransports() {

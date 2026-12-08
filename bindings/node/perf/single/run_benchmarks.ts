@@ -243,8 +243,11 @@ async function main() {
   const recvTimeout = singleSocketTimeoutMs('PERF_SINGLE_RCVTIMEO_MS');
   const pubsubRecvTimeout = singleSocketTimeoutMs('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout);
   const env = buildBinaryEnv(options);
-  const runtimePath = env.PERF_CORE_RUNTIME || env.ZLINK_LIBRARY_PATH;
-  const coreRuntime = runtimePath ? path.resolve(runtimePath) : '';
+  const runtimePath = env.ZLINK_LIBRARY_PATH;
+  if (!runtimePath?.trim() || runtimePath.trim().toLowerCase() === 'unknown') {
+    throw new Error('ZLINK_LIBRARY_PATH must name the Core runtime selected for the benchmark');
+  }
+  const coreRuntime = fs.realpathSync(runtimePath);
   const repoRoot = path.resolve(__dirname, '../../../../..');
   const renderer = path.join(repoRoot, 'bindings/python/perf/perf_report.py');
   fs.accessSync(renderer, fs.constants.R_OK);
@@ -400,19 +403,13 @@ async function main() {
     if (options.output) args.push('--output', path.resolve(options.output));
     const result = spawnSync('python3', args, {
       cwd: repoRoot,
-      env: { ...process.env, PERF_CORE_RUNTIME: coreRuntime || undefined },
       stdio: 'inherit'
     });
     if (result.error) throw result.error;
     if (result.status === 0 || result.status === 1) {
       retainLatestReports(reportDir, 'node', 'single');
     }
-    if (result.status === 0 && metricRows.length === 0) {
-      console.error('Error: no single benchmark cases were measured. Select a supported pattern and transport.');
-      process.exitCode = 1;
-    } else {
-      process.exitCode = result.status ?? 1;
-    }
+    process.exitCode = result.status ?? 1;
   } finally {
     fs.rmSync(inputDir, { recursive: true, force: true });
   }

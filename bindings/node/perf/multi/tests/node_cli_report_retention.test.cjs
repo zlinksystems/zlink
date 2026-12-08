@@ -78,7 +78,19 @@ for (const suite of ['single', 'multi']) {
   });
 }
 
-test('single CLI reports skipped Windows IPC and fails a run without measurements', (t) => {
+test('single defaults omit IPC on Windows', () => {
+  const argsModule = path.join(nodeRoot, 'dist-tools', 'perf', 'common', 'perf_args.js');
+  const result = spawnSync(process.execPath, ['-p', `
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    delete process.env.PERF_TRANSPORTS;
+    JSON.stringify(require(${JSON.stringify(argsModule)}).defaultSingleTransports());
+  `], { encoding: 'utf8', timeout: 5_000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), ['tcp', 'tls', 'ws', 'wss', 'inproc']);
+});
+
+test('single CLI returns the shared renderer failure for explicitly requested Windows IPC', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'node-single-no-measurements-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
@@ -102,11 +114,19 @@ test('single CLI reports skipped Windows IPC and fails a run without measurement
     cwd: root,
     encoding: 'utf8',
     timeout: 35_000,
-    env: { ...process.env, TEMP: root, PERF_TASKSET: '0', PERF_CORE_RUNTIME: runtime },
+    env: {
+      ...process.env,
+      TEMP: root,
+      PERF_TASKSET: '0',
+      ZLINK_LIBRARY_PATH: runtime,
+      PERF_CORE_RUNTIME: 'stale-runtime',
+    },
   });
   assert.ifError(result.error);
   assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
-  assert.match(result.stderr, /no single benchmark cases were measured/);
+  assert.match(result.stdout, /^- status: partial$/m);
+  assert.match(result.stdout, /^- reason: no measured case$/m);
+  assert.ok(result.stdout.split(/\r?\n/).includes(`META,core_runtime,${fs.realpathSync(runtime)}`));
   assert.match(result.stdout, /^META,build,RelWithDebInfo$/m);
   assert.match(result.stdout, /^META,core_revision,test-core-revision$/m);
   assert.match(result.stdout, /\| 64B \| SKIP \|/);
