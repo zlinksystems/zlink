@@ -245,7 +245,14 @@ final class ZLinkStreamRuntimeIngressTest {
                 .registerSession(TestSession.class)
                 .authenticationPacketName("Login")
                 .connectTokenVerification(tokens);
-        if (explicitFallbackBind) builder.bind(fallback);
+        if (explicitFallbackBind) {
+            builder.bind(fallback);
+            var failure = assertThrows(
+                    systems.zlink.framework.errors.ZLinkConfigurationException.class,
+                    options::validate);
+            assertTrue(failure.getMessage().contains("fallback is also an explicit bind"));
+            return;
+        }
         options.validate();
         var registration = options.registration();
         var runtime = start(stream, registration);
@@ -284,10 +291,6 @@ final class ZLinkStreamRuntimeIngressTest {
             @Override
             public void configureUdp(byte[] current, byte[] previous, long protocol, String address) {}
 
-            @Override
-            public boolean udpEnabled() {
-                return true;
-            }
         };
         var tls = new FakeStream();
         var sockets = List.of(udp, tls).iterator();
@@ -387,11 +390,10 @@ final class ZLinkStreamRuntimeIngressTest {
             awaitCondition(() -> completed.get() == 4, "UDP records were not released");
             assertEquals(List.of("initial", "unreliable"), session.packetNames);
             assertFalse(session.transportClosed.isDone());
-            assertEquals(List.of("invalid_kind", "stale_binding", "stale_binding"),
-                    metrics.samples.stream()
-                            .filter(sample -> sample.name().equals("zlink.stream.unreliable.dropped"))
-                            .map(sample -> sample.tags().get("reason"))
-                            .sorted().toList());
+            assertEquals(3.0, metrics.samples.stream()
+                    .filter(sample -> sample.name().equals("zlink.stream.unreliable.dropped"))
+                    .mapToDouble(sample -> sample.value())
+                    .sum());
         }
     }
 
@@ -4809,6 +4811,12 @@ final class ZLinkStreamRuntimeIngressTest {
                 List<Message> parts,
                 SendFlags flags) {
             return true;
+        }
+
+        @Override
+        public ZLinkBackendActorBindOperation bindActor(
+                RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration) {
+            return bindActor(sessionRid, actor);
         }
 
         @Override

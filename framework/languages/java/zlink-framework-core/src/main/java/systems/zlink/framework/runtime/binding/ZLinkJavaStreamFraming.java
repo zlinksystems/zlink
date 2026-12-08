@@ -81,17 +81,21 @@ final class ZLinkJavaStreamFraming {
     }
 
     static Message withActorSlot(List<Message> parts, int actorSlot) {
-        ZLinkStreamFrameCodec.DecodedFrame decoded = boundFrame(parts);
+        ZLinkStreamFrameCodec.DecodedFrame decoded = decodeBoundFrame(parts);
         ZLinkStreamHeader header =
                 ZLinkStreamHeaderCodec.decodeOrPlain(decoded.header()).withActorSlot(actorSlot);
         return Message.from(ZLinkStreamFrameCodec.encode(header, decoded.body()));
     }
 
-    static ZLinkStreamFrameCodec.DecodedFrame boundFrame(List<Message> parts) {
+    static Message boundFrame(List<Message> parts) {
         if (parts == null || parts.size() != 1) {
             throw new IllegalArgumentException("bound Actor push requires one STREAM frame");
         }
-        return ZLinkStreamFrameCodec.tryDecode(parts.getFirst().toByteArray())
+        return parts.getFirst();
+    }
+
+    private static ZLinkStreamFrameCodec.DecodedFrame decodeBoundFrame(List<Message> parts) {
+        return ZLinkStreamFrameCodec.tryDecode(boundFrame(parts).toByteArray())
                         .orElseThrow(
                                 () ->
                                         new IllegalArgumentException(

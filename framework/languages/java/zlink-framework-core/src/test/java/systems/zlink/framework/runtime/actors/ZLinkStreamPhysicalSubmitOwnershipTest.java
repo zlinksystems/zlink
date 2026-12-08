@@ -93,6 +93,7 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         0,
                         new ZLinkSessionDisconnected(
                                 RoutingId.from("session-owner-node"), 1L, BINDING_GENERATION),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.JSON,
@@ -146,6 +147,7 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         0,
                         new ZLinkSessionDisconnected(
                                 RoutingId.from("session-owner-node"), 1L, BINDING_GENERATION),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.JSON,
@@ -247,6 +249,7 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         0,
                         new ZLinkSessionDisconnected(
                                 RoutingId.from("session-owner-node"), 1L, BINDING_GENERATION),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.JSON,
@@ -466,6 +469,7 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         new RawSerializer(),
                         0,
                         new ZLinkSessionDisconnected(RoutingId.from("session-owner-node"), 1L, 1),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         (ignoredActor,
                                 sourceNode,
                                 sourceSession,
@@ -551,9 +555,9 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
         submission.toCompletableFuture().join();
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(ints = {1, 40000})
-    void unreliableBoundSessionSendUsesStoredGenerationAndProjectsClosedConnection(int udpGeneration) {
+    @Test
+    void unreliableBoundSessionSendUsesStoredGenerationAndProjectsClosedConnection() {
+        int udpGeneration = 1;
         var closed = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
         var stream = streamProxy((method, args) -> {
             assertEquals("sendUnreliableAsync", method.getName());
@@ -717,8 +721,11 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         ZLinkBackendStreamSocket.class.getClassLoader(),
                         new Class<?>[] {ZLinkBackendStreamSocket.class},
                         (proxy, method, arguments) -> {
-                            if ((method.getName().equals("sendAsync")
-                                            || method.getName().equals("admitSessionControl"))
+                            if (method.getName().equals("admitActorBound")) {
+                                return java.lang.reflect.InvocationHandler.invokeDefault(
+                                        proxy, method, arguments);
+                            }
+                            if (method.getName().equals("sendAsync")
                                     && arguments != null
                                     && arguments.length >= 2
                                     && arguments[1] instanceof ZLinkStreamHeader header

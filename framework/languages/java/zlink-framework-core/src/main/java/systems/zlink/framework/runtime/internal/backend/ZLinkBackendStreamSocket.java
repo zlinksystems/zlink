@@ -27,10 +27,6 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         throw new UnsupportedOperationException("Backend does not support UDP STREAM");
     }
 
-    default boolean udpEnabled() {
-        return false;
-    }
-
     /** Completes after the physical submit, lowering non-UDP sends to the normal Send path. */
     default CompletionStage<Void> sendUnreliableAsync(
             RoutingId rid, ZLinkStreamHeader header, List<Message> parts,
@@ -155,14 +151,8 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
     default CompletionStage<Void> admitActorBound(
             RoutingId rid, ZLinkStreamHeader bound, Message boundPayload,
             ZLinkStreamHeader generation, Message generationPayload) {
-        return admitSessionControl(rid, bound, List.of(boundPayload))
-                .thenCompose(ignored -> admitSessionControl(rid, generation, List.of(generationPayload)));
-    }
-
-    /** Admits an ordered Session control synchronously and returns its physical terminal. */
-    default CompletionStage<Void> admitSessionControl(
-            RoutingId routingId, ZLinkStreamHeader header, List<Message> parts) {
-        return sendAsync(routingId, header, parts);
+        return sendAsync(rid, bound, List.of(boundPayload))
+                .thenCompose(ignored -> sendAsync(rid, generation, List.of(generationPayload)));
     }
 
     boolean reply(
@@ -196,15 +186,8 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
 
     ZLinkBackendActorBindOperation bindActor(RoutingId sessionRid, ZLinkBackendActorRef actor);
 
-    default ZLinkBackendActorBindOperation bindActor(
-            RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot) {
-        return bindActor(sessionRid, actor);
-    }
-
-    default ZLinkBackendActorBindOperation bindActor(
-            RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration) {
-        return bindActor(sessionRid, actor, actorSlot);
-    }
+    ZLinkBackendActorBindOperation bindActor(
+            RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration);
 
     ZLinkBackendActorUnbindOperation unbindActor(RoutingId sessionRid, String actorId);
 

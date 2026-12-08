@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
+import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -26,14 +27,8 @@ record ZLinkBoundSessionSendOptions(
         this(defaultPacketName, metadata, packetName, codec, -1);
     }
 
-    static void validateChannel(int channel) {
-        if (channel < 0 || channel > 255) {
-            throw new IllegalArgumentException("Unreliable channel must be in [0, 255]");
-        }
-    }
-
     ZLinkBoundSessionSendOptions withUnreliableChannel(int channel) {
-        validateChannel(channel);
+        ZLinkOneWayCalls.validateUnreliableChannel(channel);
         return new ZLinkBoundSessionSendOptions(defaultPacketName, metadata, packetName, codec, channel);
     }
 

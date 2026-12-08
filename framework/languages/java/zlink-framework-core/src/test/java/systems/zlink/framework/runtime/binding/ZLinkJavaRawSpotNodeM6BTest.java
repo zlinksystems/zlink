@@ -2688,7 +2688,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
 
             stream.startSessionService();
             long firstBindingGeneration = node.bindingGenerationSeed();
-            stream.bindActor(sessionRid, actor, 1)
+            stream.bindActor(sessionRid, actor, 1, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
@@ -2707,7 +2707,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             }
             assertEquals(sessionRid, delivered.get(1, TimeUnit.SECONDS));
 
-            stream.bindActor(sessionRid, actor, 2)
+            stream.bindActor(sessionRid, actor, 2, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
@@ -3072,7 +3072,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var local =
                     target.bindStreamSession(
                             localSessionRid, actor, 9, 1, null, Duration.ofSeconds(1));
-            target.publishStreamSession(localSessionRid, actor, 9, 1, null, 41);
+            target.publishStreamSession(localSessionRid, actor, 9, 1, 1, null, 41);
             release.complete(null);
             assertTrue(remote.toCompletableFuture().get(5, TimeUnit.SECONDS));
             local.toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -3420,7 +3420,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 var actor =
                         new ZLinkBackendActorRef(
                                 RoutingId.from("ended-actor-node"), "ended-actor", 1);
-                stream.bindActor(session, actor, 1)
+                stream.bindActor(session, actor, 1, 1)
                         .submit(Duration.ofSeconds(1))
                         .toCompletableFuture()
                         .get(1, TimeUnit.SECONDS);
@@ -3489,7 +3489,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     RoutingId.from("disconnected-close-actor-node"),
                                     "disconnected-close-actor",
                                     1),
-                            1)
+                            1, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);

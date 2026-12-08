@@ -617,14 +617,12 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             }
             for (String bindEndpoint : streamNode.bindEndpoints()) {
                 stream.bind(bindEndpoint);
-                if (bindEndpoint.startsWith("udp://")) {
+                if (StreamNodeRegistration.isUdpEndpoint(bindEndpoint)) {
                     receiveLoop.boundEndpoint = stream.lastEndpoint();
                 }
             }
             if (streamNode.fallbackEndpoint() != null) {
-                if (!streamNode.bindEndpoints().contains(streamNode.fallbackEndpoint())) {
-                    stream.bind(streamNode.fallbackEndpoint());
-                }
+                stream.bind(streamNode.fallbackEndpoint());
             }
             stream.startSessionService();
         }

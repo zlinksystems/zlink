@@ -867,9 +867,6 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private CompletionStage<Void> announceBound(ZLinkBoundActor actor) {
         int slot = actor.actorSlot();
         byte[] bound = ZLinkStreamActorControl.bound(slot, actor.actorId());
-        if (!stream.udpEnabled()) {
-            return submitActorControl(ZLinkStreamActorControl.BOUND, bound, true);
-        }
         byte[] generation = ZLinkStreamActorControl.generation(slot, actor.udpGeneration());
         Message boundBody = Message.from(bound);
         Message generationBody = Message.from(generation);
@@ -895,8 +892,7 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     private void announceUnbound(ZLinkBoundActor actor) {
         submitActorControl(
                         ZLinkStreamActorControl.UNBOUND,
-                        ZLinkStreamActorControl.unbound(actor.actorSlot()),
-                        false)
+                        ZLinkStreamActorControl.unbound(actor.actorSlot()))
                 .whenComplete(
                         (ignored, failure) -> {
                             if (failure != null) {
@@ -917,14 +913,11 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
     }
 
     private CompletionStage<Void> submitActorControl(
-            String name, byte[] payload, boolean synchronousAdmission) {
+            String name, byte[] payload) {
         ZLinkStreamHeader header = actorControl(name);
         Message body = Message.from(payload);
         try {
-            CompletionStage<Void> submission =
-                    synchronousAdmission
-                            ? stream.admitSessionControl(sessionRid, header, List.of(body))
-                            : stream.sendAsync(sessionRid, header, List.of(body));
+            CompletionStage<Void> submission = stream.sendAsync(sessionRid, header, List.of(body));
             return submission.whenComplete((ignored, failure) -> body.close());
         } catch (RuntimeException failure) {
             body.close();

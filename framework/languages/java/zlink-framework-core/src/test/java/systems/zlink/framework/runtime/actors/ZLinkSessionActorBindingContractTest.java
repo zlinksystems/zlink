@@ -519,7 +519,7 @@ final class ZLinkSessionActorBindingContractTest {
 
         assertTrue(runtime.bound().isEmpty());
         assertTrue(stream.closed);
-        assertEquals(List.of("$zlink.actor.bound"), stream.controlNames());
+        assertEquals(List.of("$zlink.actor.bound", "$zlink.actor.generation"), stream.controlNames());
         assertEquals(1, stream.disconnectNotifications);
     }
 
@@ -675,7 +675,8 @@ final class ZLinkSessionActorBindingContractTest {
 
         actor.notifyDisconnected().toCompletableFuture().join();
 
-        assertEquals(List.of("$zlink.actor.bound", "$zlink.actor.unbound"), stream.controlNames());
+        assertEquals(List.of("$zlink.actor.bound", "$zlink.actor.generation", "$zlink.actor.unbound"),
+                stream.controlNames());
         assertEquals(0, stream.disconnectedPeers);
         assertTrue(runtime.bound().isEmpty());
     }
@@ -843,37 +844,44 @@ final class ZLinkSessionActorBindingContractTest {
         runtime.bind(new ActorRef("actor-2", 8, MESH, NODE_B)).toCompletableFuture().join();
 
         assertSame(first, same);
-        assertEquals(List.of("$zlink.actor.bound", "$zlink.actor.bound"), stream.controlNames());
+        assertEquals(List.of("$zlink.actor.bound", "$zlink.actor.generation",
+                        "$zlink.actor.bound", "$zlink.actor.generation"), stream.controlNames());
         assertEquals(
                 List.of(
                         "prepare:actor-1",
                         "framework-visible:actor-1",
                         "control:$zlink.actor.bound",
+                        "framework-visible:actor-1",
+                        "control:$zlink.actor.generation",
                         "publish-visible:actor-1",
                         "publish:actor-1",
                         "prepare:actor-2",
                         "framework-visible:actor-2",
                         "control:$zlink.actor.bound",
+                        "framework-visible:actor-2",
+                        "control:$zlink.actor.generation",
                         "publish-visible:actor-2",
                         "publish:actor-2"),
                 stream.bindingEvents);
         assertEquals(1, stream.controlSlot(0));
-        assertEquals(2, stream.controlSlot(1));
+        assertEquals(1, stream.controlSlot(1));
+        assertEquals(2, stream.controlSlot(2));
+        assertEquals(2, stream.controlSlot(3));
 
         first.notifyDisconnected().toCompletableFuture().join();
 
         assertEquals(
-                List.of("$zlink.actor.bound", "$zlink.actor.bound", "$zlink.actor.unbound"),
+                List.of("$zlink.actor.bound", "$zlink.actor.generation",
+                        "$zlink.actor.bound", "$zlink.actor.generation", "$zlink.actor.unbound"),
                 stream.controlNames());
-        assertEquals(1, stream.controlSlot(2));
+        assertEquals(1, stream.controlSlot(4));
         assertTrue(runtime.findBySlot(1).isEmpty());
         assertEquals("actor-2", runtime.findBySlot(2).orElseThrow().actorId());
     }
 
     @Test
-    void udpActorBoundImmediatelyAnnouncesSlotGeneration() {
+    void actorBoundImmediatelyAnnouncesSlotGenerationOnAnyTransport() {
         FakeStream stream = new FakeStream();
-        stream.udpEnabled = true;
         ZLinkSessionActorsRuntime runtime = runtime(stream);
         runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
 
@@ -885,7 +893,6 @@ final class ZLinkSessionActorBindingContractTest {
     void throwingUdpBoundAdmissionStillPublishesInstalledBinding() {
         var failure = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
         FakeStream stream = new FakeStream();
-        stream.udpEnabled = true;
         stream.boundAdmissionFailure = failure;
         ZLinkSessionActorsRuntime runtime = runtime(stream);
 
@@ -1943,12 +1950,6 @@ final class ZLinkSessionActorBindingContractTest {
                 new java.util.concurrent.CopyOnWriteArrayList<>();
         private boolean deferBoundPushAdmission;
         private boolean controlAvailable = true;
-        private boolean udpEnabled;
-
-        @Override
-        public boolean udpEnabled() {
-            return udpEnabled;
-        }
         private boolean observeCommand36DuringBoundAdmission;
         private final Set<String> nativePublished = ConcurrentHashMap.newKeySet();
         private CompletableFuture<Command36Observation> command36Observation;
@@ -2034,10 +2035,10 @@ final class ZLinkSessionActorBindingContractTest {
         }
 
         @Override
-        public CompletionStage<Void> admitSessionControl(
+        public CompletionStage<Void> sendAsync(
                 RoutingId routingId, ZLinkStreamHeader header, List<Message> parts) {
             CompletionStage<Void> admission =
-                    ZLinkBackendStreamSocket.super.admitSessionControl(routingId, header, parts);
+                    ZLinkBackendStreamSocket.super.sendAsync(routingId, header, parts);
             if (observeCommand36DuringBoundAdmission
                     && header.packetName().equals("$zlink.actor.bound")) {
                 var payload = outboundPayload("queued-command-36");
@@ -2112,6 +2113,12 @@ final class ZLinkSessionActorBindingContractTest {
                 List<Message> parts,
                 SendFlags flags) {
             return true;
+        }
+
+        @Override
+        public ZLinkBackendActorBindOperation bindActor(
+                RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration) {
+            return bindActor(sessionRid, actor);
         }
 
         @Override

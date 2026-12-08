@@ -25,7 +25,7 @@ final class CompletionNativeFixture {
     }
 
     record UnreliableSubmission(byte[] rid, int channel, int generation, int headerLength,
-                                byte[] body) {}
+                                byte[] body, long targetAddress, long bodyAddress) {}
 
     Attempt unreliableAttempt = new Attempt(SubmitResult.OK, 0, 0);
     UnreliableSubmission unreliableSubmission;
@@ -173,7 +173,7 @@ final class CompletionNativeFixture {
             int headerLength, MemorySegment body, long size) throws Throwable {
         unreliableSubmission = new UnreliableSubmission(
             NativeRoutingIds.read(rid).toBytes(), channel, generation, headerLength,
-            body.reinterpret(size).toArray(JAVA_BYTE));
+            body.reinterpret(size).toArray(JAVA_BYTE), rid.address(), body.address());
         errno(unreliableAttempt.errno());
         return unreliableAttempt.result().value();
     }

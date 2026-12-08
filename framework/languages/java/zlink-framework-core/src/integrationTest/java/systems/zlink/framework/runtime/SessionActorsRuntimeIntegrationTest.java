@@ -506,22 +506,9 @@ final class SessionActorsRuntimeIntegrationTest {
                     .toCompletableFuture()
                     .join();
 
-            InputStream input = client.getInputStream();
-            byte[] boundPrefix = input.readNBytes(6);
-            assertEquals(6, boundPrefix.length);
-            ByteBuffer boundSizes = ByteBuffer.wrap(boundPrefix);
-            byte[] boundHeader = input.readNBytes(Short.toUnsignedInt(boundSizes.getShort()));
-            byte[] boundBody = input.readNBytes(boundSizes.getInt());
-            assertEquals(
-                    ZLinkStreamMessageKind.CONTROL,
-                    ZLinkStreamHeaderCodec.decodeOrPlain(boundHeader).kind());
-            assertEquals(
-                    "$zlink.actor.bound",
-                    ZLinkStreamHeaderCodec.decodeOrPlain(boundHeader).packetName());
-            assertEquals(
-                    "player-1",
-                    new String(boundBody, 4, boundBody.length - 4, StandardCharsets.UTF_8));
+            StreamSessionTest.assertBoundControl(client, "player-1");
 
+            InputStream input = client.getInputStream();
             actor.context().boundSession().send("push").submit().toCompletableFuture().join();
             byte[] pushPrefix = input.readNBytes(6);
             assertEquals(6, pushPrefix.length);

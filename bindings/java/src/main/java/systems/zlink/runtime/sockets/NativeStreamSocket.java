@@ -3,6 +3,8 @@
 package systems.zlink.runtime.sockets;
 
 import systems.zlink.internal.ContractAccess;
+import systems.zlink.internal.NativeErrorCodes;
+import systems.zlink.internal.sockets.SocketOption;
 
 import systems.zlink.contracts.sockets.*;
 
@@ -18,21 +20,27 @@ import systems.zlink.runtime.nativeapi.InternalAccess;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
 import systems.zlink.contracts.errors.ConfigResult;
 import systems.zlink.contracts.errors.ZlinkConfigException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.runtime.nativeapi.Native;
 import systems.zlink.runtime.nativeapi.NativeRoutingIds;
+import systems.zlink.runtime.nativeapi.NativeLayouts;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletionStage;
 
 final class NativeStreamSocket extends NativeSocketBase implements StreamSocket {
-    private static final int UDP_PRIVATE_KEY = 0x3503;
-    private static final int UDP_PREVIOUS_PRIVATE_KEY = 0x3504;
-    private static final int UDP_PROTOCOL_ID = 0x3505;
-    private static final int UDP_PUBLIC_ADDRESS = 0x3507;
+    private static final ThreadLocal<UnreliableSendScratch> UNRELIABLE_SEND =
+        ThreadLocal.withInitial(UnreliableSendScratch::new);
+
+    private static final class UnreliableSendScratch {
+        final MemorySegment target = Arena.ofAuto().allocate(NativeLayouts.ROUTING_ID_LAYOUT);
+        MemorySegment body;
+    }
+
     private static final int UDP_MESSAGE_INFO_BYTES = 12;
     private static final ThreadLocal<MemorySegment> UDP_MESSAGE_INFO = ThreadLocal.withInitial(
         () -> Arena.ofAuto().allocate(UDP_MESSAGE_INFO_BYTES, ValueLayout.JAVA_INT.byteAlignment()));
@@ -40,7 +48,10 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
     static {
         FrameworkStreamOperations.register((socket, routingId, parts, timeout) ->
             ((NativeStreamSocket) socket).runtime().submitSend(
-                routingId, parts).admitted());
+                routingId, parts).admitted(),
+            (socket, rid, channel, generation, headerLength, body) ->
+                ((NativeStreamSocket) socket).sendUnreliable(
+                    rid, channel, generation, headerLength, body));
     }
 
     private final StreamSocketOptions options = ContractAccess.streamSocketOptions(this);
@@ -108,12 +119,12 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
             MemorySegment nativePreviousKey = previousKey == null
                 ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_BYTE, previousKey);
             try {
-                setUdpOption(UDP_PRIVATE_KEY, nativeKey, nativeKey.byteSize());
-                setUdpOption(UDP_PREVIOUS_PRIVATE_KEY, nativePreviousKey, nativePreviousKey.byteSize());
+                setUdpOption(SocketOption.STREAM_UDP_PRIVATE_KEY, nativeKey, nativeKey.byteSize());
+                setUdpOption(SocketOption.STREAM_UDP_PREVIOUS_PRIVATE_KEY, nativePreviousKey, nativePreviousKey.byteSize());
                 MemorySegment protocol = arena.allocateFrom(ValueLayout.JAVA_LONG, protocolId);
-                setUdpOption(UDP_PROTOCOL_ID, protocol, protocol.byteSize());
+                setUdpOption(SocketOption.STREAM_UDP_PROTOCOL_ID, protocol, protocol.byteSize());
                 MemorySegment address = arena.allocateFrom(publicAddress);
-                setUdpOption(UDP_PUBLIC_ADDRESS, address, address.byteSize() - 1);
+                setUdpOption(SocketOption.STREAM_UDP_PUBLIC_ADDRESS, address, address.byteSize() - 1);
             } finally {
                 nativeKey.fill((byte) 0);
                 if (previousKey != null) nativePreviousKey.fill((byte) 0);
@@ -123,8 +134,8 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
         }
     }
 
-    private void setUdpOption(int option, MemorySegment value, long size) {
-        int result = Native.setStreamOption(runtime().handle(), option, value, size);
+    private void setUdpOption(SocketOption option, MemorySegment value, long size) {
+        int result = Native.setStreamOption(runtime().handle(), option.getValue(), value, size);
         if (result != ConfigResult.OK.value()) {
             throw new ZlinkConfigException(ConfigResult.fromValue(result), Native.errno());
         }
@@ -136,25 +147,54 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
         Objects.requireNonNull(rid, "rid");
         Objects.requireNonNull(header, "header");
         Objects.requireNonNull(payload, "payload");
+        validateUnreliableFields(channel, bindingGeneration, header.length);
+        UnreliableSendScratch scratch = UNRELIABLE_SEND.get();
+        if (scratch.body == null) {
+            scratch.body = Arena.ofAuto().allocate(1024);
+        }
+        long length = (long) header.length + payload.length;
+        MemorySegment body = length <= scratch.body.byteSize()
+            ? scratch.body : Arena.ofAuto().allocate(length);
+        MemorySegment.copy(MemorySegment.ofArray(header), 0, body, 0, header.length);
+        MemorySegment.copy(MemorySegment.ofArray(payload), 0, body, header.length, payload.length);
+        boolean accepted = sendUnreliable(
+            rid, channel, bindingGeneration, header.length, body.asSlice(0, length));
+        // Retain larger buffers only when Core accepts that size.
+        if (accepted) {
+            scratch.body = body;
+        }
+        return accepted;
+    }
+
+    private static void validateUnreliableFields(int channel, int bindingGeneration, int headerLength) {
         if (channel < 0 || channel > 255 || bindingGeneration < 0 || bindingGeneration > 65535
-                || header.length > 65535) {
+                || headerLength < 0 || headerLength > 65535) {
             throw new IllegalArgumentException("Invalid unreliable STREAM packet fields");
         }
+    }
+
+    private boolean sendUnreliable(
+            RoutingId rid, int channel, int bindingGeneration, int headerLength, ByteBuffer body) {
+        validateUnreliableFields(channel, bindingGeneration, headerLength);
+        return sendUnreliable(rid, channel, bindingGeneration, headerLength, MemorySegment.ofBuffer(body));
+    }
+
+    private boolean sendUnreliable(
+            RoutingId rid, int channel, int bindingGeneration, int headerLength, MemorySegment body) {
+        MemorySegment target = UNRELIABLE_SEND.get().target;
+        NativeRoutingIds.write(target, rid);
         runtime().socketCore().reserveNativeCall();
-        try (Arena arena = Arena.ofConfined()) {
-            MemorySegment body = arena.allocate((long) header.length + payload.length);
-            MemorySegment.copy(MemorySegment.ofArray(header), 0, body, 0, header.length);
-            MemorySegment.copy(MemorySegment.ofArray(payload), 0, body, header.length, payload.length);
+        try {
             int result = Native.streamSendUnreliable(
-                runtime().handle(), NativeRoutingIds.allocate(arena, rid), channel,
-                bindingGeneration, header.length, body, body.byteSize());
+                runtime().handle(), target, channel, bindingGeneration,
+                headerLength, body, body.byteSize());
             if (result == SubmitResult.NOT_SUPPORTED.value()) return false;
             if (result != SubmitResult.OK.value()) {
                 ZlinkSubmitException failure =
                     new ZlinkSubmitException(SubmitResult.fromValue(result), Native.errno());
                 if (failure.getResult() == SubmitResult.INVALID_ARGUMENT
-                        && failure.getNativeErrno() == systems.zlink.internal.NativeErrorCodes.EMSGSIZE) {
-                    throw new IllegalArgumentException("Unreliable STREAM body exceeds 890 bytes", failure);
+                        && failure.getNativeErrno() == NativeErrorCodes.EMSGSIZE) {
+                    throw new IllegalArgumentException("Unreliable STREAM body exceeds Core limit", failure);
                 }
                 throw failure;
             }

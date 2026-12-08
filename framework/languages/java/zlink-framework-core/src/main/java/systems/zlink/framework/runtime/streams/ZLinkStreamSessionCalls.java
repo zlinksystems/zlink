@@ -163,9 +163,7 @@ record ZLinkStreamSessionSendCall(
 
     @Override
     public ZLinkSessionSendCall unreliable(int channel) {
-        if (channel < 0 || channel > 255) {
-            throw new IllegalArgumentException("Unreliable channel must be in [0, 255]");
-        }
+        ZLinkOneWayCalls.validateUnreliableChannel(channel);
         return new ZLinkStreamSessionSendCall(
                 context, payload, packetName, metadata, compressed, codec, compressionCodec,
                 flow, channel, submitGate);

@@ -116,45 +116,6 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                 metadataPolicy == null ? ZLinkRelayMetadataPolicy.EMPTY : metadataPolicy;
     }
 
-    ZLinkBoundActor(
-            ZLinkBackendStreamSocket stream,
-            RoutingId sessionRid,
-            ZLinkBackendActorRef ref,
-            String meshName,
-            Optional<ZLinkActor> managedActor,
-            ZLinkActorRuntime actors,
-            ZLinkMessageSerializer serializer,
-            long bindingToken,
-            ZLinkSessionDisconnected disconnectIdentity,
-            ZLinkSessionActorsRuntime.LocalActorDispatcher localActorDispatcher,
-            boolean nativeSessionRelayAttached,
-            ZLinkStreamCodec defaultCodec,
-            ZLinkSessionRelayHeaders relayHeaders,
-            ZLinkMessageFlowTracer flow,
-            BooleanSupplier currentBinding,
-            ZLinkSessionActorsRuntime.IngressAdmission ingressAdmission,
-            ZLinkRelayMetadataPolicy metadataPolicy) {
-        this(
-                stream,
-                sessionRid,
-                ref,
-                meshName,
-                managedActor,
-                actors,
-                serializer,
-                bindingToken,
-                disconnectIdentity,
-                new ZLinkSessionActorsRuntime.ActorSlot(1, 0),
-                localActorDispatcher,
-                nativeSessionRelayAttached,
-                defaultCodec,
-                relayHeaders,
-                flow,
-                currentBinding,
-                ingressAdmission,
-                metadataPolicy);
-    }
-
     @Override
     public String actorId() {
         return ref.actorId();

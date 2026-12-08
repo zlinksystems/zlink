@@ -2720,17 +2720,6 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             ZLinkBackendActorRef actor,
             long bindingGeneration,
             int actorSlot,
-            ZLinkJavaStreamSocket stream,
-            long authorityOwnerGeneration) {
-        publishStreamSession(sessionRid, actor, bindingGeneration, actorSlot, 0, stream,
-                authorityOwnerGeneration);
-    }
-
-    void publishStreamSession(
-            RoutingId sessionRid,
-            ZLinkBackendActorRef actor,
-            long bindingGeneration,
-            int actorSlot,
             int udpGeneration,
             ZLinkJavaStreamSocket stream,
             long authorityOwnerGeneration) {
