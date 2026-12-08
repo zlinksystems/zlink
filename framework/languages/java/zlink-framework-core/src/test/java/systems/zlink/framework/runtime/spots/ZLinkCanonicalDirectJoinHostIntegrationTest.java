@@ -85,9 +85,9 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -372,17 +372,19 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         return field.get(owner);
     }
 
-    private static void raceExpirySubmission(ZLinkStateLane lane, Runnable expiry) {
+    private static void raceExpirySubmission(ZLinkStateLane lane, FutureTask<Void> expiration) {
         var releaseLane = new CompletableFuture<Void>();
         var occupied = new CompletableFuture<Void>();
-        assertTrue(lane.tryPost(() -> {
-            occupied.complete(null);
-            return releaseLane;
-        }));
-        occupied.orTimeout(4, TimeUnit.SECONDS).join();
-        var expiration = new FutureTask<Void>(expiry, null);
-        var timer = Thread.ofPlatform().daemon().name("test-preparation-expiry").start(expiration);
+        assertTrue(
+                lane.tryPost(
+                        () -> {
+                            occupied.complete(null);
+                            return releaseLane;
+                        }));
         try {
+            occupied.orTimeout(4, TimeUnit.SECONDS).join();
+            var timer =
+                    Thread.ofPlatform().daemon().name("test-preparation-expiry").start(expiration);
             // PREPARE has sampled its arrival. Let the timer contend before it can submit.
             long stop = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
             while (!expiration.isDone()
@@ -924,6 +926,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             preparationDeadline);
             targetJoin.admitCanonical(admission);
             var expiry = scheduler == null ? null : scheduler.due.remove();
+            var expiryRace = raceExpiry ? new FutureTask<Void>(expiry, null) : null;
             if (raceExpiry) {
                 var prewarm = readField(targetJoin, "prewarm");
                 var lane = (ZLinkStateLane) readField(prewarm, "stateLane");
@@ -931,7 +934,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 raceAtArrival.set(
                         () -> {
                             targetNow.set(preparationDeadline);
-                            raceExpirySubmission(lane, expiry);
+                            raceExpirySubmission(lane, expiryRace);
                         });
             }
             var expired = new CompletableFuture<Void>();
@@ -1104,8 +1107,18 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 return;
             }
             if (Boolean.FALSE.equals(latePrepare)) {
-                CompletableFuture.anyOf(beginPrepareReached, moved).get(4, TimeUnit.SECONDS);
-                if (!raceExpiry) {
+                if (raceExpiry) {
+                    CompletableFuture.anyOf(beginPrepareReached, moved).get(4, TimeUnit.SECONDS);
+                    expiryRace.get(4, TimeUnit.SECONDS);
+                    if (targetJoin.findPrewarm(relocationId).isEmpty()) {
+                        // Let recovery report the lost preparation to the source.
+                        releaseAssembly.complete(null);
+                        PUSH_TERMINAL.get().complete(null);
+                        moved.get(4, TimeUnit.SECONDS);
+                        fail("PREPARE completed after losing its preparation");
+                    }
+                } else {
+                    beginPrepareReached.get(4, TimeUnit.SECONDS);
                     targetNow.set(preparationDeadline.plusNanos(1));
                     expiry.run();
                 }
