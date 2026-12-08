@@ -103,7 +103,6 @@ for name, expected in (
             _, _, pattern, transport, size, metric, value = line.split(",")
             assert transport == "inproc", line
             metrics = results.setdefault((pattern, int(size)), {})
-            assert metric not in metrics, line
             metrics[metric] = float(value)
         if line == "- status: complete":
             complete = True
@@ -112,8 +111,6 @@ for name, expected in (
                      for role in ("sender", "receiver")}
     assert complete and rows == expected_rows and results.keys() == expected.keys(), (name, rows, results)
     for (pattern, size), metrics in results.items():
-        assert set(metrics) == {"throughput", "bandwidth", "latency", "latency_p95", "latency_p99"}
-        assert metrics["throughput"] > 0, metrics
         if pattern.endswith("_REQREP"):
             bandwidth = metrics["throughput"] * size / 1_000_000
             assert abs(metrics["bandwidth"] - bandwidth) < 0.001, (pattern, size, metrics)
@@ -149,4 +146,30 @@ assert "- status: partial" in report_lines
 assert "- reason: no measured case" in report_lines
 assert not any(line.startswith("RESULT,current,") for line in report_lines)
 print("PASS Windows defaults omit IPC and explicit IPC yields SKIP with renderer rc 1")
+
+environment["PERF_TRANSPORTS"] = "inproc"
+environment["PERF_MSG_SIZES"] = "64"
+report = root / "renderer-validation.txt"
+arguments = [str(emitter), "PAIR", "--result-file", str(report)]
+throughput = "RESULT,dotnet,PAIR,inproc,64,throughput,"
+for stdout, expected_rc in (
+    (throughput + "abc", 1),
+    (throughput + "2\n" + throughput + "2", 2),
+    ("RESULT,dotnet,PAIR,inproc,64,speed,2", 2),
+    ("RESULT,dotnet,PAIR,inproc,128,throughput,2", 2),
+):
+    benchmark = Mock(return_value={
+        "returncode": 0, "timed_out": False, "stdout": stdout, "stderr": "",
+    })
+    with (patch.dict(os.environ, environment), patch.object(sys, "argv", arguments),
+          patch.dict(namespace, {"resolve_dotnet_binary": lambda *_: str(emitter),
+                                 "run_command_with_metrics": benchmark})):
+        assert main() == expected_rc, stdout
+    benchmark.assert_called_once()
+    if expected_rc == 1:
+        assert "invalid throughput value 'abc'" in report.read_text(), stdout
+        report.unlink()
+    else:
+        assert not report.exists(), stdout
+print("PASS single forwards invalid values and malformed metric rows to the renderer")
 PY

@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
-import math
 import os
 import platform
 import re
@@ -16,7 +15,7 @@ import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 IS_WINDOWS = os.name == "nt"
 EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
@@ -48,22 +47,13 @@ SINGLE_WS_TO_INPROC_COOLDOWN_MS = 30_000
 BENCH_LIB_TAG = "dotnet"
 RESULT_LANG = "dotnet"
 RESULT_SUITE = "single"
-LATENCY_P95_METRIC = "latency_p95"
-LATENCY_P99_METRIC = "latency_p99"
-REQUIRED_RESULT_METRICS = (
-    "throughput",
-    "bandwidth",
-    "latency",
-    LATENCY_P95_METRIC,
-    LATENCY_P99_METRIC,
-)
 
 
 @dataclass
 class RunOutcome:
     status: str
     reason: str = ""
-    metrics: Dict[str, float] = field(default_factory=dict)
+    metrics: List[List[str]] = field(default_factory=list)
     socket_options: List[List[str]] = field(default_factory=list)
 
 
@@ -192,42 +182,6 @@ def select_msg_sizes() -> List[int]:
     return list(dict.fromkeys(env_sizes or DEFAULT_MSG_SIZES))
 
 
-def parse_metric_from_result_line(
-    line: str,
-    expected_lib: str,
-    expected_pattern: str,
-    expected_transport: str,
-    expected_size: int,
-) -> Tuple[Optional[Tuple[str, float]], Optional[str]]:
-    if not line.startswith("RESULT,"):
-        return None, None
-    parts = line.split(",")
-    if len(parts) != 7:
-        return None, f"ignored malformed RESULT line (field_count={len(parts)}): {line}"
-    try:
-        lib = parts[1].strip()
-        pattern = parts[2].strip().upper()
-        transport = parts[3].strip()
-        size = int(parts[4].strip())
-        metric = parts[5].strip().lower()
-        value = float(parts[6].strip())
-    except ValueError:
-        return None, f"ignored malformed RESULT numeric field: {line}"
-    if lib != expected_lib or pattern != expected_pattern.upper():
-        return None, None
-    if transport != expected_transport or size != expected_size:
-        return None, None
-    if metric not in (
-        "throughput",
-        "bandwidth",
-        "latency",
-        LATENCY_P95_METRIC,
-        LATENCY_P99_METRIC,
-    ):
-        return None, f"ignored unknown RESULT metric '{metric}': {line}"
-    return (metric, value), None
-
-
 def detect_special_status(
     stdout: str,
     expected_lib: str,
@@ -346,31 +300,15 @@ def run_single_test(
             reason += f" ({detail})"
         return RunOutcome("fail", reason, socket_options=socket_options)
 
-    metrics: Dict[str, float] = {}
-    for line in stdout.splitlines():
-        parsed, warning = parse_metric_from_result_line(
-            line, BENCH_LIB_TAG, pattern, transport, size
-        )
-        if warning:
-            print(f"Warning: {warning}", file=sys.stderr)
-        if parsed:
-            metric, value = parsed
-            if metric in metrics:
-                print(
-                    f"Warning: duplicate RESULT metric for {pattern} {transport} {size}B {metric}; "
-                    "keeping last value",
-                    file=sys.stderr,
-                )
-            metrics[metric] = value
-
-    if all(metric in metrics for metric in REQUIRED_RESULT_METRICS):
-        if (not all(math.isfinite(value) and value >= 0 for value in metrics.values())
-                or metrics["throughput"] <= 0 or metrics["bandwidth"] <= 0):
-            return RunOutcome("fail", "invalid_metrics", socket_options=socket_options)
+    metrics = [
+        line.split(",")[2:] for line in stdout.splitlines()
+        if line.startswith(f"RESULT,{BENCH_LIB_TAG},")
+    ]
+    if metrics:
         return RunOutcome("success", metrics=metrics, socket_options=socket_options)
 
     special = detect_special_status(stdout, BENCH_LIB_TAG, pattern, transport)
-    if special and not metrics:
+    if special:
         return RunOutcome(special, special, socket_options=socket_options)
     return RunOutcome("fail", "no_data", socket_options=socket_options)
 
@@ -428,17 +366,13 @@ def renderer_options(pin_cpu: Optional[int], timeout_sec: int) -> List[str]:
     send_timeout = read_positive_timeout("PERF_SINGLE_SNDTIMEO_MS", default_timeout)
     recv_timeout = read_positive_timeout("PERF_SINGLE_RCVTIMEO_MS", default_timeout)
     pubsub_recv_timeout = read_positive_timeout("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", recv_timeout)
-    core_runtime = env_get("ZLINK_LIBRARY_PATH")
-    if core_runtime.strip().lower() in ("", "unknown"):
-        raise ValueError("ZLINK_LIBRARY_PATH must identify the Core runtime used by the benchmark.")
-
     options = [
         "--warmup-ms", str(warmup),
         "--sndtimeo-ms", str(send_timeout),
         "--rcvtimeo-ms", str(recv_timeout),
         "--pubsub-rcvtimeo-ms", str(pubsub_recv_timeout),
         "--timeout-seconds", str(timeout_sec),
-        "--core-runtime", core_runtime,
+        "--core-runtime", env_get("ZLINK_LIBRARY_PATH"),
         "--io-threads", str(max(1, parse_env_int("PERF_IO_THREADS", 1))),
         "--pin-cpu", str(int(pin_cpu is not None)),
         "--fail-fast", str(int(FAIL_FAST)),
@@ -465,7 +399,7 @@ def collect_cases(binary_path, patterns, transports, sizes, runs, timeout_sec,
     abort = False
     for pattern in patterns:
         for transport_index, transport in enumerate(transports):
-            samples = {size: [] for size in sizes}
+            successful_runs = dict.fromkeys(sizes, 0)
             outcomes = {size: ("fail", "not_run_after_fail_fast") for size in sizes}
             if not abort:
                 print(f"Measuring {pattern} over {transport} ({runs} run(s))",
@@ -481,7 +415,9 @@ def collect_cases(binary_path, patterns, transports, sizes, runs, timeout_sec,
                     for row in outcome.socket_options:
                         sockets_writer.writerow((pattern, transport, size, run, *row))
                     if outcome.status == "success":
-                        samples[size].append(outcome.metrics)
+                        for row in outcome.metrics:
+                            metrics_writer.writerow((*row[:3], run, *row[3:]))
+                        successful_runs[size] += 1
                         continue
                     outcomes[size] = outcome.status, outcome.reason
                     if outcome.status in ("unsupported", "skip"):
@@ -494,11 +430,8 @@ def collect_cases(binary_path, patterns, transports, sizes, runs, timeout_sec,
             for size in sizes:
                 if transport_status:
                     status, reason = transport_status
-                elif len(samples[size]) == runs:
+                elif successful_runs[size] == runs:
                     status, reason = "success", ""
-                    for run, metrics in enumerate(samples[size], start=1):
-                        for metric in REQUIRED_RESULT_METRICS:
-                            metrics_writer.writerow((pattern, transport, size, run, metric, metrics[metric]))
                 else:
                     status, reason = outcomes[size]
                 cases_writer.writerow((pattern, transport, size, status, reason))
