@@ -3644,9 +3644,11 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                         if (method.getName().equals("requestBoundActor")) {
                                             return CompletableFuture.completedFuture(List.of());
                                         }
-                                        if ((method.getName().equals("sendAsync")
-                                                        || method.getName()
-                                                                .equals("admitSessionControl"))
+                                        if (method.getName().equals("admitActorBound")) {
+                                            return java.lang.reflect.InvocationHandler.invokeDefault(
+                                                    proxy, method, arguments);
+                                        }
+                                        if (method.getName().equals("sendAsync")
                                                 && arguments[1] instanceof ZLinkStreamHeader header
                                                 && header.kind()
                                                         == ZLinkStreamMessageKind.CONTROL) {

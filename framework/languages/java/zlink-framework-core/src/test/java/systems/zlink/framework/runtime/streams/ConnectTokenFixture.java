@@ -166,7 +166,10 @@ final class ConnectTokenFixture {
                                             case "bindActor" ->
                                                     (ZLinkBackendActorBindOperation)
                                                             timeout -> bind;
-                                            case "admitSessionControl", "replyAsync" ->
+                                            case "admitActorBound" ->
+                                                    java.lang.reflect.InvocationHandler.invokeDefault(
+                                                            proxy, method, args);
+                                            case "sendAsync", "replyAsync" ->
                                                     CompletableFuture.completedFuture(null);
                                             case "publishBoundActor" -> null;
                                             case "boundActorBindingGeneration" -> 1L;

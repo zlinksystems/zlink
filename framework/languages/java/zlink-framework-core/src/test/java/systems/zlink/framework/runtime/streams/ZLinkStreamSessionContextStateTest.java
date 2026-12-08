@@ -405,8 +405,10 @@ final class ZLinkStreamSessionContextStateTest {
                                             (ZLinkBackendActorBindOperation)
                                                     timeout ->
                                                             CompletableFuture.completedFuture(null);
-                                    case "admitSessionControl" ->
-                                            CompletableFuture.completedFuture(null);
+                                    case "admitActorBound" ->
+                                            java.lang.reflect.InvocationHandler.invokeDefault(
+                                                    proxy, method, arguments);
+                                    case "sendAsync" -> CompletableFuture.completedFuture(null);
                                     case "requestBoundActor" ->
                                             CompletableFuture.completedFuture(List.of());
                                     case "boundActorBindingGeneration" -> 1L;
