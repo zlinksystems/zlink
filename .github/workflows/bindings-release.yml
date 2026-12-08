@@ -672,7 +672,7 @@ jobs:
             -DZLINK_CPP_CORE_BUILD_DIR="${{ github.workspace }}/core/build_bindings_release" \
             -DZLINK_CPP_BUILD_TESTS=ON \
             -DZLINK_CPP_BUILD_BENCHMARKS=ON
-          cmake --build build_cpp_release --parallel
+          cmake --build build_cpp_release --parallel 2
           ctest --test-dir build_cpp_release --output-on-failure -R test_cpp_
 
       - name: Run C++ perf regressions
