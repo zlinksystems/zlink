@@ -546,6 +546,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       *prepare, received_at, deadline, other_attempt ? nullptr : ready);
                 // The sweep can see the original until the admission decision completes.
                 auto request = _transport->mailbox ().take (slot);
+                // The active batch owns this FIFO slot through validation, even during mailbox close.
                 if (!request)
                     continue;
                 const auto reply_failed = [&] (framework_error_kind_t failure) {
