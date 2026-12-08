@@ -14,11 +14,16 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [1.30.0]
 
+### Added
+
+- Preview: STREAM sockets can listen on `udp://` endpoints. `zlink_stream_send_unreliable` sends an unreliable message on a channel, and `zlink_stream_get_udp_message_info` reads the UDP details of a received packet header. New STREAM options: `ZLINK_STREAM_OPT_UDP_PRIVATE_KEY`, `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY`, `ZLINK_STREAM_OPT_UDP_PROTOCOL_ID`, `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` and `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS` (#6533; #6765, #6772). The UDP API is a preview and may change in a minor release.
+- The Core release archives and the Zlink NuGet package carry the `zlink_udp_client` library (#6533; #6764).
+
 ### Changed
 
 - Request submit failure cleanup sets the returned result and `errno` from one value; behavior is unchanged (#6730).
 
-Public API and ABI are unchanged; linker SOVERSION remains 0.
+Public API additions only; existing API and ABI are unchanged and linker SOVERSION remains 0.
 
 ## [1.29.0]
 
