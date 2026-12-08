@@ -21,7 +21,7 @@ type singleSocket interface {
 	Close() error
 }
 
-func connectSockets(cfg benchmarkConfig, binder, connector singleSocket, activity ...zlink.SocketTarget) {
+func connectSockets(cfg benchmarkConfig, binder, connector singleSocket, binderRole string, activity ...zlink.SocketTarget) {
 	for _, socket := range []singleSocket{binder, connector} {
 		options := socket.CommonOptions()
 		perfcommon.Must(options.SetSendHighWaterMark(cfg.sndHWM))
@@ -42,16 +42,21 @@ func connectSockets(cfg benchmarkConfig, binder, connector singleSocket, activit
 	perfcommon.Must(connector.Connect(endpoint))
 	perfcommon.Must(waitReady([2]*zlink.SocketMonitor{boundMonitor, connectedMonitor}, activity))
 
-	for i, socket := range []singleSocket{binder, connector} {
-		options := socket.CommonOptions()
+	connectorRole := "sender"
+	if binderRole == "sender" {
+		connectorRole = "receiver"
+	}
+	for _, endpoint := range [...]struct {
+		socket singleSocket
+		role   string
+	}{{binder, binderRole}, {connector, connectorRole}} {
+		options := endpoint.socket.CommonOptions()
 		snd, err := options.SendHighWaterMark()
 		perfcommon.Must(err)
 		rcv, err := options.ReceiveHighWaterMark()
 		perfcommon.Must(err)
+		fmt.Fprintf(os.Stderr, "SOCKET_OPTIONS,%s,%d,%d,%d\n", endpoint.role, snd, rcv, cfg.batch)
 		perfcommon.Must(cfg.checkHWM(snd, rcv))
-		role := [2]string{"bind", "connect"}[i]
-		fmt.Fprintf(os.Stderr, "SOCKET_OPTIONS,%s,%s,%d,%s,%d,%d,%d\n",
-			cfg.Pattern, cfg.Transport, cfg.MsgSize, role, snd, rcv, cfg.batch)
 	}
 }
 

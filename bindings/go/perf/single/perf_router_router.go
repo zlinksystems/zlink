@@ -19,7 +19,7 @@ func runRouted(cfg benchmarkConfig, ctx *zlink.Context) perfcommon.Result {
 		perfcommon.Must(err)
 		defer dealer.Close()
 		perfcommon.Must(dealer.SetRoutingID(clientID))
-		connectSockets(cfg, receiver, dealer, receiver)
+		connectSockets(cfg, receiver, dealer, "receiver", receiver)
 		checkRoute(dealer.Send, receiver, clientID, "PING")
 		if cfg.Pattern == "DEALER_ROUTER_REQREP" {
 			return runReqRep(cfg, dealer, receiver, dealer.Request)
@@ -36,7 +36,7 @@ func runRouted(cfg benchmarkConfig, ctx *zlink.Context) perfcommon.Result {
 	perfcommon.Must(receiver.SetMandatory(true))
 	perfcommon.Must(router.SetMandatory(true))
 	perfcommon.Must(router.SetConnectRoutingID(serverID))
-	connectSockets(cfg, receiver, router, receiver, router)
+	connectSockets(cfg, receiver, router, "receiver", receiver, router)
 
 	checkRoute(func() zlink.SendOp { return router.SendTo(serverID) }, receiver, clientID, "PING")
 	checkRoute(func() zlink.SendOp { return receiver.SendTo(clientID) }, router, serverID, "PONG")

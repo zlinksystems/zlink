@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"os/exec"
@@ -32,25 +33,31 @@ func TestRouterRouterTLSSinglePerfDoesNotAbort(t *testing.T) {
 		"PERF_ALLOW_MANUAL_SOCKET_OVERRIDES=1",
 		"PERF_SINGLE_HWM=25",
 	)
-	out, err := cmd.CombinedOutput()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if ctx.Err() == context.DeadlineExceeded {
-		t.Fatalf("router/router tls perf timed out: %s", string(out))
+		t.Fatalf("router/router tls perf timed out: %s", stderr.String())
 	}
 	if err != nil {
-		t.Fatalf("router/router tls perf failed: %v\n%s", err, string(out))
+		t.Fatalf("router/router tls perf failed: %v\n%s", err, stderr.String())
 	}
 
-	output := string(out)
-	if strings.Contains(output, "SIGABRT") || strings.Contains(output, "Bad address") {
-		t.Fatalf("router/router tls perf aborted:\n%s", output)
+	diagnostics := stderr.String()
+	if strings.Contains(diagnostics, "SIGABRT") || strings.Contains(diagnostics, "Bad address") {
+		t.Fatalf("router/router tls perf aborted:\n%s", diagnostics)
 	}
+	output := string(out)
 	if !strings.Contains(output, "RESULT,current,ROUTER_ROUTER,tls,64,throughput,") {
 		t.Fatalf("router/router tls perf did not produce result line:\n%s", output)
 	}
-	for _, role := range []string{"bind", "connect"} {
-		line := "SOCKET_OPTIONS,ROUTER_ROUTER,tls,64," + role + ",0,0,7"
-		if !strings.Contains(output, line+"\n") {
-			t.Errorf("missing %q in output:\n%s", line, output)
+	if strings.Contains(output, "SOCKET_OPTIONS,") {
+		t.Fatalf("socket options appeared on stdout:\n%s", output)
+	}
+	for _, role := range []string{"sender", "receiver"} {
+		line := "SOCKET_OPTIONS," + role + ",0,0,7\n"
+		if strings.Count(diagnostics, line) != 1 {
+			t.Errorf("expected one %q line on stderr, got:\n%s", strings.TrimSpace(line), diagnostics)
 		}
 	}
 }

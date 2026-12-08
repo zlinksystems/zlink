@@ -19,18 +19,18 @@ func runPubSub(cfg benchmarkConfig, ctx *zlink.Context) perfcommon.Result {
 
 	perfcommon.Must(publisher.SetNoDrop(perfcommon.EnvEnabled("PERF_SINGLE_PUBSUB_XPUB_NODROP", true)))
 	perfcommon.Must(subscriber.SetSubscription(""))
-	connectSockets(cfg, publisher, subscriber)
+	connectSockets(cfg, publisher, subscriber, "sender")
 	perfcommon.PostReadySettle()
 
 	var received zlink.TopicMessage
 	defer received.Close()
-	return runOneWay(cfg, subscriber, func(payload []byte) {
+	return runOneWay(cfg, subscriber.CommonOptions(), perfcommon.SinglePubSubReceiveTimeout(), func(payload []byte) {
 		ok, err := perfcommon.MeasurementParts(publisher.Publish(singlePubSubTopic), payload).Submit(context.Background())
 		perfcommon.Must(err)
 		if !ok {
 			perfcommon.Must(fmt.Errorf("single publish BACKPRESSURED"))
 		}
-	}, func(flags zlink.RecvFlags) (bool, error) {
-		return subscriber.Subscribe(&received, flags)
+	}, func() {
+		requireReceived(subscriber.Subscribe(&received, zlink.RecvFlagsNone))
 	}, received.Parts)
 }

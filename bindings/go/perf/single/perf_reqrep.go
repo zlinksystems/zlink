@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"time"
 
 	zlink "zlink.systems/zlink"
 	"zlink.systems/zlink/perf/internal/perfcommon"
@@ -17,16 +19,20 @@ func runReqRep(cfg benchmarkConfig, requester zlink.SocketTarget, replier *zlink
 
 	var received zlink.Received
 	defer received.Close()
+	options := replier.CommonOptions()
+	finishTimeout := perfcommon.SingleReceiveTimeout()
+	receiveAndReply := func() {
+		requireReceived(replier.Recv(&received, zlink.RecvFlagsNone))
+		// Echo malformed requests so every submitted request completes.
+		perfcommon.Must(perfcommon.ReplyMeasurement(&received))
+	}
 	return runRequestBatches(cfg, func(payload []byte) zlink.RequestSubmission {
 		submission, err := perfcommon.MeasurementParts(request(), payload).Submit(context.Background())
 		requireSubmitted(submission, err)
 		return submission
-	}, func() {
-		requireReceived(replier.Recv(&received, zlink.RecvFlagsNone))
-		// Echo malformed requests as well so every submitted request completes.
-		// Only the validated echo contributes to the measurements.
-		perfcommon.Must(perfcommon.ReplyMeasurement(&received))
-	}, func(submission zlink.RequestSubmission) []*zlink.Message {
+	}, func(window batchWindow, count int) {
+		window.receiveBatch(count, options, finishTimeout, receiveAndReply, nil)
+	}, func(window batchWindow, submission zlink.RequestSubmission) []*zlink.Message {
 		for {
 			// Reply checks for a published result before consulting the
 			// canceled context, so only this thread can advance completion.
@@ -35,8 +41,15 @@ func runReqRep(cfg benchmarkConfig, requester zlink.SocketTarget, replier *zlink
 				perfcommon.Must(err)
 				return parts
 			}
-			_, err = poller.Wait(events[:], -1)
+			timeout := time.Duration(-1)
+			if window.stats != nil && perfcommon.MonotonicNowNs() >= window.end {
+				timeout = finishTimeout
+			}
+			n, err := poller.Wait(events[:], timeout)
 			perfcommon.Must(err)
+			if n == 0 && timeout >= 0 {
+				perfcommon.Must(fmt.Errorf("single batch completion timed out"))
+			}
 		}
 	})
 }
@@ -44,18 +57,16 @@ func runReqRep(cfg benchmarkConfig, requester zlink.SocketTarget, replier *zlink
 func runRequestBatches(
 	cfg benchmarkConfig,
 	submit func([]byte) zlink.RequestSubmission,
-	receiveAndReply func(),
-	complete func(zlink.RequestSubmission) []*zlink.Message,
+	receiveAndReply func(batchWindow, int),
+	complete func(batchWindow, zlink.RequestSubmission) []*zlink.Message,
 ) perfcommon.Result {
 	pending := make([]zlink.RequestSubmission, 0, cfg.batch)
 	return runBatches(cfg, func(payload []byte) {
 		pending = append(pending, submit(payload))
 	}, func(window batchWindow) {
-		for range pending {
-			receiveAndReply()
-		}
+		receiveAndReply(window, len(pending))
 		for _, submission := range pending {
-			parts := complete(submission)
+			parts := complete(window, submission)
 			if window.stats != nil {
 				window.record(parts, perfcommon.MonotonicNowNs(), window.start)
 			}

@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	zlink "zlink.systems/zlink"
@@ -22,7 +21,7 @@ func runDirect[S directSocket](cfg benchmarkConfig, socket func() (S, error)) pe
 	sender, err := socket()
 	perfcommon.Must(err)
 	defer sender.Close()
-	connectSockets(cfg, receiver, sender)
+	connectSockets(cfg, receiver, sender, "receiver")
 	return runSocketOneWay(cfg, sender.Send, receiver)
 }
 
@@ -30,55 +29,29 @@ func runSocketOneWay(
 	cfg benchmarkConfig,
 	send func() zlink.SendOp,
 	receiver interface {
-		zlink.SocketTarget
+		CommonOptions() *zlink.CommonSocketOptions
 		Recv(*zlink.Received, zlink.RecvFlags) (bool, error)
 	},
 ) perfcommon.Result {
 	var received zlink.Received
 	defer received.Close()
-	return runOneWay(cfg, receiver, func(payload []byte) {
+	return runOneWay(cfg, receiver.CommonOptions(), perfcommon.SingleReceiveTimeout(), func(payload []byte) {
 		requireSubmitted(perfcommon.MeasurementParts(send(), payload).Submit(context.Background()))
-	}, func(flags zlink.RecvFlags) (bool, error) {
-		return receiver.Recv(&received, flags)
+	}, func() {
+		requireReceived(receiver.Recv(&received, zlink.RecvFlagsNone))
 	}, received.Parts)
 }
 
 func runOneWay(
 	cfg benchmarkConfig,
-	receiver zlink.SocketTarget,
+	options *zlink.CommonSocketOptions,
+	timeout time.Duration,
 	send func([]byte),
-	recv func(zlink.RecvFlags) (bool, error),
+	receive func(),
 	parts func() []*zlink.Message,
 ) perfcommon.Result {
-	poller := perfcommon.NewSocketPoller(receiver, zlink.PollIn)
-	defer poller.Close()
-	var events [1]zlink.PollEvent
-	timeout := perfcommon.SingleReceiveTimeout()
-	if cfg.Pattern == "PUBSUB" {
-		timeout = perfcommon.SinglePubSubReceiveTimeout()
-	}
-
 	return runBatches(cfg, send, func(window batchWindow) {
-		for i := 0; i < cfg.batch; i++ {
-			if i == 0 {
-				requireReceived(recv(zlink.RecvFlagsNone))
-			} else {
-				ok, err := recv(zlink.RecvFlagsDontWait)
-				perfcommon.Must(err)
-				if !ok {
-					n, err := poller.Wait(events[:], timeout)
-					perfcommon.Must(err)
-					if n == 0 {
-						perfcommon.Must(fmt.Errorf("single batch receive timed out"))
-					}
-					requireReceived(recv(zlink.RecvFlagsDontWait))
-				}
-			}
-			if window.stats != nil {
-				now := perfcommon.MonotonicNowNs()
-				window.record(parts(), now, 0)
-			}
-		}
+		window.receiveBatch(cfg.batch, options, timeout, receive, parts)
 	})
 }
 
@@ -87,6 +60,34 @@ type batchWindow struct {
 	end     int64
 	msgSize int
 	stats   *perfcommon.SingleStats
+}
+
+// A wait begun during warmup or active can block indefinitely. Once the
+// active deadline is observed, only the remaining receives use RCVTIMEO.
+func (w batchWindow) receiveBatch(
+	remaining int,
+	options *zlink.CommonSocketOptions,
+	timeout time.Duration,
+	receive func(),
+	parts func() []*zlink.Message,
+) {
+	if w.stats != nil {
+		now := perfcommon.MonotonicNowNs()
+		for remaining > 0 && now < w.end {
+			receive()
+			remaining--
+			now = perfcommon.MonotonicNowNs()
+			if parts != nil && now < w.end {
+				w.record(parts(), now, 0)
+			}
+		}
+		if remaining > 0 {
+			perfcommon.Must(options.SetReceiveTimeout(timeout))
+		}
+	}
+	for range remaining {
+		receive()
+	}
 }
 
 func (w batchWindow) record(parts []*zlink.Message, receivedAt, requestStart int64) {

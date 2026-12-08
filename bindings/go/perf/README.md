@@ -43,13 +43,14 @@ are excluded from the measurements. A case with no valid active messages fails.
 respective directions. The Go binding exposes no public OS socket buffer
 setter. Enabled buffer diagnostics requesting a value other than the default
 `-1` fail with an error. Reports include the applied HWM of both sockets and
-the actual batch size in **Socket Options**, using the binary's
-`SOCKET_OPTIONS` lines.
+the actual batch size in **Socket Options**. The shared single renderer reads
+the binary's `SOCKET_OPTIONS` lines for the sender and receiver.
 
 `PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` default to 200 ms.
-The runner applies the receive timeout only when a one-way batch has started
-and its next message is unavailable. It waits indefinitely for the first
-message and uses the public Request API's default for REQREP.
+Receive waits that start during warmup or active are unbounded. The receive
+timeout applies to waits that start while finishing the current batch after
+the active deadline. REQREP requests use the Core request timeout default
+of 5,000 ms.
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` inherits the receive timeout and
 `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` defaults to 1,000 ms. The runner uses a
 per-case timeout of `max(30, duration*6+15)` seconds, overridable with

@@ -140,6 +140,49 @@ func TestRunBatchesFinishesCurrentBatchAtDeadline(t *testing.T) {
 	}
 }
 
+func TestReceiveTimeoutAppliesOnlyAfterActiveDeadline(t *testing.T) {
+	ctx, err := perfcommon.NewSingleContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctx.Close()
+	receiver, err := ctx.PairSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer receiver.Close()
+	options := receiver.CommonOptions()
+	if err := options.SetReceiveTimeout(-1); err != nil {
+		t.Fatal(err)
+	}
+
+	const finishTimeout = 5 * time.Millisecond
+	window := batchWindow{
+		end:   perfcommon.MonotonicNowNs() + int64(250*time.Millisecond),
+		stats: perfcommon.NewSingleStats(),
+	}
+	waits := 0
+	window.receiveBatch(4, options, finishTimeout, func() {
+		waits++
+		want := -time.Millisecond
+		if waits > 2 {
+			want = finishTimeout
+		}
+		if got, err := options.ReceiveTimeout(); err != nil || got != want {
+			t.Fatalf("wait %d RCVTIMEO = %v, %v, want %v", waits, got, err, want)
+		}
+		switch waits {
+		case 1:
+			time.Sleep(2 * finishTimeout)
+		case 2:
+			time.Sleep(time.Duration(window.end - perfcommon.MonotonicNowNs()))
+		}
+	}, nil)
+	if waits != 4 {
+		t.Fatalf("batch performed %d receive waits, want 4", waits)
+	}
+}
+
 type orderedSubmission struct {
 	zlink.RequestSubmission
 	index int
@@ -164,12 +207,12 @@ func TestRunRequestBatchesUsesThreeStages(t *testing.T) {
 		submission := &submissions[step]
 		step++
 		return submission
-	}, func() {
-		if step < cfg.batch || step >= 2*cfg.batch {
-			t.Fatalf("receive/reply at step %d", step)
+	}, func(_ batchWindow, count int) {
+		if step != cfg.batch || count != cfg.batch {
+			t.Fatalf("receive/reply at step %d with %d requests", step, count)
 		}
-		step++
-	}, func(submission zlink.RequestSubmission) []*zlink.Message {
+		step += count
+	}, func(_ batchWindow, submission zlink.RequestSubmission) []*zlink.Message {
 		if index := submission.(*orderedSubmission).index; step != 2*cfg.batch+index {
 			t.Fatalf("completion %d at step %d", index, step)
 		}
@@ -213,7 +256,7 @@ func TestRunReqRepCompletesMalformedRequestsAndCountsValidReplies(t *testing.T) 
 		t.Fatal(err)
 	}
 	defer router.Close()
-	connectSockets(cfg, router, dealer, router)
+	connectSockets(cfg, router, dealer, "receiver", router)
 
 	malformed := true
 	result := runReqRep(cfg, dealer, router, func() zlink.RequestOp {
