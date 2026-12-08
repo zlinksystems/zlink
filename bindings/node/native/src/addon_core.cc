@@ -503,8 +503,15 @@ napi_value create_router_recv_message_value (napi_env env,
                                              bool prefer_managed_parts,
                                              napi_value routing_id_storage)
 {
+    // Buffer.allocUnsafe uses Node's default small-buffer pool below 4 KiB.
+    // Keep larger parts movable instead of allocating and copying eagerly.
+    const size_t managed_part_limit = 4096;
+    const bool use_managed_parts = prefer_managed_parts
+      && std::none_of (parts, parts + part_count, [] (const zlink_msg_t &part) {
+          return zlink_msg_size (&part) >= managed_part_limit;
+      });
     napi_value obj;
-    if (prefer_managed_parts) {
+    if (use_managed_parts) {
         // Terminal readers own JS Buffers for the whole record. Materialize
         // every part before returning so payload access and close stay on the
         // JS side regardless of multipart width.
@@ -515,24 +522,27 @@ napi_value create_router_recv_message_value (napi_env env,
                 return NULL;
             napi_set_element (env, obj, static_cast<uint32_t> (i), data);
         }
-        napi_value rid = create_routing_id_value_reusing (
-          env, routing_id, routing_id_storage);
-        napi_set_named_property (env, obj, "routingId", rid);
     } else if (part_count == 1) {
         napi_create_object (env, &obj);
         napi_value native_message = move_message_to_native_frame_value (env, &parts[0]);
         if (!native_message)
             return NULL;
         napi_set_named_property (env, obj, "nativeMessage", native_message);
-        napi_value rid = create_routing_id_value_reusing (
-          env, routing_id, routing_id_storage);
-        napi_set_named_property (env, obj, "routingId", rid);
     } else {
-        obj = create_recv_message_value (
-          env, routing_id, parts, part_count, allocator, routing_id_storage);
+        napi_create_object (env, &obj);
+        napi_value frames;
+        napi_create_array_with_length (env, part_count, &frames);
+        for (size_t i = 0; i < part_count; ++i) {
+            napi_value frame = move_message_to_native_frame_value (env, &parts[i]);
+            if (!frame)
+                return NULL;
+            napi_set_element (env, frames, static_cast<uint32_t> (i), frame);
+        }
+        napi_set_named_property (env, obj, "nativeFrames", frames);
     }
-    if (!obj)
-        return NULL;
+    napi_value rid = create_routing_id_value_reusing (
+      env, routing_id, routing_id_storage);
+    napi_set_named_property (env, obj, "routingId", rid);
     if (reply_token != 0) {
         napi_value value;
         napi_create_bigint_uint64 (env, reply_token, &value);
@@ -816,7 +826,8 @@ bool build_msg_vector_or_single (napi_env env, napi_value value, std::vector<zli
     return true;
 }
 
-bool build_msg_vector (napi_env env, napi_value arr, small_msg_storage_t *out)
+bool build_msg_vector (napi_env env, napi_value arr, small_msg_storage_t *out,
+                       bool *contains_native_frame)
 {
     uint32_t len = 0;
     if (napi_get_array_length (env, arr, &len) != napi_ok) {
@@ -833,25 +844,29 @@ bool build_msg_vector (napi_env env, napi_value arr, small_msg_storage_t *out)
             napi_throw_type_error (env, NULL, "parts element read failed");
             return false;
         }
-        if (!init_msg_from_value (env, value, &(*out)[index])) {
+        bool native_frame = false;
+        if (!init_msg_from_value (env, value, &(*out)[index], &native_frame)) {
             close_built_msg_storage (out, built);
             return false;
         }
+        *contains_native_frame |= native_frame;
         ++built;
     }
     return true;
 }
 
 bool build_msg_vector_or_single (
-  napi_env env, napi_value value, small_msg_storage_t *out)
+  napi_env env, napi_value value, small_msg_storage_t *out,
+  bool *contains_native_frame)
 {
+    *contains_native_frame = false;
     bool is_array = false;
     if (napi_is_array (env, value, &is_array) == napi_ok && is_array)
-        return build_msg_vector (env, value, out);
+        return build_msg_vector (env, value, out, contains_native_frame);
 
     if (!out->prepare (env, 1))
         return false;
-    if (!init_msg_from_value (env, value, &(*out)[0])) {
+    if (!init_msg_from_value (env, value, &(*out)[0], contains_native_frame)) {
         out->release ();
         return false;
     }
@@ -2020,7 +2035,8 @@ napi_value socket_submit_send (napi_env env, napi_callback_info info)
         return NULL;
     }
     small_msg_storage_t parts;
-    if (!build_msg_vector_or_single (env, argv[1], &parts))
+    bool contains_native_frame;
+    if (!build_msg_vector_or_single (env, argv[1], &parts, &contains_native_frame))
         return NULL;
     zlink_completion_id_t completion_id = 0;
     void *user_context = token == 0
@@ -2031,7 +2047,8 @@ napi_value socket_submit_send (napi_env env, napi_callback_info info)
     const int native_errno = result == ZLINK_SUBMIT_OK ? 0 : zlink_errno ();
     parts.release ();
     if (result == ZLINK_SUBMIT_OK) {
-        consume_native_message_value (env, argv[1]);
+        if (contains_native_frame)
+            consume_native_message_value (env, argv[1]);
         if (completion_id == 0) {
             napi_value success;
             napi_get_reference_value (env, static_cast<napi_ref> (success_ref), &success);
@@ -2076,7 +2093,8 @@ napi_value socket_submit_request (napi_env env, napi_callback_info info)
         return NULL;
     }
     small_msg_storage_t parts;
-    if (!build_msg_vector_or_single (env, argv[2], &parts))
+    bool contains_native_frame;
+    if (!build_msg_vector_or_single (env, argv[2], &parts, &contains_native_frame))
         return NULL;
     zlink_completion_id_t completion_id = 0;
     void *user_context = token == 0
@@ -2087,7 +2105,7 @@ napi_value socket_submit_request (napi_env env, napi_callback_info info)
       static_cast<uint32_t> (timeout_ms), user_context, &completion_id);
     const int native_errno = result == ZLINK_SUBMIT_OK ? 0 : zlink_errno ();
     parts.release ();
-    if (result == ZLINK_SUBMIT_OK)
+    if (result == ZLINK_SUBMIT_OK && contains_native_frame)
         consume_native_message_value (env, argv[2]);
     return create_completion_submit_result (
       env, result, native_errno, completion_id);
@@ -2501,7 +2519,8 @@ napi_value socket_request_sync (napi_env env, napi_callback_info info)
         return NULL;
     }
     small_msg_storage_t parts;
-    if (!build_msg_vector_or_single (env, argv[2], &parts))
+    bool contains_native_frame;
+    if (!build_msg_vector_or_single (env, argv[2], &parts, &contains_native_frame))
         return NULL;
     zlink_completion_id_t completion_id = 0;
     const int result = zlink_request (
@@ -2510,7 +2529,7 @@ napi_value socket_request_sync (napi_env env, napi_callback_info info)
       NULL, &completion_id);
     const int native_errno = result == ZLINK_SUBMIT_OK ? 0 : zlink_errno ();
     parts.release ();
-    if (result == ZLINK_SUBMIT_OK)
+    if (result == ZLINK_SUBMIT_OK && contains_native_frame)
         consume_native_message_value (env, argv[2]);
 
     napi_value out = create_completion_submit_result (
@@ -3177,14 +3196,16 @@ napi_value socket_reply (napi_env env, napi_callback_info info)
         return NULL;
     }
     small_msg_storage_t parts;
-    if (!build_msg_vector_or_single (env, argv[3], &parts))
+    bool contains_native_frame;
+    if (!build_msg_vector_or_single (env, argv[3], &parts, &contains_native_frame))
         return NULL;
     const int result = zlink_reply (
       router, &source_rid, reply_token, parts.data (), parts.size ());
     parts.release ();
     if (result != ZLINK_SUBMIT_OK)
         return throw_result_error (env, "reply failed", result);
-    consume_native_message_value (env, argv[3]);
+    if (contains_native_frame)
+        consume_native_message_value (env, argv[3]);
     napi_value out;
     napi_get_undefined (env, &out);
     return out;

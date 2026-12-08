@@ -107,6 +107,80 @@ test('observed routed multipart data preserves routing id on the next refill', a
   }
 });
 
+test('checking an empty routed part with size selects managed storage on refill', () => {
+  const { canShareNativeMessage } = require('../../dist/zlink/contracts/messaging/message');
+  const context = zlink.createContext();
+  const router = zlink.createRouterSocket(context);
+  const dealer = zlink.createDealerSocket(context);
+  const received = new zlink.Received();
+  try {
+    router.bind('inproc://multipart-size-reader');
+    dealer.connect('inproc://multipart-size-reader');
+
+    dealer.send().message('first').message('').submit_sync();
+    assert.equal(router.recv(received), true);
+    assert.equal(canShareNativeMessage(received.parts[1]), true);
+    assert.equal(received.parts[1].size(), 0);
+    assert.equal(canShareNativeMessage(received.parts[1]), true);
+    const view = received.parts[0].data();
+
+    dealer.send().message('second').message('').submit_sync();
+    assert.equal(router.recv(received), true);
+    assert.equal(canShareNativeMessage(received.parts[0]), false);
+    assert.equal(canShareNativeMessage(received.parts[1]), false);
+    assert.equal(received.parts[1].size(), 0);
+    assert.equal(received.parts[0].getString(), 'second');
+    assert.equal(view.toString(), 'first');
+
+    const large = Buffer.alloc(65536, 0x5a);
+    dealer.send().message(large).message('').submit_sync();
+    assert.equal(router.recv(received), true);
+    assert.equal(canShareNativeMessage(received.parts[0]), true);
+    assert.equal(received.parts[0].size(), large.length);
+    assert.deepEqual(received.parts[0].data(), large);
+  } finally {
+    received.close(); dealer.close(); router.close(); context.close();
+  }
+});
+
+for (const payloadSize of [512, 65536]) test(`routed relay keeps size-checked and unread nonempty parts native (${payloadSize} B)`, () => {
+  const { canShareNativeMessage } = require('../../dist/zlink/contracts/messaging/message');
+  const context = zlink.createContext();
+  const router = zlink.createRouterSocket(context);
+  const dealer = zlink.createDealerSocket(context);
+  const received = new zlink.Received();
+  const forwarded = new zlink.Received();
+  const payload = Buffer.alloc(payloadSize, 0xa5);
+  try {
+    router.bind(`inproc://multipart-size-relay-${payloadSize}`);
+    dealer.connect(`inproc://multipart-size-relay-${payloadSize}`);
+    for (let round = 0; round < 3; ++round) {
+      const header = Buffer.from(`header-${round}`);
+      const middle = Buffer.from(`middle-${round}`);
+      dealer.send().message(header).message(payload).message(middle).message('').submit_sync();
+      assert.equal(router.recv(received), true);
+      const [head, body, unread, tail] = received.parts;
+      assert.deepEqual(head.data(), header);
+      assert.equal(body.size(), payload.length);
+      assert.equal(tail.size(), 0);
+      for (const part of [body, unread, tail]) {
+        assert.equal(canShareNativeMessage(part), true);
+      }
+      if (round === 0) assert.equal(unread.size(), middle.length);
+      // Refill once with these parts still open, so successful forwarding
+      // cannot mask a change in storage selection by consuming the parts.
+      if (round < 2) continue;
+      received.send().message(head).message(body).message(unread).message(tail).submit_sync();
+      for (const part of received.parts) assert.equal(part.size(), 0);
+      assert.equal(dealer.recv(forwarded), true);
+      assert.deepEqual(forwarded.parts.map((part: any) => part.data()),
+        [header, payload, middle, Buffer.alloc(0)]);
+    }
+  } finally {
+    forwarded.close(); received.close(); dealer.close(); router.close(); context.close();
+  }
+});
+
 test('mixed multipart normalization preserves prefixes and input buffers', async () => {
   const context = zlink.createContext();
   const left = zlink.createPairSocket(context);

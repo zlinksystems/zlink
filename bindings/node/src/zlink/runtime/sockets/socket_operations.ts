@@ -19,7 +19,7 @@ import {
 import {
   normalizeOperationPayload,
 } from '../buffers/message_conversion';
-import { normalizeRoutingId, routingIdFromOwnedBuffer } from '../core/routing_id';
+import { normalizeRoutingId } from '../core/routing_id';
 import { ConnectableSocket } from './socket_base';
 import {
   Message,
@@ -190,14 +190,14 @@ export class RoutedMessageSocket extends ConnectableSocket {
       this.sendReceivedManaged(routingId, parts),
     reply: (routingId: Buffer, token: import('../../contracts').ReplyToken,
             parts: readonly Message[]) =>
-      this.replyToRoutedMessage(routingIdFromOwnedBuffer(routingId), token, parts),
+      this.replyToRoutedMessage(routingId, token, parts),
   };
   protected sendDirect(routingId: RoutingId, payload: MessageLike | readonly MessageLike[]): void {
     const normalizedRoutingId = normalizeRoutingId(routingId);
     completionOwnerOf(this).sendSync(payload, normalizedRoutingId);
   }
   protected replyToRoutedMessage(
-    _sourceRid: RoutingId,
+    _sourceRid: Buffer,
     _replyToken: import('../../contracts').ReplyToken,
     _parts: readonly Message[],
   ): void {
@@ -220,9 +220,6 @@ export class RoutedMessageSocket extends ConnectableSocket {
    * Receives into caller-provided storage. See {@link MessageSocket.recv}.
    */
   recv(result: Received, flags: RecvFlags = RecvFlags.None): boolean {
-    // HOT PATH: terminal readers repeatedly materialize data(), whereas
-    // relays consume the movable native frame. Use the previous refill to
-    // select the next internal storage mode without changing the public API.
     const preferManagedParts = routedReceivedPrefersManagedBuffer(result);
     const routingIdStorage = routedReceivedRoutingBytes(result);
     let raw;
