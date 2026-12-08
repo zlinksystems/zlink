@@ -108,7 +108,8 @@ public sealed partial class ZlinkSubmitException : ZlinkException
 
     /// <summary>
     ///     Gets whether Core rejected the submission because the message exceeded
-    ///     a size limit, as in the STREAM contract (§4.1).
+    ///     a size limit (an unreliable STREAM body or a reliable send), as in the STREAM
+    ///     contract (§4.1).
     /// </summary>
     public bool IsMessageTooLarge =>
         Result == ErrorCode.InvalidArgument && NativeErrno == Systems.Zlink.ErrorCode.EMsgSize;
