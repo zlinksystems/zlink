@@ -240,6 +240,10 @@ class actor_transfer_coordinator_t
                                                        std::string transfer_id) const;
     task_t<std::optional<pending_actor_admission_t>>
     admission_async (std::string transfer_id) const;
+    task_t<result_t<void>> take_join_preparation_async (
+      std::string transfer_id, std::string reservation_token,
+      std::chrono::steady_clock::time_point received_at,
+      std::chrono::steady_clock::time_point deadline);
     task_t<bool> begin_commit_async (std::string transfer_id,
                                      actor_ref_t source_actor,
                                      spot_id_t target_spot_id,
@@ -486,11 +490,10 @@ class actor_transfer_coordinator_t
     remove_message_follow_on_lane (const std::string &actor_key,
                                    const runtime::protocol::actor_route_fence_t &source_fence,
                                    const runtime::protocol::actor_route_fence_t &target_fence);
-    begin_commit_result_t begin_commit_on_lane (const std::string &transfer_id,
-                                                const actor_ref_t &source_actor,
-                                                const spot_id_t &target_spot_id,
-                                                std::chrono::steady_clock::time_point deadline,
-                                                std::stop_token cancellation);
+    begin_commit_result_t begin_commit_on_lane (
+      const std::string &transfer_id, const actor_ref_t &source_actor,
+      const spot_id_t &target_spot_id,
+      std::optional<std::chrono::steady_clock::time_point> deadline);
     backlog_result_t complete_commit_and_take_backlog_on_lane (const std::string &transfer_id,
                                                                const actor_ref_t &source_actor,
                                                                const spot_id_t &target_spot_id);
