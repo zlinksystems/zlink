@@ -137,9 +137,12 @@ provides the fallback for `--send-hwm` and `--recv-hwm`. Their environment
 equivalents are `PERF_SINGLE_HWM`, `PERF_SINGLE_SNDHWM`, and
 `PERF_SINGLE_RCVHWM`. Rust supports the OS buffer default (`-1`) for
 `--buf`, `--sndbuf`, and `--rcvbuf`. `PERF_SINGLE_SNDTIMEO_MS` and
-`PERF_SINGLE_RCVTIMEO_MS` default to 200 ms. The receive timeout applies when
-waiting for an in-flight batch after the active deadline. Receives during warmup
-and the active window wait indefinitely, subject to the runner's case timeout.
-Request/reply retains Core's 5,000 ms request timeout. PUBSUB defaults to a
-1,000 ms settle (`PERF_SINGLE_PUBSUB_READY_SETTLE_MS`) and can override the
+`PERF_SINGLE_RCVTIMEO_MS` accept positive milliseconds and use the defaults in
+[single perf policy §7.2](../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout).
+Every receive that starts after the active deadline is bounded by the receive
+timeout, including the first receive of an in-flight batch. Receives during
+warmup and the active window wait indefinitely, subject to the runner's case
+timeout. Request/reply uses the
+[Core default request timeout](../../core/doc/spec/core/socket/README.en.md#request-and-reply).
+PUBSUB defaults to a 1,000 ms settle (`PERF_SINGLE_PUBSUB_READY_SETTLE_MS`) and can override the
 batch finish receive timeout with `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`.

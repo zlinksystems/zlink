@@ -73,8 +73,9 @@ export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-Awarnings"
 
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1 (PR #6755)
 readonly SINGLE_WS_TO_INPROC_COOLDOWN_MS=30000
-# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2
-readonly SINGLE_SOCKET_TIMEOUT_MS=200
+# Use the same default as standalone Rust binaries so the report reflects their configuration.
+IFS= read -r SINGLE_SOCKET_TIMEOUT_MS < "${SCRIPT_DIR}/single/socket_timeout_ms"
+readonly SINGLE_SOCKET_TIMEOUT_MS
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
 IFS= read -r SINGLE_WARMUP_MS < "${SCRIPT_DIR}/single/warmup_ms"
 readonly SINGLE_WARMUP_MS
@@ -199,6 +200,23 @@ for value in "${DURATION}" "${RUNS}" ${BATCH:+"${BATCH}"}; do
         exit 1
     fi
 done
+for value in "${SNDTIMEO_MS}" "${RCVTIMEO_MS}" "${PERF_SINGLE_PUBSUB_RCVTIMEO_MS:-${RCVTIMEO_MS}}"; do
+    if [[ ! "${value}" =~ ^0*[1-9][0-9]*$ ]]; then
+        echo "send and receive timeouts must be positive integers in milliseconds" >&2
+        exit 1
+    fi
+done
+
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1
+BIN_TIMEOUT_SECONDS=$((DURATION * 6 + 15))
+if ((BIN_TIMEOUT_SECONDS < 30)); then
+    BIN_TIMEOUT_SECONDS=30
+fi
+BIN_TIMEOUT_SECONDS="${PERF_SINGLE_TIMEOUT_SECONDS:-${BIN_TIMEOUT_SECONDS}}"
+if [[ ! "${BIN_TIMEOUT_SECONDS}" =~ ^[1-9][0-9]*$ ]]; then
+    echo "PERF_SINGLE_TIMEOUT_SECONDS must be a positive integer" >&2
+    exit 1
+fi
 
 REPORT_SOCKET_OVERRIDE_ARGS=()
 if [[ "${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}" == "1" ]]; then
@@ -250,12 +268,8 @@ TRANSPORTS="${TRANSPORTS:-$(default_transports_for_pattern)}"
 is_supported_transport_for_pattern() {
     local transport="$2"
     case "${transport}" in
-        tcp|tls|ws|wss|inproc)
+        tcp|tls|ws|wss|inproc|ipc)
             return 0
-            ;;
-        ipc)
-            [[ "${PLATFORM}" != "windows" ]]
-            return
             ;;
         *)
             return 1
@@ -365,11 +379,6 @@ cleanup() {
 }
 trap cleanup EXIT
 METRICS_REGEX='^(throughput|bandwidth|latency|latency_p95|latency_p99)$'
-DEFAULT_TIMEOUT=$((DURATION * 6 + 15))
-if ((DEFAULT_TIMEOUT < 30)); then
-    DEFAULT_TIMEOUT=30
-fi
-BIN_TIMEOUT_SECONDS="${PERF_SINGLE_TIMEOUT_SECONDS:-${DEFAULT_TIMEOUT}}"
 previous_transport=""
 
 stop_early=0
@@ -398,6 +407,14 @@ for pat in "${PATTERNS[@]}"; do
             continue
         fi
         SEEN_PATTERN_TRANSPORTS["${transport}"]=1
+        if [[ "${PLATFORM}" == "windows" && "${transport}" == "ipc" ]]; then
+            printf 'SKIP,current,%s,%s,windows_ipc_unsupported\n' "${pat}" "${transport}"
+            for size in "${SIZE_LIST[@]}"; do
+                printf '%s,%s,%s,skip,skip (windows_ipc_unsupported)\n' \
+                    "${pat}" "${transport}" "${size}" >> "${TMP_CASES}"
+            done
+            continue
+        fi
         if [[ -n "${previous_transport}" && "${previous_transport}" != "${transport}" ]]; then
             transition_ms="${PERF_TRANSPORT_TRANSITION_MS:-3000}"
             if [[ "${transport}" == "inproc" && "${previous_transport}" =~ ^wss?$ ]]; then
@@ -475,14 +492,27 @@ for pat in "${PATTERNS[@]}"; do
 done
 
 if [[ "${SMOKE}" -eq 1 ]]; then
-    SMOKE_CASES="$(wc -l < "${TMP_CASES}" | tr -d ' ')"
-    SMOKE_NON_SUCCESS="$(awk -F',' '$4 != "success" { count++ } END { print count + 0 }' "${TMP_CASES}")"
+    SMOKE_CASES="$(awk -F',' '$4 != "skip" { count++ } END { print count + 0 }' "${TMP_CASES}")"
+    SMOKE_NON_SUCCESS="$(awk -F',' '$4 != "success" && $4 != "skip" { count++ } END { print count + 0 }' "${TMP_CASES}")"
     if [[ "${SMOKE_CASES}" -eq 0 || "${SMOKE_NON_SUCCESS}" -ne 0 ]]; then
         echo "SMOKE FAIL cases=${SMOKE_CASES} non_success=${SMOKE_NON_SUCCESS}" >&2
         exit 1
     fi
     echo "SMOKE PASS cases=${SMOKE_CASES} pattern=${PATTERN} transports=${TRANSPORTS:-default}"
     exit 0
+fi
+
+core_revision="${PERF_CORE_REVISION:-}"
+core_manifest="$(dirname "$(dirname "${PERF_CORE_RUNTIME}")")/share/zlink/core-package-provenance.json"
+if [[ -z "${core_revision}" && -f "${core_manifest}" ]]; then
+    core_revision="$(python3 -c 'import json, sys
+with open(sys.argv[1], encoding="utf-8") as manifest:
+    print(json.load(manifest).get("source", {}).get("revision") or "")
+' "${core_manifest}")"
+fi
+REPORT_CORE_ARGS=()
+if [[ -n "${core_revision}" && "${core_revision}" != "unknown" ]]; then
+    REPORT_CORE_ARGS=(--core-revision "${core_revision}")
 fi
 
 report_rc=0
@@ -495,6 +525,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 "${PERF_REPORT_PY}" render-single \
   --msg-sizes "${MSG_SIZES}" \
   --runs "${RUNS}" \
   --duration "${DURATION}" \
+  --timeout-seconds "${BIN_TIMEOUT_SECONDS}" \
+  --build-type Release "${REPORT_CORE_ARGS[@]}" \
   --results-tag "${RESULTS_TAG}" \
   --output "${OUTPUT_FILE}" \
   --pin-cpu "${PIN_CPU}" \

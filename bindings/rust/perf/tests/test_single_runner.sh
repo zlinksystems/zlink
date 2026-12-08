@@ -43,6 +43,17 @@ for flag in --hwm --send-hwm --recv-hwm --buf --sndbuf --rcvbuf; do
         "$WORK/usage.log"
 done
 
+for flag in --sndtimeo --rcvtimeo; do
+    rc=0
+    bash "$RUNNER" "$flag" 0 > "$WORK/usage.log" 2>&1 || rc=$?
+    [[ "$rc" == 1 ]]
+    grep -Fq 'send and receive timeouts must be positive integers in milliseconds' "$WORK/usage.log"
+done
+rc=0
+PERF_SINGLE_PUBSUB_RCVTIMEO_MS=0 bash "$RUNNER" > "$WORK/usage.log" 2>&1 || rc=$?
+[[ "$rc" == 1 ]]
+grep -Fq 'send and receive timeouts must be positive integers in milliseconds' "$WORK/usage.log"
+
 common=(--pattern PAIR --msg-sizes 64 --duration 1 --runs 2 --reuse-build
     --build-dir "$WORK/build" --results-dir "$WORK/results")
 rc=0
@@ -53,6 +64,8 @@ PERF_FAIL_FAST=0 PERF_TRANSPORT_TRANSITION_MS=0 bash "$RUNNER" "${common[@]}" \
 grep -Fxq '| Pattern | Transport | Size(B) | Run | Role | SNDHWM | RCVHWM | Batch |' "$WORK/report.txt"
 grep -Fq 'binary_exit=23' "$WORK/report.txt"
 [[ "$(grep -Fxc -- '- warmup_ms: 1000' "$WORK/report.txt")" == 2 ]]
+[[ "$(grep -Fxc -- '- timeout_seconds: 30' "$WORK/report.txt")" == 2 ]]
+grep -Fxq 'META,build,Release' "$WORK/report.txt"
 for role in sender receiver; do
     grep -Fxq "| PAIR | ws | 64 | 1 | $role | 0 | 0 | 1024 |" "$WORK/report.txt"
     for run in 1 2; do
@@ -69,10 +82,13 @@ for role in sender receiver; do
     grep -Fxq "| PAIR | wss | 64 | 1 | $role | 0 | 0 | 1024 |" "$WORK/report.txt"
 done
 
-PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 bash "$RUNNER" "${common[@]}" \
+PERF_CORE_REVISION=fixture-revision PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 \
+    bash "$RUNNER" "${common[@]}" --duration 4 --sndtimeo 1 --rcvtimeo 1 \
     --transports tcp --send-hwm 9 --recv-hwm 8 --output "$WORK/diagnostic.txt" \
     > "$WORK/runner.log" 2>&1
 grep -Fxq -- '- diagnostic: manual socket overrides allowed' "$WORK/diagnostic.txt"
+grep -Fxq 'META,core_revision,fixture-revision' "$WORK/diagnostic.txt"
+[[ "$(grep -Fxc -- '- timeout_seconds: 39' "$WORK/diagnostic.txt")" == 2 ]]
 for role in sender receiver; do
     for run in 1 2; do
         grep -Fxq "| PAIR | tcp | 64 | $run | $role | 9 | 8 | 1024 |" "$WORK/diagnostic.txt"
@@ -80,10 +96,27 @@ for role in sender receiver; do
 done
 
 rc=0
-TEST_STALL_RECEIVE=1 PERF_SINGLE_TIMEOUT_SECONDS=0.1 bash "$RUNNER" "${common[@]}" \
+TEST_STALL_RECEIVE=1 PERF_SINGLE_TIMEOUT_SECONDS=1 bash "$RUNNER" "${common[@]}" \
     --transports tcp --output "$WORK/timeout.txt" > "$WORK/runner.log" 2>&1 || rc=$?
 [[ "$rc" == 1 ]]
 grep -Fxq -- '- PAIR current tcp 64B: timeout' "$WORK/timeout.txt"
+[[ "$(grep -Fxc -- '- timeout_seconds: 1' "$WORK/timeout.txt")" == 2 ]]
 for role in sender receiver; do
     grep -Fxq "| PAIR | tcp | 64 | 1 | $role | 0 | 0 | 1024 |" "$WORK/timeout.txt"
 done
+
+cat > "$WORK/bin/uname" <<'FIXTURE'
+#!/usr/bin/env bash
+echo MINGW64_NT
+FIXTURE
+chmod +x "$WORK/bin/uname"
+rc=0
+bash "$RUNNER" "${common[@]}" --transports ipc --output "$WORK/windows.txt" \
+    > "$WORK/runner.log" 2>&1 || rc=$?
+# Shared render-single can return partial for a skipped combination.
+[[ "$rc" == 0 || "$rc" == 1 ]]
+grep -Fxq 'SKIP,current,PAIR,ipc,windows_ipc_unsupported' "$WORK/runner.log"
+grep -Fq 'skip (windows_ipc_unsupported)' "$WORK/windows.txt"
+! grep -Fq '| PAIR | ipc |' "$WORK/windows.txt"
+bash "$RUNNER" "${common[@]}" --transports ipc,tcp --smoke > "$WORK/runner.log" 2>&1
+grep -Fq 'SMOKE PASS cases=1' "$WORK/runner.log"

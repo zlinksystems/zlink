@@ -40,7 +40,7 @@ const SINGLE_REQREP_BATCH: [(usize, usize); 6] = [
     (65536, 1),
 ];
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2
-const SINGLE_SOCKET_TIMEOUT_MS: u64 = 200;
+const SINGLE_SOCKET_TIMEOUT_MS: &str = include_str!("../socket_timeout_ms");
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2
 const SINGLE_PUBSUB_READY_SETTLE_MS: u64 = 1000;
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §2 (ready phase)
@@ -381,9 +381,9 @@ fn configure_socket(options: &zlink::CommonSocketOptions<'_>, allow_manual: bool
         .set_linger(Some(Duration::ZERO))
         .expect("set linger");
     options
-        .set_send_timeout(Some(Duration::from_millis(env_or_u64(
+        .set_send_timeout(Some(Duration::from_millis(socket_timeout_ms(
             "PERF_SINGLE_SNDTIMEO_MS",
-            SINGLE_SOCKET_TIMEOUT_MS,
+            None,
         ))))
         .expect("set send timeout");
     options
@@ -450,9 +450,9 @@ pub struct BatchReceiver {
 
 impl BatchReceiver {
     pub fn new(socket: &dyn zlink::Pollable, publish: bool) -> Self {
-        let timeout_ms = env_or_u64("PERF_SINGLE_RCVTIMEO_MS", SINGLE_SOCKET_TIMEOUT_MS);
+        let timeout_ms = socket_timeout_ms("PERF_SINGLE_RCVTIMEO_MS", None);
         let timeout_ms = if publish {
-            env_or_u64("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", timeout_ms)
+            socket_timeout_ms("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", Some(timeout_ms))
         } else {
             timeout_ms
         };
@@ -491,7 +491,7 @@ impl BatchReceiver {
 }
 
 fn batch_finishing(active_deadline: Option<u64>) -> bool {
-    // §2 batch finish: apply RCVTIMEO only when waiting after the active deadline.
+    // §1.4: bound every receive wait started after the active deadline, including the first.
     active_deadline.is_some_and(|deadline| now_ns() >= deadline)
 }
 
@@ -544,6 +544,20 @@ fn batch_finish_times_out_after_deadline_if_no_data_is_ready() {
     receiver.timeout_ms = 1;
     let mut received = Received::empty();
     receiver.receive(false, Some(0), |flags| socket.recv(&mut received, flags));
+}
+
+#[test]
+#[should_panic(expected = "batch finish receive timed out")]
+fn first_receive_after_deadline_is_bounded() {
+    let ctx = Context::new().expect("context");
+    let socket = ctx.create_pair_socket().expect("socket");
+    let mut receiver = BatchReceiver::new(&socket, false);
+    receiver.timeout_ms = 1;
+    let mut received = Received::empty();
+    receiver.receive(true, Some(0), |flags| {
+        assert_eq!(flags, RecvFlags::DONT_WAIT);
+        socket.recv(&mut received, flags)
+    });
 }
 
 pub fn run_one_way(
@@ -661,7 +675,7 @@ impl BatchMetrics<'_> {
     }
 
     fn record_at(&mut self, parts: &[Message], completed_at: u64) {
-        if self.phase != PHASE_ACTIVE || completed_at >= self.deadline {
+        if completed_at >= self.deadline {
             return;
         }
         if let Some(sent_at) = active_timestamp(parts, self.size, self.part_count) {
@@ -759,8 +773,10 @@ fn reqrep_completion_counts_only_before_active_deadline() {
     let mut parts = vec![Message::try_from(&*batch.payload).expect("measurement message")];
     parts.push(Message::new().expect("empty measurement tail"));
     batch.phase = PHASE_WARMUP;
-    batch.record_at(&parts, 150);
+    batch.deadline = u64::MAX;
+    batch.record(&parts);
     batch.phase = PHASE_ACTIVE;
+    batch.deadline = 200;
     batch.record_at(&[], 150);
     parts[1] = Message::try_from(&b"x"[..]).expect("non-empty tail");
     batch.record_at(&parts, 150);
@@ -1075,6 +1091,23 @@ fn request_reply_uses_policy_batch_sizes() {
 #[should_panic(expected = "no REQREP batch size (N_rr) for 2048 B")]
 fn request_reply_rejects_sizes_outside_policy_table() {
     BatchKind::RequestReply.size(2048, Some("3"));
+}
+
+fn socket_timeout_ms(name: &str, fallback: Option<u64>) -> u64 {
+    let raw = std::env::var(name).unwrap_or_default();
+    let value = if raw.is_empty() {
+        if let Some(timeout_ms) = fallback {
+            return timeout_ms;
+        }
+        SINGLE_SOCKET_TIMEOUT_MS.trim()
+    } else {
+        &raw
+    };
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|&timeout| timeout > 0)
+        .unwrap_or_else(|| panic!("{name} must be a positive integer in milliseconds"))
 }
 
 fn env_or_u64(name: &str, default: u64) -> u64 {
