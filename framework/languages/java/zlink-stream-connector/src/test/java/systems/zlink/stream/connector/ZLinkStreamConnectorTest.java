@@ -1057,6 +1057,45 @@ final class ZLinkStreamConnectorTest {
     }
 
     @Test
+    void compressedSendWritesCustomCodecOutputUnchanged() throws Exception {
+        byte[] compressedPayload = {0x00, (byte) 0xFF, 0x02};
+        ZLinkStreamCompressionCodec codec =
+                new ZLinkStreamCompressionCodec() {
+                    @Override
+                    public byte[] compress(byte[] payload) {
+                        return compressedPayload.clone();
+                    }
+
+                    @Override
+                    public byte[] decompress(byte[] payload) {
+                        return payload;
+                    }
+                };
+        try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {
+            ZLinkStreamConnector connector =
+                    createConnector(
+                            options(
+                                    server.endpoint(),
+                                    ZLinkStreamDispatchMode.IMMEDIATE,
+                                    false,
+                                    false,
+                                    ZLinkStreamCompression.LZ4,
+                                    codec));
+            ConnectorTestAwait.await(connector.connect());
+
+            var sentFrame = server.readApplicationFrameAsync();
+            connector.send(payload("CustomCompressed", "larger-before-compression"))
+                    .compress()
+                    .submit();
+
+            var sent = sentFrame.join();
+            assertArrayEquals(compressedPayload, sent.payload());
+            assertTrue(
+                    (sent.header().flags() & ZLinkStreamWireProtocol.FLAG_PAYLOAD_COMPRESSED) != 0);
+        }
+    }
+
+    @Test
     void customCompressionCodecHandlesOutboundAndInboundPayloads() throws Exception {
         PrefixCompressionCodec codec = new PrefixCompressionCodec("java");
         try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {

@@ -64,6 +64,7 @@ final class ZLinkStreamConnectorPayloadCodec {
         } catch (ZLinkStreamException alreadyCoded) {
             throw alreadyCoded;
         } catch (RuntimeException failure) {
+            // The connector contract sets no decompression size limit, so OutOfMemoryError propagates.
             throw ZLinkStreamException.of(
                     ZLinkStreamErrorCode.DECOMPRESSION_FAILED,
                     "stream payload decompression failed",
