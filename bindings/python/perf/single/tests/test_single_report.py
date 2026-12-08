@@ -151,48 +151,94 @@ def test_render_single_report_accepts_effective_overrides(
 
 
 @pytest.mark.parametrize("sndhwm,rcvhwm", [(12, 0), (0, 24)])
-@pytest.mark.parametrize("command", ["render-single", "single-socket-options"])
-def test_rejects_nonzero_hwm(single_report_inputs, capsys, command, sndhwm, rcvhwm):
-    args, report, socket_options = single_report_inputs
+def test_standalone_rejects_nonzero_hwm(single_report_inputs, capsys, sndhwm, rcvhwm):
+    _, _, socket_options = single_report_inputs
     socket_options.write_text(
         SOCKET_OPTIONS_CSV.replace("sender,12,24,466", f"sender,{sndhwm},{rcvhwm},466"),
         encoding="utf-8",
     )
-    if command == "single-socket-options":
-        args = [command, "--socket-options", str(socket_options)]
     with pytest.raises(SystemExit) as result:
-        perf_report.main(args)
+        perf_report.main(["single-socket-options", "--socket-options", str(socket_options)])
     assert result.value.code == 2
     captured = capsys.readouterr()
     assert "nonzero HWM" in captured.err
     assert not captured.out
-    assert not report.exists()
 
 
-@pytest.mark.parametrize("status", ["success", "ok", "complete"])
-@pytest.mark.parametrize("missing", ["run", "role", "combination"])
-def test_rejects_missing_socket_options(single_report_inputs, capsys, status, missing):
+@pytest.mark.parametrize("sndhwm,rcvhwm", [(12, 0), (0, 24)])
+def test_report_records_nonzero_hwm(single_report_inputs, capsys, sndhwm, rcvhwm):
+    args, report, socket_options = single_report_inputs
+    socket_options.write_text(
+        SOCKET_OPTIONS_CSV.replace("sender,0,0,1024", f"sender,{sndhwm},{rcvhwm},1024", 1),
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit) as result:
+        perf_report.main(args)
+    assert result.value.code == 1
+    rendered = report.read_text(encoding="utf-8")
+    captured = capsys.readouterr()
+    assert captured.out == rendered
+    assert not captured.err
+    failures = rendered.split("## Failures\n", 1)[1].split("\n\n", 1)[0].splitlines()
+    hwm = f"nonzero HWM (SNDHWM={sndhwm}, RCVHWM={rcvhwm})"
+    assert f"- PAIR current tcp 64B: run 1, sender: {hwm}" in failures
+    assert any(
+        line.startswith("- DEALER_ROUTER_REQREP current inproc 4096B: ")
+        and "timeout" in line
+        and "run 1, sender: nonzero HWM (SNDHWM=12, RCVHWM=24)" in line
+        for line in failures
+    )
+    assert f"| PAIR | tcp | 64 | 1 | sender | {sndhwm} | {rcvhwm} | 1024 |" in rendered
+    assert "## Result Data" not in rendered
+    assert "- status: partial\n- expected_result_lines: 10\n- actual_result_lines: 0" in rendered
+
+
+@pytest.mark.parametrize("status", ["success", "ok", "complete", "fail"])
+@pytest.mark.parametrize("missing", ["run", "role", "combination", "empty"])
+def test_report_records_missing_socket_options(single_report_inputs, capsys, status, missing):
     args, report, socket_options = single_report_inputs
     cases = Path(args[args.index("--cases") + 1])
-    cases.write_text(f"PAIR,tcp,64,{status},\n", encoding="utf-8")
+    cases.write_text(f"PAIR,tcp,64,{status},\nPAIR,tcp,128,success,\n", encoding="utf-8")
+    metrics = Path(args[args.index("--metrics") + 1])
+    metric_rows = metrics.read_text(encoding="utf-8")
+    metrics.write_text(metric_rows + metric_rows.replace(",64,", ",128,"), encoding="utf-8")
     present = {
-        "run": ["PAIR,tcp,64,1,SOCKET_OPTIONS,sender,0,0,1024",
-                "PAIR,tcp,64,1,SOCKET_OPTIONS,receiver,0,0,1024"],
+        "run": SOCKET_OPTIONS_CSV.splitlines()[:2],
         "role": SOCKET_OPTIONS_CSV.splitlines()[:3],
         "combination": ["PAIR,inproc,64,1,SOCKET_OPTIONS,sender,0,0,1024"],
+        "empty": [],
     }
-    socket_options.write_text("\n".join(present[missing]) + "\n", encoding="utf-8")
+    socket_rows = present[missing]
+    if missing != "empty":
+        socket_rows += [line.replace(",64,", ",128,") for line in SOCKET_OPTIONS_CSV.splitlines()[:4]]
+    socket_options.write_text("\n".join(socket_rows) + "\n", encoding="utf-8")
     with pytest.raises(SystemExit) as result:
-        perf_report.main(args + ["--allow-manual-socket-overrides"])
-    assert result.value.code == 2
+        perf_report.main(args)
+    assert result.value.code == 1
+    rendered = report.read_text(encoding="utf-8")
     captured = capsys.readouterr()
-    assert "missing SOCKET_OPTIONS" in captured.err
-    assert "PAIR,tcp,64" in captured.err
-    assert not captured.out
-    assert not report.exists()
+    assert captured.out == rendered
+    assert not captured.err
+    failures = rendered.split("## Failures\n", 1)[1].split("\n\n", 1)[0].splitlines()
+    missing_roles = {
+        "run": "run 2, sender; run 2, receiver",
+        "role": "run 2, receiver",
+        "combination": "run 1, sender; run 1, receiver; run 2, sender; run 2, receiver",
+        "empty": "run 1, sender; run 1, receiver; run 2, sender; run 2, receiver",
+    }[missing]
+    assert failures[0] == f"- PAIR current tcp 64B: missing SOCKET_OPTIONS for {missing_roles}"
+    assert "RESULT,current,PAIR,tcp,64," not in rendered
+    assert "- status: partial\n- expected_result_lines: 10\n" in rendered
+    if missing == "empty":
+        assert len(failures) == 2
+        assert "- actual_result_lines: 0\n" in rendered
+    else:
+        assert len(failures) == 1
+        assert rendered.count("RESULT,current,PAIR,tcp,128,") == 5
+        assert "- actual_result_lines: 5\n" in rendered
 
 
-@pytest.mark.parametrize("target", ["cases", "socket-options", "standalone"])
+@pytest.mark.parametrize("target", ["cases", "standalone"])
 def test_rejects_empty_input(single_report_inputs, capsys, target):
     args, report, socket_options = single_report_inputs
     if target == "cases":
@@ -206,6 +252,27 @@ def test_rejects_empty_input(single_report_inputs, capsys, target):
     assert result.value.code == 2
     captured = capsys.readouterr()
     assert "empty" in captured.err
+    assert not captured.out
+    assert not report.exists()
+
+
+@pytest.mark.parametrize("row,error", [
+    ("PAIR,tcp,64,1,SOCKET_OPTIONS,sender,0,0", "invalid SOCKET_OPTIONS row"),
+    ("PAIR,tcp,64,1,WRONG_TAG,sender,0,0,1024", "invalid SOCKET_OPTIONS row"),
+    ("PAIR,tcp,64,1,SOCKET_OPTIONS,sender,bad,0,1024", "must be integers"),
+    ("PAIR,tcp,64,0,SOCKET_OPTIONS,sender,0,0,1024", "expected a positive run"),
+    ("PAIR,tcp,64,1,SOCKET_OPTIONS,other,0,0,1024", "sender or receiver role"),
+])
+def test_report_rejects_malformed_socket_options(single_report_inputs, capsys, row, error):
+    args, report, socket_options = single_report_inputs
+    socket_rows = SOCKET_OPTIONS_CSV.replace("sender,12,24,466", "sender,0,0,466")
+    socket_options.write_text(f"{socket_rows}{row}\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as result:
+        perf_report.main(args)
+    assert result.value.code == 2
+    captured = capsys.readouterr()
+    assert f"{socket_options}:6:" in captured.err
+    assert error in captured.err
     assert not captured.out
     assert not report.exists()
 

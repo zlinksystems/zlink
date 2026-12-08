@@ -42,6 +42,8 @@ SINGLE_TABLE_HEADER_LINES = (
     "|----------|------------------|--------------|--------------|--------------|--------------|",
 )
 
+SINGLE_SOCKET_ROLES = ("sender", "receiver")
+
 MULTI_TABLE_HEADER_LINES = (
     "| Size     |         Throughput |      Bandwidth |  Lat.Mean(ms) |   Lat.P95(ms) |   Lat.P99(ms) |",
     "|----------|--------------------|----------------|---------------|---------------|---------------|",
@@ -89,10 +91,7 @@ def load_auto_hwm_detail_rows(path):
     return rows
 
 
-def single_socket_option_lines(
-    path=None, *, cases=None, runs=1, allow_manual_socket_overrides=False
-):
-    """Render socket records and check coverage when the execution plan is supplied."""
+def single_socket_option_lines(rows=(), *, allow_manual_socket_overrides=False):
     yield "## Socket Options"
     yield ""
     if allow_manual_socket_overrides:
@@ -100,15 +99,15 @@ def single_socket_option_lines(
         yield ""
     yield "| Pattern | Transport | Size(B) | Run | Role | SNDHWM | RCVHWM | Batch |"
     yield "| --- | --- | --- | --- | --- | --- | --- | --- |"
-    if path is None:
-        return
+    for row in rows:
+        cells = (cell.replace("\\", "\\\\").replace("|", r"\|") for cell in row[:4] + row[5:])
+        yield "| " + " | ".join(cells) + " |"
 
-    roles = ("sender", "receiver")
-    successful_cases = [
-        key for key, (status, _) in (cases or {}).items()
-        if status in ("success", "ok", "complete")
-    ]
-    observed = set()
+
+def _read_single_socket_options(path, *, allow_manual_socket_overrides):
+    socket_rows = []
+    observed = defaultdict(set)
+    failures = defaultdict(list)
     with open(path, newline="", encoding="utf-8") as fh:
         reader = csv.reader(fh)
         for row in reader:
@@ -122,24 +121,16 @@ def single_socket_option_lines(
                 size_value, run_value, send_hwm, recv_hwm = map(int, (size, run, sndhwm, rcvhwm))
             except ValueError as exc:
                 raise ValueError(f"{location}: size, run, SNDHWM and RCVHWM must be integers") from exc
-            if run_value < 1 or role not in roles:
+            if run_value < 1 or role not in SINGLE_SOCKET_ROLES:
                 raise ValueError(f"{location}: expected a positive run and sender or receiver role")
+            key = (pattern, transport, size_value)
+            observed[key].add((run_value, role))
             if (send_hwm or recv_hwm) and not allow_manual_socket_overrides:
-                raise ValueError(f"{location}: nonzero HWM (SNDHWM={sndhwm}, RCVHWM={rcvhwm})")
-            observed.add((pattern, transport, size_value, run_value, role))
-            cells = (cell.replace("\\", "\\\\").replace("|", r"\|") for cell in row[:4] + row[5:])
-            yield "| " + " | ".join(cells) + " |"
-
-    if not observed and (cases is None or successful_cases):
-        raise ValueError(f"{path}: empty SOCKET_OPTIONS input")
-    for pattern, transport, size in successful_cases:
-        for run in range(1, runs + 1):
-            for role in roles:
-                if (pattern, transport, size, run, role) not in observed:
-                    raise ValueError(
-                        f"{path}: missing SOCKET_OPTIONS for {pattern},{transport},{size},"
-                        f" run {run}, {role}"
-                    )
+                failures[key].append(
+                    f"run {run_value}, {role}: nonzero HWM (SNDHWM={sndhwm}, RCVHWM={rcvhwm})"
+                )
+            socket_rows.append(row)
+    return socket_rows, observed, failures
 
 
 def single_auto_hwm_detail_lines(patterns, msg_sizes, rows=None):
@@ -403,17 +394,15 @@ def render_single_report(args):
     runs = int(args.runs)
     if runs < 1:
         raise ValueError("--runs must be positive")
-    socket_options = list(single_socket_option_lines(
+    socket_rows, observed_sockets, socket_failures = _read_single_socket_options(
         args.socket_options,
-        cases=cases,
-        runs=runs,
         allow_manual_socket_overrides=args.allow_manual_socket_overrides,
-    ))
+    )
     expected = 0
     actual = 0
     lines = []
     result_lines = []
-    failures = []
+    failures = {}
 
     lines.extend(
         [
@@ -466,21 +455,32 @@ def render_single_report(args):
             for size in pattern_sizes[pattern]:
                 key = (pattern, transport, size)
                 status, reason = cases.get(key, ("fail", "missing_case_status"))
-                if status == "unsupported":
+                failure_reasons = socket_failures.pop(key, [])
+                if status == "unsupported" and not failure_reasons:
                     lines.append(
                         f"      | {size}B | UNSUPPORTED | UNSUPPORTED | "
                         "UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |"
                     )
                     continue
                 expected += len(REQUIRED_METRICS)
-                metric_values = {
-                    metric: _median(rows[key].get(metric, [])) for metric in REQUIRED_METRICS
-                }
-                complete_case = all(
-                    len(rows[key].get(metric, [])) == runs for metric in REQUIRED_METRICS
-                )
+                if all(len(rows[key].get(metric, [])) == runs for metric in REQUIRED_METRICS):
+                    observed = observed_sockets.get(key, ())
+                    missing = [
+                        f"run {run}, {role}"
+                        for run in range(1, runs + 1)
+                        for role in SINGLE_SOCKET_ROLES
+                        if (run, role) not in observed
+                    ]
+                    if missing:
+                        failure_reasons.append("missing SOCKET_OPTIONS for " + "; ".join(missing))
+                elif reason or not failure_reasons:
+                    failure_reasons.append(reason or "missing_result_lines")
+                complete_case = not failure_reasons
                 if complete_case:
                     actual += len(REQUIRED_METRICS)
+                    metric_values = {
+                        metric: _median(rows[key].get(metric, [])) for metric in REQUIRED_METRICS
+                    }
                     lines.append(_single_case_row(pattern, size, metric_values))
                     for metric in REQUIRED_METRICS:
                         result_lines.append(
@@ -488,17 +488,21 @@ def render_single_report(args):
                         )
                 else:
                     lines.append(f"      | {size}B | FAIL | FAIL | FAIL | FAIL | FAIL |")
-                    failures.append(
-                        f"{pattern} current {transport} {size}B: {reason or 'missing_result_lines'}"
-                    )
+                    failures[key] = failure_reasons
             lines.append(f"    Testing {transport}: Done")
         lines.append("")
 
+    # A socket-only combination can still have a policy violation.
+    expected += len(socket_failures) * len(REQUIRED_METRICS)
+    failures.update(socket_failures)
     if failures:
         lines.extend(["## Failures"])
-        lines.extend(f"- {failure}" for failure in failures)
+        for (pattern, transport, size), reasons in failures.items():
+            lines.append(f"- {pattern} current {transport} {size}B: " + "; ".join(reasons))
         lines.append("")
-    lines.extend(socket_options)
+    lines.extend(single_socket_option_lines(
+        socket_rows, allow_manual_socket_overrides=args.allow_manual_socket_overrides
+    ))
     lines.append("")
     lines.extend(_single_effective_options(args, "result"))
     lines.append("")
@@ -1021,8 +1025,17 @@ def main(argv=None):
         return
     if args.command == "single-socket-options":
         try:
-            lines = "\n".join(single_socket_option_lines(
+            socket_rows, _, failures = _read_single_socket_options(
                 args.socket_options,
+                allow_manual_socket_overrides=args.allow_manual_socket_overrides,
+            )
+            if not socket_rows:
+                raise ValueError(f"{args.socket_options}: empty SOCKET_OPTIONS input")
+            if failures:
+                (pattern, transport, size), reasons = next(iter(failures.items()))
+                raise ValueError(f"{args.socket_options}: {pattern},{transport},{size}, {reasons[0]}")
+            lines = "\n".join(single_socket_option_lines(
+                socket_rows,
                 allow_manual_socket_overrides=args.allow_manual_socket_overrides,
             ))
         except (ValueError, OSError, csv.Error) as exc:
