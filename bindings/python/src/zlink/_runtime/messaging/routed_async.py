@@ -1166,6 +1166,7 @@ class CompletionOwner:
             self._closing_entries = entries
             self._entries.clear()
             self._entries_by_id.clear()
+            self._early_writable.clear()
         for entry in entries:
             entry.shutdown()
 

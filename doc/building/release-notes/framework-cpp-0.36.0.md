@@ -27,6 +27,10 @@ Framework 0.36.0 uses the C++ binding 1.27.0 and Core 1.27.0.
 - `stream_t` exposes `connect_tokens_t connect_tokens () const;`, whose `try_verify` API is `std::optional<connect_token_claims_t> try_verify (std::span<const std::uint8_t> token, std::uint64_t client_id) const;`. (#6568)
 - The runtime metrics include the `zlink.stream.connect_token.validations` counter. (#6614, #6616)
 
+## Known Limitations
+
+- Stream client→server throughput: the Framework reaches 30.15% of the C++ binding (C++ session-echo-only measurement, 1 KiB messages, 100 connections). The Framework sends typed JSON messages while the binding sends raw bytes. (#1644)
+
 ## Install
 
 Choose a Framework archive for your platform from the [GitHub Release](https://github.com/zlink-systems/zlink/releases/tag/framework-cpp%2Fv0.36.0).

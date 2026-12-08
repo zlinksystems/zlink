@@ -1,0 +1,55 @@
+name: Framework C++ main verify
+
+# Merge-queue batches have not run since 2026-12-06 and framework-cpp.yml has no main
+# push trigger, so C++ changes reached main without a Framework C++ run (#6699).
+# Its own push trigger keeps the path filter off the mergify/** batch trigger. The paths
+# are the inputs of the Linux job (sources, wire, spec and sample files the tests read,
+# fixtures, and the CI scripts and actions it calls); Windows-only inputs are left out.
+# The run is on refs/heads/main, so a successful job also saves the main sccache and
+# vcpkg caches (.github/actions/main-cache), and branch runs restore a cache that
+# follows main.
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/framework-cpp-main-verify.yml"
+      - ".github/workflows/framework-cpp.yml"
+      - ".github/workflows/framework-cpp-system-toolchain.cmake"
+      - ".github/actions/main-cache/**"
+      - ".github/actions/test-redis/**"
+      - ".github/actions/test-redis-cleanup/**"
+      - "VERSION"
+      - "core/**"
+      - "bindings/cpp/**"
+      - "framework/languages/cpp/**"
+      - "framework/runtime/**"
+      - "framework/wire.lock"
+      - "framework/doc/framework/common/spec/**"
+      - "framework/doc/framework/common/sample/**"
+      - "framework/test/fixtures/**"
+      - "scripts/wire/**"
+      - "scripts/ci/framework-cpp-*"
+      - "scripts/ci/setup-sccache.sh"
+      - "scripts/ci/vcpkg-install.sh"
+      - "scripts/ci/verify-framework-relocation-conformance.sh"
+      - "scripts/run-framework-relocation-conformance.mjs"
+      - "scripts/local-package/core/**"
+      - "scripts/local-package/cpp/**"
+      - "scripts/local-package/sync-version.py"
+
+permissions:
+  contents: read
+
+# One run at a time; a newer push waits instead of cancelling the run in progress.
+concurrency:
+  group: framework-cpp-main-verify
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    uses: ./.github/workflows/framework-cpp.yml
+    with:
+      queue_checks_only: true
+      # framework-cpp.yml cancels a run in progress in the same group; a unique key
+      # leaves the ordering to this workflow's concurrency group.
+      concurrency_key: framework-cpp-main-verify-${{ github.run_id }}

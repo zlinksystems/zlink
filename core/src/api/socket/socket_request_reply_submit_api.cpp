@@ -290,7 +290,7 @@ zlink_submit_result_t finish_request_submit_failure (
   const reqrep::pending_request_identity_t &identity_,
   zlink_completion_id_t reserved_completion_id_,
   zlink_completion_id_t *completion_id_out_,
-  zlink_submit_result_t failure_)
+  int failure_errno_)
 {
     // Another resolver may remove the pending entry while the send operation
     // is still unwinding. Close publishes `closing` before it discards pending
@@ -305,12 +305,16 @@ zlink_submit_result_t finish_request_submit_failure (
               submit_failure_before_erase_hook_userdata.load (
                 std::memory_order_acquire));
 #endif
-    if (reqrep::erase_socket_pending_request (state_, identity_))
-        return failure_;
-    {
+    // The failure result and errno are published as a pair after the erase
+    // and closing read, which may themselves overwrite errno.
+    bool keep_failure = reqrep::erase_socket_pending_request (state_, identity_);
+    if (!keep_failure) {
         std::lock_guard<std::mutex> lock (state_->mutex);
-        if (state_->closing)
-            return failure_;
+        keep_failure = state_->closing;
+    }
+    if (keep_failure) {
+        errno = failure_errno_;
+        return zlink::submit_result_internal::from_errno (failure_errno_);
     }
     if (completion_id_out_)
         *completion_id_out_ = reserved_completion_id_;
@@ -344,8 +348,7 @@ zlink_submit_result_t finish_dontwait_request_admission_failure (
     errno = normalized_errno;
     const zlink_submit_result_t failure = finish_request_submit_failure (
       ctx_.state, ctx_.identity, ctx_.reserved_completion_id,
-      ctx_.completion_id_out,
-      zlink::submit_result_internal::from_errno (normalized_errno));
+      ctx_.completion_id_out, normalized_errno);
     // The pending entry is resolved under the request admission; the
     // writable-wait registration below takes its own socket turn.
     ctx_.send_scope->reset ();
@@ -648,11 +651,11 @@ zlink_submit_result_t submit_request_record (
           &parts_[0], zlink::request_reply::request_type, request_seq) != 0) {
         // Failure cleanup keeps the admission but not the socket turn, as
         // after a physical attempt.
+        const int metadata_errno = errno;
         request_scope->unlock_sync ();
         return finish_request_submit_failure (
           request_state, pending_token.identity, reserved_completion_id,
-          completion_id_out_,
-          zlink::submit_result_internal::from_errno (errno));
+          completion_id_out_, metadata_errno);
     }
 
     zlink::socket_completion::request_writable_wait_t request_wait;
@@ -683,8 +686,7 @@ zlink_submit_result_t submit_request_record (
         }
         return finish_request_submit_failure (
           request_state, pending_token.identity, reserved_completion_id,
-          completion_id_out_,
-          zlink::submit_result_internal::from_errno (saved_errno));
+          completion_id_out_, saved_errno);
     }
     if (completion_id_out_)
         *completion_id_out_ = reserved_completion_id;
