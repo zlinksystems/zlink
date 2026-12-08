@@ -29,6 +29,40 @@ void LatestOnlyWhileBlocked() {
     CHECK(sent.size() == 2 && sent.back()[1] == 2);
 }
 
+void PacketCommitRetainsSuffixAndRotates() {
+    zlink_udp::ChannelLayer layer;
+    uint8_t body = 1;
+    for (const uint8_t channel : {0, 5, 255})
+        CHECK(layer.QueueUnreliable(channel, 0, 1, &body, 1));
+
+    // No transport capacity. The first candidate must remain pending.
+    CHECK(layer.SendFromPending([](auto) { return 0; }) == 0);
+    CHECK(layer.SendFromPending([&](auto next) {
+        std::vector<uint8_t> wire;
+        CHECK(next(wire) && wire[1] == 0);
+        CHECK(next(wire) && wire[1] == 5);
+        return 1;
+    }) == 1);
+
+    // Replace the unaccepted channel 5 and refill 0 before the next tick.
+    body = 2;
+    CHECK(layer.QueueUnreliable(5, 0, 1, &body, 1));
+    CHECK(layer.QueueUnreliable(0, 0, 1, &body, 1));
+    CHECK(layer.SendFromPending([&](auto next) {
+        std::vector<uint8_t> wire;
+        CHECK(next(wire) && wire[1] == 5 && wire.back() == 2);
+        CHECK(next(wire) && wire[1] == 255 && wire.back() == 1);
+        return 2;
+    }) == 2);
+    CHECK(layer.SendFromPending([&](auto next) {
+        std::vector<uint8_t> wire;
+        CHECK(next(wire) && wire[1] == 0 && wire.back() == 2);
+        CHECK(!next(wire));
+        return 1;
+    }) == 1);
+    CHECK(layer.SendFromPending([](auto) { CHECK(false); return 0; }) == 0);
+}
+
 void StaleInputsAndWrap() {
     zlink_udp::ChannelLayer sender;
     zlink_udp::ChannelLayer receiver;
@@ -52,6 +86,7 @@ void StaleInputsAndWrap() {
 int main() {
     LatestOnlyWhileBlocked();
     StaleInputsAndWrap();
+    PacketCommitRetainsSuffixAndRotates();
     if (failures) return 1;
     std::puts("channel tests passed: latest=1000 stale_seq=1 stale_gen=1 (reliable order and loss/delay are checked by interop_peer)");
     return 0;

@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
+#ifdef ZLINK_HAVE_UDP
+#include "transports/udp/udp_stream_peer.hpp"
+#include "issuer/secure_zero.h"
+#endif
 
 #include <limits.h>
 
@@ -139,6 +143,40 @@ int zlink::options_setsockopt_core_socket (
         case ZLINK_INTERNAL_OPT_STREAM_NOTIFY:
             return do_setsockopt_int_as_bool_strict (optval_, optvallen_, &self_->stream_notify);
 
+#ifdef ZLINK_HAVE_UDP
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_PRIVATE_KEY:
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_PREVIOUS_PRIVATE_KEY: {
+            auto &udp = self_->stream_udp;
+            const bool previous = option_ == ZLINK_INTERNAL_OPT_STREAM_UDP_PREVIOUS_PRIVATE_KEY;
+            auto *key = previous ? udp.previous_private_key : udp.private_key;
+            auto &present = previous ? udp.has_previous_private_key : udp.has_private_key;
+            if (previous && !optval_ && optvallen_ == 0) {
+                zlink_udp_secure_zero (key, sizeof udp.previous_private_key);
+                present = false;
+                return 0;
+            }
+            if (!optval_ || optvallen_ != sizeof udp.private_key)
+                break;
+            memcpy (key, optval_, optvallen_);
+            present = true;
+            return 0;
+        }
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_PROTOCOL_ID:
+            if (optval_ && optvallen_ == sizeof (uint64_t)) {
+                memcpy (&self_->stream_udp.protocol_id, optval_, optvallen_);
+                self_->stream_udp.has_protocol_id = true;
+                return 0;
+            }
+            break;
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_PUBLIC_ADDRESS:
+            if (optval_ && optvallen_ > 0 && optvallen_ < 64
+                && !memchr (optval_, '\0', optvallen_)) {
+                self_->stream_udp.public_address.assign (
+                  static_cast<const char *> (optval_), optvallen_);
+                return 0;
+            }
+            break;
+#endif
         case ZLINK_INTERNAL_OPT_STREAM_RECV_MODE:
             if (optvallen_ == sizeof (zlink_stream_recv_mode_t)) {
                 zlink_stream_recv_mode_t value =
@@ -311,6 +349,15 @@ int zlink::options_getsockopt_core_socket (
                 return 0;
             }
             break;
+#ifdef ZLINK_HAVE_UDP
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_UNRELIABLE_BODY:
+            if (optval_ && *optvallen_ == sizeof (uint32_t)) {
+                const uint32_t value = udp_stream_peer_t::max_unreliable_body;
+                memcpy (optval_, &value, sizeof value);
+                return 0;
+            }
+            break;
+#endif
         case ZLINK_INTERNAL_OPT_STREAM_RECV_MODE:
             if (*optvallen_ == sizeof (zlink_stream_recv_mode_t)) {
                 const zlink_stream_recv_mode_t value =

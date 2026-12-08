@@ -41,7 +41,6 @@ zlink::session_base_t *zlink::session_base_t::create (class io_thread_t *io_thre
                                                       const options_t &options_,
                                                       address_t *addr_)
 {
-    session_base_t *s = NULL;
     switch (options_.type) {
         case ZLINK_CORE_SOCKET_DEALER:
         case ZLINK_CORE_SOCKET_ROUTER:
@@ -51,15 +50,12 @@ zlink::session_base_t *zlink::session_base_t::create (class io_thread_t *io_thre
         case ZLINK_CORE_SOCKET_XSUB:
         case ZLINK_CORE_SOCKET_PAIR:
         case ZLINK_CORE_SOCKET_STREAM:
-            s = new (std::nothrow) session_base_t (io_thread_, active_, socket_, options_, addr_);
-            break;
+            return new session_base_t (io_thread_, active_, socket_, options_, addr_);
 
         default:
             errno = EINVAL;
             return NULL;
     }
-    alloc_assert (s);
-    return s;
 }
 
 zlink::session_base_t::session_base_t (class io_thread_t *io_thread_,
@@ -588,6 +584,9 @@ void zlink::session_base_t::engine_ready ()
         //  events can use them.
         pipes[0]->set_endpoint_pair (_engine->get_endpoint ());
         pipes[1]->set_endpoint_pair (_engine->get_endpoint ());
+#ifdef ZLINK_HAVE_UDP
+        pipes[1]->udp_stream_peer = _engine->udp_stream_peer ();
+#endif
 
         if (_pending_peer_socket_type != 0) {
             pipes[0]->set_peer_socket_type (_pending_peer_socket_type);

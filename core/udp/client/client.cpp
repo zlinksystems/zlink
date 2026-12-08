@@ -26,6 +26,13 @@ constexpr size_t MaxUnreliableBody = zlink_udp::InlinePayloadBytes - zlink_udp::
 #ifdef ZLINK_UDP_TEST_HOOKS
 thread_local uint16_t next_bind_port = 0;
 #endif
+#ifdef ZLINK_UDP_TEST_CORE_RUNTIME
+// The static fault-test executable binds Core before creating any clients.
+bool acquire_yojimbo() { return true; }
+void release_yojimbo() {}
+#else
+std::mutex yojimbo_mutex;
+size_t yojimbo_clients = 0;
 bool acquire_yojimbo() {
     std::lock_guard<std::mutex> lock(yojimbo_mutex);
     if (yojimbo_clients == 0 && !InitializeYojimbo()) return false;
@@ -36,6 +43,7 @@ void release_yojimbo() {
     std::lock_guard<std::mutex> lock(yojimbo_mutex);
     if (--yojimbo_clients == 0) ShutdownYojimbo();
 }
+#endif
 }
 struct zlink_udp_client {
     boost::asio::io_context io;

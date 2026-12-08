@@ -96,6 +96,11 @@ zlink::options_owner_t zlink::option_owner_of (int option_)
         case ZLINK_INTERNAL_OPT_PENDING_MAX_BYTES:
         case ZLINK_INTERNAL_OPT_STREAM_NOTIFY:
         case ZLINK_INTERNAL_OPT_STREAM_RECV_MODE:
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_PRIVATE_KEY:
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_PREVIOUS_PRIVATE_KEY:
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_PROTOCOL_ID:
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_MAX_UNRELIABLE_BODY:
+        case ZLINK_INTERNAL_OPT_STREAM_UDP_PUBLIC_ADDRESS:
         case ZLINK_INTERNAL_OPT_TYPE:
         case ZLINK_INTERNAL_OPT_ZMP_METADATA:
         case ZLINK_INTERNAL_OPT_RID_DUPLICATE_POLICY:
@@ -208,6 +213,11 @@ zlink::options_owner_t zlink::stream_option_owner_of (zlink_stream_option_t opti
     switch (option_) {
         case ZLINK_STREAM_OPT_NOTIFY:
         case ZLINK_STREAM_OPT_RECV_MODE:
+        case ZLINK_STREAM_OPT_UDP_PRIVATE_KEY:
+        case ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY:
+        case ZLINK_STREAM_OPT_UDP_PROTOCOL_ID:
+        case ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY:
+        case ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS:
             return options_owner_core_socket;
         default:
             return options_owner_unknown;
