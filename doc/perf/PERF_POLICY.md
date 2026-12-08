@@ -1353,7 +1353,7 @@ Saved result file: ... (status=partial)
 | 항목 | 규칙 |
 |------|------|
 | 스크립트 레벨 재시도 | 금지 — 실패한 pattern/transport/size 조합을 자동으로 다시 실행하지 않는다 |
-| 바이너리 내부 재시도 | 금지 — send/recv의 실제 실패나 benchmark case를 자동 재시도하지 않는다. C multi의 `EAGAIN`은 pending 상태로 기록하고 `PollOut` readiness에서 재개한다. suite가 허용한 binding async terminal의 ownership 이전 backpressure는 같은 logical operation의 flow-control continuation으로 처리한다. single one-way 송신의 transient 오류 재시도는 § 1.1.2가 고정한 1 ms 절차만 허용한다. 고정 횟수 retry와 무조건 즉시 반복은 금지한다 |
+| 바이너리 내부 재시도 | 금지 — send/recv의 실제 실패나 benchmark case를 자동 재시도하지 않는다. C multi의 `EAGAIN`은 pending 상태로 기록하고 `PollOut` readiness에서 재개한다. suite가 허용한 binding async terminal의 ownership 이전 backpressure는 같은 logical operation의 flow-control continuation으로 처리한다. single은 제출 거절(`BACKPRESSURED`)을 재시도하지 않고 실패로 끝낸다([PERF_SINGLE_TEST_POLICY.md](PERF_SINGLE_TEST_POLICY.md) §1.1.2). 고정 횟수 retry와 무조건 즉시 반복은 금지한다 |
 | 환경 변수 | `PERF_MULTI_ATTEMPTS`, `PERF_MULTI_STREAM_ATTEMPTS` 및 레거시 `PERF_MULTI_ATTEMPTS`, `PERF_MULTI_STREAM_ATTEMPTS`는 **삭제 대상**이다. 구현에 존재하면 제거해야 한다 |
 
 - **이유**: 재시도는 실패 원인을 숨긴다. 벤치마크 실패는 라이브러리 또는 환경의 실제 문제를 반영하며, 재시도로 통과시키면 회귀가 감지되지 않는다.

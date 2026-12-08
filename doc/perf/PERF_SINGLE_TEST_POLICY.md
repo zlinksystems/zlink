@@ -71,7 +71,8 @@ while now < active_deadline:
   대기하지 않는다. 제출 결과가 `BACKPRESSURED`이면 정책 위반(소켓 옵션 설정 누락)으로 실패
   처리한다.
 - 수신은 공개 수신 API를 쓴다. 묶음의 첫 메시지는 poller `POLLIN` 대기(timeout `-1`) 또는
-  blocking recv로, 나머지는 nonblocking recv drain으로 받는다. callback으로 data delivery를
+  blocking recv로, 나머지는 nonblocking recv drain으로 받는다. drain 중 아직 도착하지 않았으면(`NO_DATA`)
+  같은 스레드에서 blocking recv로 기다린다. callback으로 data delivery를
   집계하지 않는다.
 - request-reply 패턴: requester가 request N개를 제출하고, 같은 스레드가 replier 소켓에서 request
   N개를 받아 reply를 보내고, requester가 reply completion N개를 완료한다. 순서는 이 세 단계로
@@ -95,9 +96,11 @@ while now < active_deadline:
 | 값 | 규칙 | 근거(#6740 C 시제품 측정, ws2 Core 1.28.0, 666칸×3회) |
 |----|------|------|
 | 묶음 크기 N | `N = min(1024, max(1, floor(4 MiB / msg_size)))` — 64·256·1024·4096 B는 1024, 16384 B는 256, 65536 B는 64 | 64 B는 N=1024에서 포화(직전 N 대비 +1.8%), 1024 B는 N=1024가 관측 최고의 98%, 16384 B는 N=256이 최고. 측정한 크기에서 N=1 대비 RSS 증가는 최대 12.5 MiB(16384 B, N=256)였다 |
+| request-reply N | `N_rr = min(N, Core가 한 연결에서 동시에 받아 주는 request 수)` — 64·256·1024 B는 1024, 4096 B는 466, 16384 B는 7, 65536 B는 1 | Core는 HWM과 별개로 미해결 request를 연결마다 work budget 32 MiB·16,384건으로 제한한다(core/doc/spec/core/systems/06-auto-hwm.ko.md "Pending request 수용"). 수는 그 식에 2 part(payload+빈 tail), 64-bit `msg_t`를 넣은 값이며 Python·Java runner smoke에서 거절 위치가 일치했다(4096 B 467번째, 16384 B 8번째, 65536 B 2번째). Core 한도가 바뀌면 이 표를 함께 고친다 |
 | warmup | 1,000 ms. ready(PUBSUB는 settle) 뒤 같은 묶음 루프를 돌리고 집계하지 않는다 | 0·250·500·1,000 ms 비교에서 네 조합 모두 CV 2% 이하인 유일한 값 |
 | 측정 창 | `--duration` 기본 5초(변경 없음) | 1·3·5초 모두 전 칸 CV 2%를 만족하지 못했고 창 사이 차이가 잡음 안이었다. 편차는 runs median으로 줄인다 |
 
+- request-reply 패턴의 묶음 크기는 N 대신 N_rr이다. 65536 B의 N_rr=1은 §1.1.3이 정한 값이므로 §1.1.2의 RTT 루프 금지에 해당하지 않는다.
 - 모든 언어가 같은 N·warmup·창을 쓴다. C와 바인딩을 같은 값으로 재므로 lang÷C 비율이 비교 대상이다.
 - 65536 B에서 N=64의 C 처리량은 N=1보다 낮다(관측 최고의 58%). 같은 N을 쓰는 비교에는 영향이 없고,
   규칙 하나로 모든 크기를 정하기 위해 받아들인다.
