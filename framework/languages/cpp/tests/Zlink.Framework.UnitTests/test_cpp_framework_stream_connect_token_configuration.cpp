@@ -8,6 +8,9 @@
 #include <zlink/framework.hpp>
 #include <zlink/stream_connector.hpp>
 
+#include <atomic>
+#include <future>
+
 namespace zlink::framework::test::stream_connect_tokens
 {
 namespace
@@ -184,21 +187,45 @@ void shared_record ()
 {
     // One server instance keeps one consumption record (02-udp-transport.md:87,115): a TLS node
     // and a WebSocket node with the same Spot address, key and protocol ID accept a token once.
+    // This handler binds no Actor, so the token stays reserved only while the handler runs and is
+    // not committed; the TLS handler holds that reservation while the WebSocket node presents it.
     dispatch_executor_t executor;
     host_fixture_t fixture (options (), true, true, {}, {}, true);
-    fixture.session.handle = verify_token;
+    task_completion_source_t<void> reserved;
+    task_completion_source_t<void> release;
+    std::atomic<int> calls{0};
+    fixture.session.handle = [&] (stream_t &active, const message_t &message) -> task_t<void> {
+        const bool first = calls.fetch_add (1) == 0;
+        const auto presented = message.decode<std::vector<std::uint8_t>> ();
+        if (!active.connect_tokens ().try_verify (presented, client_id))
+            throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                         "Authentication failed.");
+        if (first) {
+            reserved.complete (result_t<void>::success ());
+            co_await release.task ();
+        }
+        co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
+    };
     fixture.start ();
     const auto token = issue ();
     auto tls = connect (fixture, node_name, true);
-    const auto accepted = authenticate (tls, auth_packet, token);
-    require (accepted && accepted.value () == "ok", "TLS node accepted the token");
-    tls.close ();
+    auto first = std::async (std::launch::async,
+                             [&] { return authenticate (tls, auth_packet, token); });
+    const auto entered = reserved.task ().result_for (3s);
+    if (!entered || !*entered) {
+        release.complete (result_t<void>::success ());
+        require (false, "TLS node reserved the token");
+    }
     auto websocket = connect (fixture, websocket_node_name, false);
     const auto spent = authenticate (websocket, auth_packet, token);
+    release.complete (result_t<void>::success ());
+    const auto accepted = first.get ();
+    require (accepted && accepted.value () == "ok", "TLS node accepted the token");
     require (!spent && spent.error ()->code == connector::error_code_t::remote_error
                && spent.error ()->message.find ("Authentication failed.") != std::string::npos,
-             "WebSocket node of the same server rejected the token the TLS node accepted");
+             "WebSocket node of the same server rejected the token the TLS node reserved");
     websocket.close ();
+    tls.close ();
     fixture.host.stop ();
 }
 
