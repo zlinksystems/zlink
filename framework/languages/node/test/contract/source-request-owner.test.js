@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { schemaPath } = require('../../scripts/wire-paths');
 const {
   ZLinkRequestSourceResolver
 } = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
@@ -27,7 +28,7 @@ const {
 const LEASE_TTL_MS = 1000;
 const schema = JSON.parse(
   fs.readFileSync(
-    path.resolve(__dirname, '../../../../runtime/protocol/service-wire-v1.schema.json'),
+    schemaPath('service-wire-v1.schema.json'),
     'utf8'
   )
 );

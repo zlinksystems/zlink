@@ -20,7 +20,7 @@ _Static_assert(ZLINK_UDP_OPEN_OK == 0 && ZLINK_UDP_OPEN_INVALID_ARGUMENT == -1 &
                ZLINK_UDP_OPEN_INVALID_TOKEN == -2 && ZLINK_UDP_OPEN_KEY_LENGTH == -3 &&
                ZLINK_UDP_OPEN_INTERNAL == -4, "open error values are part of the ABI");
 
-_Static_assert(ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS == 3600,
+_Static_assert(ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS == 60,
                "issuer maximum lifetime is part of the ABI");
 
 static int key_erasure_failed;
@@ -290,8 +290,8 @@ int main(void)
     CASE("user data length 257", data_len, 257, USER_DATA_TOO_LARGE);
     CASE("lifetime 0", lifetime, 0, INVALID_ARGUMENT);
     CASE("lifetime 1", lifetime, 1, OK);
-    CASE("lifetime 3600", lifetime, 3600, OK);
-    CASE("lifetime 3601", lifetime, 3601, INVALID_ARGUMENT);
+    CASE("lifetime 60", lifetime, 60, OK);
+    CASE("lifetime 61", lifetime, 61, INVALID_ARGUMENT);
     CASE("lifetime UINT32_MAX", lifetime, UINT32_MAX, INVALID_ARGUMENT);
     CASE("capacity 2047", capacity, 2047, BUFFER_TOO_SMALL);
     CASE("capacity 0", capacity, 0, BUFFER_TOO_SMALL);

@@ -51,7 +51,7 @@ perf runners. When C, C++, .NET, Java, Rust, Go, Node, or Python perf results
 are compared, their runner/process orchestration must match the C perf
 handshake before the numbers are treated as comparable.
 
-The fixed reference surface is:
+The multi reference surface is:
 
 - runner and benchmark process stdin/stdout tokens (`READY`, `CLIENT_READY`,
   `CLIENT_DONE`, `START`, `PHASE_ACTIVE`, `STOP`, `RESULT`);
@@ -76,34 +76,73 @@ Handshake changes are made in this order: update `bindings/c/perf` first, update
 `doc/perf/PERF_POLICY.md` and the suite policy, then port the same contract to
 other binding perf runners.
 
-## Socket Sizing Policy
+## Single measurement
 
-The default single and multi benchmark paths use context auto-HWM.
-Both runners default the context auto-HWM profile to `balanced`. Pass
-`--auto-hwm-profile compact`, `--auto-hwm-profile low_latency`,
-`--auto-hwm-profile balanced`, or `--auto-hwm-profile throughput` to select a
-different profile for a run. The same value can be supplied through
-`PERF_SINGLE_CTX_AUTO_HWM_PROFILE`, `PERF_MULTI_CTX_AUTO_HWM_PROFILE`, or the
-shared `PERF_CTX_AUTO_HWM_PROFILE`.
-Runner defaults do not inject numeric `SNDHWM`, `RCVHWM`, `SNDBUF`, or
-`RCVBUF` into benchmark sockets. If you need a manual override for debug,
-set `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` or
-`PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES=1` (or the shared
-`PERF_ALLOW_MANUAL_SOCKET_OVERRIDES=1`) and then pass explicit
-`PERF_SINGLE_*` / `PERF_MULTI_*` socket values. The runner option `--buf 128k`
-is a shortcut that sets both send and receive socket buffers to the same value;
-`--sndbuf` and `--rcvbuf` are still available when each direction needs a
-different value.
-Manual HWM values are bytes. The previous message-count meaning is not
-accepted. A former 1,000-message setting maps to `4,096,000` bytes when the
-4 KiB planning unit is used.
+`run_benchmarks.sh` and `run_benchmarks.ps1` launch a new process for each
+pattern, transport, size, and run. One application thread creates both sockets
+and handles all sends, receives, and request completions. Both sockets must
+report `CONNECTION_READY`. PUBSUB then waits for subscription propagation
+using `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` as defined by the
+[single test policy §7.2](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout).
 
-All single benchmarks use one context I/O thread by default. Pass
-`--io-threads` or set `PERF_IO_THREADS` only when intentionally running a
-non-baseline diagnostic.
+The benchmark runs the same batch loop for warmup and the active
+window (`--duration` or `PERF_SINGLE_DURATION_SECONDS`, default 5 seconds).
+Each batch sends N messages before receiving N messages. REQREP submits N
+requests, receives and replies to N requests, then pulls N completions on the
+same thread. When the window closes, the process finishes the current batch.
+Only valid measurement headers received or completed inside the active window
+contribute to throughput and latency. Latency includes time spent waiting
+within the batch.
 
-The auto-HWM detail table is printed after the result rows. It uses the cached
-runtime snapshots and includes the applied HWM and socket buffers.
+[Single test policy §1.1.3](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창)
+defines the warmup duration, one-way batch formula, and REQREP size table.
+REQREP accepts only the sizes listed there, including when a batch override
+is set. Use `--batch` (`-Batch` in PowerShell) or `PERF_SINGLE_BATCH` to
+apply a positive diagnostic batch size.
+The benchmark emits `SOCKET_OPTIONS,<sender|receiver>,<sndhwm>,<rcvhwm>,<N>`
+on stderr for each socket. The runner adds the pattern, transport, message size,
+and run number and passes the rows to the shared single report renderer. The
+Socket Options section lists the actual SNDHWM, RCVHWM, and N. The benchmark applies
+both HWMs as 0 (unlimited) before bind or connect and checks both sockets'
+readbacks unless manual overrides are enabled. Any BACKPRESSURED submission
+fails the case. Single defaults to one Core I/O thread. Use `--io-threads` or
+`PERF_IO_THREADS` for diagnostics.
+
+The measured wire message has two application parts, a payload with the
+29-byte measurement header and an empty tail. Use `--part-count 1` only for
+direct-send diagnostics. The
+[single test policy §7.2](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout)
+defines the socket send and receive timeout defaults.
+`PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` accept positive integers.
+Blocking receives, including REQREP request and completion waits, wait
+indefinitely within the measurement window. After the deadline, every receive
+tries `DONTWAIT` first, including when the finish budget has expired. When no
+message is queued, any blocking wait uses the time remaining until
+`deadline + RCVTIMEO`.
+REQREP uses the
+[Core default request timeout](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
+`PERF_SINGLE_PUBSUB_RCVTIMEO_MS` overrides the SUB batch finish timeout.
+`PERF_SINGLE_TIMEOUT_SECONDS` bounds the whole case. The
+[single test policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout)
+defines the case timeout and transport cooldown.
+
+Enable `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` for debug HWM and OS
+socket-buffer overrides. `--hwm` sets both defaults in bytes, and `--send-hwm`
+and `--recv-hwm` take precedence for each direction. Their environment
+equivalents are `PERF_SINGLE_HWM`, `PERF_SINGLE_SNDHWM` and
+`PERF_SINGLE_RCVHWM`. Use `--buf`, `--sndbuf`, or `--rcvbuf` or set
+`PERF_SINGLE_SNDBUF` and `PERF_SINGLE_RCVBUF` to control OS socket buffers.
+
+## Multi socket sizing
+
+Multi uses context auto-HWM with the `balanced` profile by default. Select a
+profile with `--auto-hwm-profile`, `PERF_MULTI_CTX_AUTO_HWM_PROFILE`, or
+`PERF_CTX_AUTO_HWM_PROFILE`. The auto-HWM detail table uses runtime snapshots
+to report applied HWM and socket buffers. For debug overrides set
+`PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES=1` or
+`PERF_ALLOW_MANUAL_SOCKET_OVERRIDES=1` and pass the corresponding
+`PERF_MULTI_*` socket values. Manual HWM values are bytes. The runner accepts
+`--buf` for both OS buffers and `--sndbuf` or `--rcvbuf` for each direction.
 
 OOM must not be avoided by lowering the official workload's send rate, payload
 size, client count, active duration, or concurrency. Each message-size phase
@@ -125,7 +164,7 @@ select the archive as an active baseline.
 
 ## Auto-HWM Profile Sweep
 
-Use `--auto-hwm-profile` or `PERF_CTX_AUTO_HWM_PROFILE` with benchmark message
+In multi, use `--auto-hwm-profile` or `PERF_CTX_AUTO_HWM_PROFILE` with benchmark message
 sizes to exercise the per-connection auto-HWM policy.
 The recommended sweep axes are:
 

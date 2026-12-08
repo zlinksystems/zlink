@@ -77,8 +77,34 @@ internal sealed class ZLinkStreamRuntimeManager(
             );
         }
 
+        // One connect token consumption record per server instance (02-udp-transport.md:87,115):
+        // nodes with the same Spot address, key and protocol share it.
+        var connectTokenRecords =
+            new Dictionary<
+                (string Spot, string Key, ulong Protocol),
+                ZLinkUdpConnectTokenRegistry
+            >();
         foreach (var streamNodeRegistration in registration.StreamNodes.Values)
         {
+            ZLinkConnectTokenVerificationRuntime? connectTokenVerification = null;
+            if (streamNodeRegistration.ConnectTokenVerification is { Enabled: true } tokens)
+            {
+                var recordKey = (
+                    tokens.SpotAddress!,
+                    Convert.ToHexString(tokens.Key!),
+                    tokens.ProtocolId!.Value
+                );
+                if (!connectTokenRecords.TryGetValue(recordKey, out var record))
+                {
+                    record = new ZLinkUdpConnectTokenRegistry(
+                        tokens.SpotAddress!,
+                        registration.TimeProvider.GetUtcNow(),
+                        registration.TimeProvider
+                    );
+                    connectTokenRecords.Add(recordKey, record);
+                }
+                connectTokenVerification = new ZLinkConnectTokenVerificationRuntime(tokens, record);
+            }
             var socket = state.Context.CreateStreamSocket(
                 streamNodeRegistration.StreamNodeName,
                 actorDispatchNode: null
@@ -100,7 +126,8 @@ internal sealed class ZLinkStreamRuntimeManager(
                     maxMessageSize: streamNodeRegistration.SocketConfig.MaxMessageSize,
                     applicationJobQueue: state.ApplicationJobQueue,
                     authenticationAdmission: authenticationAdmission,
-                    admissionQueue: queue
+                    admissionQueue: queue,
+                    connectTokenVerification: connectTokenVerification
                 );
             }
             catch (Exception error)

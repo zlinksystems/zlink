@@ -73,7 +73,6 @@ public final class LoginAdmission {
                         Duration.ofMillis(number("ZLINK_LOGIN_TIMEOUT_MS")),
                         defaults.maxReconnectAttempts(),
                         defaults.connectTimeout(),
-                        defaults.maxSendPayloadSize(),
                         false,
                         defaults.heartbeatInterval(),
                         defaults.heartbeatTimeout(),

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { describe, test } = require('node:test');
+const { test } = require('node:test');
 const {
   actor,
   clientId,
@@ -10,9 +10,11 @@ const {
 
 // The consumption key covers token[37..1085): nonce (24) + sealed private data (1024).
 // Offsets outside it are not authenticated by the AEAD and must not change the identity.
-describe('STREAM connect token consumption identity', { skip: nativeSkip }, () => {
-  for (const offset of [21, 1085, 1164, 2047]) {
-    test(`a one-bit change at unauthenticated offset ${offset} is rejected as spent`, async (t) => {
+for (const offset of [21, 1085, 1164, 2047]) {
+  test(
+    `a one-bit change at unauthenticated offset ${offset} is rejected as spent`,
+    { skip: nativeSkip },
+    async (t) => {
       const { connect, results } = fixture(t);
       const token = issue();
       const first = connect(async (context) => {
@@ -30,10 +32,14 @@ describe('STREAM connect token consumption identity', { skip: nativeSkip }, () =
       await second.dispatch();
       assert.deepEqual(second.errors, []);
       assert.deepEqual(results, ['accepted', 'spent']);
-    });
-  }
+    }
+  );
+}
 
-  test('a one-bit change at authenticated offset 61 is rejected as invalid_or_expired', async (t) => {
+test(
+  'a one-bit change at authenticated offset 61 is rejected as invalid_or_expired',
+  { skip: nativeSkip },
+  async (t) => {
     const { connect, results } = fixture(t);
     const token = issue();
     const first = connect(async (context) => {
@@ -51,5 +57,5 @@ describe('STREAM connect token consumption identity', { skip: nativeSkip }, () =
     await second.dispatch();
     assert.deepEqual(second.errors, []);
     assert.deepEqual(results, ['accepted', 'invalid_or_expired']);
-  });
-});
+  }
+);

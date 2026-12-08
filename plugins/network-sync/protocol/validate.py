@@ -30,10 +30,20 @@ def check(value, kind, definition, path):
     elif kind in definition['objects']:
         if not isinstance(value, dict):
             raise ValueError(f'{path}: expected object')
+        optional = definition.get('optional', {}).get(kind, [])
         for name, field_type in definition['objects'][kind].items():
             if name not in value:
+                if name in optional:
+                    continue
                 raise ValueError(f'{path}.{name}: required')
             check(value[name], field_type, definition, f'{path}.{name}')
+        if kind == 'Snapshot':
+            full = 'state' in value
+            delta = 'delta' in value
+            if full == delta:
+                raise ValueError(f'{path}: exactly one of state and delta is required')
+            if delta != ('base_tick' in value):
+                raise ValueError(f'{path}: base_tick goes with delta and only with delta')
         if kind == 'View' and int(value['from_tick']) >= int(value['to_tick']):
             raise ValueError(f'{path}: from_tick must be less than to_tick')
     elif kind in definition['enums']:

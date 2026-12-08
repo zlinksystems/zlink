@@ -106,7 +106,7 @@ suspend fun connectOnce(endpoint: String, playerId: String) {
     val connector = ZLinkStreamConnectorFactory.create(
         ZLinkStreamConnectorOptions(
             URI(endpoint), ZLinkStreamDispatchMode.IMMEDIATE, Duration.ofSeconds(5),
-            d.maxReconnectAttempts(), d.connectTimeout(), d.maxSendPayloadSize(),
+            d.maxReconnectAttempts(), d.connectTimeout(),
             d.heartbeatEnabled(), d.heartbeatInterval(), d.heartbeatTimeout(), false,
             d.reconnectInitialDelay(), d.reconnectMaxDelay(), d.reconnectBackoffFactor(),
         )

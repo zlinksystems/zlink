@@ -61,6 +61,7 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -265,18 +266,11 @@ final class ZLinkActorClientRuntimeTest {
 
     @Test
     void actorErrorPayloadFollowsSharedVectors() throws Exception {
-        var current = java.nio.file.Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null
-                && !java.nio.file.Files.isRegularFile(
-                        current.resolve("runtime/conformance/actor-error-payload-v1.json")))
-            current = current.getParent();
-        if (current == null) throw new IllegalStateException("Actor Error fixture was not found");
         var fixture =
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(
                                 java.nio.file.Files.readString(
-                                        current.resolve(
-                                                "runtime/conformance/actor-error-payload-v1.json")));
+                                        ZLinkWireFiles.conformance("actor-error-payload-v1.json")));
         for (var vector : fixture.get("cases")) {
             var parts = new java.util.ArrayList<Message>();
             for (var part : vector.get("parts"))
@@ -309,19 +303,11 @@ final class ZLinkActorClientRuntimeTest {
 
     @Test
     void actorReplyDecoderFollowsSharedFramingVectors() throws Exception {
-        var current = java.nio.file.Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null
-                && !java.nio.file.Files.isRegularFile(
-                        current.resolve("runtime/conformance/actor-reply-framing-v1.json"))) {
-            current = current.getParent();
-        }
-        if (current == null) throw new IllegalStateException("Actor reply fixture was not found");
         var fixture =
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(
                                 java.nio.file.Files.readString(
-                                        current.resolve(
-                                                "runtime/conformance/actor-reply-framing-v1.json")));
+                                        ZLinkWireFiles.conformance("actor-reply-framing-v1.json")));
         for (var vector : fixture.get("cases")) {
             var parts = new java.util.ArrayList<Message>();
             for (var part : vector.get("parts")) {

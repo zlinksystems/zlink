@@ -285,7 +285,7 @@ enum ZlinkStreamErrorCode {
   Disconnected = 'disconnected', ConfigurationError = 'configurationError',
   ValidationFailed = 'validationFailed', RequestTimeout = 'requestTimeout',
   ConnectTimeout = 'connectTimeout', FrameDecodeFailed = 'frameDecodeFailed',
-  FrameTooLarge = 'frameTooLarge', SendFailed = 'sendFailed',
+  SendFailed = 'sendFailed',
   CompressionFailed = 'compressionFailed', DecompressionFailed = 'decompressionFailed',
   TlsValidationFailed = 'tlsValidationFailed',
   UserCallbackFailed = 'userCallbackFailed',
@@ -340,8 +340,6 @@ interface ZlinkStreamConnectorOptions {
   readonly waitTimeoutMs?: number;
   readonly heartbeat?: ZlinkStreamHeartbeatOptions;
   readonly reconnect?: ZlinkStreamReconnectOptions;
-  readonly maxSendPayloadSize?: number;
-  readonly maxReceivePayloadSize?: number;
   readonly dispatchMode?: ZlinkStreamDispatchMode;
   readonly compression?: ZlinkStreamCompression;
   readonly compressionCodec?: ZlinkStreamCompressionCodec;
@@ -369,7 +367,7 @@ interface ZlinkStreamPayloadCodec {
 }
 interface ZlinkStreamCompressionCodec {
   compress(payload: Uint8Array): Uint8Array;
-  decompress(payload: Uint8Array, maxDecompressedSize: number): Uint8Array;
+  decompress(payload: Uint8Array): Uint8Array;
 }
 interface ZlinkStreamConnection {
   write(frame: Uint8Array, signal?: AbortSignal): Promise<void>;
@@ -389,8 +387,6 @@ interface RequiredZlinkStreamConnectorOptions {
   readonly waitTimeoutMs: number;
   readonly heartbeat: Required<ZlinkStreamHeartbeatOptions>;
   readonly reconnect: Required<ZlinkStreamReconnectOptions>;
-  readonly maxSendPayloadSize: number;
-  readonly maxReceivePayloadSize: number;
   readonly dispatchMode: ZlinkStreamDispatchMode;
   readonly compression: ZlinkStreamCompression;
   readonly compressionCodec?: ZlinkStreamCompressionCodec;

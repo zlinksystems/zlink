@@ -246,7 +246,6 @@ int verify_wait_connection_loss ()
 int verify_wait_observations (zlink::context_t &context,
                               const std::string &endpoint,
                               std::atomic_bool &compressed_send_seen,
-                              std::atomic_bool &compressible_large_send_seen,
                               std::atomic_bool &uncompressed_send_seen,
                               stream_connector_fixture::joining_thread_t &server_thread,
                               const zlink::stream_connector::connector_options_t &options,
@@ -380,36 +379,11 @@ int verify_wait_observations (zlink::context_t &context,
     if (!compressed_send_seen) {
         return fail (5);
     }
-    connector
-      .send (zlink::stream_connector::packet_t{"compressible.large",
-                                               {},
-                                               zlink::stream_connector::codec_t::raw,
-                                               false,
-                                               as_bytes (std::string (128, 'a'))})
-      .compress ()
-      .submit ();
-    const auto compressible_large_send_deadline =
-      std::chrono::steady_clock::now () + std::chrono::seconds (2);
-    while (!compressible_large_send_seen
-           && std::chrono::steady_clock::now () < compressible_large_send_deadline) {
-        std::this_thread::sleep_for (std::chrono::milliseconds (1));
-    }
-    const bool compressible_large_send_accepted = compressible_large_send_seen;
-    if (!compressible_large_send_accepted) {
-        connector
-          .send (zlink::stream_connector::packet_t{"compressible.fallback",
-                                                   {},
-                                                   zlink::stream_connector::codec_t::raw,
-                                                   false,
-                                                   as_bytes (std::string ("ok"))})
-          .submit ();
-    }
-
     if (const int failure = verify_request_terminal_races (); failure != 0)
         return failure;
     return verify_typed_send_and_request (
-      context, endpoint, compressed_send_seen, compressible_large_send_seen, uncompressed_send_seen,
-      server_thread, options, connector, compressible_large_send_accepted, runtime);
+      context, endpoint, compressed_send_seen, uncompressed_send_seen,
+      server_thread, options, connector, runtime);
 }
 
 int verify_manual_receive (
@@ -461,14 +435,6 @@ int verify_manual_receive (
         return fail (58);
     }
     receive_connector.close ();
-
-    connector
-      .send (zlink::stream_connector::packet_t{"oversized.payload",
-                                               {},
-                                               zlink::stream_connector::codec_t::raw,
-                                               false,
-                                               as_bytes (std::string (17, 'x'))})
-      .submit ();
 
     zlink::stream_connector::metadata_t oversized_metadata;
     oversized_metadata.with ("trace", std::string (9 * 1024, 'm'));

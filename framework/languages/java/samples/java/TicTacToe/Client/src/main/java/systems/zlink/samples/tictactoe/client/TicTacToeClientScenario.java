@@ -448,7 +448,6 @@ public final class TicTacToeClientScenario {
                                 TicTacToeSampleDefaults.RequestTimeout,
                                 2,
                                 Duration.ofSeconds(5),
-                                64 * 1024,
                                 false,
                                 Duration.ofSeconds(1),
                                 TicTacToeSampleDefaults.RequestTimeout.plusSeconds(5),

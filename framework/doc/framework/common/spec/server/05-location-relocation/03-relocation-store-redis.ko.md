@@ -316,7 +316,7 @@ golden fixture로 검증하는 key·저장 형식 — 만으로 다음을 확인
   배치 type이 없다.
 - Payload의 Redis key가 `{prefix}:{zlink-relocation-v1}:blob:{reference}` 형식을 따르고,
   raw-bytes `STRING`으로 `PSETEX` 또는 `SET`의 `PX` option을 사용해 저장된다 — 이 벡터는
-  store record golden fixture(`framework/runtime/protocol/golden/store-record-v1.json`)가
+  store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)가
   제공한다.
 - 인식하지 못하는 payload 형식을 만나면 명시적으로 실패하며, 옛 key 형식을 읽어 새
   `zlink-relocation-v1` 형식으로 변환하는 하위 호환 경로가 없다.

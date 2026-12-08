@@ -4,7 +4,7 @@
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/locations/location_repository.hpp"
 #include "runtime/locations/location_store_write.hpp"
-#include "../../../../../../runtime/protocol/generated/cpp/service_wire_constants.hpp"
+#include "../../../../../../runtime/wire/generated/cpp/service_wire_constants.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
 

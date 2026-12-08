@@ -79,7 +79,7 @@ Framework 0.35.0 uses the C++ binding 1.27.0 and Core 1.27.0.
 
 ## Known Limitations
 
-- In the measured 1 Mbps transfer of four 64 KiB reliable blocks (acknowledgment window 1), 5% packet loss produced a median receipt-only completion time of 1.633–1.656 times the 2.097152-second baseline across 200–250 ms retransmission intervals and three seeds. (#3816)
+- In the measured 1 Mbps transfer of four 64 KiB reliable blocks (acknowledgment window 1 and 4) at the product default send intervals (server 16 ms, client 2 ms), 5% packet loss produced a median receipt-only completion time of 1.53–1.57 times the 2.097152-second baseline over ten seeds, which does not reach the 1.5 target. Some seeds exceed 1.5 (maximum 1.695). A shorter server send interval meets the target in the test but costs considerably more server CPU, so this stays a known limit. (#3816, #6533)
 
 ## Install
 

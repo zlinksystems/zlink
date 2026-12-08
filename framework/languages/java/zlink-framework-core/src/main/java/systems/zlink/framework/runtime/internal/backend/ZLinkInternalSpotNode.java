@@ -358,6 +358,11 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
                         "local bound-Session async admission is unavailable"));
     }
 
+    default CompletionStage<Void> sendLocalActorBoundSessionAsync(
+            ZLinkBackendActorRef actor, List<Message> parts, int channel) {
+        return sendLocalActorBoundSessionAsync(actor, parts);
+    }
+
     /** Submits one remote bound-Session frame through binding-owned admission. */
     default CompletionStage<Void> sendRemoteActorBoundSession(
             ZLinkBackendActorRef actor, List<Message> parts) {

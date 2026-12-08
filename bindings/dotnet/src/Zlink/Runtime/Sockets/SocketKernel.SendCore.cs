@@ -7,12 +7,25 @@ namespace Systems.Zlink.Runtime.Sockets.Internal;
 
 internal sealed partial class SocketKernel
 {
+    private int SubmitSingleGuarded<TSubmitter>(Message message,
+        ref TSubmitter submitter, Context? context)
+        where TSubmitter : struct, INativeSinglePartSubmitter<TSubmitter>
+    {
+        // The keep-alive sits after the native call on the normal path only: an exception leaves
+        // the method before any native call is in flight, so no try/finally is needed and the
+        // JIT can keep this generic helper inlined on the send hot path.
+        var rc = SinglePartSubmit.Submit(message, ref submitter);
+        GC.KeepAlive(context);
+        GC.KeepAlive(_handle);
+        return rc;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void SendSingleCore(Message message, int flags)
     {
-        using var call = _handle.ReserveSubmit();
-        var submitter = new SendSingleSubmitter(call.Handle, flags);
-        var rc = SinglePartSubmit.Submit(message, ref submitter);
+        var handle = _handle.SubmitHandle(out var context);
+        var submitter = new SendSingleSubmitter(handle, flags);
+        var rc = SubmitSingleGuarded(message, ref submitter, context);
         if (rc != 0)
             throw ZlinkException.CreateSubmitException((SubmitResult)rc);
     }
@@ -20,17 +33,19 @@ internal sealed partial class SocketKernel
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private SendResult SendSingleResultCore(Message message, int flags)
     {
-        using var call = _handle.ReserveSubmit();
-        var submitter = new SendSingleSubmitter(call.Handle, flags);
-        return MapSendResult(SinglePartSubmit.Submit(message, ref submitter));
+        var handle = _handle.SubmitHandle(out var context);
+        var submitter = new SendSingleSubmitter(handle, flags);
+        var rc = SubmitSingleGuarded(message, ref submitter, context);
+        return MapSendResult(rc);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private SendResult SendSingleNoWaitResultCore(Message message)
     {
-        using var call = _handle.ReserveSubmit();
-        var submitter = new SendSingleNoWaitSubmitter(call.Handle);
-        return MapSendResult(SinglePartSubmit.Submit(message, ref submitter));
+        var handle = _handle.SubmitHandle(out var context);
+        var submitter = new SendSingleNoWaitSubmitter(handle);
+        var rc = SubmitSingleGuarded(message, ref submitter, context);
+        return MapSendResult(rc);
     }
 
     private void PublishSingleCore(string topic, Message message,
@@ -43,11 +58,11 @@ internal sealed partial class SocketKernel
     private unsafe void PublishSingleCore(byte[] topicUtf8, Message message,
         int flags)
     {
-        using var call = _handle.ReserveSubmit();
+        var handle = _handle.SubmitHandle(out var context);
         fixed (byte* topicPtr = topicUtf8)
         {
-            var submitter = new PublishSingleSubmitter(call.Handle, topicPtr, flags);
-            var rc = SinglePartSubmit.Submit(message, ref submitter);
+            var submitter = new PublishSingleSubmitter(handle, topicPtr, flags);
+            var rc = SubmitSingleGuarded(message, ref submitter, context);
             if (rc != 0)
                 throw ZlinkException.CreateSubmitException((SubmitResult)rc);
         }
@@ -62,12 +77,13 @@ internal sealed partial class SocketKernel
     private unsafe SendResult PublishNoWaitSingleCore(byte[] topicUtf8,
         Message message)
     {
-        using var call = _handle.ReserveSubmit();
+        var handle = _handle.SubmitHandle(out var context);
         fixed (byte* topicPtr = topicUtf8)
         {
-            var submitter = new PublishSingleSubmitter(call.Handle, topicPtr,
+            var submitter = new PublishSingleSubmitter(handle, topicPtr,
                 DontWaitFlag);
-            return MapSendResult(SinglePartSubmit.Submit(message, ref submitter));
+            var rc = SubmitSingleGuarded(message, ref submitter, context);
+            return MapSendResult(rc);
         }
     }
 
@@ -80,12 +96,12 @@ internal sealed partial class SocketKernel
     private unsafe void SendSingleCore(ref ZlinkRoutingId routingId,
         Message message, int flags)
     {
-        using var call = _handle.ReserveSubmit();
+        var handle = _handle.SubmitHandle(out var context);
         fixed (ZlinkRoutingId* routingIdPtr = &routingId)
         {
-            var submitter = new TargetedSendSingleSubmitter(call.Handle, routingIdPtr,
+            var submitter = new TargetedSendSingleSubmitter(handle, routingIdPtr,
                 flags);
-            var rc = SinglePartSubmit.Submit(message, ref submitter);
+            var rc = SubmitSingleGuarded(message, ref submitter, context);
             if (rc != 0)
                 throw ZlinkException.CreateSubmitException((SubmitResult)rc);
         }
@@ -95,24 +111,26 @@ internal sealed partial class SocketKernel
     private unsafe SendResult SendSingleResultCore(ref ZlinkRoutingId routingId,
         Message message, int flags)
     {
-        using var call = _handle.ReserveSubmit();
+        var handle = _handle.SubmitHandle(out var context);
         fixed (ZlinkRoutingId* routingIdPtr = &routingId)
         {
-            var submitter = new TargetedSendSingleSubmitter(call.Handle, routingIdPtr,
+            var submitter = new TargetedSendSingleSubmitter(handle, routingIdPtr,
                 flags);
-            return MapSendResult(SinglePartSubmit.Submit(message, ref submitter));
+            var rc = SubmitSingleGuarded(message, ref submitter, context);
+            return MapSendResult(rc);
         }
     }
 
     private unsafe SendResult SendSingleNoWaitResultCore(
         ref ZlinkRoutingId routingId, Message message)
     {
-        using var call = _handle.ReserveSubmit();
+        var handle = _handle.SubmitHandle(out var context);
         fixed (ZlinkRoutingId* routingIdPtr = &routingId)
         {
-            var submitter = new TargetedSendSingleNoWaitSubmitter(call.Handle,
+            var submitter = new TargetedSendSingleNoWaitSubmitter(handle,
                 routingIdPtr);
-            return MapSendResult(SinglePartSubmit.Submit(message, ref submitter));
+            var rc = SubmitSingleGuarded(message, ref submitter, context);
+            return MapSendResult(rc);
         }
     }
 

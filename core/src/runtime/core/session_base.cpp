@@ -588,6 +588,9 @@ void zlink::session_base_t::engine_ready ()
         //  events can use them.
         pipes[0]->set_endpoint_pair (_engine->get_endpoint ());
         pipes[1]->set_endpoint_pair (_engine->get_endpoint ());
+#ifdef ZLINK_HAVE_UDP
+        pipes[1]->udp_stream_peer = _engine->udp_stream_peer ();
+#endif
 
         if (_pending_peer_socket_type != 0) {
             pipes[0]->set_peer_socket_type (_pending_peer_socket_type);

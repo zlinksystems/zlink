@@ -9,7 +9,6 @@ final class ZLinkStreamConnectorConfiguration {
     private final URI endpoint;
     private final ZLinkStreamDispatchMode dispatchMode;
     private final Timeouts timeouts;
-    private final Limits limits;
     private final Heartbeat heartbeat;
     private final Reconnect reconnect;
     private final Transport transport;
@@ -24,7 +23,6 @@ final class ZLinkStreamConnectorConfiguration {
                         options.requestTimeout(),
                         options.waitTimeout(),
                         options.maxAdmissionWait());
-        this.limits = new Limits(options.maxSendPayloadSize(), options.maxReceivePayloadSize());
         this.heartbeat =
                 new Heartbeat(
                         options.heartbeatEnabled(),
@@ -81,12 +79,6 @@ final class ZLinkStreamConnectorConfiguration {
             throw ZLinkStreamException.validationFailed(
                     "maxReconnectAttempts must be unlimited or positive");
         }
-        if (options.maxSendPayloadSize() <= 0) {
-            throw ZLinkStreamException.validationFailed("maxSendPayloadSize must be positive");
-        }
-        if (options.maxReceivePayloadSize() <= 0) {
-            throw ZLinkStreamException.validationFailed("maxReceivePayloadSize must be positive");
-        }
         requireOption(options.compression(), "compression");
         if (options.compression() == ZLinkStreamCompression.LZ4
                 && options.compressionCodec() == null) {
@@ -113,10 +105,6 @@ final class ZLinkStreamConnectorConfiguration {
         return timeouts;
     }
 
-    Limits limits() {
-        return limits;
-    }
-
     Heartbeat heartbeat() {
         return heartbeat;
     }
@@ -134,8 +122,6 @@ final class ZLinkStreamConnectorConfiguration {
             Duration request,
             Duration waitForMessage,
             Duration maxAdmissionWait) {}
-
-    record Limits(int sendPayload, int receivePayload) {}
 
     record Heartbeat(boolean enabled, Duration interval, Duration timeout) {}
 

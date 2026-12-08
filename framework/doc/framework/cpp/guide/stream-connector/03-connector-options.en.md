@@ -55,7 +55,6 @@ auto connector = sc::connector_factory_t::create (options);
 | When receive callbacks run | pumped by the application |
 | Codec | JSON |
 | Compression | Lz4 |
-| Send and receive payload limits | 64KB each |
 | TLS certificate validation | on |
 
 The names differ per language, but the defaults are the same, because the same configuration has
@@ -137,12 +136,7 @@ configuration is rejected as a decompression error.
 
 A packet the server compressed is decompressed by the connector before the handler runs.
 
-## 9. Payload and Metadata Limits
-
-The send and receive payload limits are 64KB each and are adjustable. When a compressed frame
-arrives, the compressed payload on the wire and the decompressed result are each compared against
-the receive limit. An application that exchanges payloads larger than 64KB raises the value
-explicitly.
+## 9. Metadata Limit
 
 The metadata limit is 1024 bytes in total and **is not adjustable through an option.** Metadata is
 the place for small values such as a trace id, a locale, or a tenant id; larger data belongs in the
@@ -167,7 +161,7 @@ validation never connects.
 
 | Violation | Failure |
 |---|---|
-| A single value outside its range (negative timeout, zero payload limit) | validation failure |
+| A single value outside its range (such as a negative timeout) | validation failure |
 | Two items that disagree (endpoint scheme against transport, a transport the runtime does not support, a compression codec in a configuration with compression off) | configuration error |
 
 How those failures reach the caller, and how the code is read, are covered by

@@ -193,13 +193,11 @@ int verify_typed_connection_setup ()
         return fail (67);
     }
     std::atomic_bool compressed_send_seen{false};
-    std::atomic_bool compressible_large_send_seen{false};
     std::atomic_bool uncompressed_send_seen{false};
-    joining_thread_t server_thread ([&server, &compressed_send_seen, &compressible_large_send_seen,
-                                     &uncompressed_send_seen] {
+    joining_thread_t server_thread ([&server, &compressed_send_seen, &uncompressed_send_seen] {
         int handled = 0;
         std::string buffer;
-        while (handled < 4) {
+        while (handled < 3) {
             zlink::received_t inbound;
             if (server.recv (inbound) != 0) {
                 return;
@@ -212,11 +210,6 @@ int verify_typed_connection_setup ()
                     && frame->header.codec == zlink::stream_connector::codec_t::json
                     && frame->header.metadata.values.at ("trace") == "t1") {
                     compressed_send_seen = true;
-                }
-                if (frame->header.kind == zlink::stream_connector::message_kind_t::send
-                    && frame->compressed && frame->header.name == "compressible.large"
-                    && frame->payload == std::string (128, 'a')) {
-                    compressible_large_send_seen = true;
                 }
                 if (frame->header.kind == zlink::stream_connector::message_kind_t::send
                     && !frame->compressed && frame->header.name == "login.uncompressed"
@@ -243,7 +236,6 @@ int verify_typed_connection_setup ()
     zlink::stream_connector::connector_options_t options;
     options.endpoint = endpoint;
     options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::manual;
-    options.max_send_payload_size = 16;
     options.compression = zlink::stream_connector::compression_t::lz4;
 
     auto connector = zlink::stream_connector::connector_factory_t::create (options);
@@ -272,20 +264,17 @@ int verify_typed_connection_setup ()
         return failure;
     if (const int failure = verify_connection_callbacks (); failure != 0)
         return failure;
-    return verify_wait_observations (context, endpoint, compressed_send_seen,
-                                     compressible_large_send_seen, uncompressed_send_seen,
+    return verify_wait_observations (context, endpoint, compressed_send_seen, uncompressed_send_seen,
                                      server_thread, options, connector);
 }
 
 int verify_typed_send_and_request (zlink::context_t &context,
                                    const std::string &endpoint,
                                    std::atomic_bool &compressed_send_seen,
-                                   std::atomic_bool &compressible_large_send_seen,
                                    std::atomic_bool &uncompressed_send_seen,
                                    stream_connector_fixture::joining_thread_t &server_thread,
                                    const zlink::stream_connector::connector_options_t &options,
                                    zlink::stream_connector::connector_t &connector,
-                                   const bool &compressible_large_send_accepted,
                                    zlink::stream_connector::detail::connector_runtime_t &runtime)
 {
     connector.send (login_request_t{}).packet_name ("login.uncompressed").submit ();
@@ -302,9 +291,6 @@ int verify_typed_send_and_request (zlink::context_t &context,
     server_thread.join ();
     if (!compressed_send_seen || !uncompressed_send_seen) {
         return fail (27);
-    }
-    if (!compressible_large_send_accepted || !compressible_large_send_seen) {
-        return fail (179);
     }
 
     int compressed_dispatch_count = 0;

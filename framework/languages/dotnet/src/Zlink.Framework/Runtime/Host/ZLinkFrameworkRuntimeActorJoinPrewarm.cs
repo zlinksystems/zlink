@@ -116,7 +116,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             async ct =>
             {
                 var clock = Registration.TimeProvider;
-                var remaining = deadline - clock.GetElapsedTime(0, clock.GetTimestamp());
+                var remaining = _actorHandoffAdmissions.RemainingPreparationDelay(deadline);
                 if (remaining > TimeSpan.Zero)
                 {
                     try
@@ -128,7 +128,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                         return;
                     }
                 }
-                _actorJoinPrewarm.Release(handoffId);
+                await _actorHandoffAdmissions
+                    .ReleaseExpiredPrewarmAsync(handoffId, deadline, ReleaseActorJoinPrewarm)
+                    .ConfigureAwait(false);
             }
         );
     }

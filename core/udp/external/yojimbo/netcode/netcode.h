@@ -286,6 +286,10 @@ struct netcode_server_config_t
     void (*send_packet_override)(void*,struct netcode_address_t*,NETCODE_CONST uint8_t*,int);
     int (*receive_packet_override)(void*,struct netcode_address_t*,uint8_t*,int);
     int max_connect_token_lifetime;
+    uint8_t previous_private_key[NETCODE_KEY_BYTES];
+    int has_previous_private_key;
+    void (*token_rejected_callback)(void*,struct netcode_address_t*);
+    int validate_authenticated_issuance;
 };
 
 /*

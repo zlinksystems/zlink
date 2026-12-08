@@ -32,9 +32,9 @@ import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotCreateResponse;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -70,7 +70,12 @@ final class ZLinkRouteMeshPlacementConformanceTest {
 
     @Test
     void placementFollowsTheReportingMeshNode() throws Exception {
-        JsonNode fixture = new ObjectMapper().readTree(Files.readString(sharedFixture()));
+        JsonNode fixture =
+                new ObjectMapper()
+                        .readTree(
+                                Files.readString(
+                                        ZLinkWireFiles.conformance(
+                                                "route-mesh-placement-v1.json")));
         assertEquals("zlink.framework.route-mesh-placement", fixture.path("fixture").asText());
         assertEquals(1, fixture.path("version").asInt());
         for (JsonNode scenario : fixture.path("scenarios")) {
@@ -360,18 +365,6 @@ final class ZLinkRouteMeshPlacementConformanceTest {
 
     private static Duration millis(JsonNode lease, String field) {
         return Duration.ofMillis(lease.path(field).asLong());
-    }
-
-    private static Path sharedFixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/conformance/route-mesh-placement-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared RouteMesh placement fixture was not found");
     }
 
     public record JoinRequest(String spotId) {}

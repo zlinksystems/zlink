@@ -126,9 +126,7 @@ final class KotlinConnectorWrapperTest {
     }
 
     @Test
-    fun kotlinCompressionDslPreservesReceivedMessageAndAdmissionWaitLimits() {
-        //  수신 한도를 기본값과 다르게 두어야 복사가 그 값을 보존하는지 볼 수 있다.
-        //  `ZLinkStreamConnectorOptions`의 구성 요소 순서를 그대로 따른다.
+    fun kotlinCompressionDslPreservesAdmissionWait() {
         val connectorOptions =
             ZLinkStreamConnectorOptions(
                 URI.create("tcp://127.0.0.1:7200"),
@@ -137,8 +135,6 @@ final class KotlinConnectorWrapperTest {
                 ofSeconds(5),
                 1,
                 ofSeconds(1),
-                64 * 1024,
-                32 * 1024,
                 true,
                 ofSeconds(1),
                 ofSeconds(5),
@@ -155,14 +151,8 @@ final class KotlinConnectorWrapperTest {
             )
 
         //  Java spec 03 12: 옵션을 복사하는 확장은 지금 정의된 옵션을 모두 보존한다.
-        //  수신 한도도 그중 하나다.
-        assertEquals(32 * 1024, connectorOptions.maxReceivePayloadSize())
-        assertEquals(32 * 1024, connectorOptions.withoutStreamCompression().maxReceivePayloadSize())
         assertEquals(ofSeconds(2), connectorOptions.withoutStreamCompression().maxAdmissionWait())
-        assertEquals(
-            32 * 1024,
-            connectorOptions.withDefaultStreamCompression().maxReceivePayloadSize(),
-        )
+        assertEquals(ofSeconds(2), connectorOptions.withDefaultStreamCompression().maxAdmissionWait())
         assertEquals(ZLinkStreamCompression.LZ4, connectorOptions.compression())
         assertNotNull(connectorOptions.compressionCodec())
     }
@@ -246,11 +236,12 @@ final class KotlinConnectorWrapperTest {
                 connector.connect().await()
                 assertTrue(connector.isConnected)
 
-                connector.send(payload("Echo", "send")).await()
+                val largeMessage = "a".repeat(256 * 1024)
+                connector.send(payload("Echo", largeMessage)).await()
                 val sent = server.readApplicationFrame()
                 assertEquals(1, sent.kind)
                 assertEquals("Echo", sent.name)
-                assertEquals("send", sent.payload.toString(StandardCharsets.UTF_8))
+                assertEquals(largeMessage, sent.payload.toString(StandardCharsets.UTF_8))
 
                 val replyFuture =
                     async(Dispatchers.IO) { connector.request(payload("Echo", "request")).await() }
@@ -263,13 +254,13 @@ final class KotlinConnectorWrapperTest {
                         kind = 3,
                         requestSeq = request.requestSeq,
                         name = "",
-                        payload = "reply".toByteArray(StandardCharsets.UTF_8),
+                        payload = largeMessage.toByteArray(StandardCharsets.UTF_8),
                     )
                 )
 
                 val reply = replyFuture.await()
                 try {
-                    assertEquals("reply", reply.payload().toUtf8String())
+                    assertEquals(largeMessage, reply.payload().toUtf8String())
                 } finally {
                     reply.payload().close()
                 }
@@ -1131,8 +1122,6 @@ final class KotlinConnectorWrapperTest {
             TEST_TIMEOUT,
             1,
             TEST_TIMEOUT,
-            64 * 1024,
-            64 * 1024,
             false,
             ofSeconds(1),
             ofSeconds(5),
@@ -1155,10 +1144,14 @@ final class KotlinConnectorWrapperTest {
         override fun compress(payload: ByteArray): ByteArray =
             (prefix + payload.toString(StandardCharsets.UTF_8)).toByteArray(StandardCharsets.UTF_8)
 
-        override fun decompress(payload: ByteArray, maxDecompressedSize: Int): ByteArray {
+        override fun decompress(payload: ByteArray): ByteArray {
             val text = payload.toString(StandardCharsets.UTF_8)
             require(text.startsWith(prefix)) { "unexpected compression marker" }
-            val decoded = text.removePrefix(prefix).toByteArray(StandardCharsets.UTF_8)
+            return text.removePrefix(prefix).toByteArray(StandardCharsets.UTF_8)
+        }
+
+        override fun decompress(payload: ByteArray, maxDecompressedSize: Int): ByteArray {
+            val decoded = decompress(payload)
             require(decoded.size <= maxDecompressedSize) { "decompressed payload is too large" }
             return decoded
         }
