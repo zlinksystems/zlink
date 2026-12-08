@@ -6,7 +6,7 @@ Uses Core 1.29.0.
 
 ## Changes
 
-- Send, request, publish and reply read the native handle once and no longer take a per-call send reservation; Core decides the close race in one place (#6627).
+- No C++ binding source changes since 1.28.0.
 
 ## Core 1.29.0 included
 
