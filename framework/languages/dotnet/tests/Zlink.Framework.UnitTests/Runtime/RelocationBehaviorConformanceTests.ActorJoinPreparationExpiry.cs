@@ -301,7 +301,12 @@ public sealed partial class RelocationBehaviorConformanceTests
             }
             else
             {
-                Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion.Completion);
+                Assert.True(
+                    completion.Completion is ZLinkActorJoinCompletion.Accepted,
+                    $"Expected Accepted but the join completed on node '{completion.Node}' with "
+                        + $"{(completion.Completion is ZLinkActorJoinCompletion.Failed f ? $"Failed(Kind={f.Kind})" : completion.Completion.ToString())}; "
+                        + $"trace events: [{string.Join(", ", trace.Events)}]"
+                );
                 Assert.Equal("target", completion.Node);
                 Assert.Contains("targetStateRestored", trace.Events);
                 if (holdAdmissionLane)
