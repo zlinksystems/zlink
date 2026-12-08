@@ -28,7 +28,10 @@ def main(argv=None):
         def submit(parts):
             sender.send(b"SERVER").messages(*parts).submit_sync()
 
-        run_one_way("ROUTER_ROUTER", args, submit, receiver.recv_into, storage, routing_probe=True)
+        run_one_way(
+            "ROUTER_ROUTER", args, submit, receiver.recv_into, storage, receiver.options,
+            routing_probe=True,
+        )
 
 
 if __name__ == "__main__":

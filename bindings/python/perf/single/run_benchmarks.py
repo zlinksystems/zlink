@@ -17,8 +17,8 @@ if str(PERF_DIR) not in sys.path:
 
 from perf_metrics import (
     HEADER_SIZE,
-    SINGLE_ONE_WAY_BATCH_HELP,
-    SINGLE_REQREP_BATCH_HELP,
+    SINGLE_MANUAL_OVERRIDES,
+    SINGLE_POLICY_DOC,
     build_report_path,
     parse_result_lines,
     pattern_direction_label,
@@ -49,7 +49,10 @@ SOCKET_OVERRIDE_ENV = {
     "sndbuf": "PERF_SINGLE_SNDBUF",
     "rcvbuf": "PERF_SINGLE_RCVBUF",
 }
-MANUAL_OVERRIDES = "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES"
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1 (PERF_TRANSPORT_TRANSITION_MS).
+DEFAULT_TRANSPORT_TRANSITION_MS = 3000
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1 (ws/wss to inproc, as amended by #6755).
+SINGLE_WS_TO_INPROC_COOLDOWN_MS = 30_000
 
 
 @dataclass
@@ -82,7 +85,7 @@ def parse_args(argv):
     )
     parser.add_argument("--pattern", default="ALL")
     parser.add_argument("--duration", type=float, default=os.environ.get("PERF_SINGLE_DURATION_SECONDS") or "5",
-                        help="active window in seconds (default: 5, after a 1 s warmup)")
+                        help=f"active window in seconds. Warmup and duration: {SINGLE_POLICY_DOC} §1.1.3.")
     parser.add_argument("--msg-sizes", default=os.environ.get("PERF_MSG_SIZES") or DEFAULT_MSG_SIZES)
     parser.add_argument("--transports", default=os.environ.get("PERF_TRANSPORTS", ""))
     parser.add_argument("--runs", type=_positive_int, default=1)
@@ -95,7 +98,7 @@ def parse_args(argv):
     parser.add_argument("--io-threads", type=_positive_int, default=os.environ.get("PERF_IO_THREADS") or "1")
     parser.add_argument("--batch", type=_positive_int, default=os.environ.get("PERF_SINGLE_BATCH") or None,
                         help=f"diagnostic override (also PERF_SINGLE_BATCH). "
-                             f"{SINGLE_ONE_WAY_BATCH_HELP}. {SINGLE_REQREP_BATCH_HELP}.")
+                             f"Defaults: {SINGLE_POLICY_DOC} §1.1.3.")
     parser.add_argument("--pin-cpu", action="store_true", default=os.environ.get("PERF_TASKSET") == "1")
     parser.add_argument("--hwm", type=int, help="debug HWM fallback for both directions (default: 0)")
     parser.add_argument("--send-hwm", type=int, help="debug SNDHWM override")
@@ -103,7 +106,10 @@ def parse_args(argv):
     parser.add_argument("--buf", type=int, help="debug send/receive OS buffer fallback (default: -1)")
     parser.add_argument("--sndbuf", type=int, help="debug SNDBUF override")
     parser.add_argument("--rcvbuf", type=int, help="debug RCVBUF override")
-    parser.epilog = f"Debug socket overrides require {MANUAL_OVERRIDES}=1."
+    parser.epilog = (
+        f"Debug socket overrides require {SINGLE_MANUAL_OVERRIDES}=1. "
+        f"PERF_TRANSPORT_TRANSITION_MS: {SINGLE_POLICY_DOC} §7.1."
+    )
     args = parser.parse_args(argv)
     if not math.isfinite(args.duration) or args.duration <= 0:
         parser.error("--duration must be finite and > 0")
@@ -123,10 +129,10 @@ def parse_args(argv):
             parser.error("--transports must not be empty")
     else:
         args.transports = POLICY_TRANSPORTS[:-1] if sys.platform.startswith("win") else POLICY_TRANSPORTS
-    if os.environ.get(MANUAL_OVERRIDES) != "1" and any(
+    if os.environ.get(SINGLE_MANUAL_OVERRIDES) != "1" and any(
         getattr(args, name) is not None for name in (*SOCKET_OVERRIDE_ENV, "buf")
     ):
-        parser.error(f"manual socket options require {MANUAL_OVERRIDES}=1")
+        parser.error(f"manual socket options require {SINGLE_MANUAL_OVERRIDES}=1")
     if args.sndbuf is None:
         args.sndbuf = args.buf
     if args.rcvbuf is None:
@@ -213,7 +219,7 @@ def _build_options(args, env, timeout, transition_ms):
         "timeout_seconds": timeout,
         "io_threads": args.io_threads,
         "batch": args.batch if args.batch is not None else "size-based default",
-        "manual_socket_overrides": int(env.get(MANUAL_OVERRIDES) == "1"),
+        "manual_socket_overrides": int(env.get(SINGLE_MANUAL_OVERRIDES) == "1"),
         "patterns": ",".join(args.patterns),
         "transports": ",".join(args.transports),
         "msg_sizes": ",".join(map(str, args.msg_sizes)),
@@ -241,7 +247,9 @@ def main(argv=None):
             env[variable] = str(value)
 
     timeout = resolve_single_timeout_seconds(args.duration)
-    transition_ms = max(0, int(env.get("PERF_TRANSPORT_TRANSITION_MS") or "3000"))
+    transition_ms = max(
+        0, int(env.get("PERF_TRANSPORT_TRANSITION_MS") or DEFAULT_TRANSPORT_TRANSITION_MS)
+    )
     options = _build_options(args, env, timeout, transition_ms)
     fail_fast = env.get("PERF_FAIL_FAST") == "1"
     sections = []
@@ -333,9 +341,13 @@ def main(argv=None):
             append(f"    Testing {transport}: {suffix}")
             if fail_fast and failures:
                 break
-            if transition_ms and transport_index + 1 < len(args.transports):
-                append(f"    [transport cooldown {transition_ms}ms]")
-                time.sleep(transition_ms / 1000)
+            if transport_index + 1 < len(args.transports):
+                cooldown_ms = transition_ms
+                if transport in ("ws", "wss") and args.transports[transport_index + 1] == "inproc":
+                    cooldown_ms = max(cooldown_ms, SINGLE_WS_TO_INPROC_COOLDOWN_MS)
+                if cooldown_ms:
+                    append(f"    [transport cooldown {cooldown_ms}ms]")
+                    time.sleep(cooldown_ms / 1000)
         append()
 
     expected_cases = len(args.patterns) * len(args.transports) * len(args.msg_sizes) * args.runs

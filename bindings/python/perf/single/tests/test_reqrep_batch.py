@@ -26,28 +26,50 @@ class Request:
         self.parts = parts
         return self
 
-    def timeout(self, seconds):
-        assert seconds == 0.2
-        return self
 
+@pytest.mark.parametrize("deadline_ns,second_tail_empty,expected_samples", [
+    (102, True, [10, 11]), (101, True, [10]), (102, False, [10]),
+])
+def test_reqrep_submits_then_replies_then_harvests(
+    reqrep, monkeypatch, deadline_ns, second_tail_empty, expected_samples,
+):
+    from perf_metrics import stamp_payload
 
-def test_reqrep_submits_then_replies_then_harvests(reqrep, monkeypatch):
+    monkeypatch.setattr(reqrep, "measurement_parts", lambda payload: (payload, b""))
+    payloads = tuple(bytes(stamp_payload(
+        bytearray(64), phase=1, run_id=7, seq=seq, sent_ts_ns=90,
+    )) for seq in (1, 2))
+    labels = dict(zip(payloads, (b"a", b"b")))
     trace = []
     requests = deque()
     completions = deque()
     times = iter((100, 101))
-    monkeypatch.setattr(reqrep, "time", SimpleNamespace(monotonic_ns=times.__next__))
+
+    def now_ns():
+        timestamp = next(times)
+        trace.append(("completion", timestamp))
+        return timestamp
+
+    monkeypatch.setattr(reqrep, "time", SimpleNamespace(monotonic_ns=now_ns))
+    samples = []
+    measurement = SimpleNamespace(
+        payload=bytearray(64), run_id=7, args=SimpleNamespace(msg_size=64, batch=2),
+        sampler=SimpleNamespace(add=samples.append),
+    )
+
+    def stamp(payload, phase, run_id, seq, msg_size):
+        assert msg_size == len(payload)
+        stamp_payload(payload, phase, run_id=run_id, seq=seq, sent_ts_ns=90)
+
+    monkeypatch.setattr(reqrep, "stamp_single_payload", stamp)
 
     async def run():
         class Received:
-            def __iter__(self):
-                return iter(self.parts)
-
             def reply(self):
                 def submit():
                     payload, tail = op.parts
                     assert tail == b""
-                    trace.append(("reply", payload))
+                    trace.append(("reply", labels[payload]))
                     completions.append((self.reply_future, payload))
 
                 op = Request(submit)
@@ -56,51 +78,57 @@ def test_reqrep_submits_then_replies_then_harvests(reqrep, monkeypatch):
         def request():
             def submit():
                 payload, tail = op.parts
+                payload = bytes(payload)
                 assert tail == b""
-                trace.append(("request", payload))
+                trace.append(("request", labels[payload]))
                 future = asyncio.get_running_loop().create_future()
-                requests.append((op.parts, future))
+                requests.append(((payload, tail), future))
                 return zlink.RequestSubmission(zlink.SubmitResult.OK, None, future)
 
             op = Request(submit)
             return op
 
         def recv(received, *, flags=0):
-            received.parts, received.reply_future = requests.popleft()
             trace.append(("recv", int(flags)))
+            if flags == zlink.RecvFlags.DONT_WAIT:
+                return False
+            received.parts, received.reply_future = requests.popleft()
             return True
 
         def wait(events, timeout_ms):
-            assert timeout_ms == 200
+            assert timeout_ms == -1
             trace.append(("poll",))
             for future, payload in completions:
                 part = SimpleNamespace(
-                    data=payload, close=lambda data=payload: trace.append(("close", data))
+                    data=payload, close=lambda label=labels[payload]: trace.append(("close", label))
                 )
-                future.set_result((part,))
+                tail_empty = labels[payload] == b"a" or second_tail_empty
+                tail = SimpleNamespace(
+                    is_empty=lambda empty=tail_empty: empty,
+                    close=lambda: trace.append(("close tail",)),
+                )
+                future.set_result((part, tail))
             completions.clear()
             return 1
 
-        def record(parts, completed_ns):
-            trace.append(("completion", parts[0].data, completed_ns))
-
         reqrep._exchange(
-            request, recv, Received(), SimpleNamespace(wait=wait), object(), 200,
-            (b"a", b"b"), record,
+            request, recv, Received(), SimpleNamespace(wait=wait), object(),
+            measurement=measurement, phase=1, first_sequence=1, deadline_ns=deadline_ns,
         )
 
     asyncio.run(run())
     assert trace == [
         ("request", b"a"), ("request", b"b"),
         ("recv", 0), ("reply", b"a"),
-        ("recv", int(zlink.RecvFlags.DONT_WAIT)), ("reply", b"b"),
+        ("recv", int(zlink.RecvFlags.DONT_WAIT)), ("recv", 0), ("reply", b"b"),
         ("poll",),
-        ("completion", b"a", 100), ("close", b"a"),
-        ("completion", b"b", 101), ("close", b"b"),
+        ("completion", 100), ("close", b"a"), ("close tail",),
+        ("completion", 101), ("close", b"b"), ("close tail",),
     ]
+    assert samples == expected_samples
 
 
-def test_reqrep_stops_at_first_backpressured_submission(reqrep):
+def test_reqrep_stops_at_first_backpressured_submission(reqrep, monkeypatch):
     async def run():
         future = asyncio.get_running_loop().create_future()
 
@@ -109,9 +137,11 @@ def test_reqrep_stops_at_first_backpressured_submission(reqrep):
                 lambda: zlink.RequestSubmission(zlink.SubmitResult.BACKPRESSURED, None, future)
             )
 
-        def payloads():
-            yield b"a"
-            pytest.fail("submitted a second request after rejection")
+        requests = []
+
+        def stamp(*args):
+            requests.append(args)
+            assert len(requests) == 1
 
         def recv(*_args):
             pytest.fail("received requests after rejection")
@@ -119,9 +149,15 @@ def test_reqrep_stops_at_first_backpressured_submission(reqrep):
         def wait(*_args):
             pytest.fail("polled completions after rejection")
 
+        monkeypatch.setattr(reqrep, "stamp_single_payload", stamp)
+        measurement = SimpleNamespace(
+            payload=bytearray(64), run_id=7, args=SimpleNamespace(msg_size=64, batch=2),
+            sampler=SimpleNamespace(add=lambda _: None),
+        )
         with pytest.raises(RuntimeError, match="BACKPRESSURED"):
             reqrep._exchange(
-                request, recv, object(), SimpleNamespace(wait=wait), object(), 200, payloads()
+                request, recv, object(), SimpleNamespace(wait=wait), object(),
+                measurement=measurement,
             )
         assert future.cancelled()
 

@@ -8,7 +8,6 @@ from perf_common import (
     env_int,
     parse_single_args,
     perf_context,
-    resolve_single_recv_timeout_ms,
     run_one_way,
 )
 
@@ -26,16 +25,13 @@ def main(argv=None):
     ):
         publisher.pub_options.no_drop = bool(env_int("PERF_SINGLE_PUBSUB_XPUB_NODROP", 1))
         subscriber.set_subscription(TOPIC)
-        connect_pair(
-            publisher, subscriber, args, "pubsub",
-            receive_timeout_ms=resolve_single_recv_timeout_ms(pubsub=True),
-        )
+        connect_pair(publisher, subscriber, args, "pubsub")
         time.sleep(max(0, env_int("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000)) / 1000)
 
         def submit(parts):
             publisher.publish(TOPIC).messages(*parts).submit()
 
-        run_one_way("PUBSUB", args, submit, subscriber.subscribe_into, storage)
+        run_one_way("PUBSUB", args, submit, subscriber.subscribe_into, storage, subscriber.options)
 
 
 if __name__ == "__main__":

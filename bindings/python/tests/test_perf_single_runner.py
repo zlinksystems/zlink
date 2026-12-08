@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,28 +32,101 @@ class Part:
         return count
 
 
+@pytest.fixture
+def active_batch(perf_common, monkeypatch):
+    def run(frames, part_count):
+        monkeypatch.setattr(perf_common, "_MEASUREMENT_PART_COUNT", part_count)
+        monkeypatch.setattr(perf_common, "benchmark_run_id", lambda: 7)
+        monkeypatch.setattr(perf_common.time, "monotonic_ns", lambda: 102)
+        args = SimpleNamespace(msg_size=64, batch=len(frames))
+        frames = iter(frames)
+        recorded = []
+
+        def snapshot():
+            recorded.append((sampler.count, list(sampler.samples)))
+
+        def recv_into(storage, *, flags):
+            snapshot()
+            storage.parts = next(frames)
+            return True
+
+        def run_batch(measurement, pattern, batch):
+            nonlocal sampler
+            sampler = measurement.sampler
+            batch(1, 1, 103)
+            snapshot()
+
+        sampler = None
+        monkeypatch.setattr(perf_common.SingleMeasurement, "run", run_batch)
+        perf_common.run_one_way(
+            "PAIR", args, lambda parts: None, recv_into, SimpleNamespace(), SimpleNamespace(),
+        )
+        return recorded
+
+    return run
+
+
+@pytest.fixture
+def active_payload(perf_common):
+    from perf_metrics import stamp_payload
+
+    return stamp_payload(bytearray(64), phase=1, run_id=7, seq=1, sent_ts_ns=100)
+
+
 @pytest.mark.parametrize("part_count", [1, 2])
-def test_one_way_reads_only_valid_sized_headers(perf_common, monkeypatch, part_count):
-    monkeypatch.setattr(perf_common, "_MEASUREMENT_PART_COUNT", part_count)
-    measurement = perf_common.SingleMeasurement(SimpleNamespace(msg_size=64))
-    payload = perf_common.stamp_payload(
-        measurement.payload, phase=1, run_id=measurement.run_id, seq=1, sent_ts_ns=100
-    )
-    header, short, tail = Part(payload), Part(b"s"), Part(b"")
+def test_one_way_reads_only_valid_sized_headers(active_batch, active_payload, part_count):
+    header, short, tail = Part(active_payload), Part(b"s"), Part(b"")
     suffix = (tail,) if part_count == 2 else ()
 
-    assert not measurement.record((short, *suffix), 101, 102)
-    assert measurement.record((header, *suffix), 101, 102)
+    assert active_batch(((short, *suffix), (header, *suffix)), part_count) == [
+        (0, []), (0, []), (1, [2]),
+    ]
     assert (short.reads, header.reads, tail.reads) == (0, 1, 0)
-    assert measurement.sampler.samples == [1]
+
+
+def test_one_way_counts_valid_headers_with_repeated_sequence(active_batch, active_payload):
+    payload = Part(active_payload)
+    assert active_batch(((payload,), (payload,)), 1) == [(0, []), (1, [2]), (2, [2, 2])]
+
+
+@pytest.mark.parametrize("field_format,offset,value", [
+    ("<I", 0, 0), ("<B", 8, 2), ("<I", 9, 63), ("<I", 4, 9),
+])
+def test_batch_measurement_rejects_invalid_headers(
+    active_batch, active_payload, field_format, offset, value,
+):
+    struct.pack_into(field_format, active_payload, offset, value)
+
+    assert active_batch(((Part(active_payload),),), 1) == [(0, []), (0, [])]
+
+
+@pytest.mark.parametrize(
+    "shape", ["missing_tail", "nonempty_tail", "extra_part", "no_parts", "old_stop_token"],
+)
+def test_batch_measurement_discards_invalid_shape_and_counts_next_frame(active_batch, active_payload, shape):
+    from perf_stop_token import STOP_TOKEN
+
+    payload, tail = Part(active_payload), Part(b"")
+    invalid_parts = {
+        "missing_tail": (payload,),
+        "nonempty_tail": (payload, Part(b"tail")),
+        "extra_part": (payload, tail, tail),
+        "no_parts": (),
+        "old_stop_token": (Part(STOP_TOKEN),),
+    }
+
+    assert active_batch((invalid_parts[shape], (payload, tail)), 2) == [
+        (0, []), (0, []), (1, [2]),
+    ]
 
 
 def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common, monkeypatch):
-    args = SimpleNamespace(msg_size=64, batch=3, duration=1e-8, transport="tcp")
+    args = SimpleNamespace(msg_size=64, batch=3, duration=0.001, transport="tcp")
     monkeypatch.setattr(perf_common, "_MEASUREMENT_PART_COUNT", 2)
-    monkeypatch.setattr(perf_common, "WARMUP_NS", 10)
+    monkeypatch.setattr(perf_common, "SINGLE_WARMUP_MS", 1)
     now = 0
-    monkeypatch.setattr(perf_common.time, "monotonic_ns", lambda: now)
+    monkeypatch.setattr(perf_common.time, "monotonic_ns", lambda: now * 100_000)
+    monkeypatch.setenv("PERF_SINGLE_RCVTIMEO_MS", "17")
     results = []
     monkeypatch.setattr(perf_common, "print_result_lines", lambda *args: results.append(args))
 
@@ -60,6 +134,7 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
     arrivals = iter((8, 9, 10, 19, 20, 21))
     calls = []
     failed_drain = False
+    options = SimpleNamespace(receive_timeout_ms=-1)
 
     def submit(parts):
         calls.append("send")
@@ -67,27 +142,28 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
 
     def recv_into(storage, *, flags):
         nonlocal now, failed_drain
-        calls.append(flags)
+        calls.append((flags, options.receive_timeout_ms))
         assert submitted
-        if len(submitted) == 2 and flags == zlink.RecvFlags.DONT_WAIT and not failed_drain:
+        if now == 19 and flags == zlink.RecvFlags.DONT_WAIT and not failed_drain:
             failed_drain = True
             return False
         storage.parts = tuple(Part(part) for part in submitted.pop(0))
         now = next(arrivals)
         return True
 
-    perf_common.run_one_way("PAIR", args, submit, recv_into, SimpleNamespace(parts=()))
+    perf_common.run_one_way("PAIR", args, submit, recv_into, SimpleNamespace(), options)
 
     block, drain = zlink.RecvFlags.NONE, zlink.RecvFlags.DONT_WAIT
     assert calls == [
-        "send", "send", "send", block, drain, block, drain,
-        "send", "send", "send", block, drain, drain,
+        "send", "send", "send", (block, -1), (drain, -1), (drain, -1),
+        "send", "send", "send", (block, -1), (drain, -1), (block, 17), (drain, -1),
     ]
     assert not submitted
+    assert options.receive_timeout_ms == -1
     assert len(results) == 1
     assert results[0][:3] == ("PAIR", "tcp", 64)
     assert results[0][3]["throughput"] == 1 / args.duration
-    assert results[0][3]["latency"] == 9 / 1_000_000
+    assert results[0][3]["latency"] == 0.9
 
 
 @pytest.mark.parametrize(
@@ -103,6 +179,7 @@ def test_batch_cli_overrides_environment(perf_common, monkeypatch):
     monkeypatch.setenv("PERF_SINGLE_BATCH", "7")
     assert perf_common.parse_single_args([], pattern="PAIR").batch == 7
     assert perf_common.parse_single_args(["--batch", "2"], pattern="PAIR").batch == 2
+    assert perf_common.parse_single_args(["--batch", "2048"], pattern="PAIR").batch == 2048
     with pytest.raises(SystemExit):
         perf_common.parse_single_args(["--batch", "0"], pattern="PAIR")
 
@@ -124,6 +201,7 @@ def test_reqrep_batch_override_and_unknown_size(perf_common, monkeypatch):
     mode = {"pattern": "ROUTER_ROUTER_REQREP", "reqrep": True}
     assert perf_common.parse_single_args(args, **mode).batch == 7
     assert perf_common.parse_single_args([*args, "--batch", "2"], **mode).batch == 2
+    assert perf_common.parse_single_args([*args, "--batch", "2048"], **mode).batch == 2048
     with pytest.raises(SystemExit, match="2"):
         perf_common.parse_single_args(["--msg-size", "2048", "--batch", "2"], **mode)
 
@@ -147,15 +225,15 @@ def test_rejects_invalid_receive_timeout(perf_common, monkeypatch, pubsub, name,
 
 @pytest.mark.parametrize("pattern", ["PAIR", "DEALER_ROUTER_REQREP"])
 def test_measurement_requires_valid_active_messages(perf_common, monkeypatch, pattern):
-    args = SimpleNamespace(msg_size=64, batch=1, duration=1e-8, transport="tcp")
-    monkeypatch.setattr(perf_common.time, "monotonic_ns", iter((0, 0, 10, 10, 10, 20)).__next__)
-    monkeypatch.setattr(perf_common, "WARMUP_NS", 10)
+    args = SimpleNamespace(msg_size=64, batch=1, duration=0.001, transport="tcp")
+    ticks = iter(value * 1_000_000 for value in (0, 0, 1, 1, 1, 2))
+    monkeypatch.setattr(perf_common.time, "monotonic_ns", ticks.__next__)
+    monkeypatch.setattr(perf_common, "SINGLE_WARMUP_MS", 1)
     phases = []
     measurement = perf_common.SingleMeasurement(args)
 
-    def batch(phase, _sequence, deadline_ns):
+    def batch(phase, _sequence, _deadline_ns):
         phases.append(phase)
-        assert not measurement.record((), deadline_ns - 1, deadline_ns)
 
     with pytest.raises(RuntimeError, match=f"{pattern} benchmark did not receive any active message"):
         measurement.run(pattern, batch)
@@ -192,6 +270,7 @@ def test_connect_pair_sets_both_hwms_before_bind_and_connect(
         assert endpoint == "tcp://endpoint"
         for sock in (binder, connector):
             assert (sock.options.send_high_water_mark, sock.options.receive_high_water_mark) == expected
+            assert sock.options.receive_timeout_ms == -1
 
     def bind(endpoint):
         check_setup(endpoint)

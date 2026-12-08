@@ -14,11 +14,10 @@ from pathlib import Path
 
 
 DEFAULT_READY_TIMEOUT_MS = 1000
-SINGLE_REQREP_BATCH_BY_SIZE = {64: 1024, 256: 1024, 1024: 1024, 4096: 466, 16384: 7, 65536: 1}
-SINGLE_ONE_WAY_BATCH_HELP = "one-way default: min(1024, max(1, floor(4 MiB / message size)))"
-SINGLE_REQREP_BATCH_HELP = "REQREP default (bytes → batch): " + ", ".join(
-    f"{size}→{batch}" for size, batch in SINGLE_REQREP_BATCH_BY_SIZE.items()
-) + "; other sizes fail"
+SINGLE_POLICY_DOC = "doc/perf/PERF_SINGLE_TEST_POLICY.md"
+SINGLE_MANUAL_OVERRIDES = "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES"
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (N_rr, as amended by #6743).
+SINGLE_REQREP_BATCH = {64: 1024, 256: 1024, 1024: 1024, 4096: 466, 16384: 7, 65536: 1}
 HEADER_MAGIC = 0x5A4C4E4B
 HEADER_FORMAT = "<IIBIQq"
 _HEADER_STRUCT = struct.Struct(HEADER_FORMAT)
@@ -205,6 +204,12 @@ def _write_header(payload, phase, run_id, seq, msg_size, sent_ts_ns):
         seq,
         sent_ts_ns,
     )
+    return payload
+
+
+def stamp_single_payload(payload, phase, run_id, seq, msg_size):
+    """Stamp a single-runner message with its already validated header fields."""
+    _HEADER_PACK_INTO(payload, 0, HEADER_MAGIC, run_id, phase, msg_size, seq, time.monotonic_ns())
     return payload
 
 

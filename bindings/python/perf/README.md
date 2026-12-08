@@ -38,8 +38,7 @@ pattern-specific costs.
 
 `--pattern ALL` selects the five one-way patterns (`PAIR`, `PUBSUB`,
 `DEALER_DEALER`, `DEALER_ROUTER`, `ROUTER_ROUTER`) and two request-reply
-patterns (`DEALER_ROUTER_REQREP`, `ROUTER_ROUTER_REQREP`). All seven support
-`tcp`, `tls`, `ws`, `wss`, `inproc`, and `ipc` (`ipc` is skipped on Windows).
+patterns (`DEALER_ROUTER_REQREP`, `ROUTER_ROUTER_REQREP`).
 
 Policy transport matrix:
 
@@ -51,6 +50,8 @@ Policy transport matrix:
 - `DEALER_ROUTER_REQREP`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
 - `ROUTER_ROUTER_REQREP`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
 
+Windows runs skip `ipc`.
+
 Each pattern, transport, size, and run launches its own benchmark process.
 One thread creates and drives both sockets. Both sockets set `SNDHWM 0` and
 `RCVHWM 0` before binding or connecting. A rejected submission or nonzero HWM
@@ -61,7 +62,9 @@ that same thread. The official wire format has two application parts,
 `[payload, empty]`. `--part-count 1` selects a diagnostic wire format.
 
 After `CONNECTION_READY` and the PUBSUB-only settle, the benchmark runs the
-same batch loop for a fixed 1 s warmup. The active window defaults to 5 s.
+same batch loop during the warmup. The active window defaults to 5 s. See
+[the single policy §1.1.3](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창)
+for the warmup duration and batch size defaults.
 A batch that crosses the active deadline finishes before the process exits.
 Throughput and latency use only valid header messages received or replies
 completed during the active window. Invalid part counts, nonempty tails,
@@ -69,13 +72,7 @@ payload lengths, and headers are excluded. A case with zero valid active
 messages or completions fails. Latency includes batch wait time and serves as a
 reference metric.
 
-The one-way batch size defaults to `min(1024, max(1, floor(4 MiB / msg_size)))`.
-REQREP uses the policy table and rejects sizes outside the table.
-
-| REQREP message size (B) | 64 | 256 | 1024 | 4096 | 16384 | 65536 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Default batch | 1024 | 1024 | 1024 | 466 | 7 | 1 |
-
+REQREP rejects sizes outside the policy table.
 The official baseline uses these defaults. `--batch N` takes precedence over
 `PERF_SINGLE_BATCH` for diagnostic runs. Each case emits the actual batch size
 with the HWM readback on its `SOCKET_OPTIONS` line. The runner includes both
@@ -109,11 +106,17 @@ socket option for it.
 
 `PERF_SINGLE_TIMEOUT_SECONDS` sets the process timeout, defaulting to
 `max(30, ceil(duration * 6) + 15)` seconds. `PERF_TRANSPORT_TRANSITION_MS`
-sets the runner pause between transports, defaulting to 3000 ms. Send and
-receive timeouts default to 200 ms via `PERF_SINGLE_SNDTIMEO_MS` and
-`PERF_SINGLE_RCVTIMEO_MS`. PUBSUB receive timeout inherits the general
-receive timeout unless `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` is set. The effective
-receive timeout must be in 1–2,147,483,647 ms. Each socket waits up to `PERF_CONNECT_READY_TIMEOUT_MS` (default 1000 ms) for readiness.
+sets the runner pause between transports. See
+[the single policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout)
+for defaults, including the transition from `ws` or `wss` to `inproc`.
+`PERF_SINGLE_SNDTIMEO_MS` defaults to 200 ms.
+`PERF_SINGLE_RCVTIMEO_MS` bounds blocking receives for the remainder of a
+one-way batch after its first message. It defaults to 200 ms, and PUBSUB can
+override it with `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`. The effective receive
+timeout must be in 1–2,147,483,647 ms. The first receive in each one-way batch
+and the REQREP receive and completion waits block until ready. The runner's
+case timeout bounds a stalled case.
+Each socket waits up to `PERF_CONNECT_READY_TIMEOUT_MS` (default 1000 ms) for readiness.
 PUBSUB settles for `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` (default 1000 ms)
 and uses `PERF_SINGLE_PUBSUB_XPUB_NODROP` (default 1).
 `PERF_SINGLE_LATENCY_SAMPLE_CAP` defaults to 1,000,000 samples.

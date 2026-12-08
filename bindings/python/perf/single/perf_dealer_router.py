@@ -23,7 +23,10 @@ def main(argv=None):
         def submit(parts):
             dealer.send().messages(*parts).submit_sync()
 
-        run_one_way("DEALER_ROUTER", args, submit, router.recv_into, storage, routing_probe=True)
+        run_one_way(
+            "DEALER_ROUTER", args, submit, router.recv_into, storage, router.options,
+            routing_probe=True,
+        )
 
 
 if __name__ == "__main__":

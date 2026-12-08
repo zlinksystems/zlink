@@ -1,9 +1,10 @@
+import importlib.util
 import os
 import subprocess
 import sys
 import unittest
 from pathlib import Path
-import importlib.util
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,3 +76,42 @@ class PerfRunnerTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(expected_error, result.stderr)
+
+
+def test_single_runner_ws_inproc_cooldown(monkeypatch):
+    path = PERF_DIR / "single" / "run_benchmarks.py"
+    spec = importlib.util.spec_from_file_location("python_single_perf_runner", path)
+    assert spec and spec.loader
+    runner = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, runner)
+    spec.loader.exec_module(runner)
+
+    monkeypatch.setattr(runner, "configure_runtime", lambda *_: SimpleNamespace(path="", sha256=""))
+    monkeypatch.setattr(runner, "require_binding_runtime", lambda *_: None)
+    monkeypatch.setattr(
+        runner, "subprocess", SimpleNamespace(check_output=lambda *a, **kw: "test", DEVNULL=None),
+    )
+    events = []
+    monkeypatch.setattr(runner, "time", SimpleNamespace(perf_counter=lambda: 0, sleep=events.append))
+
+    def run_case(_env, _timeout, _pattern, transport, *_):
+        events.append(transport)
+        return runner.CaseResult("SKIP")
+
+    monkeypatch.setattr(runner, "_run_pattern", run_case)
+    argv = ["--pattern", "PAIR", "--msg-sizes", "64", "--smoke", "--transports"]
+    for transports, override, expected in (
+        ("tcp,ws,inproc", None, ["tcp", 3, "ws", 30, "inproc"]),
+        ("wss,inproc", "100", ["wss", 30, "inproc"]),
+        ("wss,inproc", "45000", ["wss", 45, "inproc"]),
+        ("wss,inproc", "0", ["wss", 30, "inproc"]),
+        ("ws,tcp,inproc", "0", ["ws", "tcp", "inproc"]),
+        ("ws,tcp,inproc", "100", ["ws", 0.1, "tcp", 0.1, "inproc"]),
+    ):
+        if override is None:
+            monkeypatch.delenv("PERF_TRANSPORT_TRANSITION_MS", raising=False)
+        else:
+            monkeypatch.setenv("PERF_TRANSPORT_TRANSITION_MS", override)
+        events.clear()
+        assert runner.main([*argv, transports]) == 0
+        assert events == expected

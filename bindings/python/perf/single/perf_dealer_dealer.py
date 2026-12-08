@@ -23,7 +23,7 @@ def main(argv=None):
         def submit(parts):
             sender.send().messages(*parts).submit_sync()
 
-        run_one_way("DEALER_DEALER", args, submit, receiver.recv_into, storage)
+        run_one_way("DEALER_DEALER", args, submit, receiver.recv_into, storage, receiver.options)
 
 
 if __name__ == "__main__":

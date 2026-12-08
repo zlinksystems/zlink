@@ -15,9 +15,9 @@ from perf_metrics import (
     HEADER_MAGIC,
     HEADER_SIZE,
     LatencySampler,
-    SINGLE_ONE_WAY_BATCH_HELP,
-    SINGLE_REQREP_BATCH_BY_SIZE,
-    SINGLE_REQREP_BATCH_HELP,
+    SINGLE_MANUAL_OVERRIDES,
+    SINGLE_POLICY_DOC,
+    SINGLE_REQREP_BATCH,
     _HEADER_UNPACK_FROM,
     benchmark_run_id,
     configure_tls_client,
@@ -27,13 +27,16 @@ from perf_metrics import (
     print_result_lines,
     resolve_single_connect_ready_timeout_ms,
     result_metrics,
-    stamp_payload,
+    stamp_single_payload,
     transport_endpoint,
 )
 
 _MEASUREMENT_PART_COUNT = 1 if os.environ.get("PERF_PART_COUNT") == "1" else 2
-WARMUP_NS = 1_000_000_000
-MANUAL_OVERRIDES = "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES"
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (warmup).
+SINGLE_WARMUP_MS = 1000
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (one-way batch N).
+SINGLE_BATCH_BYTE_BUDGET = 4 * 1024 * 1024
+SINGLE_BATCH_MAX = 1024
 
 
 def parse_single_args(argv, *, pattern, reqrep=False):
@@ -44,23 +47,22 @@ def parse_single_args(argv, *, pattern, reqrep=False):
         default=os.environ.get("PERF_SINGLE_DURATION_SECONDS") or "5",
     )
     parser.add_argument("--msg-size", type=int, default=256)
-    batch_help = SINGLE_REQREP_BATCH_HELP if reqrep else SINGLE_ONE_WAY_BATCH_HELP
     parser.add_argument(
         "--batch", type=int, default=os.environ.get("PERF_SINGLE_BATCH") or None,
-        help=f"override via --batch or PERF_SINGLE_BATCH ({batch_help})",
+        help=f"diagnostic override (also PERF_SINGLE_BATCH). Defaults: {SINGLE_POLICY_DOC} §1.1.3.",
     )
     args = parser.parse_args(argv)
     if not math.isfinite(args.duration) or args.duration <= 0:
         parser.error("--duration must be finite and > 0")
     if args.msg_size < HEADER_SIZE:
         parser.error(f"--msg-size must be >= {HEADER_SIZE}")
-    if reqrep and args.msg_size not in SINGLE_REQREP_BATCH_BY_SIZE:
+    if reqrep and args.msg_size not in SINGLE_REQREP_BATCH:
         parser.error(f"unsupported REQREP message size: {args.msg_size}")
     if args.batch is None:
         if reqrep:
-            args.batch = SINGLE_REQREP_BATCH_BY_SIZE[args.msg_size]
+            args.batch = SINGLE_REQREP_BATCH[args.msg_size]
         else:
-            args.batch = min(1024, max(1, (4 * 1024 * 1024) // args.msg_size))
+            args.batch = min(SINGLE_BATCH_MAX, max(1, SINGLE_BATCH_BYTE_BUDGET // args.msg_size))
     elif args.batch < 1:
         parser.error("--batch must be >= 1")
     return args
@@ -97,7 +99,7 @@ def resolve_single_recv_timeout_ms(*, pubsub=False):
     return timeout_ms
 
 
-def apply_single_socket_options(*sockets, receive_timeout_ms, manual_overrides):
+def apply_single_socket_options(*sockets, manual_overrides):
     send_hwm = recv_hwm = 0
     if manual_overrides:
         hwm = env_int("PERF_SINGLE_HWM", 0)
@@ -113,7 +115,7 @@ def apply_single_socket_options(*sockets, receive_timeout_ms, manual_overrides):
         options.send_high_water_mark = send_hwm
         options.receive_high_water_mark = recv_hwm
         options.send_timeout_ms = send_timeout_ms
-        options.receive_timeout_ms = receive_timeout_ms
+        options.receive_timeout_ms = -1
 
 
 def _wait_connection_ready(monitor, sock, event_mask):
@@ -133,13 +135,9 @@ def _wait_connection_ready(monitor, sock, event_mask):
     raise TimeoutError("timed out waiting for socket CONNECTION_READY")
 
 
-def connect_pair(binder, connector, args, prefix, *, receive_timeout_ms=None):
-    if receive_timeout_ms is None:
-        receive_timeout_ms = resolve_single_recv_timeout_ms()
-    manual_overrides = os.environ.get(MANUAL_OVERRIDES) == "1"
-    apply_single_socket_options(
-        binder, connector, receive_timeout_ms=receive_timeout_ms, manual_overrides=manual_overrides,
-    )
+def connect_pair(binder, connector, args, prefix):
+    manual_overrides = os.environ.get(SINGLE_MANUAL_OVERRIDES) == "1"
+    apply_single_socket_options(binder, connector, manual_overrides=manual_overrides)
     transport = args.transport
     endpoint = transport_endpoint(transport, prefix)
     configure_tls_server(binder, transport)
@@ -162,58 +160,18 @@ def connect_pair(binder, connector, args, prefix, *, receive_timeout_ms=None):
     print(f"SOCKET_OPTIONS,{bound_hwm[0]},{bound_hwm[1]},{args.batch}", file=sys.stderr, flush=True)
 
 
-def receive_batch(recv_into, storage, count):
-    """Receive the entire submitted batch using one caller-owned storage object."""
-    for index in range(count):
-        if index and recv_into(storage, flags=zlink.RecvFlags.DONT_WAIT):
-            yield storage
-            continue
-        # A TCP batch may still be arriving when the current readable run ends.
-        recv_into(storage, flags=zlink.RecvFlags.NONE)
-        yield storage
-
-
 class SingleMeasurement:
     def __init__(self, args):
         self.args = args
         self.run_id = benchmark_run_id()
         self.payload = new_payload(args.msg_size)
-        self.header = bytearray(HEADER_SIZE)
         self.sampler = LatencySampler(max(0, env_int("PERF_SINGLE_LATENCY_SAMPLE_CAP", 1_000_000)))
-
-    def stamp(self, phase, sequence):
-        return stamp_payload(self.payload, phase, run_id=self.run_id, seq=sequence)
-
-    def _read_header(self, parts, phase):
-        if len(parts) != _MEASUREMENT_PART_COUNT or (len(parts) == 2 and len(parts[1])):
-            return None
-        payload = parts[0]
-        if len(payload) != self.args.msg_size:
-            return None
-        if isinstance(payload, (bytes, memoryview)):
-            buffer = payload
-        else:
-            if payload.read_into(self.header) != HEADER_SIZE:
-                return None
-            buffer = self.header
-        magic, run_id, actual_phase, size, _, sent_ns = _HEADER_UNPACK_FROM(buffer, 0)
-        if (
-            magic != HEADER_MAGIC or run_id != self.run_id
-            or actual_phase != phase or size != self.args.msg_size
-        ):
-            return None
-        return sent_ns
-
-    def record(self, parts, completed_ns, deadline_ns):
-        sent_ns = self._read_header(parts, phase=1)
-        if sent_ns is None or completed_ns >= deadline_ns:
-            return False
-        self.sampler.add(max(0, completed_ns - sent_ns) if sent_ns > 0 else 0)
-        return True
 
     def run(self, pattern, batch):
         sequence = 1
-        for phase, elapsed_ns in ((0, WARMUP_NS), (1, int(self.args.duration * 1_000_000_000))):
+        warmup_ns = SINGLE_WARMUP_MS * 1_000_000
+        active_ns = int(self.args.duration * 1_000_000_000)
+        for phase, elapsed_ns in ((0, warmup_ns), (1, active_ns)):
             deadline_ns = time.monotonic_ns() + elapsed_ns
             while time.monotonic_ns() < deadline_ns:
                 batch(phase, sequence, deadline_ns)
@@ -230,18 +188,58 @@ class SingleMeasurement:
         print_result_lines(pattern, self.args.transport, self.args.msg_size, metrics)
 
 
-def run_one_way(pattern, args, submit, recv_into, storage, *, routing_probe=False):
+def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, routing_probe=False):
+    finish_timeout_ms = resolve_single_recv_timeout_ms(pubsub=pattern == "PUBSUB")
     measurement = SingleMeasurement(args)
+    payload = measurement.payload
+    run_id = measurement.run_id
+    msg_size = args.msg_size
+    batch_size = args.batch
+    outgoing = measurement_parts(payload)
+    part_count = len(outgoing)
+    header = bytearray(HEADER_SIZE)
+    stamp = stamp_single_payload
+    unpack_header = _HEADER_UNPACK_FROM
+    sample = measurement.sampler.add
+    now_ns = time.monotonic_ns
+    block = zlink.RecvFlags.NONE
+    drain = zlink.RecvFlags.DONT_WAIT
     if routing_probe:
         # A single routed send/receive verifies the route before warmup.
-        submit(measurement_parts(measurement.stamp(0, 0)))
-        recv_into(storage, flags=zlink.RecvFlags.NONE)
+        stamp(payload, 0, run_id, 0, msg_size)
+        submit(outgoing)
+        recv_into(storage, flags=block)
 
     def batch(phase, first_sequence, deadline_ns):
-        for sequence in range(first_sequence, first_sequence + args.batch):
-            submit(measurement_parts(measurement.stamp(phase, sequence)))
-        for received in receive_batch(recv_into, storage, args.batch):
-            if phase:
-                measurement.record(received.parts, time.monotonic_ns(), deadline_ns)
+        for sequence in range(first_sequence, first_sequence + batch_size):
+            stamp(payload, phase, run_id, sequence, msg_size)
+            submit(outgoing)
+        for index in range(batch_size):
+            if not index:
+                recv_into(storage, flags=block)
+            elif not recv_into(storage, flags=drain):
+                # Bound only the wait for the remainder of this batch.
+                recv_options.receive_timeout_ms = finish_timeout_ms
+                try:
+                    recv_into(storage, flags=block)
+                finally:
+                    recv_options.receive_timeout_ms = -1
+            if not phase:
+                continue
+            completed_ns = now_ns()
+            if completed_ns >= deadline_ns:
+                continue
+            parts = storage.parts
+            if len(parts) != part_count or (part_count == 2 and len(parts[1])):
+                continue
+            part = parts[0]
+            if len(part) != msg_size or part.read_into(header) != HEADER_SIZE:
+                continue
+            magic, actual_run, actual_phase, actual_size, _, sent_ns = unpack_header(header, 0)
+            if (
+                magic == HEADER_MAGIC and actual_run == run_id
+                and actual_phase == phase and actual_size == msg_size
+            ):
+                sample(completed_ns - sent_ns if 0 < sent_ns <= completed_ns else 0)
 
     measurement.run(pattern, batch)
