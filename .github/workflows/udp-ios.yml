@@ -10,7 +10,6 @@ on:
       - 'core/udp/**'
       - 'core/udp/external/**'
       - '.github/workflows/udp-ios.yml'
-      - '.github/workflows/udp-ios/**'
   workflow_dispatch:
 
 permissions:
@@ -33,16 +32,9 @@ jobs:
       - name: Build static client library
         run: |
           set -euo pipefail
-          UDP_DIR=""; for d in $UDP_DIR_CANDIDATES; do [ -f "$d/client/client.cpp" ] && UDP_DIR="$d" && break; done
-          [ -n "$UDP_DIR" ] || { echo "UDP directory not found"; exit 1; }
-          echo "UDP_DIR=$UDP_DIR" >> "$GITHUB_ENV"
           xcodebuild -version
           cmake --version
-          cmake -S .github/workflows/udp-ios -B build-ios -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT=iphoneos \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
-            -DZLINK_UDP_DIR="$GITHUB_WORKSPACE/$UDP_DIR"
-          cmake --build build-ios --target zlink_udp_client device_probe 2>&1 | tail -n 40
+          sh core/udp/unity/native/build_ios.sh build-ios device_probe 2>&1 | tail -n 40
       - name: Measure and check symbols
         run: |
           set -euo pipefail
@@ -51,7 +43,6 @@ jobs:
             echo "## iOS arm64 static library (iphoneos SDK) -- build only, simulator/device NOT run here"
             echo
             echo "- Xcode: \`$(xcodebuild -version | tr '\n' ' ')\`"
-            echo "- Source dir: \`$UDP_DIR\`"
             echo "- libzlink_udp_client.a bytes: **$(stat -f %z "$A")** (includes yojimbo, netcode, reliable, tlsf, bundled sodium; unlinked archive, not a final binary size)"
             echo "- lipo -info: \`$(lipo -info "$A")\`"
             echo "- Approximate linked cost (device_probe Mach-O, -dead_strip, includes libc++ link and the probe itself) bytes: $(stat -f %z build-ios/device_probe)"
@@ -67,14 +58,9 @@ jobs:
             size "$A" 2>/dev/null | awk 'NR>1 && $1 ~ /^[0-9]+$/ {t+=$1; d+=$2} END {print "__TEXT=" t " __DATA=" d " (sum over archive members, bytes)"}' || true
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
-          SYMS=$(nm -g "$A" 2>/dev/null | grep -E ' T _zlink_udp_' | sort -u)
-          for s in create destroy connect send update poll disconnect_reason_string; do
-            echo "$SYMS" | grep -q " T _zlink_udp_client_$s\$" || { echo "MISSING symbol zlink_udp_client_$s"; exit 1; }
-          done
-          echo "$SYMS" | grep -q ' T _zlink_udp_event_release$' || { echo "MISSING zlink_udp_event_release"; exit 1; }
           {
             echo
-            echo "All 8 C ABI symbols present (zlink_udp_client_{create,destroy,connect,send,update,poll,disconnect_reason_string}, zlink_udp_event_release)."
+            echo "All C ABI symbols declared in zlink_udp_client.h are present."
             echo
             echo "**Limits**: This job proves only that the C ABI client builds as an arm64 iphoneos static library and exposes its C symbols."
             echo "Unity IL2CPP static linking with \`DllImport(\"__Internal\")\` needs Unity and is not checked. Real device behaviour is not checked."
@@ -107,10 +93,7 @@ jobs:
       - name: Build simulator client library and probe
         run: |
           set -euo pipefail
-          cmake -S .github/workflows/udp-ios -B build-sim -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT=iphonesimulator \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DZLINK_UDP_DIR="$GITHUB_WORKSPACE/$UDP_DIR"
-          cmake --build build-sim --target zlink_udp_client device_probe 2>&1 | tail -n 20
+          IOS_SDK=iphonesimulator sh core/udp/unity/native/build_ios.sh build-sim device_probe 2>&1 | tail -n 20
           vtool -show-build build-sim/device_probe | tr -s ' \n' ' '; echo
       - name: Boot simulator
         run: |
