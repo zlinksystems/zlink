@@ -82,6 +82,13 @@ int set_socket_error (const boost::system::error_code &error_)
 
 namespace zlink
 {
+namespace
+{
+// Fixed maximum connect token lifetime (docs 02-udp-transport.md:112). netcode adds
+// the one-second issuer/netcode clock difference, so 61 s is accepted and 62 s rejected.
+constexpr int max_connect_token_lifetime_seconds = 60;
+}
+
 class udp_stream_engine_t final : public i_engine
 {
   public:
@@ -435,9 +442,7 @@ int asio_udp_listener_t::set_local_address (const char *address_)
 
     _endpoint = uri (local);
     auto transport_config = zlink_udp::Config (config.protocol_id);
-    // Fixed 60 s maximum token lifetime (02-udp-transport.md:97,112); netcode adds the
-    // one-second issuer/netcode clock difference.
-    transport_config.maxConnectTokenLifetime = 60;
+    transport_config.maxConnectTokenLifetime = max_connect_token_lifetime_seconds;
     _server.reset (new zlink_udp::FastTickServer (
       _allocator, config.private_key, advertised, transport_config, _adapter,
       zlink_udp::Now ()));
