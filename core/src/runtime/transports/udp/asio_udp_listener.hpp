@@ -7,6 +7,7 @@
 #include "server/message.hpp"
 
 #include <array>
+#include <chrono>
 #include <boost/asio/ip/udp.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <memory>
@@ -42,6 +43,7 @@ class asio_udp_listener_t final : public own_t
     void connected (int index_);
     void disconnected (int index_);
     void token_rejected (const yojimbo::Address &from_);
+    void report_suppressed_token_rejections ();
 
     io_thread_t *const _io_thread;
     socket_base_t *const _socket;
@@ -55,6 +57,9 @@ class asio_udp_listener_t final : public own_t
     // Each listener has one allocator owner, including in yojimbo debug builds.
     yojimbo::DefaultAllocator _allocator;
     std::unique_ptr<yojimbo::Server> _server;
+    std::chrono::steady_clock::time_point _auth_window_end{};
+    size_t _auth_events = 0;
+    uint64_t _auth_events_suppressed = 0;
     bool _stopped = false;
 };
 }

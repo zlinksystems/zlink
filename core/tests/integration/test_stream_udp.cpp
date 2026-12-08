@@ -449,6 +449,35 @@ void test_token_lifetime_limit ()
     TEST_ASSERT_EQUAL_UINT (0, rejected.routing_id.size);
 }
 
+void test_auth_rejection_events_are_bounded ()
+{
+    fixture_t fixture;
+    std::vector<client_t> clients;
+    for (uint64_t id = 1; id <= 12; ++id) {
+        clients.push_back (connect (id, fixture.token (id, wrong_key)));
+        TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update (clients.back ().get (), 100.1));
+    }
+
+    size_t auth_events = 0;
+    const auto drain_until = clock_type::now () + std::chrono::milliseconds (200);
+    fixture.while_until (nullptr, [&] {
+        zlink_monitor_event_t event = {};
+        while (zlink_socket_monitor_recv (fixture.monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT)
+               == ZLINK_RECV_OK) {
+            TEST_ASSERT_EQUAL_UINT (ZLINK_EVENT_HANDSHAKE_FAILED_AUTH, event.event);
+            TEST_ASSERT_EQUAL_UINT (0, event.routing_id.size);
+            ++auth_events;
+        }
+        return clock_type::now () >= drain_until;
+    });
+    TEST_ASSERT_EQUAL_UINT (8, auth_events);
+
+    // A later window can emit a new rejection.
+    std::this_thread::sleep_until (drain_until + std::chrono::seconds (1));
+    auto client = connect (13, fixture.token (13, wrong_key));
+    fixture.event (client.get (), ZLINK_EVENT_HANDSHAKE_FAILED_AUTH);
+}
+
 void test_unreliable_packet_overflow_is_deferred ()
 {
     fixture_t fixture;
@@ -601,13 +630,16 @@ void test_unreliable_channels ()
 }
 }
 
-int main ()
+int main (int argc, char **argv)
 {
+    if (UnityParseOptions (argc, argv) != 0)
+        return 1;
     std::setvbuf (stdout, nullptr, _IONBF, 0);
     UNITY_BEGIN ();
     RUN_TEST (test_reliable_frames_and_disconnect);
     RUN_TEST (test_token_reject_and_replay);
     RUN_TEST (test_token_lifetime_limit);
+    RUN_TEST (test_auth_rejection_events_are_bounded);
     RUN_TEST (test_unbind_closes_peer_and_releases_port);
     RUN_TEST (test_unreliable_channels);
     RUN_TEST (test_unreliable_packet_overflow_is_deferred);

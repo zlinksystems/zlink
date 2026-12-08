@@ -10,18 +10,24 @@
 #include "core/session_base.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "utils/ip_resolver.hpp"
+#include "utils/debug_log.hpp"
 #include "protocol/wire.hpp"
 #include "issuer/include/zlink_udp_issuer.h"
 #include "yojimbo_channel.h"
 
 #include <boost/asio/ip/v6_only.hpp>
 #include <chrono>
+#include <cinttypes>
 
 namespace
 {
 using boost::asio::ip::udp;
 constexpr std::chrono::milliseconds tick_interval (16);
 constexpr size_t receive_batch = 64;
+// Eight per second preserves a sample of failed handshakes while bounding
+// monitor traffic from unauthenticated datagrams independently of receive load.
+constexpr size_t auth_events_per_window = 8;
+constexpr std::chrono::seconds auth_window (1);
 
 struct yojimbo_runtime_t
 {
@@ -419,6 +425,7 @@ void asio_udp_listener_t::process_release_endpoint ()
     if (_stopped)
         return;
     _stopped = true;
+    report_suppressed_token_rejections ();
     _server->Stop ();
     _server.reset ();
     boost::system::error_code error;
@@ -479,6 +486,8 @@ void asio_udp_listener_t::receive_datagrams ()
 
 void asio_udp_listener_t::tick ()
 {
+    if (std::chrono::steady_clock::now () >= _auth_window_end)
+        report_suppressed_token_rejections ();
     _server->AdvanceTime (zlink_udp::Now ());
     _server->ReceivePackets ();
     for (auto *peer : _peers)
@@ -524,7 +533,25 @@ void asio_udp_listener_t::disconnected (int index_)
 
 void asio_udp_listener_t::token_rejected (const yojimbo::Address &from_)
 {
+    if (_auth_events == 0)
+        _auth_window_end = std::chrono::steady_clock::now () + auth_window;
+    if (_auth_events == auth_events_per_window) {
+        ++_auth_events_suppressed;
+        return;
+    }
+    ++_auth_events;
     _socket->event_handshake_failed_auth (
       endpoint_uri_pair_t (_endpoint, uri (from_), endpoint_type_bind), EACCES);
+}
+
+void asio_udp_listener_t::report_suppressed_token_rejections ()
+{
+    if (_auth_events_suppressed != 0) {
+        debug_fprintf ("ZLINK_DEBUG_UDP_AUTH", nullptr,
+                       "udp_auth_events_suppressed endpoint=%s count=%" PRIu64,
+                       _endpoint.c_str (), _auth_events_suppressed);
+    }
+    _auth_events_suppressed = 0;
+    _auth_events = 0;
 }
 }
