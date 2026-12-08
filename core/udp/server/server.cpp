@@ -13,7 +13,6 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <limits>
 #include <vector>
 #include <cstring>
@@ -129,11 +128,10 @@ private:
             const auto key = MakeTrafficKey(bytes.data(), from_.port());
             // Capped like the send side: spoofed sources must not grow the map without bound.
             if (amplification_probe_ && (traffic_.count(key) || traffic_.size() < MaxTrafficSources)) { auto &counts=traffic_[key]; counts.first=std::min<uint64_t>(std::numeric_limits<uint64_t>::max()-n,counts.first)+n; }
-            if (interval_ > zlink_udp::FastTickPolicy::Interval &&
-                zlink_udp::FastTickPolicy::IsLargeDatagram(buffer_.data(), n) &&
-                server_.GetNumConnectedClients() != 0 && large_datagrams_.size() < zlink_udp::Adapter::MaxQueuedPackets)
-                large_datagrams_.insert(key);
-            adapter_.Push(yojimbo::Address(bytes.data(),from_.port()),buffer_.data(),n);
+            const yojimbo::Address from(bytes.data(), from_.port());
+            if (interval_ > zlink_udp::FastTickPolicy::Interval)
+                fast_tick_.ObserveDatagram(server_, from, buffer_.data(), n);
+            adapter_.Push(from, buffer_.data(), n);
         } else if(ec!=boost::asio::error::operation_aborted &&
                   ec!=boost::asio::error::would_block && ec!=boost::asio::error::try_again) {
             ++receive_errors_;
@@ -243,13 +241,7 @@ private:
             if (base_tick || server_.GetNumConnectedClients() != 0) {
                 for (int i = 0; i < yojimbo::MaxClients; ++i) {
                     if (!server_.IsClientConnected(i)) continue;
-                    // Match datagram size to a connected slot and require reliable receive progress.
-                    if (!large_datagrams_.empty() && fast_tick_.HasNewPackets(server_, i)) {
-                        const auto *address = server_.GetClientAddress(i);
-                        if (large_datagrams_.count(MakeTrafficKey(address->data.ipv4, address->port)))
-                            fast_tick_.NoteLargeDatagram(i, now);
-                    }
-                    if (adaptive) recent_upload |= fast_tick_.RecentUpload(i, now);
+                    if (adaptive) recent_upload |= fast_tick_.ObserveReceiveProgress(server_, i, now);
                     if (base_tick) {
                         UpdateClient(i);
                         if (adaptive) fast_tick_.NoteSent(server_, i);
@@ -260,7 +252,6 @@ private:
                     }
                 }
             }
-            large_datagrams_.clear();
             if (base_tick && age_metrics_file) {
                 const auto now_us=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -289,7 +280,6 @@ private:
     boost::asio::io_context &io_; udp::socket socket_; boost::asio::steady_timer timer_; std::chrono::milliseconds interval_;
     Clock::time_point next_base_tick_;
     zlink_udp::FastTickPolicy fast_tick_;
-    std::unordered_set<TrafficKey, TrafficKeyHash> large_datagrams_;
     std::array<uint8_t,yojimbo::MaxAdapterPacketBytes + 1> buffer_{}; udp::endpoint from_;
     std::array<ReliablePeer,yojimbo::MaxClients> reliable_{};
     std::array<std::unique_ptr<zlink_udp::ChannelLayer>,yojimbo::MaxClients> incoming_{}, outgoing_{};

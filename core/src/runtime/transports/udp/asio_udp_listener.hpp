@@ -4,7 +4,7 @@
 #define ZLINK_ASIO_UDP_LISTENER_HPP_INCLUDED
 
 #include "core/own.hpp"
-#include "server/message.hpp"
+#include "server/fast_tick.hpp"
 
 #include <array>
 #include <chrono>
@@ -34,10 +34,12 @@ class asio_udp_listener_t final : public own_t
     void process_plug () override;
     void process_release_endpoint () override;
     void process_term (int linger_) override;
-    void schedule_tick ();
+    using clock_t = std::chrono::steady_clock;
+
+    void schedule_tick (clock_t::time_point deadline_);
     void wait_for_datagrams ();
     void receive_datagrams ();
-    void tick ();
+    void tick (clock_t::time_point started_);
     void send_datagram (const yojimbo::Address &to_, const uint8_t *data_,
                         int size_);
     void connected (int index_);
@@ -49,6 +51,7 @@ class asio_udp_listener_t final : public own_t
     socket_base_t *const _socket;
     boost::asio::ip::udp::socket _datagrams;
     boost::asio::steady_timer _timer;
+    clock_t::time_point _next_base_tick;
     std::string _endpoint;
     zlink_udp::Adapter _adapter;
     std::array<udp_stream_engine_t *, yojimbo::MaxClients> _peers{};
@@ -56,7 +59,8 @@ class asio_udp_listener_t final : public own_t
     std::array<zlink_udp::ReliableSendBudget, yojimbo::MaxClients> _budget;
     // Each listener has one allocator owner, including in yojimbo debug builds.
     yojimbo::DefaultAllocator _allocator;
-    std::unique_ptr<yojimbo::Server> _server;
+    std::unique_ptr<zlink_udp::FastTickServer> _server;
+    zlink_udp::FastTickPolicy _fast_tick;
     std::chrono::steady_clock::time_point _auth_window_end{};
     size_t _auth_events = 0;
     uint64_t _auth_events_suppressed = 0;

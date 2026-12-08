@@ -3,8 +3,10 @@
 
 #include "message.hpp"
 #include "reliable.h"
+#include "../external/yojimbo/source/yojimbo_address_conversion.h"
 
 #include <array>
+#include <bitset>
 #include <chrono>
 
 namespace zlink_udp {
@@ -52,6 +54,26 @@ public:
         return bytes >= LargeDatagramBytes && (data[0] & 0x0f) == NetcodePayloadPacket;
     }
 
+    void ObserveDatagram(FastTickServer &server, const yojimbo::Address &from,
+                         const uint8_t *data, size_t bytes) {
+        if (!IsLargeDatagram(data, bytes) || server.GetNumConnectedClients() == 0)
+            return;
+        for (int client = 0; client < server.GetMaxClients(); ++client) {
+            if (server.IsClientConnected(client) &&
+                from == yojimbo::AddressFromNetcode(*server.GetClientAddress(client))) {
+                large_datagram_.set(client);
+                return;
+            }
+        }
+    }
+
+    bool ObserveReceiveProgress(FastTickServer &server, int client, double now) {
+        if (large_datagram_[client] && HasNewPackets(server, client))
+            NoteLargeDatagram(client, now);
+        large_datagram_.reset(client);
+        return RecentUpload(client, now);
+    }
+
     void NoteLargeDatagram(int client, double now) {
         upload_until_[client] = now + HoldSeconds;
     }
@@ -76,11 +98,13 @@ public:
     }
 
     void Reset(int client) {
+        large_datagram_.reset(client);
         upload_until_[client] = 0;
         acked_received_[client] = 0;
     }
 
 private:
+    std::bitset<yojimbo::MaxClients> large_datagram_;
     std::array<double, yojimbo::MaxClients> upload_until_{};
     std::array<uint64_t, yojimbo::MaxClients> acked_received_{};
 };
