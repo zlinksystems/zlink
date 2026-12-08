@@ -94,12 +94,6 @@ public sealed record PerfOptions(
         int size)
     {
         ulong hwm = PerfEnv.ReadUInt64("PERF_SINGLE_HWM", 0);
-        const string receiveTimeoutEnv = "PERF_SINGLE_RCVTIMEO_MS";
-        string? receiveTimeoutValue = Environment.GetEnvironmentVariable(receiveTimeoutEnv);
-        int receiveTimeoutMs = 200;
-        if (receiveTimeoutValue != null
-            && (!int.TryParse(receiveTimeoutValue, out receiveTimeoutMs) || receiveTimeoutMs <= 0))
-            throw new ArgumentException($"{receiveTimeoutEnv} must be a positive integer.");
         return new PerfOptions(
             PerfExecutionKind.Single,
             pattern,
@@ -109,7 +103,7 @@ public sealed record PerfOptions(
             string.Empty,
             PerfEnv.ReadPositive("PERF_SINGLE_DURATION_SECONDS", 5),
             PerfEnv.ReadNonNegative("PERF_SINGLE_SNDTIMEO_MS", 200),
-            receiveTimeoutMs,
+            PerfEnv.ReadNonNegative("PERF_SINGLE_RCVTIMEO_MS", 200),
             PerfEnv.ReadPositive("PERF_CONNECT_READY_TIMEOUT_MS", 1000),
             1,
             PerfEnv.ReadNonNegative("PERF_SINGLE_LATENCY_SAMPLE_CAP", 1_000_000),

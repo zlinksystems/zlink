@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 IS_WINDOWS = os.name == "nt"
@@ -50,6 +51,8 @@ if not IS_WINDOWS:
 
 DEFAULT_RESULTS_DIR = os.path.join(PERF_DIR, "results")
 DEFAULT_MAX_RESULT_FILES = 100
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1
+SINGLE_WS_TO_INPROC_COOLDOWN_MS = 30_000
 # Result Data lines stay byte-identical to the C canonical emitter, which
 # always tags rows as ``current`` regardless of binding.
 RESULT_DATA_TAG = "current"
@@ -674,6 +677,11 @@ def build_single_option_items(
     )
     sndbuf = env_get("PERF_SINGLE_SNDBUF") if manual_socket_overrides else ""
     rcvbuf = env_get("PERF_SINGLE_RCVBUF") if manual_socket_overrides else ""
+    source = Path(SCRIPT_DIR, "Zlink.BindingBench", "common", "PerfCommon.cs")
+    warmup = re.search(r"^\s*private const int SingleWarmupMs = (\d+);$",
+                       source.read_text(encoding="utf-8"), re.MULTILINE)
+    if warmup is None:
+        raise ValueError(f"Missing SingleWarmupMs constant in {source}")
     items: List[Tuple[str, str]] = [
         ("runs", str(args.runs)),
         ("duration_seconds", str(parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5))),
@@ -684,7 +692,7 @@ def build_single_option_items(
         ("io_threads", str(io_threads)),
         ("batch", batch or "pattern- and size-based (see Socket Options)"),
         ("part_count", part_count),
-        ("warmup_ms", "1000"),
+        ("warmup_ms", warmup[1]),
         ("hwm", str(base_hwm)),
         ("sndhwm", str(sndhwm)),
         ("rcvhwm", str(rcvhwm)),
@@ -1043,15 +1051,16 @@ def main() -> int:
             done_line = f"    Testing {transport}: Done"
             print(done_line)
             table_lines.append(done_line)
-            if transport_transition_ms > 0 and has_next_transport:
+            if has_next_transport:
                 cooldown_ms = transport_transition_ms
                 next_transport = transports[transport_idx + 1]
                 if next_transport == "inproc" and transport in ("ws", "wss"):
-                    cooldown_ms = max(cooldown_ms, 30000)
-                cooldown_line = f"    [transport cooldown {cooldown_ms}ms]"
-                print(cooldown_line)
-                table_lines.append(cooldown_line)
-                time.sleep(cooldown_ms / 1000.0)
+                    cooldown_ms = max(cooldown_ms, SINGLE_WS_TO_INPROC_COOLDOWN_MS)
+                if cooldown_ms > 0:
+                    cooldown_line = f"    [transport cooldown {cooldown_ms}ms]"
+                    print(cooldown_line)
+                    table_lines.append(cooldown_line)
+                    time.sleep(cooldown_ms / 1000.0)
 
             if FAIL_FAST and all_failures:
                 break

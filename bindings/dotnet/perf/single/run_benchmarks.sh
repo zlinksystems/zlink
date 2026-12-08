@@ -114,9 +114,8 @@ Options:
   --duration N          Active duration seconds (default: 5).
   --part-count N        Measured application parts (default: 2; 1 for diagnostics).
   --batch N             Diagnostic batch size override, ahead of PERF_SINGLE_BATCH.
-                        One-way default: min(1024, max(1, floor(4 MiB / msg_size))).
-                        REQREP defaults by size (B): 64/256/1024 = 1024, 4096 = 466,
-                        16384 = 7, 65536 = 1. REQREP accepts only these sizes.
+                        Batch defaults and supported REQREP sizes:
+                        doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
   --msg-sizes LIST      Message size list (default: 64,256,1024,4096,16384,65536).
   --transports LIST     Transport list override.
   --runs N              Iterations per configuration (default: 1).
@@ -140,6 +139,7 @@ Options:
 Notes:
   - result is saved under results/single/report/ as
     perf_dotnet_single_<platform>_YYYYMMDD_HHMMSS[_<tag>].txt.
+  - see doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1 for transport cooldown and case timeouts.
   - each run's actual batch size is listed under Socket Options in the report.
   - by default the current workspace Core (core/build) is used; pass --core-version
     to fetch and use a released Core runtime instead.

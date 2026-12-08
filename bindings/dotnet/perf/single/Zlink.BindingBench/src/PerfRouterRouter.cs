@@ -16,6 +16,6 @@ internal static class PerfRouterRouter
         using var received = Received.Create();
         return new SingleBatch(options).RunOneWay(sender, receiver,
             payload => PerfSocketIo.SendMeasurement(sender, receiverId, payload),
-            flags => receiver.Recv(received, flags), () => received.Parts);
+            flags => receiver.Recv(received, flags) ? received.Parts : null);
     }
 }

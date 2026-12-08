@@ -20,6 +20,6 @@ internal static class PerfPubSub
         using var received = new TopicMessage();
         return new SingleBatch(options).RunOneWay(sender, receiver,
             payload => PerfSocketIo.PublishMeasurement(sender, Topic, payload),
-            flags => receiver.Subscribe(received, flags), () => received.Parts);
+            flags => receiver.Subscribe(received, flags) ? received.Parts : null);
     }
 }

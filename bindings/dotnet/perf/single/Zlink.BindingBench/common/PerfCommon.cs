@@ -3,6 +3,13 @@ using Systems.Zlink;
 
 internal sealed class SingleBatch
 {
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
+    private const int SingleWarmupMs = 1000;
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
+    private const int SingleBatchByteBudget = 4 * 1024 * 1024;
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
+    internal const int SingleBatchMax = 1024;
+
     private const uint RunId = 1;
     private const uint ActivePhase = 1;
     private readonly PerfOptions _options;
@@ -12,6 +19,7 @@ internal sealed class SingleBatch
     private ulong _sequence;
     private uint _phase;
     private long _deadline;
+    private long _finishDeadline;
     private long _received;
     private double _latencySum;
 
@@ -25,7 +33,7 @@ internal sealed class SingleBatch
     }
 
     internal SingleBatch(PerfOptions options)
-        : this(options, Math.Clamp(4 * 1024 * 1024 / options.Size, 1, 1024))
+        : this(options, Math.Clamp(SingleBatchByteBudget / options.Size, 1, SingleBatchMax))
     {
     }
 
@@ -49,10 +57,7 @@ internal sealed class SingleBatch
             return;
 
         ulong receivedNs = EpochNsFromTimestamp(receivedAt);
-        if (header.SentTsNs > receivedNs)
-            return;
-
-        double latency = receivedNs - header.SentTsNs;
+        double latency = receivedNs >= header.SentTsNs ? receivedNs - header.SentTsNs : 0;
         _received++;
         _latencySum += latency;
 
@@ -81,12 +86,16 @@ internal sealed class SingleBatch
                 $"Single perf requires HWM readback (0, 0) on both sockets. "
                 + $"Sender: {senderHwm}; receiver: {receiverHwm}.");
 
-        long warmupDeadline = DeadlineTicksFromMilliseconds(1000);
+        long warmupDeadline = DeadlineTicksFromMilliseconds(SingleWarmupMs);
         while (Stopwatch.GetTimestamp() < warmupDeadline)
             runBatch();
 
         _phase = ActivePhase;
+        int finishTimeout = _options.Pattern == "PUBSUB"
+            ? PerfEnv.ReadNonNegative("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", _options.RcvTimeoutMs)
+            : _options.RcvTimeoutMs;
         _deadline = DeadlineTicksFromSeconds(_options.DurationSeconds);
+        _finishDeadline = _deadline + (long)finishTimeout * Stopwatch.Frequency / 1000;
         while (Stopwatch.GetTimestamp() < _deadline)
             runBatch();
 
@@ -103,8 +112,11 @@ internal sealed class SingleBatch
     }
 
     internal int RunOneWay(ISocket sender, ISocket receiver, SendBatchPart send,
-        Func<RecvFlags, bool> receive, Func<IReadOnlyList<Message>> parts)
+        ReceivePart receive)
     {
+        using var receivePoller = Zlink.CreatePoller();
+        receivePoller.Add(receiver, PollEventFlags.PollIn, 0);
+        var events = new PollEvent[1];
         return Run(sender, receiver, () =>
         {
             for (int i = 0; i < Count; i++)
@@ -112,14 +124,15 @@ internal sealed class SingleBatch
 
             for (int i = 0; i < Count; i++)
             {
-                ReceiveBatchPart(receive, i);
-                long receivedAt = Stopwatch.GetTimestamp();
-                Record(parts(), receivedAt);
+                var parts = receive(i == 0 ? RecvFlags.None : RecvFlags.DontWait)
+                    ?? ReceiveBatchGap(receive, receivePoller, events, i);
+                Record(parts, Stopwatch.GetTimestamp());
             }
         });
     }
 
     internal delegate int SendBatchPart(ReadOnlySpan<byte> payload);
+    internal delegate IReadOnlyList<Message>? ReceivePart(RecvFlags flags);
 
     internal static void RequireSent(int result)
     {
@@ -127,14 +140,29 @@ internal sealed class SingleBatch
             throw new InvalidOperationException("Socket submit returned BACKPRESSURED.");
     }
 
-    internal static void ReceiveBatchPart(Func<RecvFlags, bool> receive, int index)
+    internal IReadOnlyList<Message> ReceiveBatchGap(ReceivePart receive, IPoller poller,
+        PollEvent[] events, int index)
     {
-        // Drain what is already available. TCP can still be delivering the
-        // batch after local admission, so wait for the next record at a gap.
-        if (index != 0 && receive(RecvFlags.DontWait))
-            return;
-        if (!receive(RecvFlags.None))
-            throw new TimeoutException("Timed out receiving a batch message.");
+        if (index == 0)
+            throw new InvalidOperationException("Blocking first receive returned no data.");
+
+        // A drain gap can span the active deadline. Only the batch finish
+        // window consumes the RCVTIMEO allowance.
+        if (_phase != ActivePhase)
+            return receive(RecvFlags.None)
+                ?? throw new InvalidOperationException("Blocking warmup receive returned no data.");
+
+        while (true)
+        {
+            long now = Stopwatch.GetTimestamp();
+            long end = now < _deadline ? _deadline : _finishDeadline;
+            if (now >= end)
+                throw new TimeoutException("Timed out finishing the receive batch.");
+
+            if (poller.Wait(events, Stopwatch.GetElapsedTime(now, end)) > 0
+                && receive(RecvFlags.DontWait) is { } parts)
+                return parts;
+        }
     }
 }
 
@@ -168,10 +196,6 @@ internal static class SingleSockets
         bool manual = AllowManualSocketOverrides;
         int sendBuffer = manual ? PerfEnv.ReadByteSize("PERF_SINGLE_SNDBUF", -1) : -1;
         int receiveBuffer = manual ? PerfEnv.ReadByteSize("PERF_SINGLE_RCVBUF", -1) : -1;
-        int receiveTimeout = options.Pattern == "PUBSUB"
-            ? PerfEnv.ReadNonNegative("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", options.RcvTimeoutMs)
-            : options.RcvTimeoutMs;
-
         ConfigureSocket(binder.Options);
         ConfigureSocket(connector.Options);
         ConfigureTlsServerIfNeeded(binder, options.Transport);
@@ -190,7 +214,7 @@ internal static class SingleSockets
             socket.ReceiveHighWaterMark = manual ? options.SingleRcvHwm : 0;
             socket.Linger = TimeSpan.Zero;
             socket.SendTimeout = TimeSpan.FromMilliseconds(options.SndTimeoutMs);
-            socket.ReceiveTimeout = TimeSpan.FromMilliseconds(receiveTimeout);
+            socket.ReceiveTimeout = null;
             if (sendBuffer >= 0)
                 socket.SendBufferSize = sendBuffer;
             if (receiveBuffer >= 0)

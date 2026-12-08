@@ -9,6 +9,5 @@
     <ProjectReference Include="../../common/Zlink.BindingBench.Common/Zlink.BindingBench.Common.csproj" />
     <Compile Include="../../single/Zlink.BindingBench/PerfGlobalUsings.cs" Link="PerfGlobalUsings.cs" />
     <Compile Include="../../single/Zlink.BindingBench/common/PerfCommon.cs" Link="PerfCommon.cs" />
-    <Compile Include="../../single/Zlink.BindingBench/src/PerfReqRep.cs" Link="PerfReqRep.cs" />
   </ItemGroup>
 </Project>

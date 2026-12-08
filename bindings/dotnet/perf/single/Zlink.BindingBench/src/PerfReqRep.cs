@@ -3,6 +3,18 @@ using Systems.Zlink;
 
 internal static class PerfReqRep
 {
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
+    private static readonly IReadOnlyDictionary<int, int> SingleReqRepBatch =
+        new Dictionary<int, int>
+        {
+            [64] = SingleBatch.SingleBatchMax,
+            [256] = SingleBatch.SingleBatchMax,
+            [1024] = SingleBatch.SingleBatchMax,
+            [4096] = 466,
+            [16384] = 7,
+            [65536] = 1,
+        };
+
     internal static int RunDealerRouter(PerfOptions options)
     {
         using var context = SingleSockets.CreateContext(options);
@@ -26,26 +38,25 @@ internal static class PerfReqRep
         return Run(options, requester, replier, () => requester.Request(target));
     }
 
-    internal static int DefaultBatchCount(int size) => size switch
-    {
-        64 or 256 or 1024 => 1024,
-        4096 => 466,
-        16384 => 7,
-        65536 => 1,
-        _ => throw new ArgumentOutOfRangeException(nameof(size), size,
-            "REQREP requires a message size in the policy batch table."),
-    };
+    private static int DefaultBatchCount(int size) =>
+        SingleReqRepBatch.TryGetValue(size, out int count)
+            ? count
+            : throw new ArgumentOutOfRangeException(nameof(size), size,
+                "REQREP requires a message size in doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.");
 
     private static int Run(PerfOptions options, ISocket requester,
         IRouterSocket replier, Func<RequestOperation> request)
     {
         var batch = new SingleBatch(options, DefaultBatchCount(options.Size));
         var pending = new Task<IReadOnlyList<Message>>?[batch.Count];
-        var timeout = TimeSpan.FromMilliseconds(options.RcvTimeoutMs);
         using var requestEnvelope = Received.Create();
-        Func<RecvFlags, bool> receive = flags => replier.Recv(requestEnvelope, flags);
+        SingleBatch.ReceivePart receive = flags =>
+            replier.Recv(requestEnvelope, flags) ? requestEnvelope.Parts : null;
+        using var receivePoller = Zlink.CreatePoller();
+        receivePoller.Add(replier, PollEventFlags.PollIn, 0);
         using var poller = Zlink.CreatePoller();
         var events = new PollEvent[1];
+        bool multipart = PerfSocketIo.MeasurementPartCount == 2;
 
         // This public registration assigns completion progress to Poller.Wait
         // on the calling thread. No continuations are attached to the tasks.
@@ -66,9 +77,8 @@ internal static class PerfReqRep
             for (int i = 0; i < batch.Count; i++)
             {
                 using var payload = Message.From(batch.StampPayload());
-                using var tail = PerfSocketIo.MeasurementPartCount == 2
-                    ? Message.Allocate(0) : null;
-                var operation = request().Message(payload).Timeout(timeout);
+                using var tail = multipart ? Message.Allocate(0) : null;
+                var operation = request().Message(payload);
                 if (tail != null)
                     operation.Message(tail);
                 RequestSubmission submitted = operation.Async();
@@ -80,8 +90,8 @@ internal static class PerfReqRep
 
             for (int i = 0; i < batch.Count; i++)
             {
-                SingleBatch.ReceiveBatchPart(receive, i);
-                var parts = requestEnvelope.Parts;
+                var parts = receive(i == 0 ? RecvFlags.None : RecvFlags.DontWait)
+                    ?? batch.ReceiveBatchGap(receive, receivePoller, events, i);
                 // Echo the received parts so the requester can complete the
                 // exchange and apply the same measurement rules as one-way.
                 var reply = requestEnvelope.Reply().Message(parts[0]);
@@ -94,10 +104,7 @@ internal static class PerfReqRep
             {
                 var completion = pending[i]!;
                 while (!completion.IsCompleted)
-                {
-                    if (poller.Wait(events, timeout) == 0 && !completion.IsCompleted)
-                        throw new TimeoutException("Timed out completing a batch reply.");
-                }
+                    poller.Wait(events, Timeout.InfiniteTimeSpan);
 
                 long completedAt = Stopwatch.GetTimestamp();
                 var parts = completion.GetAwaiter().GetResult();
@@ -116,7 +123,7 @@ internal static class PerfReqRep
 
     private static void DisposeParts(IReadOnlyList<Message> parts)
     {
-        foreach (Message part in parts)
-            part.Dispose();
+        for (int i = 0; i < parts.Count; i++)
+            parts[i].Dispose();
     }
 }

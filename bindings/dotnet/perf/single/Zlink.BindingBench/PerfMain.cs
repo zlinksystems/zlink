@@ -6,7 +6,7 @@ try
         Console.Error.WriteLine(
             "PERF_SINGLE_BATCH overrides the default batch size (runner: --batch).");
         Console.Error.WriteLine(
-            "REQREP default batch (size in bytes): 64/256/1024=1024, 4096=466, 16384=7, 65536=1.");
+            "Batch defaults and supported REQREP sizes: doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.");
         Console.Error.WriteLine("Each case prints its effective batch size in SOCKET_OPTIONS.");
         return 1;
     }
