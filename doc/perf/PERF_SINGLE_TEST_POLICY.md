@@ -448,7 +448,7 @@ single perf의 기본 `PERF_IO_THREADS`는 모든 언어와 모든 패턴에서 
 |------|------|--------|
 | `PERF_SINGLE_DURATION_SECONDS` | active 구간 시간(초) | 5 |
 | `PERF_SINGLE_TIMEOUT_SECONDS` | 프로세스 timeout(초) | `max(30, duration*6+15)` |
-| `PERF_TRANSPORT_TRANSITION_MS` | transport 전환 후 다음 케이스를 시작하기 전 runner 레벨 대기(ms). 이전 transport의 소켓 정리가 다음 측정에 섞이지 않게 하기 위한 대기이며, benchmark phase가 아니다 | 3000 |
+| `PERF_TRANSPORT_TRANSITION_MS` | transport 전환 후 다음 케이스를 시작하기 전 runner 레벨 대기(ms). 이전 transport의 소켓 정리가 다음 측정에 섞이지 않게 하기 위한 대기이며, benchmark phase가 아니다. `ws`·`wss` 다음 `inproc` case 전에는 최소 30,000 ms를 기다린다(websocket 정리가 가장 민감한 `inproc`에 섞이지 않게, C 기준 `bindings/c/perf/single/run_comparison.py:1516-1521`) | 3000 (`ws`·`wss` → `inproc`: 최소 30000) |
 
 ### 7.2 hwm/timeout
 
