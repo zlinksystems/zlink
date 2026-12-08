@@ -4,7 +4,7 @@ using Systems.Zlink;
 internal sealed class SingleBatch
 {
     // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
-    private const int SINGLE_WARMUP_MS = 1000;
+    private const int SingleWarmupMs = 1000;
     // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
     private const int SingleBatchByteBudget = 4 * 1024 * 1024;
     // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
@@ -85,16 +85,13 @@ internal sealed class SingleBatch
                 $"Single perf requires HWM readback (0, 0) on both sockets. "
                 + $"Sender: {senderHwm}; receiver: {receiverHwm}.");
 
-        long warmupDeadline = DeadlineTicksFromMilliseconds(SINGLE_WARMUP_MS);
+        long warmupDeadline = DeadlineTicksFromMilliseconds(SingleWarmupMs);
         while (Stopwatch.GetTimestamp() < warmupDeadline)
             runBatch();
 
         _phase = ActivePhase;
-        int finishTimeout = _options.Pattern == "PUBSUB"
-            ? PerfEnv.ReadNonNegative("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", _options.RcvTimeoutMs)
-            : _options.RcvTimeoutMs;
         _deadline = DeadlineTicksFromSeconds(_options.DurationSeconds);
-        _finishDeadline = _deadline + (long)finishTimeout * Stopwatch.Frequency / 1000;
+        _finishDeadline = _deadline + (long)_options.RcvTimeoutMs * Stopwatch.Frequency / 1000;
         while (Stopwatch.GetTimestamp() < _deadline)
             runBatch();
 
@@ -160,13 +157,14 @@ internal sealed class SingleBatch
         if (_phase != ActivePhase)
             return Timeout.InfiniteTimeSpan;
 
-        // Wake at the phase boundary so only the finish window uses RCVTIMEO.
+        // A wait begun during active is unbounded. The runner handles case stalls.
         long now = Stopwatch.GetTimestamp();
-        long end = now < _deadline ? _deadline : _finishDeadline;
-        if (now >= end)
+        if (now < _deadline)
+            return Timeout.InfiniteTimeSpan;
+        if (now >= _finishDeadline)
             throw new TimeoutException("Timed out finishing the receive batch.");
 
-        return Stopwatch.GetElapsedTime(now, end);
+        return Stopwatch.GetElapsedTime(now, _finishDeadline);
     }
 }
 

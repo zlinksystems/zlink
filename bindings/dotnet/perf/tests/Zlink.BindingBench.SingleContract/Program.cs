@@ -8,7 +8,7 @@ Environment.SetEnvironmentVariable("PERF_SINGLE_BATCH", null);
 Environment.SetEnvironmentVariable("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES", null);
 Environment.SetEnvironmentVariable("PERF_PART_COUNT", null);
 
-CheckReceiveTimeout();
+CheckSocketTimeouts();
 
 var options = PerfOptions.CreateSingle("PAIR", "inproc", 64) with
 {
@@ -29,24 +29,49 @@ CheckMalformedMessages(options, sender, receiver);
 CheckZeroValidMessages(options, sender, receiver);
 CheckBatchFinishTimeout(options, sender, receiver);
 
-static void CheckReceiveTimeout()
+static void CheckSocketTimeouts()
 {
     const string receive = "PERF_SINGLE_RCVTIMEO_MS";
     const string send = "PERF_SINGLE_SNDTIMEO_MS";
-    (string? Value, int Milliseconds)[] cases =
-        [(null, 200), ("0", 0), ("-1", 200), ("invalid", 200), ("25", 25)];
-    foreach (var (value, milliseconds) in cases)
-    {
-        Environment.SetEnvironmentVariable(receive, value);
-        Environment.SetEnvironmentVariable(send, value);
-        var options = PerfOptions.CreateSingle("PAIR", "inproc", 64);
-        Require(options.RcvTimeoutMs == milliseconds && options.SndTimeoutMs == milliseconds,
-            $"Expected receive and send timeouts of {milliseconds} ms for '{value ?? "unset"}'.");
-    }
+    const string pubsub = "PERF_SINGLE_PUBSUB_RCVTIMEO_MS";
+    foreach (string name in new[] { receive, send, pubsub })
+        Environment.SetEnvironmentVariable(name, null);
 
-    Environment.SetEnvironmentVariable(receive, null);
-    Environment.SetEnvironmentVariable(send, null);
-    Console.WriteLine("PASS single receive and send timeouts use the same nonnegative parsing");
+    try
+    {
+        Check("PAIR", 200, 200);
+        Environment.SetEnvironmentVariable(receive, "25");
+        Environment.SetEnvironmentVariable(send, "30");
+        Check("PAIR", 25, 30);
+        Check("PUBSUB", 25, 30);
+        Environment.SetEnvironmentVariable(pubsub, "40");
+        Check("PUBSUB", 40, 30);
+        Check("PAIR", 25, 30);
+
+        foreach (string name in new[] { receive, send, pubsub })
+        {
+            foreach (string invalid in new[] { "0", "-1", "invalid", "2147483648" })
+            {
+                Environment.SetEnvironmentVariable(name, invalid);
+                ExpectFailure<ArgumentException>(() => PerfOptions.CreateSingle("PUBSUB", "inproc", 64),
+                    $"{name} must be an integer greater than zero.");
+            }
+            Environment.SetEnvironmentVariable(name, null);
+        }
+    }
+    finally
+    {
+        foreach (string name in new[] { receive, send, pubsub })
+            Environment.SetEnvironmentVariable(name, null);
+    }
+    Console.WriteLine("PASS single receive and send timeouts share a positive default and reject invalid values");
+
+    static void Check(string pattern, int receiveMs, int sendMs)
+    {
+        var options = PerfOptions.CreateSingle(pattern, "inproc", 64);
+        Require(options.RcvTimeoutMs == receiveMs && options.SndTimeoutMs == sendMs,
+            $"Expected {pattern} receive and send timeouts of {receiveMs} and {sendMs} ms.");
+    }
 }
 
 static void CheckHwmReadback(PerfOptions options, ISocket sender, ISocket receiver)
@@ -166,8 +191,6 @@ static void CheckZeroValidMessages(PerfOptions options, ISocket sender, ISocket 
 
 static void CheckBatchFinishTimeout(PerfOptions options, IPairSocket sender, IPairSocket receiver)
 {
-    const int finishTimeoutMs = 200;
-    var batch = new SingleBatch(options with { RcvTimeoutMs = finishTimeoutMs }, 2);
     SingleSockets.Connect(options, receiver, sender);
     using var received = Received.Create();
     using var poller = Zlink.CreatePoller();
@@ -175,31 +198,47 @@ static void CheckBatchFinishTimeout(PerfOptions options, IPairSocket sender, IPa
     var events = new PollEvent[1];
     SingleBatch.ReceivePart receive = flags =>
         receiver.Recv(received, flags) ? received.Parts : null;
-    long activeStarted = 0;
 
-    ExpectFailure<TimeoutException>(() => batch.Run(sender, receiver, () =>
+    foreach (bool sendFirst in new[] { false, true })
     {
-        var payload = batch.StampPayload();
-        Require(TryDecodeMetricHeader(payload, out var header), "Invalid fixture header.");
-        if (header.Phase == 0)
+        var batch = new SingleBatch(options, 2);
+        long activeStarted = 0;
+        bool enteredFinish = false;
+
+        ExpectFailure<TimeoutException>(() => batch.Run(sender, receiver, () =>
         {
-            Require(batch.BatchWaitTimeout() == Timeout.InfiniteTimeSpan, "Warmup wait must be unbounded.");
-            Thread.Sleep(1);
-            return;
-        }
+            var payload = batch.StampPayload();
+            Require(TryDecodeMetricHeader(payload, out var header), "Invalid fixture header.");
+            if (header.Phase == 0)
+            {
+                Require(batch.BatchWaitTimeout() == Timeout.InfiniteTimeSpan, "Warmup wait must be unbounded.");
+                Thread.Sleep(1);
+                return;
+            }
 
-        activeStarted = Stopwatch.GetTimestamp();
-        // Deliver one message of the two-message batch, then leave the receiver waiting.
-        SingleBatch.RequireSent(PerfSocketIo.SendMeasurement(sender, payload));
-        batch.ReceiveBatchGap(receive, poller, events);
-        Require(receive(RecvFlags.DontWait) == null, "Unexpected second message.");
-        batch.ReceiveBatchGap(receive, poller, events);
-    }), "Timed out finishing the receive batch.");
+            activeStarted = Stopwatch.GetTimestamp();
+            Require(batch.BatchWaitTimeout() == Timeout.InfiniteTimeSpan, "Active wait must be unbounded.");
+            if (sendFirst)
+            {
+                SingleBatch.RequireSent(PerfSocketIo.SendMeasurement(sender, payload));
+                batch.ReceiveBatchGap(receive, poller, events);
+            }
 
-    double elapsedMs = Stopwatch.GetElapsedTime(activeStarted).TotalMilliseconds;
-    Require(activeStarted != 0 && elapsedMs >= options.DurationSeconds * 1000 + finishTimeoutMs - 100,
-        $"Receive gap failed before the batch finish window ({elapsedMs:F0} ms).");
-    Console.WriteLine($"PASS stalled receive gap waits through active and batch finish ({elapsedMs:F0} ms)");
+            // Leave the first or second message missing when the batch crosses into finish.
+            Thread.Sleep(TimeSpan.FromSeconds(options.DurationSeconds));
+            TimeSpan finishWait = batch.BatchWaitTimeout();
+            Require(finishWait > TimeSpan.Zero && finishWait <= TimeSpan.FromMilliseconds(options.RcvTimeoutMs),
+                $"Expected a bounded finish wait, got {finishWait.TotalMilliseconds:F0} ms.");
+            enteredFinish = true;
+            batch.ReceiveBatchGap(receive, poller, events);
+        }), "Timed out finishing the receive batch.");
+
+        double elapsedMs = Stopwatch.GetElapsedTime(activeStarted).TotalMilliseconds;
+        Require(enteredFinish && elapsedMs >= options.DurationSeconds * 1000 + options.RcvTimeoutMs - 50,
+            $"Receive gap failed before the batch finish window ({elapsedMs:F0} ms).");
+        string position = sendFirst ? "remainder" : "first";
+        Console.WriteLine($"PASS unbounded active wait and bounded {position} receive during batch finish ({elapsedMs:F0} ms)");
+    }
 }
 
 static void ExpectFailure<T>(Action run, string message) where T : Exception

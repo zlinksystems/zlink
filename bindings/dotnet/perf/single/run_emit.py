@@ -38,9 +38,7 @@ DEFAULT_PATTERNS = [
 ]
 
 DEFAULT_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536]
-DEFAULT_SOCKET_TRANSPORTS = ["tcp", "tls", "ws", "wss", "inproc"]
-if not IS_WINDOWS:
-    DEFAULT_SOCKET_TRANSPORTS.append("ipc")
+DEFAULT_SOCKET_TRANSPORTS = ["tcp", "tls", "ws", "wss", "inproc", "ipc"]
 
 DEFAULT_RESULTS_DIR = os.path.join(PERF_DIR, "results")
 DEFAULT_MAX_RESULT_FILES = 100
@@ -281,8 +279,7 @@ def build_bench_cmd(binary_path: str, args: List[str], pin_cpu: Optional[int]) -
     return prefix + args
 
 
-def resolve_dotnet_binary(build_dir: str) -> str:
-    configuration = env_get("PERF_CONFIGURATION") or "Release"
+def resolve_dotnet_binary(build_dir: str, configuration: str) -> str:
     base = os.path.abspath(build_dir) if build_dir else os.path.join(
         SCRIPT_DIR,
         "Zlink.BindingBench",
@@ -317,6 +314,9 @@ def run_single_test(
     timeout_sec: int,
     pin_cpu: Optional[int],
 ) -> RunOutcome:
+    if IS_WINDOWS and transport == "ipc":
+        return RunOutcome("skip", "skip: ipc is unavailable on Windows")
+
     cmd = build_bench_cmd(binary_path, [pattern, transport, str(size)], pin_cpu)
     env = get_bench_env()
     try:
@@ -401,21 +401,45 @@ def read_env_nonnegative(name: str, default: int) -> int:
     return value if 0 <= value <= 2_147_483_647 else default
 
 
-def renderer_options(pin_cpu: Optional[int]) -> List[str]:
-    source = Path(SCRIPT_DIR, "Zlink.BindingBench", "common", "PerfCommon.cs")
-    warmup = re.search(r"^\s*private const int SINGLE_WARMUP_MS = (\d+);$",
-                       source.read_text(encoding="utf-8"), re.MULTILINE)
-    if warmup is None:
-        raise ValueError(f"Missing SINGLE_WARMUP_MS constant in {source}")
+def read_source_constant(source: Path, name: str) -> int:
+    match = re.search(rf"^\s*(?:internal|private) const int {name} = (\d+);$",
+                      source.read_text(encoding="utf-8"), re.MULTILINE)
+    if match is None:
+        raise ValueError(f"Missing {name} constant in {source}")
+    return int(match[1])
+
+
+def read_positive_timeout(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    value = parse_env_int(name, 0) if re.fullmatch(r"\+?[0-9]+", raw.strip()) else 0
+    if not 1 <= value <= 2_147_483_647:
+        raise ValueError(f"{name} must be a positive 32-bit integer.")
+    return value
+
+
+def renderer_options(pin_cpu: Optional[int], timeout_sec: int, configuration: str) -> List[str]:
+    warmup_source = Path(SCRIPT_DIR, "Zlink.BindingBench", "common", "PerfCommon.cs")
+    timeout_source = Path(PERF_DIR, "common", "Zlink.BindingBench.Common", "PerfOptions.cs")
+    warmup = read_source_constant(warmup_source, "SingleWarmupMs")
+    default_timeout = read_source_constant(timeout_source, "SingleSocketTimeoutMs")
+    send_timeout = read_positive_timeout("PERF_SINGLE_SNDTIMEO_MS", default_timeout)
+    recv_timeout = read_positive_timeout("PERF_SINGLE_RCVTIMEO_MS", default_timeout)
+    read_positive_timeout("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", recv_timeout)
 
     options = [
-        "--warmup-ms", warmup[1],
-        "--sndtimeo-ms", str(read_env_nonnegative("PERF_SINGLE_SNDTIMEO_MS", 200)),
-        "--rcvtimeo-ms", str(read_env_nonnegative("PERF_SINGLE_RCVTIMEO_MS", 200)),
+        "--warmup-ms", str(warmup),
+        "--sndtimeo-ms", str(send_timeout),
+        "--rcvtimeo-ms", str(recv_timeout),
+        "--timeout-seconds", str(timeout_sec),
+        "--build-type", configuration,
         "--io-threads", str(max(1, parse_env_int("PERF_IO_THREADS", 1))),
         "--pin-cpu", str(int(pin_cpu is not None)),
         "--fail-fast", str(int(FAIL_FAST)),
     ]
+    if (revision := env_get("PERF_CORE_REVISION").strip()) and revision != "unknown":
+        options.extend(["--core-revision", revision])
     if env_get("PERF_SINGLE_BATCH"):
         options.extend(["--batch", env_get("PERF_SINGLE_BATCH")])
     if env_flag_enabled("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES"):
@@ -530,7 +554,19 @@ def main() -> int:
         print("Error: PERF_SINGLE_BATCH must be a positive 32-bit integer.", file=sys.stderr)
         return 1
 
-    binary_path = resolve_dotnet_binary(args.build_dir)
+    duration = read_env_nonnegative("PERF_SINGLE_DURATION_SECONDS", 5) or 5
+    # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1
+    default_timeout_sec = max(30, duration * 6 + 15)
+    timeout_sec = max(1, parse_env_int("PERF_SINGLE_TIMEOUT_SECONDS", default_timeout_sec))
+    configuration = env_get("PERF_CONFIGURATION") or "Release"
+    pin_cpu = selected_pin_cpu(args.pin_cpu)
+    try:
+        options = renderer_options(pin_cpu, timeout_sec, configuration)
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+
+    binary_path = resolve_dotnet_binary(args.build_dir, configuration)
     if not os.path.isfile(binary_path):
         print(
             "Error: dotnet single benchmark binary not found: "
@@ -545,17 +581,12 @@ def main() -> int:
         print("Error: no matching transports.", file=sys.stderr)
         return 1
 
-    duration = read_env_nonnegative("PERF_SINGLE_DURATION_SECONDS", 5) or 5
-    default_timeout_sec = max(30, duration * 6 + 15)
-    timeout_sec = max(1, parse_env_int("PERF_SINGLE_TIMEOUT_SECONDS", default_timeout_sec))
     result_dir = single_result_dir(os.path.abspath(args.results_dir))
     result_file = Path(args.result_file or Path(result_dir, build_result_filename(args.results_tag)))
     result_file.parent.mkdir(parents=True, exist_ok=True)
     if args.output:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
 
-    pin_cpu = selected_pin_cpu(args.pin_cpu)
-    options = renderer_options(pin_cpu)
     started = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="zlink-dotnet-single-") as temp_dir:
         metrics = Path(temp_dir, "metrics.csv")

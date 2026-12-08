@@ -10,6 +10,8 @@ trap 'rm -rf -- "${run_dir}"' EXIT
 
 unset PERF_SINGLE_BATCH PERF_SINGLE_HWM PERF_SINGLE_SNDHWM PERF_SINGLE_RCVHWM
 unset PERF_SINGLE_SNDBUF PERF_SINGLE_RCVBUF PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES
+unset PERF_SINGLE_TIMEOUT_SECONDS PERF_SINGLE_SNDTIMEO_MS PERF_SINGLE_RCVTIMEO_MS
+unset PERF_SINGLE_PUBSUB_RCVTIMEO_MS
 args=(--transports inproc --duration 1 --runs 1 --part-count 2 --results-dir "${run_dir}")
 
 require_rejection() {
@@ -35,6 +37,10 @@ run_case() {
 }
 
 require_rejection unguarded-hwm 'PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1' --hwm 1
+PERF_SINGLE_SNDTIMEO_MS=0 require_rejection send-timeout-zero \
+  'PERF_SINGLE_SNDTIMEO_MS must be a positive 32-bit integer' --reuse-build
+PERF_SINGLE_RCVTIMEO_MS=0 require_rejection receive-timeout-zero \
+  'PERF_SINGLE_RCVTIMEO_MS must be a positive 32-bit integer' --reuse-build
 
 run_case one-way-default "$@" --pattern PAIR --msg-sizes 64,16384,65536
 run_case router-reqrep-default --reuse-build --pattern ROUTER_ROUTER_REQREP \
@@ -44,11 +50,13 @@ run_case dealer-reqrep-default --reuse-build --pattern DEALER_ROUTER_REQREP \
 PERF_SINGLE_BATCH=7 run_case override --reuse-build --pattern ROUTER_ROUTER_REQREP \
   --msg-sizes 64 --batch 3
 require_rejection reqrep-unsupported-size 'REQREP requires a message size in doc/perf/PERF_SINGLE_TEST_POLICY.md' \
-  --reuse-build --pattern ROUTER_ROUTER_REQREP --msg-sizes 128
+  --reuse-build --pattern ROUTER_ROUTER_REQREP --msg-sizes 128 --duration 3
+grep -Fxq -- '- timeout_seconds: 33' "${run_dir}/reqrep-unsupported-size.log"
+echo "PASS single report uses the duration-based case timeout"
 require_rejection reqrep-backpressure 'Request submit 2/2 returned Backpressured' \
   --reuse-build --pattern ROUTER_ROUTER_REQREP --msg-sizes 65536 --batch 2
 
-python3 - "${run_dir}" <<'PY'
+python3 - "${run_dir}" "${PERF_CONFIGURATION:-Release}" <<'PY'
 import pathlib
 import sys
 
@@ -65,7 +73,10 @@ for name, expected in (
     rows = {}
     results = {}
     complete = False
-    for line in (root / f"{name}.log").read_text().splitlines():
+    lines = (root / f"{name}.log").read_text().splitlines()
+    assert f"META,build,{sys.argv[2]}" in lines, name
+    assert lines.count("- timeout_seconds: 30") == 2, name
+    for line in lines:
         if line.startswith("| ") and len(fields := line.strip("|").split("|")) == 8:
             pattern, transport, size, run, role, sndhwm, rcvhwm, batch = map(str.strip, fields)
             if pattern not in {pattern for pattern, size in expected}:

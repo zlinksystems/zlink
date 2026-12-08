@@ -34,7 +34,7 @@ for CLI names, defaults, result file naming, and the
 - single:
   - patterns: `PAIR`, `PUBSUB`, `DEALER_DEALER`, `DEALER_ROUTER`, `DEALER_ROUTER_REQREP`, `ROUTER_ROUTER`, `ROUTER_ROUTER_REQREP`
   - public receive surface: `recv` for one-way patterns and request/reply completion for `*_REQREP`
-  - default transports: `tcp,tls,ws,wss,inproc,ipc` on Linux and `tcp,tls,ws,wss,inproc` on Windows
+  - default transports: `tcp,tls,ws,wss,inproc,ipc`. Windows records IPC cases as skipped.
   - default sizes: `64,256,1024,4096,16384,65536`
 - multi:
   - entrypoint: `./perf/run_benchmarks_multi.sh`
@@ -101,8 +101,14 @@ message has two parts
 `[payload, empty]`. The default context I/O thread count is one.
 
 Waits during active measurement have no receive timeout.
-`PERF_SINGLE_RCVTIMEO_MS` bounds receive and completion waits during batch finish.
-Request submissions use Core's default request timeout.
+`PERF_SINGLE_RCVTIMEO_MS` bounds receive and completion waits during batch finish,
+including the first receive if it starts after the deadline.
+`PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` accept positive integers.
+[Single test policy §7.2](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout)
+
+The benchmark uses the Core request timeout default.
+[Core request and reply contract](../../../core/doc/spec/core/socket/README.en.md#request-and-reply)
+
 See the single test policy for case timeouts and transport cooldown.
 [Single test policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout)
 

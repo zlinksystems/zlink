@@ -334,6 +334,16 @@ CORE_LIB="${ZLINK_LOCAL_CORE_RUNTIME}"
 ensure_build_output
 prepare_core_runtime
 
+CORE_REVISION="${PERF_CORE_REVISION:-}"
+if [[ -z "${CORE_REVISION}" ]]; then
+  if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
+    CORE_REVISION="$(sed -n 's/^[[:space:]]*"revision":[[:space:]]*"\([^"]*\)".*/\1/p' "${core_manifest}")"
+  elif [[ ! -L "${REPO_DIR}/core/build" ]] &&
+       git -C "${REPO_DIR}" diff --quiet HEAD -- core; then
+    CORE_REVISION="$(git -C "${REPO_DIR}" rev-parse HEAD)"
+  fi
+fi
+
 EMITTER="${SCRIPT_DIR}/run_emit.py"
 EMIT_ARGS=("${PATTERN}" "--runs" "${RUNS}" "--results-dir" "${RESULTS_ROOT}")
 if [[ -n "${BUILD_DIR}" ]]; then
@@ -356,6 +366,7 @@ EMIT_ENV=(
   "PERF_CORE_SOURCE=${ZLINK_CORE_SOURCE}"
   "PERF_CORE_VERSION=${ZLINK_CORE_VERSION}"
   "PERF_CORE_RUNTIME=${CORE_LIB}"
+  "PERF_CORE_REVISION=${CORE_REVISION}"
 )
 if [[ -n "${TRANSPORTS}" ]]; then
   EMIT_ENV+=("PERF_TRANSPORTS=${TRANSPORTS}")

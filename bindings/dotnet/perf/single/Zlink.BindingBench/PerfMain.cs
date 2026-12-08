@@ -17,6 +17,13 @@ try
         return 1;
     }
 
+    if (OperatingSystem.IsWindows()
+        && options.Transport.Equals("ipc", StringComparison.OrdinalIgnoreCase))
+    {
+        Console.WriteLine($"SKIP,dotnet,{options.Pattern},ipc,ipc is unavailable on Windows");
+        return 0;
+    }
+
     return pattern.RunSingle(options);
 }
 catch (Exception ex)
