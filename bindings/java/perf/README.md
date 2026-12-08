@@ -15,7 +15,7 @@ not to provide demo code or hide the hot path behind a complex harness.
 
 ## Policy Summary
 
-- `single` and `multi` are recv-only.
+- One-way patterns receive through the public recv APIs.
 - `--recv` is not part of the supported wrapper surface.
 - Unsupported recv-mode requests fail immediately. Silent skip or fallback is
   not allowed.
@@ -52,13 +52,15 @@ The runnable Gradle subprojects are:
 
 ## Patterns
 
-Single suite pattern files:
+The single suite runs seven patterns.
 
 - `PAIR`
 - `PUBSUB`
 - `DEALER_DEALER`
 - `DEALER_ROUTER`
 - `ROUTER_ROUTER`
+- `DEALER_ROUTER_REQREP`
+- `ROUTER_ROUTER_REQREP`
 
 Multi suite pattern files:
 
@@ -68,28 +70,82 @@ Multi suite pattern files:
 - `PUBSUB`
 - `STREAM`
 
-Each messaging pattern stays in its own source file so the hot path remains
-readable and reviewable.
+Pattern sources show the public messaging operations. The shared single code
+owns batch timing and aggregation.
 
 ## Verification
 
 Normal verification should use the wrapper scripts because they enforce the
 policy-supported modes and save the measured output in the documented format.
 
-- Single: recv-only receive path
 - Multi: recv-only receive path
 - Multi STREAM uses the shared core stream client path required by policy.
 - Both suites print the same report body to stdout and to the saved report file.
 - Multi uses server/client context I/O threads `4` by default, matching the C
   multi policy. Override only with the documented `--io-threads`,
   `--server-io-threads`, or `--client-io-threads` options.
-- Benchmark contexts set each size case as `autoHwmMessageUnitBytes` and then
+- Multi benchmark contexts set each size case as `autoHwmMessageUnitBytes` and then
   call context auto-HWM recalculation before active measurement. The value is
   the HWM planning unit, not a payload size limit.
+
+## Single suite
+
+The runner starts a fresh JVM for each pattern, transport, size, and run. One
+application thread owns both sockets and progresses all messaging. Both
+sockets use `SNDHWM=0` and `RCVHWM=0` before bind or connect. Backpressured
+submissions fail the case.
+
+After `CONNECTION_READY` and the PUBSUB settle period, the case warms up for
+1,000 ms. The same send-and-receive batch then repeats during the active
+window. Each batch sends N messages, then receives N messages. For request/reply
+the requester submits N requests, the replier receives and replies to N requests,
+and the requester completes N replies on the same thread. The last batch
+finishes even if the active deadline passes. Only valid messages received, or
+valid replies completed, within the active window count toward throughput
+and latency. Latency is a reference value.
+
+| Setting | CLI or environment | Default |
+|---|---|---|
+| Batch size | `--batch N`, `PERF_SINGLE_BATCH` | One-way formula or REQREP table below |
+| Active duration | `--duration N`, `PERF_SINGLE_DURATION_SECONDS` | 5 seconds |
+| Case timeout | `PERF_SINGLE_TIMEOUT_SECONDS` | `max(30, duration * 6 + 15)` seconds |
+| Context I/O threads | `--io-threads N`, `PERF_IO_THREADS` | 1 |
+| Application parts | `--part-count N`, `PERF_PART_COUNT` | 2, payload and empty tail |
+| Send and receive timeouts | `--sndtimeo N`, `--rcvtimeo N`, `PERF_SINGLE_SNDTIMEO_MS`, `PERF_SINGLE_RCVTIMEO_MS` | 200 ms each |
+| PUBSUB receive timeout | `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` | `PERF_SINGLE_RCVTIMEO_MS` |
+| PUBSUB no-drop publishing | `PERF_SINGLE_PUBSUB_XPUB_NODROP` | Enabled |
+| PUBSUB settle | `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` | 1,000 ms |
+| Transport transition | `PERF_TRANSPORT_TRANSITION_MS` | 3,000 ms |
+| Latency sample cap | `PERF_SINGLE_LATENCY_SAMPLE_CAP` | 1,000,000 |
+
+One-way batches default to `min(1024, max(1, floor(4 MiB / msg_size)))`. Both
+REQREP patterns use the following supported sizes and default batches.
+
+| Payload size (B) | 64 | 256 | 1,024 | 4,096 | 16,384 | 65,536 |
+|---|---:|---:|---:|---:|---:|---:|
+| Requests per batch (`N_rr`) | 1,024 | 1,024 | 1,024 | 466 | 7 | 1 |
+
+REQREP cases fail for payload sizes outside the table. For supported sizes,
+`--batch N` takes priority over `PERF_SINGLE_BATCH`. Explicit batch or I/O
+thread settings and `--part-count 1` are diagnostic settings.
+
+The receive timeout also bounds waits for REQREP completions. An explicit
+`--rcvtimeo N` applies to every pattern. PUBSUB otherwise uses
+`PERF_SINGLE_PUBSUB_RCVTIMEO_MS`, when set, before the general receive timeout.
+For `ws` or `wss` followed by `inproc`, a positive transport transition
+setting has a 30,000 ms minimum. Set it to 0 to disable cooldowns.
+
+The HWM and OS buffer diagnostic options (`--hwm`, `--send-hwm`, `--recv-hwm`,
+`--buf`, `--sndbuf`, `--rcvbuf`) require
+`PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1`. A directional CLI setting takes
+priority over its directional environment setting, then the common fallback.
+The common HWM defaults to 0 and OS buffer overrides are unset by default.
+The report's `Socket Options` section shows both sockets' applied HWM values
+and the resolved batch size for each case.
 
 ## Smoke
 
 ```bash
-./perf/run_benchmarks.sh --pattern ALL --msg-sizes 64 --duration 1
+./perf/run_benchmarks.sh --pattern ALL --transports tcp,inproc --msg-sizes 64,65536 --duration 1 --runs 1
 ./perf/run_benchmarks_multi.sh --pattern ALL --msg-sizes 64 --clients 4 --duration 1
 ```

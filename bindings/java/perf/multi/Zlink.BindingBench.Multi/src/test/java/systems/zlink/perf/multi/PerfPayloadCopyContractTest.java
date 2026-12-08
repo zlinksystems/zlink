@@ -4,8 +4,12 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.perf.PerfUtil;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class PerfPayloadCopyContractTest {
     private static final int MESSAGE_SIZE = 64;
@@ -48,6 +52,35 @@ class PerfPayloadCopyContractTest {
             assertEquals(padding, prepared[PerfUtil.HEADER_SIZE]);
             assertEquals(padding, second.readByte(PerfUtil.HEADER_SIZE));
         }
+    }
+
+    @Test
+    void malformedMeasurementFramesAreExcludedAndNextValidFrameDecodes() {
+        byte[] prepared = PerfUtil.preparePayloadBuffer(MESSAGE_SIZE);
+        try (Message valid = PerfUtil.payload(prepared, MESSAGE_SIZE, PHASE, 1L, 10L);
+             Message badHeader = PerfUtil.payload(prepared, MESSAGE_SIZE, PHASE, 2L, 10L);
+             Message shortPayload = new Message(MESSAGE_SIZE - 1);
+             Message empty = PerfUtil.measurementTail();
+             Message nonEmpty = new Message(1)) {
+            badHeader.writeIntLe(0, 0);
+            List<Message> wrongPartCount = PerfUtil.measurementPartCount() == 2
+                ? List.of(valid) : List.of(valid, empty);
+            assertNull(measurementHeader(wrongPartCount));
+            if (PerfUtil.measurementPartCount() == 2) {
+                assertNull(measurementHeader(List.of(valid, nonEmpty)));
+            }
+            assertNull(measurementHeader(measurementParts(shortPayload, empty)));
+            assertNull(measurementHeader(measurementParts(badHeader, empty)));
+            assertNotNull(measurementHeader(measurementParts(valid, empty)));
+        }
+    }
+
+    private static List<Message> measurementParts(Message payload, Message empty) {
+        return PerfUtil.measurementPartCount() == 2 ? List.of(payload, empty) : List.of(payload);
+    }
+
+    private static PerfUtil.Header measurementHeader(List<Message> parts) {
+        return PerfUtil.decodeHeader(PerfUtil.measurementPayload(parts), MESSAGE_SIZE, 20L);
     }
 
     private static void assertHeader(Message frame, long sequence,

@@ -2,7 +2,13 @@ package systems.zlink.perf.multi;
 
 
 
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.perf.PerfUtil;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,6 +31,80 @@ class PerfArgsRegressionTest {
         assertEquals(1, PerfUtil.parseSingleArgs(new String[] {
             "PAIR", "tcp", "64"
         }).ioThreads());
+    }
+
+    @Test
+    void singleBatchDefaultsFollowPolicy() {
+        int[] sizes = {64, 256, 1024, 4096, 16384, 65536};
+        int[] oneWay = {1024, 1024, 1024, 1024, 256, 64};
+        int[] reqRep = {1024, 1024, 1024, 466, 7, 1};
+        for (int i = 0; i < sizes.length; i++) {
+            String size = Integer.toString(sizes[i]);
+            assertEquals(oneWay[i], PerfUtil.parseSingleArgs(
+                new String[] {"PAIR", "tcp", size}).batchSize(), size);
+            for (String pattern : new String[] {"DEALER_ROUTER_REQREP", "ROUTER_ROUTER_REQREP"}) {
+                assertEquals(reqRep[i], PerfUtil.parseSingleArgs(
+                    new String[] {pattern, "tcp", size}).batchSize(), pattern + "/" + size);
+            }
+        }
+    }
+
+    @Test
+    void singleReqRepRejectsUntabledSizeAndAcceptsExplicitBatchForTableSize() {
+        assertThrows(IllegalArgumentException.class,
+            () -> PerfUtil.parseSingleArgs(new String[] {"DEALER_ROUTER_REQREP", "tcp", "512"}));
+        assertEquals(3, PerfUtil.parseSingleArgs(new String[] {
+            "ROUTER_ROUTER_REQREP", "inproc", "16384", "--batch", "3"
+        }).batchSize());
+    }
+
+    @Test
+    void singleManualOverrideRequiresExactlyOne() throws Exception {
+        String java = ProcessHandle.current().info().command().orElseThrow();
+        String classpath = String.join(File.pathSeparator, List.of(
+            classpathEntry(ParseSingleOptions.class), classpathEntry(PerfUtil.class),
+            classpathEntry(Message.class)));
+        for (String allow : List.of("", "0", "2", "1")) {
+            var process = new ProcessBuilder(java, "-cp", classpath,
+                ParseSingleOptions.class.getName()).redirectErrorStream(true);
+            var env = process.environment();
+            env.keySet().removeIf(name -> name.startsWith("PERF_"));
+            env.put("PERF_ALLOW_MANUAL_SOCKET_OVERRIDES", "1");
+            env.put("PERF_SINGLE_BATCH", "9");
+            env.put("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", "701");
+            if (!allow.isEmpty()) {
+                env.put("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES", allow);
+            }
+            var child = process.start();
+            String output = new String(child.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            boolean allowed = "1".equals(allow);
+            assertEquals(allowed ? 0 : 1, child.waitFor(), output);
+            assertTrue(output.contains(allowed ? "11,13,3,702" :
+                "socket overrides require PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1"), output);
+        }
+    }
+
+    private static String classpathEntry(Class<?> type) throws Exception {
+        return Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
+    }
+
+    public static final class ParseSingleOptions {
+        public static void main(String[] args) {
+            var config = PerfUtil.parseSingleArgs(new String[] {
+                "PUBSUB", "tcp", "64", "--send-hwm", "11", "--recv-hwm", "13",
+                "--batch", "3", "--rcvtimeo", "702"
+            });
+            System.out.printf("%d,%d,%d,%d%n", config.sendHwm(), config.recvHwm(),
+                config.batchSize(), config.recvTimeoutMs());
+        }
+    }
+
+    @Test
+    void singleFailsWithoutValidActiveSamples() {
+        for (String pattern : new String[] {"PAIR", "DEALER_ROUTER_REQREP"}) {
+            var config = PerfUtil.parseSingleArgs(new String[] {pattern, "tcp", "64"});
+            assertEquals("fail", new PerfUtil.Metrics(config).finishSingle(config).status());
+        }
     }
 
     @Test
@@ -53,14 +133,17 @@ class PerfArgsRegressionTest {
         assertEquals("0.001", bandwidthValue("single", "DEALER_ROUTER"));
         assertEquals("0.002", bandwidthValue("multi", "DEALER_ROUTER"));
         assertEquals("0.001", bandwidthValue("single", "ROUTER_ROUTER"));
-        assertEquals("0.002", bandwidthValue("single", "DEALER_ROUTER_REQREP"));
+        assertEquals("0.001", bandwidthValue("single", "DEALER_ROUTER_REQREP"));
+        assertEquals("0.001", bandwidthValue("single", "ROUTER_ROUTER_REQREP"));
+        assertEquals("0.002", bandwidthValue("multi", "DEALER_ROUTER_REQREP"));
+        assertEquals("0.002", bandwidthValue("multi", "ROUTER_ROUTER_REQREP"));
         assertEquals("0.002", bandwidthValue("multi", "DEALER_ROUTER_SENDSEND"));
     }
 
     private static String bandwidthValue(String suite, String pattern) {
         PerfUtil.Config config = new PerfUtil.Config(suite, pattern, "tcp",
             1_000, 1, "", 1, 1, 0, 0, 0, 0, 200, 200, 1_000,
-            1_000, 128);
+            1_000, 128, 0);
         PerfUtil.Metrics metrics = new PerfUtil.Metrics(config);
         metrics.recordEvent();
         PerfUtil.Result result = "single".equals(suite)
