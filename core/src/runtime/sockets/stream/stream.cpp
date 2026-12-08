@@ -1181,14 +1181,6 @@ int zlink::stream_t::send_unreliable (
             errno = ETERM;
             return -1;
         }
-        if (size_ > udp_stream_peer_t::max_unreliable_body) {
-            errno = EMSGSIZE;
-            return -1;
-        }
-        if (!body_ || size_ == 0 || header_length_ == 0 || header_length_ > size_) {
-            errno = EINVAL;
-            return -1;
-        }
         if (!target_ || target_->size != sizeof (uint32_t)) {
             errno = ENOTCONN;
             return -1;
