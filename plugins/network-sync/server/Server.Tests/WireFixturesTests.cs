@@ -34,6 +34,7 @@ public sealed class WireFixturesTests
         Func<ZlinkStreamEncodedPayload, ZlinkStreamEncodedPayload> decodeThenEncode = packet switch
         {
             "NetworkSyncInputV1" => RoundTrip<NetworkSyncInputV1<JsonElement, JsonElement>>,
+            "NetworkSyncActionsV1" => RoundTrip<NetworkSyncActionsV1<JsonElement>>,
             "NetworkSyncPingV1" => RoundTrip<NetworkSyncPingV1>,
             "NetworkSyncSnapshotV1" when name.StartsWith("snapshot-delta", StringComparison.Ordinal) =>
                 RoundTrip<NetworkSyncDeltaSnapshotV1<JsonElement>>,

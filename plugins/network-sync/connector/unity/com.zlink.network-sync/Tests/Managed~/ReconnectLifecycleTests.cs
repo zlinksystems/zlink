@@ -53,7 +53,7 @@ public sealed class ReconnectLifecycleTests
 
     private static ulong SentActionId(TestConnector transport)
     {
-        var payload = transport.Sent.Last(item => item.Name == "NetworkSyncInputV1").Payload;
+        var payload = transport.Sent.Last(item => item.Name == "NetworkSyncActionsV1").Payload;
         return ulong.Parse(payload.FromJson<JsonNode>()!["actions"]![0]!["action_id"]!.GetValue<string>());
     }
 

@@ -376,6 +376,12 @@ public sealed class SpotRelayTests
 
     private sealed class HoldingCall(IZLinkBoundSessionSendCall call, Task hold) : IZLinkBoundSessionSendCall
     {
+        public IZLinkBoundSessionSendCall Unreliable(byte channel)
+        {
+            call.Unreliable(channel);
+            return this;
+        }
+
         public IZLinkBoundSessionSendCall Metadata(string key, string value)
         {
             call.Metadata(key, value);

@@ -7,6 +7,13 @@
 
 델타 스냅샷 확장은 `NetworkSyncSnapshotV1` packet 이름을 유지하고 호환성 없이 서버와 client를 함께 올린다(확정: PM 판정 2026-12-07). 델타 스냅샷은 `base_tick`과 `delta`로 `wire-v1.json`에 정의되어 있고 서버(`server/Server/WireMessages.cs`)와 client(`WirePackets.cs`)가 구현한다.
 
+## 송신과 수락
+
+- client는 유지 입력을 `NetworkSyncInputV1`로 비신뢰 채널 0에 보낸다. `actions`는 빈 배열로 보내고, 복원한 최신 snapshot 틱을 `last_snapshot_tick`으로 반복해서 보낸다. 전체 snapshot이 필요하면 이 필드에 `null`을 반복해서 보낸다.
+- client는 일회성 행동을 `NetworkSyncActionsV1`로 신뢰 Send에 제출한다. payload는 `match_id`, `epoch`, `target_tick`과 비어 있지 않은 `actions` 배열이다. 각 행동은 기존 `action_id`, `payload`, 최초 `view`를 담는다. 같은 목표 틱의 유지 입력과 행동은 어느 쪽이 먼저 도착해도 수락할 수 있다. 서버는 기존 행동 ID 및 지각 처리 규칙을 적용한다. 패킷별 ingress 크기 한도는 4,096바이트이며, Actor별 초당 120개 한도를 입력과 행동에 각각 적용한다. 서버는 이전 client의 `Input.actions`도 읽는다. `NetworkSyncActionsV1`을 보내는 client는 해당 패킷을 처리하는 서버와 함께 배포한다.
+- 서버는 평상시 전체 및 delta snapshot을 비신뢰 채널 1로 보낸다. 가입·재접속·epoch 변경 후 첫 전체 snapshot과 기준 복구용 전체 snapshot은 신뢰 Send로 보낸다. ACK를 기다리는 동안에도 정기 snapshot을 보낸다. 인코딩한 header와 payload의 합이 890바이트를 넘어 UDP 계층에서 거부된 정기 snapshot은 신뢰 Send로 보내고 `zlink.network_sync.snapshots.oversize_reliable`에 기록한다.
+- 서버는 수락 가능한 입력 중 더 최신 목표 틱에 담긴 ACK만 적용한다. client가 확인한 틱을 서버가 보관하고 있으면 delta 기준으로 쓴다. client는 현재 epoch에서 이미 본 최신 틱보다 오래되거나 같은 snapshot을 버린다. 비신뢰 수정자를 낮춰 처리하는 STREAM 연결은 일반 Send를 쓴다.
+
 | 정의 타입 | 표현과 범위 |
 |---|---|
 | `u64` | 부호와 선행 0 없는 10진 문자열, 0..18446744073709551615 |
@@ -26,4 +33,4 @@
 
 검증: `python3 plugins/network-sync/protocol/validate.py`. 이 검증은 정의와 fixture만 검사하며 실제 언어별 serializer의 적합성 시험을 대신하지 않습니다.
 
-`snapshot_us`(`Anchor`의 선택 필드, `u64`)는 서버가 스냅샷을 보내는 간격(마이크로초, `⌈1,000,000 / 초당 스냅샷 수⌉`)이며, 생략하면 client는 50000(50밀리초)을 씁니다. [타임라인 앵커 §1](../../../framework/doc/framework/common/spec/network-sync/03-timeline-anchor.ko.md#1-앵커)을 보십시오. `Snapshot`은 `state`를 담거나, 또는 `base_tick`과 `delta`(client가 `last_snapshot_tick`으로 확인한 `base_tick` 스냅샷 상태에 대한 델타)를 담으며 둘을 함께 담지 않습니다. 델타를 적용하지 못하는 client가 보낼 전체 재요청 패킷은 아직 정의하지 않았습니다.
+`snapshot_us`(`Anchor`의 선택 필드, `u64`)는 서버가 스냅샷을 보내는 간격(마이크로초, `⌈1,000,000 / 초당 스냅샷 수⌉`)이며, 생략하면 client는 50000(50밀리초)을 씁니다. [타임라인 앵커 §1](../../../framework/doc/framework/common/spec/network-sync/03-timeline-anchor.ko.md#1-앵커)을 보십시오. `Snapshot`은 `state`를 담거나, 또는 `base_tick`과 `delta`(client가 `last_snapshot_tick`으로 확인한 `base_tick` 스냅샷 상태에 대한 델타)를 담으며 둘을 함께 담지 않습니다. 델타를 적용하지 못한 client는 `last_snapshot_tick`에 `null`을 보내 전체 상태를 요청합니다.

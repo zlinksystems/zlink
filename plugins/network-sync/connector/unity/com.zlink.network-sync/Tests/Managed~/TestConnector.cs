@@ -15,9 +15,11 @@ public class TestConnector : DispatchProxy
         _connectionStateHandlers = new();
 
     public List<(string Name, ZlinkStreamEncodedPayload Payload)> Sent { get; } = new();
+    public List<(string Name, byte? Channel)> SendChannels { get; } = new();
     public int Subscriptions => _handlers.Count;
     /// <summary>When set, the next input send throws this exception instead of being recorded.</summary>
     public Exception? FailNextInputSend { get; set; }
+    public Exception? FailNextActionSend { get; set; }
     public TaskCompletionSource<bool>? BlockNextSendStarted { get; set; }
     public TaskCompletionSource<bool>? ReleaseBlockedSend { get; set; }
     /// <summary>Connection state reported to the client; a real connector throws on send unless Connected.</summary>
@@ -81,6 +83,13 @@ public class TestConnector : DispatchProxy
     private sealed class SendCall(TestConnector transport, ZlinkStreamEncodedPayload payload) : IZlinkStreamSendCall
     {
         private string? _name;
+        private byte? _channel;
+
+        public IZlinkStreamSendCall Unreliable(byte channel)
+        {
+            _channel = channel;
+            return this;
+        }
         public IZlinkStreamSendCall PacketName(string name)
         {
             _name = name;
@@ -101,7 +110,14 @@ public class TestConnector : DispatchProxy
                 transport.FailNextInputSend = null;
                 throw failure;
             }
-            transport.Sent.Add((_name ?? transport.Options.NameResolver.Resolve(payload.MessageType!), payload));
+            if (_name == "NetworkSyncActionsV1" && transport.FailNextActionSend is { } actionFailure)
+            {
+                transport.FailNextActionSend = null;
+                throw actionFailure;
+            }
+            var name = _name ?? transport.Options.NameResolver.Resolve(payload.MessageType!);
+            transport.Sent.Add((name, payload));
+            transport.SendChannels.Add((name, _channel));
             return;
         }
 

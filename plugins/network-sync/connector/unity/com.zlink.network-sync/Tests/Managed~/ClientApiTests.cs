@@ -153,7 +153,7 @@ public sealed class ClientApiTests : IDisposable
     }
 
     [Fact]
-    public async Task FireIsKeptUntilReadyAndRidesOnTheNextInput()
+    public async Task FireIsKeptUntilReadyAndTargetsTheNextInputTick()
     {
         _client.Fire(11);
         _client.Fire(12);
@@ -165,7 +165,10 @@ public sealed class ClientApiTests : IDisposable
         _now = 124_000;
         await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
         var input = Assert.Single(SentInputs());
-        var actions = input["actions"]!.AsArray();
+        Assert.Empty(input["actions"]!.AsArray());
+        var actionPacket = Assert.Single(SentActions());
+        Assert.Equal((string?)input["target_tick"], (string?)actionPacket["target_tick"]);
+        var actions = actionPacket["actions"]!.AsArray();
         Assert.Equal(new[] { 11, 12 }, actions.Select(a => (int)a!["payload"]!).ToArray());
         Assert.Equal(new[] { "0", "1" }, actions.Select(a => (string)a!["action_id"]!).ToArray());
         // Fired before ready: there was nothing drawn, so no view.
@@ -175,6 +178,7 @@ public sealed class ClientApiTests : IDisposable
         _now = 140_000;
         await _client.Advance(TimeSpan.FromMilliseconds(20), 1);
         Assert.Empty(SentInputs()[1]["actions"]!.AsArray());
+        Assert.Single(SentActions());
     }
 
     [Fact]
@@ -185,7 +189,7 @@ public sealed class ClientApiTests : IDisposable
         _client.Fire(5);                       // drawn between ticks 42 and 47 at ratio 0.5
         _now = 150_000;                        // later, the draw point has moved on
         await _client.Advance(TimeSpan.FromMilliseconds(40), 1);
-        var view = Assert.Single(SentInputs().SelectMany(input => input["actions"]!.AsArray()))!["view"]!;
+        var view = Assert.Single(SentActions().SelectMany(packet => packet["actions"]!.AsArray()))!["view"]!;
         Assert.Equal("42", (string)view["from_tick"]!);
         Assert.Equal("47", (string)view["to_tick"]!);
         Assert.Equal("32768", (string)view["fraction_q16"]!);
@@ -198,17 +202,37 @@ public sealed class ClientApiTests : IDisposable
         _now = 124_000;
         _client.Fire(5);
         Assert.Equal(0UL, FiredIds().Single());
-        _transport.FailNextInputSend = new IOException("down");
+        _transport.FailNextActionSend = new IOException("down");
         await Assert.ThrowsAsync<IOException>(async () => await _client.Advance(TimeSpan.FromMilliseconds(16), 1));
         Assert.Equal(1, _client.PendingActionCount);
-        Assert.Empty(SentInputs());
+        Assert.Single(SentInputs());
+        Assert.Empty(SentActions());
 
         _now = 160_000;
         await _client.Advance(TimeSpan.FromMilliseconds(40), 1);
-        var action = Assert.Single(SentInputs().SelectMany(input => input["actions"]!.AsArray()))!;
+        var action = Assert.Single(SentActions().SelectMany(packet => packet["actions"]!.AsArray()))!;
         Assert.Equal(5, (int)action["payload"]!);
         Assert.Equal("0", (string)action["action_id"]!);
         Assert.Equal(0, _client.PendingActionCount);
+    }
+
+    [Fact]
+    public async Task InputSubmissionFailureDoesNotSuppressActionsOrRepeatThem()
+    {
+        await PrepareAsync();
+        _now = 124_000;
+        _client.Fire(5);
+        _transport.FailNextInputSend = new ArgumentOutOfRangeException("body");
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(async () =>
+            await _client.Advance(TimeSpan.FromMilliseconds(16), 1));
+        Assert.Empty(SentInputs());
+        Assert.Single(SentActions());
+        Assert.Equal(0, _client.PendingActionCount);
+
+        _now = 160_000;
+        await _client.Advance(TimeSpan.FromMilliseconds(40), 1);
+        Assert.NotEmpty(SentInputs());
+        Assert.Single(SentActions());
     }
 
     [Fact]
@@ -245,7 +269,7 @@ public sealed class ClientApiTests : IDisposable
         await _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString());
         _now = 124_000;
         await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
-        Assert.Equal("10", (string)Assert.Single(SentInputs())["actions"]![0]!["action_id"]!);
+        Assert.Equal("10", (string)Assert.Single(SentActions())["actions"]![0]!["action_id"]!);
     }
 
     [Fact]
@@ -312,6 +336,30 @@ public sealed class ClientApiTests : IDisposable
         await StateSnapshotAsync(60, """{"hp":1}""");
         Assert.False(_client.FullSnapshotRequired);
         Assert.Equal(60UL, (await HoldingFrameAsync(60)).ToTick);
+    }
+
+    [Fact]
+    public async Task OlderFullAndDuplicateDeltaDoNotClearRecoveryOrChangeTheAck()
+    {
+        _client.WithDeltaDecoder(new MergeDecoder());
+        var missing = new List<ulong>();
+        _client.BaselineMissing += missing.Add;
+        await PrepareAsync();
+        await DeltaSnapshotAsync(55, baseTick: 49, delta: """{"x":9}""");
+        await StateSnapshotAsync(50, """{"hp":10}""");
+        await DeltaSnapshotAsync(55, baseTick: 49, delta: """{"x":9}""");
+
+        Assert.True(_client.FullSnapshotRequired);
+        Assert.Equal(new[] { 49UL }, missing);
+        Assert.Equal(47UL, (await HoldingFrameAsync(47)).ToTick);
+        Assert.Null(SentInputs().Last()["last_snapshot_tick"]);
+
+        await StateSnapshotAsync(60, """{"hp":1}""");
+        Assert.False(_client.FullSnapshotRequired);
+        Assert.Equal(60UL, (await HoldingFrameAsync(60)).ToTick);
+        _now += 20_000;
+        Assert.True(await _client.SendInputAsync(0));
+        Assert.Equal("60", (string?)SentInputs().Last()["last_snapshot_tick"]);
     }
 
     [Fact]
@@ -426,7 +474,9 @@ public sealed class ClientApiTests : IDisposable
         Assert.Equal(5, inputs.Count);
         Assert.Equal(inputs.Select(packet => ulong.Parse((string)packet["target_tick"]!)), sim.Ticks);
         var live = sim.TickData.ToArray();
-        var actions = inputs[1]["actions"]!.AsArray().Select(action => (int)action!["payload"]!).ToArray();
+        var actionPacket = Assert.Single(SentActions());
+        Assert.Equal((string?)inputs[1]["target_tick"], (string?)actionPacket["target_tick"]);
+        var actions = actionPacket["actions"]!.AsArray().Select(action => (int)action!["payload"]!).ToArray();
         Assert.Equal(new[] { 5, 9 }, actions);
         Assert.Equal(actions, live[1].Actions);
         Assert.All(live.Skip(2), tick => Assert.Empty(tick.Actions));
@@ -501,6 +551,11 @@ public sealed class ClientApiTests : IDisposable
         .Where(sent => sent.Name == "NetworkSyncInputV1")
         .Select(sent => sent.Payload.FromJson<JsonNode>()!)
         .ToList();
+
+    private JsonNode[] SentActions() => _transport.Sent
+        .Where(item => item.Name == "NetworkSyncActionsV1")
+        .Select(item => item.Payload.FromJson<JsonNode>()!)
+        .ToArray();
 
     private IReadOnlyList<ulong> FiredIds() => _client.PendingActionIds;
 

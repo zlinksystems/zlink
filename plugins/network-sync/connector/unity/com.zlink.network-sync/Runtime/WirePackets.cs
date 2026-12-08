@@ -8,6 +8,7 @@ namespace Zlink.NetworkSync
     internal static class NetworkSyncPackets
     {
         internal const string Input = "NetworkSyncInputV1";
+        internal const string Actions = "NetworkSyncActionsV1";
         internal const string Ping = "NetworkSyncPingV1";
         internal const string Snapshot = "NetworkSyncSnapshotV1";
         internal const string Pong = "NetworkSyncPongV1";
@@ -43,6 +44,27 @@ namespace Zlink.NetworkSync
 
         [JsonRequired, JsonPropertyName("actions")]
         public NetworkSyncAction<TAction>[] Actions { get; set; } = null!;
+    }
+
+    internal sealed class NetworkSyncActionsV1<TAction> : IJsonOnDeserialized
+    {
+        [JsonRequired, JsonPropertyName("match_id")]
+        public string MatchId { get; set; } = null!;
+
+        [JsonRequired, JsonPropertyName("epoch")]
+        public ulong Epoch { get; set; }
+
+        [JsonRequired, JsonPropertyName("target_tick")]
+        public ulong TargetTick { get; set; }
+
+        [JsonRequired, JsonPropertyName("actions")]
+        public NetworkSyncAction<TAction>[] Actions { get; set; } = null!;
+
+        public void OnDeserialized()
+        {
+            if (Actions is not { Length: > 0 })
+                throw new JsonException("actions must contain at least one action.");
+        }
     }
 
     internal sealed class NetworkSyncPingV1

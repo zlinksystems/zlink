@@ -147,10 +147,14 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
 
         public TestPlayer Actor { get; set; } = null!;
         public ulong PauseUntil { get; set; }
+        // Delays in microseconds, one per delivered copy. An empty sequence drops the packet.
+        public Func<string, ZlinkStreamEncodedPayload, ulong[]>? UnreliableDelays { get; set; }
         public int SnapshotsSubmitted { get; private set; }
         public ulong ObservedJitterUs { get; private set; }
         public ulong MaxSpotWaitUs { get; private set; }
         public NetworkSyncInputV1<int, int>? LastInput { get; private set; }
+        public NetworkSyncActionsV1<int>? LastActions { get; private set; }
+        public int ActionBatchesBeforeDeadline { get; private set; }
         public List<NetworkSyncSnapshotV1<int>> Snapshots { get; } = [];
         public List<NetworkSyncPongV1> Pongs { get; } = [];
         public Dictionary<ulong, InputFeedback> Feedback { get; } = new();
@@ -188,29 +192,47 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
             return new Registration(() => _connectionStateCallbacks.Remove(handler));
         }
 
-        public void Send(string name, ZlinkStreamEncodedPayload payload)
+        public void Send(string name, ZlinkStreamEncodedPayload payload, byte? channel = null)
         {
             match.PayloadBytes += payload.Payload.Length;
             if (name == NetworkSyncPackets.Input)
                 LastInput = payload.FromJson<NetworkSyncInputV1<int, int>>();
+            else if (name == NetworkSyncPackets.Actions)
+                LastActions = payload.FromJson<NetworkSyncActionsV1<int>>();
+
+            if (channel is not null && UnreliableDelays is { } delays)
+            {
+                foreach (var delay in delays(name, payload))
+                    match.Schedule(match.Now + delay + profile.SpotQueueUs, () => match._handlers[name](Actor, payload));
+                return;
+            }
 
             var up = Delay(profile.UpUs, ref _upRandom);
             var ingress = _upArrival = Math.Max(_upArrival, match.Now + up);
             // All packets use the same ordered Spot mailbox. Queue wait precedes plugin receipt.
             var dispatch = _spotArrival = Math.Max(_spotArrival, ingress + profile.SpotQueueUs);
             MaxSpotWaitUs = Math.Max(MaxSpotWaitUs, dispatch - ingress);
+            if (name == NetworkSyncPackets.Actions && dispatch < match.TickDeadline(LastActions!.TargetTick))
+                ActionBatchesBeforeDeadline++;
             match.Schedule(dispatch, () => match._handlers[name](Actor, payload));
         }
 
         public IZLinkBoundSessionSendCall Push<T>(T message)
         {
             var name = typeof(T).GetCustomAttribute<ZLinkPacketAttribute>()?.PacketName ?? typeof(T).Name;
-            return new ServerSend(() =>
+            return new ServerSend(channel =>
             {
                 if (name == NetworkSyncPackets.Snapshot)
                     SnapshotsSubmitted++;
                 var payload = message.ToJson();
                 match.PayloadBytes += payload.Payload.Length;
+                if (channel is not null && UnreliableDelays is { } delays)
+                {
+                    foreach (var delay in delays(name, payload))
+                        match.Schedule(match.Now + delay, () => Deliver(name, payload));
+                    return ValueTask.CompletedTask;
+                }
+
                 var down = Delay(profile.DownUs, ref _downRandom);
                 var arrival = _downArrival = Math.Max(Math.Max(_downArrival, match.Now + down), PauseUntil);
                 match.Schedule(arrival, () => Deliver(name, payload));
@@ -218,11 +240,9 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
                     return ValueTask.CompletedTask;
 
                 var admission = new TaskCompletionSource();
-                match.Schedule(PauseUntil, () =>
-                {
-                    admission.SetResult();
-                    return ValueTask.CompletedTask;
-                });
+                // Complete on the default scheduler, as the transport does. Await the completion event
+                // before advancing the virtual clock so send continuations can finish at this timestamp.
+                match.Schedule(PauseUntil, () => new ValueTask(Task.Run(admission.SetResult)));
                 return new ValueTask(admission.Task);
             });
         }
@@ -257,22 +277,37 @@ internal sealed class VirtualMatch(int rate, NetworkProfile profile,
         private sealed class ClientSend(Peer peer, ZlinkStreamEncodedPayload payload) : IZlinkStreamSendCall
         {
             private string _name = null!;
+            private byte? _channel;
             public IZlinkStreamSendCall PacketName(string name) { _name = name; return this; }
             public ValueTask Async(CancellationToken cancellationToken = default)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                peer.Send(_name, payload);
+                peer.Send(_name, payload, _channel);
                 return ValueTask.CompletedTask;
             }
 
             public IZlinkStreamSendCall Metadata(string key, string value) => throw new NotSupportedException();
             public IZlinkStreamSendCall Metadata(ZlinkStreamMetadata metadata) => throw new NotSupportedException();
+            public IZlinkStreamSendCall Unreliable(byte channel)
+            {
+                _channel = channel;
+                return this;
+            }
+
             public IZlinkStreamSendCall Compress() => throw new NotSupportedException();
         }
 
-        private sealed class ServerSend(Func<ValueTask> send) : IZLinkBoundSessionSendCall
+        private sealed class ServerSend(Func<byte?, ValueTask> send) : IZLinkBoundSessionSendCall
         {
-            public ValueTask Async() => send();
+            private byte? _channel;
+
+            public IZLinkBoundSessionSendCall Unreliable(byte channel)
+            {
+                _channel = channel;
+                return this;
+            }
+
+            public ValueTask Async() => send(_channel);
             public IZLinkBoundSessionSendCall Metadata(string key, string value) => throw new NotSupportedException();
             public IZLinkBoundSessionSendCall Metadata(ZLinkMessageMetadata metadata) => throw new NotSupportedException();
         }

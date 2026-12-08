@@ -37,6 +37,8 @@ def check(value, kind, definition, path):
                     continue
                 raise ValueError(f'{path}.{name}: required')
             check(value[name], field_type, definition, f'{path}.{name}')
+        if kind == 'Actions' and not value['actions']:
+            raise ValueError(f'{path}.actions: at least one action is required')
         if kind == 'Snapshot':
             full = 'state' in value
             delta = 'delta' in value

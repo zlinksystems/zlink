@@ -182,6 +182,7 @@ public sealed class DemoPredictionTests
             public ValueTask Async(CancellationToken cancellationToken = default) => transport.SendAsync(_name, payload);
             public IZlinkStreamSendCall Metadata(string key, string value) => throw new NotSupportedException();
             public IZlinkStreamSendCall Metadata(ZlinkStreamMetadata metadata) => throw new NotSupportedException();
+            public IZlinkStreamSendCall Unreliable(byte channel) => this;
             public IZlinkStreamSendCall Compress() => throw new NotSupportedException();
         }
     }

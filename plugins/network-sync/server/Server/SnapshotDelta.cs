@@ -7,7 +7,7 @@ namespace Zlink.NetworkSync.Server;
 internal interface ISnapshotDelta<TState>
 {
     /// <summary>Sends the delta message, or returns <c>null</c> when the delta is not smaller than the full state.</summary>
-    IZLinkBoundSessionSendCall? TrySend(IZLinkBoundSession session, TState baseline, TState current, ulong baseTick, AnchorV1 anchor, ulong? lastActionId,
+    ValueTask? TrySend(IZLinkBoundSession session, TState baseline, TState current, ulong baseTick, AnchorV1 anchor, ulong? lastActionId,
         ulong? lastAppliedInputTick, bool usedFallbackInput, FeedbackV1? feedback);
 }
 
@@ -32,7 +32,7 @@ internal sealed class SnapshotDelta<TState, TDelta>(INetworkSyncDeltaEncoder<TSt
         return _measuredSize;
     }
 
-    public IZLinkBoundSessionSendCall? TrySend(IZLinkBoundSession session, TState baseline, TState current, ulong baseTick, AnchorV1 anchor, ulong? lastActionId,
+    public ValueTask? TrySend(IZLinkBoundSession session, TState baseline, TState current, ulong baseTick, AnchorV1 anchor, ulong? lastActionId,
         ulong? lastAppliedInputTick, bool usedFallbackInput, FeedbackV1? feedback)
     {
         var delta = encoder.Diff(baseline, current);
@@ -40,7 +40,7 @@ internal sealed class SnapshotDelta<TState, TDelta>(INetworkSyncDeltaEncoder<TSt
         if (JsonSerializer.SerializeToUtf8Bytes(delta, WireJson.Options).Length >= FullSize(current))
             return null;
         // Send the concrete type: the Framework serializes by the static message type.
-        return session.Send(new NetworkSyncDeltaSnapshotV1<TDelta>(anchor, baseTick, delta, lastActionId,
+        return SnapshotRecipient<TState>.SubmitSnapshot(session, new NetworkSyncDeltaSnapshotV1<TDelta>(anchor, baseTick, delta, lastActionId,
             lastAppliedInputTick, usedFallbackInput, feedback));
     }
 }

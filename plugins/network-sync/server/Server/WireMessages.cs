@@ -15,9 +15,23 @@ internal sealed record NetworkSyncInputV1<TInput, TAction>(
     TInput Input,
     ActionV1<TAction>[] Actions);
 
+[ZLinkPacket(NetworkSyncSession.ActionsPacket)]
+internal sealed record NetworkSyncActionsV1<TAction>(
+    [property: JsonRequired, JsonPropertyName("match_id")] string MatchId,
+    [property: JsonRequired] ulong Epoch,
+    [property: JsonRequired, JsonPropertyName("target_tick")] ulong TargetTick,
+    [property: JsonRequired] ActionV1<TAction>[] Actions) : IJsonOnDeserialized
+{
+    public void OnDeserialized()
+    {
+        if (Actions is not { Length: > 0 })
+            throw new JsonException("actions must contain at least one action.");
+    }
+}
+
 internal readonly record struct ActionV1<TAction>(
-    [property: JsonPropertyName("action_id")] ulong Id,
-    TAction Payload,
+    [property: JsonRequired, JsonPropertyName("action_id")] ulong Id,
+    [property: JsonRequired] TAction Payload,
     [property: JsonRequired, JsonPropertyName("view")] ViewV1? View);
 
 internal sealed class ViewV1 : IJsonOnDeserialized

@@ -3,6 +3,7 @@
   "version": 1,
   "packets": {
     "NetworkSyncInputV1": "Input",
+    "NetworkSyncActionsV1": "Actions",
     "NetworkSyncPingV1": "Ping",
     "NetworkSyncSnapshotV1": "Snapshot",
     "NetworkSyncPongV1": "Pong"
@@ -16,6 +17,7 @@
   },
   "objects": {
     "Input": {"match_id": "string", "epoch": "u64", "target_tick": "u64", "t1_us": "u64", "last_snapshot_tick": "u64?", "input": "json", "actions": "Action[]"},
+    "Actions": {"match_id": "string", "epoch": "u64", "target_tick": "u64", "actions": "Action[]"},
     "Action": {"action_id": "u64", "payload": "json", "view": "View?"},
     "View": {"from_tick": "u64", "to_tick": "u64", "fraction_q16": "u16"},
     "Ping": {"match_id": "string", "probe_id": "u64", "t1_us": "u64"},
