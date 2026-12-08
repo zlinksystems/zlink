@@ -733,11 +733,13 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                     : observed,
                             coordinator,
                             ZLinkSpotRuntimeTestAccess.unusedRelocationTarget());
+            var holdFirstPrepare = new AtomicBoolean(Boolean.FALSE.equals(latePrepare));
             ZLinkSpotRetireControl.TargetEndpoint observedEndpoint =
                     new ZLinkSpotRetireControl.TargetEndpoint() {
                         @Override
                         public CompletionStage<Void> beginPrepare(
                                 UUID id, CompletionStage<Void> terminal, Runnable superseded) {
+                            boolean holdAssembly = holdFirstPrepare.getAndSet(false);
                             CompletionStage<Void> begun;
                             atArrival.set(raceAtArrival.getAndSet(null));
                             try {
@@ -745,7 +747,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             } finally {
                                 atArrival.remove();
                             }
-                            if (!Boolean.FALSE.equals(latePrepare)) {
+                            if (!holdAssembly) {
                                 return begun;
                             }
                             return begun.thenCompose(
@@ -1121,6 +1123,16 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     beginPrepareReached.get(4, TimeUnit.SECONDS);
                     targetNow.set(preparationDeadline.plusNanos(1));
                     expiry.run();
+                    assertTrue(targetJoin.findPrewarm(relocationId).isPresent());
+                    var lateResult = link.prepareLateAttempt().get(4, TimeUnit.SECONDS);
+                    assertAll(
+                            () -> assertEquals(
+                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                    lateResult,
+                                    "a PREPARE received after expiry must fail at admission"),
+                            () -> assertTrue(
+                                    targetJoin.findPrewarm(relocationId).isPresent(),
+                                    "a rejected attempt must preserve the first preparation"));
                 }
                 assertTrue(targetJoin.findPrewarm(relocationId).isPresent());
                 assertFalse(EVENTS.contains("target.stage.enter"));
@@ -2010,6 +2022,51 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         private final AtomicReference<CompletionStage<Void>> leftCompletion =
                 new AtomicReference<>();
         private final AtomicReference<byte[]> cutover = new AtomicReference<>();
+
+        private CompletableFuture<ZLinkFrameworkErrorKind> prepareLateAttempt() {
+            var first = ZLinkCanonicalRelocationProtocol.decodePrepare(canonicalPrepare.get());
+            var late =
+                    new ZLinkCanonicalRelocationProtocol.Prepare(
+                            first.id(),
+                            first.targetAttemptGeneration() + 1,
+                            first.coordinator(),
+                            first.target(),
+                            first.initiatorRole(),
+                            first.object(),
+                            first.sourceNodeRid(),
+                            first.sourceNodeGeneration(),
+                            first.manifest(),
+                            first.applicationVersion(),
+                            first.deadlineUnixMs());
+            var target = targetMachine.get();
+            var reply =
+                    target.apply(
+                            SOURCE_RID,
+                            2L,
+                            ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                            ZLinkCanonicalRelocationProtocol.encodePrepare(late));
+            // If a late attempt reaches assembly, terminate it with an out-of-range chunk.
+            var chunk =
+                    new ZLinkCanonicalRelocationProtocol.State(
+                            late.id(),
+                            late.targetAttemptGeneration(),
+                            late.coordinator(),
+                            late.initiatorRole(),
+                            late.object(),
+                            late.manifest().chunkCount(),
+                            new byte[] {1});
+            return target.apply(
+                            SOURCE_RID,
+                            ServiceWireConstants.COMMAND_RELOCATION_STATE,
+                            ZLinkCanonicalRelocationProtocol.encodeState(chunk))
+                    .thenCompose(ignored -> reply)
+                    .thenApply(
+                            encoded ->
+                                    ZLinkCanonicalRelocationStateMachine.wireFailureKind(
+                                            ZLinkCanonicalRelocationProtocol.decodeFailed(encoded)
+                                                    .failureCode()))
+                    .toCompletableFuture();
+        }
 
         private CompletionStage<Void> checkCanonicalBindingRetries() {
             var original = targetRequest.get();
