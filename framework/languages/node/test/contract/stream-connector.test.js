@@ -4,6 +4,7 @@ const deferred = require('./helpers/deferred.cjs');
 
 const connector = require('../../packages/stream-connector/dist');
 const protocolCodecs = require('./helpers/stream-protocol-codecs');
+const { startWebSocketEchoServer } = require('./helpers/websocket-echo-server');
 
 // A connected connector owns a heartbeat interval that keeps the Node event
 // loop alive until close() stops it (ZlinkStreamConnectorLifecycle.closeOnce).
@@ -522,6 +523,42 @@ test('stream connector rejects outbound metadata above the fixed 1024-byte limit
   assert.equal(transportFactory.connection.frames.length, 0);
 });
 
+test('a send over the physical frame limit fails with ValidationFailed and keeps the connection open', async (t) => {
+  const transportFactory = new MemoryTransportFactory();
+  const instance = createStreamConnector({
+    endpoint: 'ws://127.0.0.1:19000',
+    transportFactory,
+    heartbeat: { enabled: false }
+  });
+  await instance.connect();
+
+  // The header length field is two bytes. No public option can build a longer header, so the
+  // header encoder returns one for a single send.
+  t.mock.method(
+    protocolCodecs.ZlinkStreamHeaderCodec,
+    'encode',
+    () => new Uint8Array(0x10000),
+    { times: 1 }
+  );
+  await assert.rejects(
+    () =>
+      instance
+        .send({ codec: connector.ZlinkStreamCodec.Raw, payload: new Uint8Array([1]) })
+        .packetName('TooLongHeader')
+        .submit(),
+    (error) => error.error?.code === connector.ZlinkStreamErrorCode.ValidationFailed
+  );
+  assert.equal(transportFactory.connection.frames.length, 0);
+  assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
+
+  await instance
+    .send({ codec: connector.ZlinkStreamCodec.Raw, payload: new Uint8Array([2]) })
+    .packetName('Next')
+    .submit();
+  assert.equal(transportFactory.connection.frames.length, 1);
+  assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
+});
+
 test('stream connector send builder writes a dotnet-compatible send frame once', async () => {
   const transportFactory = new MemoryTransportFactory();
   const instance = createStreamConnector({
@@ -605,6 +642,38 @@ test('stream connector sends and receives 256 KiB payloads with and without LZ4'
     transportFactory.connection.pushFrame(frameBytes);
     await instance.dispatch();
     assert.deepEqual(received.shift(), payload);
+  }
+});
+
+test('stream connector round-trips 256 KiB payloads with and without LZ4 over a real WebSocket', async (t) => {
+  if (typeof WebSocket !== 'function') {
+    t.skip('no global WebSocket in this Node version');
+    return;
+  }
+  const server = await startWebSocketEchoServer();
+  t.after(() => server.close());
+  const instance = createStreamConnector({
+    endpoint: server.endpoint,
+    heartbeat: { enabled: false }
+  });
+  const payload = new Uint8Array(256 * 1024);
+  for (let index = 0; index < payload.length; index += 1) payload[index] = index % 251;
+  const received = [];
+  instance.on('LargePayload', (message) => received.push(message.payload.payload));
+  await instance.connect();
+
+  for (const compressed of [false, true]) {
+    const send = instance
+      .send({ codec: connector.ZlinkStreamCodec.Raw, payload })
+      .packetName('LargePayload');
+    if (compressed) send.compress();
+    await send.submit();
+    await waitFor(() => {
+      instance.dispatch().catch(() => undefined);
+      return received.length === 1;
+    }, 5000);
+    assert.deepEqual(received.shift(), payload);
+    assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
   }
 });
 
@@ -1240,6 +1309,18 @@ test('stream connector rejects a malformed LZ4 response payload', async () => {
     () => pending,
     (error) => error.error?.code === connector.ZlinkStreamErrorCode.DecompressionFailed
   );
+
+  // The bad payload fails that one message. The connection stays open and the next message
+  // is delivered.
+  assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
+  const received = [];
+  instance.on('Notice', (message) => {
+    received.push(new TextDecoder().decode(message.payload.payload));
+  });
+  transportFactory.connection.pushFrame(sendFrame('Notice', 'after'));
+  await instance.dispatch();
+  assert.deepEqual(received, ['after']);
+  assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
 });
 
 test('stream connector dispatch invokes typed handlers for send frames', async () => {
