@@ -617,17 +617,13 @@ const SESSION_DISPATCH_HEADERS = new WeakMap<ZLinkSessionDispatchContext, ZLinkS
 
 export function createSessionDispatchContext(
   header: ZLinkStreamFrameHeader,
-  actor?: DefaultZLinkSessionActor,
-  unreliable?: ZLinkSessionDispatchContext['unreliable']
+  actor?: DefaultZLinkSessionActor
 ): ZLinkSessionDispatchContext {
   const dispatch: ZLinkSessionDispatchContext = {
     packetName: header.name,
     metadata: header.metadata,
     canReply: header.requestSeq !== undefined,
-    ...(actor === undefined ? {} : { actor }),
-    ...(unreliable === undefined ? {} : {
-      unreliable: { channel: unreliable.channel, sequence: unreliable.sequence }
-    })
+    ...(actor === undefined ? {} : { actor })
   };
   SESSION_DISPATCH_HEADERS.set(dispatch, header);
   return dispatch;

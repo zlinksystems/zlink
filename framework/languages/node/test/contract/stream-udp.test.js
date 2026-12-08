@@ -238,37 +238,40 @@ test('UDP dispatch rejects stale and unknown generations and uses the same handl
     metrics: { count(name, value, labels) { drops.push([name, value, labels]); } },
     sessionFactory: (context) => ({
       context,
-      async onDispatch(dispatch) { handled.push(dispatch); }
+      async onDispatch(dispatch, payload) { handled.push([dispatch, payload.decode()]); }
     })
   }, 'session');
   const session = await runtime.session;
   const actor = { actorId: 'actor' };
   session.context.bindLocal(actor, 'token', 3, 1);
-  function dispatch(slot, unreliable) {
+  function dispatch(slot, packetId, unreliable) {
     return new Promise((resolve) => {
       runtime.enqueuePacket(
-        ZLinkBufferMessage.from(Buffer.from('{}')),
+        ZLinkBufferMessage.from(Buffer.from(JSON.stringify({ packetId }))),
         header(slot),
         { close: resolve },
         undefined, undefined, undefined, unreliable
       );
     });
   }
-  await dispatch(3, { channel: 2, sequence: 3, bindingGeneration: 2 });
-  await dispatch(4, { channel: 2, sequence: 4, bindingGeneration: 1 });
-  await dispatch(undefined, { channel: 2, sequence: 5, bindingGeneration: 1 });
-  await dispatch(3, { channel: 2, sequence: 6, bindingGeneration: 1 });
-  await dispatch(3);
-  await dispatch(undefined, { channel: 0, sequence: 1, bindingGeneration: 0 });
+  await dispatch(3, 'stale-slot', { channel: 2, sequence: 3, bindingGeneration: 2 });
+  await dispatch(4, 'unknown-slot', { channel: 2, sequence: 4, bindingGeneration: 1 });
+  await dispatch(undefined, 'stale-session', { channel: 2, sequence: 5, bindingGeneration: 1 });
+  await dispatch(3, 'udp-bound', { channel: 2, sequence: 6, bindingGeneration: 1 });
+  await dispatch(3, 'reliable-bound');
+  await dispatch(undefined, 'udp-unbound', { channel: 0, sequence: 1, bindingGeneration: 0 });
   assert.deepEqual(drops, Array(3).fill([
     'zlink.stream.unreliable.dropped', 1, { reason: 'stale_binding' }
   ]));
-  assert.equal(handled.length, 3);
-  assert.equal(handled[0].actor, actor);
-  assert.deepEqual(handled[0].unreliable, { channel: 2, sequence: 6 });
-  assert.equal(handled[1].actor, actor);
-  assert.equal(handled[1].unreliable, undefined);
-  assert.deepEqual(handled[2].unreliable, { channel: 0, sequence: 1 });
+  assert.deepEqual(handled.map(([, { packetId }]) => packetId), [
+    'udp-bound', 'reliable-bound', 'udp-unbound'
+  ]);
+  assert.equal(handled[0][0].actor, actor);
+  assert.equal(handled[1][0].actor, actor);
+  assert.equal(handled[2][0].actor, undefined);
+  for (const [dispatch] of handled) {
+    assert.equal('unreliable' in dispatch, false);
+  }
   assert.equal(runtime.stream.shutdownTransportClosed, false);
 });
 

@@ -18,6 +18,7 @@ function createFixture(t) {
   const boundEndpoints = new Set();
   const packets = [];
   const validations = [];
+  const receivedPackets = [];
   const snapshots = [];
   const unreliableDrops = [];
   let openCount = 0;
@@ -58,15 +59,12 @@ function createFixture(t) {
 
     async onDispatch(dispatch, payload) {
       if (dispatch.packetName === 'Snapshot') {
-        snapshots.push(dispatch.unreliable);
+        snapshots.push(this.context.routingId);
         return;
       }
       const attempt = attempts.get(this.context.routingId);
       const login = payload.decode();
-      if (login.token === undefined) {
-        snapshots.push(dispatch.unreliable);
-        return;
-      }
+      assert.notEqual(login.token, undefined);
       const claims = this.context.connectTokens.tryVerify(
         Buffer.from(login.token, 'base64'),
         BigInt(login.clientId)
@@ -127,6 +125,7 @@ function createFixture(t) {
               } : undefined,
               done
             });
+            receivedPackets.push([routingId, packet.unreliable]);
             return true;
           },
           async bindActor(routingId) {
@@ -223,6 +222,7 @@ function createFixture(t) {
       return done.promise;
     }
     return {
+      routingId,
       snapshot() {
         return receive({ kind: framework.ZLinkStreamMessageKind.Send, name: 'Snapshot' }, {}, transport === 'udp' ? 0 : undefined);
       },
@@ -263,6 +263,7 @@ function createFixture(t) {
     connect,
     token,
     validations,
+    receivedPackets,
     snapshots,
     unreliableDrops,
     get openCount() {
@@ -279,14 +280,17 @@ for (const [first, second] of [
     `a token committed through ${first} is spent through ${second}`,
     { timeout: 5000 },
     async (t) => {
-      const { connect, token, validations, snapshots } = createFixture(t);
+      const { connect, token, validations, receivedPackets, snapshots } = createFixture(t);
       const original = await connect(first);
       const fallback = await connect(second);
       await original.snapshot();
       await fallback.snapshot();
-      assert.deepEqual(snapshots, first === 'udp'
-        ? [{ channel: 3, sequence: 1 }, undefined]
-        : [undefined, { channel: 3, sequence: 1 }]);
+      const udpInfo = { channel: 3, sequence: 1, bindingGeneration: 0 };
+      assert.deepEqual(receivedPackets, [
+        [original.routingId, first === 'udp' ? udpInfo : undefined],
+        [fallback.routingId, second === 'udp' ? udpInfo : undefined]
+      ]);
+      assert.deepEqual(snapshots, [original.routingId, fallback.routingId]);
       assert.equal(await original.authenticate(), true);
       assert.equal(await fallback.authenticate(), false);
       const altered = Buffer.from(token);

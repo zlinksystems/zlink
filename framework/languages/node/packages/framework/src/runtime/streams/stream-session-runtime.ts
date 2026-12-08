@@ -926,11 +926,7 @@ export class ZLinkStreamSessionRuntime {
               this.context.routingId === undefined ? undefined : String(this.context.routingId)
           });
           if (session.onDispatch !== undefined) {
-            const sessionDispatchContext = createSessionDispatchContext(
-              inboundHeader,
-              dispatchActor,
-              unreliable
-            );
+            const sessionDispatchContext = createSessionDispatchContext(inboundHeader, dispatchActor);
             const frameworkPayload = wrapFrameworkPayloadMessage(
               dispatchPayload,
               this.options.messageSerializers,
