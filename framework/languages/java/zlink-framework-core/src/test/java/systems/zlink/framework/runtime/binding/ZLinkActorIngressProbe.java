@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import java.time.Instant;
+import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
@@ -15,6 +17,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 /** Observes real backend fences without replacing admission or dispatch decisions. */
 public final class ZLinkActorIngressProbe {
@@ -70,31 +73,49 @@ public final class ZLinkActorIngressProbe {
                                 var handler =
                                         (ZLinkInternalMeshNode.CanonicalRelocationControlHandler)
                                                 args[0];
-                                args =
-                                        new Object[] {
-                                            (ZLinkInternalMeshNode
-                                                            .CanonicalRelocationControlHandler)
-                                                    (source, sequence, command) ->
-                                                            handler.handle(
-                                                                            source, sequence,
-                                                                            command)
-                                                                    .whenComplete(
-                                                                            (reply, failure) -> {
-                                                                                // CUTOVER
-                                                                                // completion
-                                                                                // includes target
-                                                                                // publication and
-                                                                                // stage release.
-                                                                                if (failure == null
-                                                                                        && command[
-                                                                                                        COMMAND_OFFSET]
-                                                                                                == ServiceWireConstants
-                                                                                                        .COMMAND_RELOCATION_CUTOVER)
-                                                                                    published
-                                                                                            .complete(
-                                                                                                    null);
-                                                                            })
-                                        };
+                                args = new Object[] {
+                                    new ZLinkInternalMeshNode.CanonicalRelocationControlHandler() {
+                                        @Override
+                                        public <T> T receiveCanonicalRecord(
+                                                Supplier<T> receive) {
+                                            return handler.receiveCanonicalRecord(receive);
+                                        }
+
+                                        @Override
+                                        public Instant prepareArrivalTime() {
+                                            return handler.prepareArrivalTime();
+                                        }
+
+                                        @Override
+                                        public CompletionStage<byte[]> claimPrepare(
+                                                        RoutingId source,
+                                                        Long sequence,
+                                                        byte[] command,
+                                                        Instant arrivedAt) {
+                                            return handler.claimPrepare(
+                                                    source, sequence, command, arrivedAt);
+                                        }
+
+                                        @Override
+                                        public CompletionStage<byte[]> handle(
+                                                RoutingId source,
+                                                Long sequence,
+                                                byte[] command) {
+                                            return handler.handle(source, sequence, command)
+                                                    .whenComplete(
+                                                            (reply, failure) -> {
+                                                                // CUTOVER completion includes
+                                                                // publication and stage release.
+                                                                if (failure == null
+                                                                        && command[COMMAND_OFFSET]
+                                                                                == ServiceWireConstants
+                                                                                        .COMMAND_RELOCATION_CUTOVER) {
+                                                                    published.complete(null);
+                                                                }
+                                                            });
+                                        }
+                                    }
+                                };
                             }
                             return invoke(method, mesh, args);
                         });

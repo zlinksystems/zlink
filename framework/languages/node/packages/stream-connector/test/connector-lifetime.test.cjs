@@ -234,7 +234,7 @@ test('N05 valid UTF-8 metadata round-trips through the wire header', () => {
 
 test('N06 TLS validation belongs to the closed error set', () => {
   assert.equal(api.ZlinkStreamErrorCode.TlsValidationFailed, 'tlsValidationFailed');
-  assert.equal(Object.values(api.ZlinkStreamErrorCode).length, 13);
+  assert.equal(Object.values(api.ZlinkStreamErrorCode).length, 12);
 });
 
 test('N07 repeated dispatch preserves the undelivered head and dispatch order', () => {

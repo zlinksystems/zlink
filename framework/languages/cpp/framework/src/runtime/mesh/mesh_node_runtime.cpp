@@ -588,8 +588,11 @@ task_t<void> mesh_node_runtime_t::start (
           .receive_actor_left (std::move (command), std::move (sender), sender_generation);
     });
     node->configure_actor_join_relocation (
-      [spot_state] (const runtime::protocol::relocation_prepare_t &prepare) {
-          return spot_node_runtime_t (spot_state).validate_actor_join_relocation_prepare (prepare);
+      [spot_state] (const runtime::protocol::relocation_prepare_t &prepare, auto received_at,
+                    auto deadline, auto ready) -> task_t<std::optional<result_t<void>>> {
+          const spot_node_runtime_t spots (spot_state);
+          co_return co_await spots.validate_actor_join_relocation_prepare (
+            prepare, received_at, deadline, std::move (ready));
       },
       [spot_state] (runtime::stateful::frozen_object_state_t &frozen,
                     const runtime::stateful::object_ref_t &target,

@@ -40,7 +40,7 @@ bool run_case (dispatch_mode_t mode, bool packet_before_wait)
         detail::stream_header_t header;
         header.name = name;
         const auto encoded = detail::header_codec_t{}.encode (header);
-        const auto frame = detail::frame_codec_t::encode (encoded.value (), {'x'}, options);
+        const auto frame = detail::frame_codec_t::encode (encoded.value (), {'x'});
         boost::asio::write (peer, boost::asio::buffer (frame.value ()));
     };
 

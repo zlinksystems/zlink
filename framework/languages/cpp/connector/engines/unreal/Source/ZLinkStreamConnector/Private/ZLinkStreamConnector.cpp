@@ -41,8 +41,6 @@ static_assert (static_cast<int> (zlink::stream_connector::error_code_t::disconne
                     == static_cast<int> (EZLinkStreamErrorCode::ConnectTimeout)
                && static_cast<int> (zlink::stream_connector::error_code_t::frame_decode_failed)
                     == static_cast<int> (EZLinkStreamErrorCode::FrameDecodeFailed)
-               && static_cast<int> (zlink::stream_connector::error_code_t::frame_too_large)
-                    == static_cast<int> (EZLinkStreamErrorCode::FrameTooLarge)
                && static_cast<int> (zlink::stream_connector::error_code_t::send_failed)
                     == static_cast<int> (EZLinkStreamErrorCode::SendFailed)
                && static_cast<int> (zlink::stream_connector::error_code_t::compression_failed)

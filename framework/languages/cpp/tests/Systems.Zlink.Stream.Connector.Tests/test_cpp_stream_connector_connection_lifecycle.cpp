@@ -1089,7 +1089,7 @@ int verify_close_from_callback (
     }
     partial_connector.close ();
 
-    return verify_receive_frame_limits (context, connector, runtime, request);
+    return verify_heartbeat (context, connector, runtime, request);
 }
 
 int verify_connection_option_validation (zlink::context_t &context)
@@ -1139,10 +1139,6 @@ int verify_connection_option_validation (zlink::context_t &context)
            },
            zlink::stream_connector::error_code_t::validation_failed},
           {[] (zlink::stream_connector::connector_options_t &o) { o.reconnect.max_attempts = 0; },
-           zlink::stream_connector::error_code_t::validation_failed},
-          {[] (zlink::stream_connector::connector_options_t &o) { o.max_send_payload_size = 0; },
-           zlink::stream_connector::error_code_t::validation_failed},
-          {[] (zlink::stream_connector::connector_options_t &o) { o.max_receive_payload_size = 0; },
            zlink::stream_connector::error_code_t::validation_failed},
           {[] (zlink::stream_connector::connector_options_t &o) {
                o.compression = zlink::stream_connector::compression_t::none;
