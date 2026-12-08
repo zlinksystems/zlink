@@ -10,9 +10,9 @@ import tempfile
 from mutation_source import copy_mutation_source
 
 
-def run(command, timeout=120):
+def run(command, timeout=120, env=None):
     try:
-        return subprocess.run(command, check=True, text=True, capture_output=True, timeout=timeout)
+        return subprocess.run(command, check=True, text=True, capture_output=True, timeout=timeout, env=env)
     except subprocess.CalledProcessError as error:
         raise RuntimeError(f"command failed ({error.returncode}): {command}\nstdout:\n{error.stdout}\nstderr:\n{error.stderr}") from None
     except subprocess.TimeoutExpired as error:
@@ -99,7 +99,8 @@ def main():
     yojimbo_interop(str(dirs["openssl"] / "udp_yjmb_server"), str(dirs["sodium"] / "udp_yjmb_client"))
     result = run([sys.executable, str(source / "tests" / "test_auth.py"),
                   str(dirs["openssl"] / "zlink_udp_server"), str(dirs["openssl"] / "udp_token_issuer"),
-                  str(dirs["sodium"] / "udp_auth_probe"), str(dirs["sodium"] / "udp_client_lifecycle_tests")], timeout=60)
+                  str(dirs["sodium"] / "udp_auth_probe"), str(dirs["sodium"] / "udp_client_lifecycle_tests")],
+                 timeout=60, env={**os.environ, "ZLINK_UDP_AUTH_TRAFFIC": "1"})
     print(result.stdout, end="")
     result = run([sys.executable, str(source / "tests" / "test_server_capacity.py"),
                   str(dirs["openssl"] / "zlink_udp_server"), str(dirs["openssl"] / "udp_token_issuer"),
