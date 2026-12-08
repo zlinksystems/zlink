@@ -568,6 +568,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         forcedStop =
                 hostForcedDrain.thenCompose(
                         cause -> CompletableFuture.failedFuture(shutdownFailure()));
+        var verifications = new ArrayList<ZLinkStreamConnectTokenVerification>();
         for (StreamNodeRegistration streamNode : registration.streamNodes()) {
             String actorMeshName =
                     streamNode.actorDispatchEnabled() ? resolveActorDispatchMeshName() : null;
@@ -579,7 +580,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 ZLinkUdpConnectTokenOpener.ensureAvailable();
                 verification =
                         new ZLinkStreamConnectTokenVerification(
-                                options, streamNode.name(), Clock.systemUTC(), flow);
+                                options, streamNode.name(), Clock.systemUTC(), flow, verifications);
+                verifications.add(verification);
             }
             ZLinkBackendStreamSocket stream = streamAdapter.createStreamSocket(context, meshNode);
             StreamReceiveLoop receiveLoop = new StreamReceiveLoop(streamNode, stream, verification);

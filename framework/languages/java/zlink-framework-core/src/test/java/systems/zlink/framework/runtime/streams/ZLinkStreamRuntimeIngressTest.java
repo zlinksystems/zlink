@@ -15,6 +15,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -94,8 +95,10 @@ import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -252,6 +255,101 @@ final class ZLinkStreamRuntimeIngressTest {
         }
         assertArrayEquals(key, tokens.key());
         assertArrayEquals(previous, tokens.previousKey());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"true, false", "false, false", "true, true", "false, true"})
+    void udpAndTlsShareTokenConsumption(boolean udpWins, boolean closeLoserBeforeLogin)
+            throws Throwable {
+        byte[] key = ConnectTokenFixture.key((byte) 1);
+        var tokenOptions = ConnectTokenFixture.options(key, null, ConnectTokenFixture.SPOT);
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addStreamNode("udp")
+                .bind("udp://" + ConnectTokenFixture.SPOT)
+                .setFallbackEndpoint("tls://127.0.0.1:40002")
+                .registerSession(TokenSession.class)
+                .authenticationPacketName("Login")
+                .connectTokenVerification(tokenOptions);
+        options.addStreamNode("tls")
+                .bind("tls://127.0.0.1:40003")
+                .registerSession(TlsTokenSession.class)
+                .authenticationPacketName("Login")
+                .connectTokenVerification(tokenOptions);
+        options.validate();
+        var udp = new FakeStream() {
+            @Override
+            public void configureUdp(byte[] current, byte[] previous, long protocol, String address) {}
+
+            @Override
+            public boolean udpEnabled() {
+                return true;
+            }
+        };
+        var tls = new FakeStream();
+        var sockets = List.of(udp, tls).iterator();
+        var registration = options.registration();
+        var actors =
+                new ZLinkActorRuntime(
+                        newProbeSpotNode(new AtomicInteger()),
+                        Map.of("probe", ProbeFactory.class),
+                        Duration.ofSeconds(1),
+                        new ZLinkJsonMessageSerializer(),
+                        ZLinkHandlerActivator.reflection());
+        try {
+            actors.setMeshName(MESH);
+            actors.getOrCreateLocalActor(TOKEN_ACTOR.actorId(), ZLinkActor.class)
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS).orElseThrow();
+            var runtime = start(new FakeProvider(sockets::next), registration, actors);
+            runtimes.add(runtime);
+
+            udp.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+            tls.errorHandler.handle(PEER_B, MonitorEventType.CONNECTION_READY, 0, "ready");
+            assertEquals(2, TestSession.created.size());
+            assertTrue(TestSession.created.stream()
+                    .allMatch(session -> !((TokenSession) session).verified));
+
+            int winner = udpWins ? 0 : 1;
+            int loser = 1 - winner;
+            var winnerSession = (TokenSession) TestSession.created.get(winner);
+            var loserSession = (TokenSession) TestSession.created.get(loser);
+            RoutingId winnerPeer = winnerSession.context().routingId().orElseThrow();
+            RoutingId loserPeer = loserSession.context().routingId().orElseThrow();
+            if (closeLoserBeforeLogin) {
+                var losingSocket = udpWins ? tls : udp;
+                losingSocket.errorHandler.handle(loserPeer, MonitorEventType.DISCONNECTED, 0, "closed");
+                TestSession.created.get(loser).transportClosed.get(5, TimeUnit.SECONDS);
+                loserPeer = RoutingId.from("another-peer");
+                losingSocket.errorHandler.handle(loserPeer, MonitorEventType.CONNECTION_READY, 0, "ready");
+                loserSession = (TokenSession) TestSession.created.getLast();
+            }
+
+            byte[] token = ConnectTokenFixture.issue(key, ConnectTokenFixture.CLIENT,
+                    ConnectTokenFixture.SPOT, Instant.now());
+            var streamNodes = registration.streamNodes();
+            dispatchTokenLogin(runtime, streamNodes.get(winner), winnerPeer, token);
+            assertTrue(winnerSession.verified);
+            assertTrue(winnerSession.context().actors().find(TOKEN_ACTOR.actorId()).isPresent());
+
+            dispatchTokenLogin(runtime, streamNodes.get(loser), loserPeer, token);
+            assertFalse(loserSession.verified, "The other transport accepted the consumed token");
+            assertTrue(loserSession.context().actors().find(TOKEN_ACTOR.actorId()).isEmpty());
+        } finally {
+            try {
+                closeRuntimes();
+            } finally {
+                actors.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    private static void dispatchTokenLogin(
+            ZLinkStreamRuntime runtime, StreamNodeRegistration node, RoutingId peer, byte[] token)
+            throws Exception {
+        var login = new TokenLogin(Base64.getEncoder().encodeToString(token));
+        try (Message body = Message.from(new ObjectMapper().writeValueAsBytes(login))) {
+            runtime.dispatchToSession(node, peer, ConnectTokenFixture.LOGIN, body)
+                    .toCompletableFuture().get(5, TimeUnit.SECONDS);
+        }
     }
 
     @Test
@@ -3958,6 +4056,11 @@ final class ZLinkStreamRuntimeIngressTest {
 
     private ZLinkStreamRuntime start(
             FakeProvider provider, ZLinkFrameworkRegistration registration) {
+        return start(provider, registration, null);
+    }
+
+    private ZLinkStreamRuntime start(
+            FakeProvider provider, ZLinkFrameworkRegistration registration, ZLinkActorRuntime actors) {
         lastRegistration = registration;
         return new ZLinkStreamRuntime(
                         provider,
@@ -3966,7 +4069,7 @@ final class ZLinkStreamRuntimeIngressTest {
                         Map.of(),
                         Map.of(),
                         new ZLinkJsonMessageSerializer(),
-                        null,
+                        actors,
                         ZLinkHandlerActivator.reflection(),
                         null,
                         null,
@@ -4295,6 +4398,38 @@ final class ZLinkStreamRuntimeIngressTest {
             }
             secondDispatchLatch.countDown();
             return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    private static final ActorRef TOKEN_ACTOR =
+            new ActorRef("token-actor", 7, MESH, RoutingId.from("actor-node"));
+
+    private record TokenLogin(String token) {}
+
+    public static class TokenSession extends TestSession {
+        private boolean verified;
+
+        public TokenSession(ZLinkSessionContext context) {
+            super(context);
+        }
+
+        @Override
+        public CompletionStage<Void> onDispatch(
+                ZLinkSessionDispatchContext dispatch, ZLinkMessage payload) {
+            var login = payload.decode(TokenLogin.class);
+            verified = context().connectTokens()
+                    .tryVerify(Base64.getDecoder().decode(login.token()), ConnectTokenFixture.CLIENT)
+                    .isPresent();
+            if (!verified) {
+                return CompletableFuture.completedFuture(null);
+            }
+            return context().actors().bind(TOKEN_ACTOR).thenAccept(bound -> {});
+        }
+    }
+
+    public static final class TlsTokenSession extends TokenSession {
+        public TlsTokenSession(ZLinkSessionContext context) {
+            super(context);
         }
     }
 
