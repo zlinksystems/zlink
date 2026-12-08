@@ -63,6 +63,7 @@ int main ()
                          / ("bench-c-send-metrics-" + std::to_string (getpid ()));
     setenv ("BENCH_RUN_DIR", run_dir.c_str (), 1);
     setenv ("DURATION_SECONDS", "5", 1);
+    setenv ("WARMUP_SECONDS", "2", 1);
     result.implementation = "zlink-c";
     result.pattern = "send-saturation";
     result.size = 1024;

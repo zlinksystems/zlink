@@ -29,8 +29,6 @@ internal suspend fun connect(endpoint: String): ZLinkKotlinStreamConnector {
                     REQUEST_TIMEOUT,
                     2,
                     Duration.ofSeconds(5),
-                    64 * 1024,
-                    64 * 1024,
                     true,
                     Duration.ofSeconds(1),
                     Duration.ofSeconds(5),

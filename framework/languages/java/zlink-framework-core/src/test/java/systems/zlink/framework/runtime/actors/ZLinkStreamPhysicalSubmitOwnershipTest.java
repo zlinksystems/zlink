@@ -2,18 +2,26 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkEncodedPayload;
 import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.actors.ZLinkActor;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
@@ -27,6 +35,8 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkSessionActor;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+
+import systems.zlink.internal.NativeErrorCodes;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -42,6 +52,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
 
 final class ZLinkStreamPhysicalSubmitOwnershipTest {
     private static final RoutingId SESSION = RoutingId.from("session");
@@ -88,6 +99,7 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         0,
                         new ZLinkSessionDisconnected(
                                 RoutingId.from("session-owner-node"), 1L, BINDING_GENERATION),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.JSON,
@@ -141,6 +153,7 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         0,
                         new ZLinkSessionDisconnected(
                                 RoutingId.from("session-owner-node"), 1L, BINDING_GENERATION),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.JSON,
@@ -242,6 +255,7 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         0,
                         new ZLinkSessionDisconnected(
                                 RoutingId.from("session-owner-node"), 1L, BINDING_GENERATION),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         null,
                         true,
                         ZLinkStreamCodec.JSON,
@@ -461,6 +475,7 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         new RawSerializer(),
                         0,
                         new ZLinkSessionDisconnected(RoutingId.from("session-owner-node"), 1L, 1),
+                        new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                         (ignoredActor,
                                 sourceNode,
                                 sourceSession,
@@ -532,6 +547,7 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         new RawSerializer(),
                         null,
                         null,
+                        new ZLinkSessionActorsRuntime.ActorSlot(0, 0),
                         ZLinkStreamCodec.JSON,
                         ZLinkRelayMetadataPolicy.EMPTY);
 
@@ -543,6 +559,40 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
         assertEquals("payload", submittedPayload.get());
         physicalTerminal.complete(null);
         submission.toCompletableFuture().join();
+    }
+
+    static Stream<Arguments> unreliableSubmitFailures() {
+        return Stream.of(
+                Arguments.of(SubmitResult.NOT_CONNECTED, 0, ZLinkFrameworkErrorKind.UNAVAILABLE),
+                Arguments.of(SubmitResult.INVALID_ARGUMENT, NativeErrorCodes.EMSGSIZE,
+                        ZLinkFrameworkErrorKind.INVALID_OPERATION));
+    }
+
+    @ParameterizedTest
+    @MethodSource("unreliableSubmitFailures")
+    void unreliableBoundSessionSendUsesStoredGenerationAndProjectsCoreFailure(
+            SubmitResult result, int nativeErrno, ZLinkFrameworkErrorKind expectedKind) {
+        int udpGeneration = 1;
+        var coreFailure = new ZlinkSubmitException(result, nativeErrno);
+        var submissions = new AtomicInteger();
+        var stream = streamProxy((method, args) -> {
+            submissions.incrementAndGet();
+            assertEquals("sendUnreliableAsync", method.getName());
+            var header = (ZLinkStreamHeader) args[1];
+            assertEquals(7, header.actorSlot().orElseThrow());
+            assertEquals(200, args[3]);
+            assertEquals(udpGeneration, args[4]);
+            return CompletableFuture.failedFuture(coreFailure);
+        });
+        var runtime = new ZLinkBoundSessionRuntime(stream, null, SESSION, "actor-1",
+                new RawSerializer(), null, null, new ZLinkSessionActorsRuntime.ActorSlot(7, udpGeneration),
+                ZLinkStreamCodec.JSON, ZLinkRelayMetadataPolicy.EMPTY);
+        var call = runtime.send("payload").unreliable(200);
+        var failure = assertThrows(CompletionException.class, () -> call.submit().toCompletableFuture().join());
+        var framework = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(expectedKind, framework.kind());
+        assertSame(coreFailure, framework.getCause());
+        assertEquals(1, submissions.get());
     }
 
     private static ZLinkStreamHeader oneWayHeader(String packetName) {
@@ -689,8 +739,11 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                         ZLinkBackendStreamSocket.class.getClassLoader(),
                         new Class<?>[] {ZLinkBackendStreamSocket.class},
                         (proxy, method, arguments) -> {
-                            if ((method.getName().equals("sendAsync")
-                                            || method.getName().equals("admitSessionControl"))
+                            if (method.getName().equals("admitActorBound")) {
+                                return java.lang.reflect.InvocationHandler.invokeDefault(
+                                        proxy, method, arguments);
+                            }
+                            if (method.getName().equals("sendAsync")
                                     && arguments != null
                                     && arguments.length >= 2
                                     && arguments[1] instanceof ZLinkStreamHeader header

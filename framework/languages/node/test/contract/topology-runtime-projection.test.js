@@ -426,12 +426,8 @@ test(
           lastChangedMs: 1n
         };
       },
-      peers() {
-        return [];
-      },
-      peerChannels() {
-        return { names: [], weights: [] };
-      }
+      routeMeshState: () => nodeState,
+      visitRouteMeshPeers: () => 0
     };
     const descriptor = {
       objectRole: framework.ZLinkObjectRole.Server,
@@ -643,8 +639,8 @@ test('Shutdown seals active RouteMesh ClientServer and Fanout observers with ter
               state: internal.MeshNodeRuntimeState.Serving,
               lastChangedMs: 1n
             }),
-            peers: () => [],
-            peerChannels: () => ({ names: [], weights: [] })
+            routeMeshState: () => internal.MeshNodeRuntimeState.Serving,
+            visitRouteMeshPeers: () => 0
           }
         : undefined,
     hostState: () => host.status.state,
@@ -1247,8 +1243,8 @@ test('RouteMesh Observe retains current status before topology changes', async (
     meshNode: () => ({
       status: () => ({ routingId: 'node-a', lifecycleGeneration: 1n,
         descriptorRevision: 1n, state: 3, lastChangedMs: 1n }),
-      peers: () => [],
-      peerChannels: () => ({ names: [], weights: [] })
+      routeMeshState: () => internal.MeshNodeRuntimeState.Serving,
+      visitRouteMeshPeers: () => 0
     }),
     admission: new internal.ZLinkRuntimeAdmissionGate(),
     publishRetiring: async () => {},
@@ -1357,8 +1353,8 @@ test('registered RouteMesh status spans native creation and teardown with one se
   assert.equal((await events.next()).value.status.sequence, before.sequence);
   node = {
     status: () => ({ state: internal.MeshNodeRuntimeState.Preparing }),
-    peers: () => [],
-    peerChannels: () => ({ names: [], weights: [] })
+    routeMeshState() { return this.status().state; },
+    visitRouteMeshPeers: () => 0
   };
   runtime.hostStateChanged();
   assert.equal(runtime.snapshot('game').state, framework.ZLinkTopologyState.Starting);
@@ -1433,3 +1429,237 @@ for (const kind of ['ClientServer', 'Fanout'])
     await stopped.return();
     assert.throws(() => runtime.snapshot('missing'));
   });
+
+function createRouteMeshQueryFixture(peerCount, channelCount, placement) {
+  const { MeshPeerRuntimeState } = require(
+    '../../packages/framework/dist/runtime/foundation/service-runtime-contracts'
+  );
+  const names = Array.from({ length: channelCount }, (_, index) => `channel-${index}`);
+  const peers = Array.from({ length: peerCount }, (_, index) => ({
+    routingId: `peer-${index}`,
+    state: MeshPeerRuntimeState.Serving,
+    lifecycleGeneration: 1n
+  }));
+  const advertised = names.map((name) => ({ name, weight: 100 }));
+  const node = {
+    routeMeshState: () => internal.MeshNodeRuntimeState.Serving,
+    visitRouteMeshPeers(_order, visit) {
+      for (let index = 0; index < peers.length; index++) {
+        const peer = peers[index];
+        if (!visit(index, peer.routingId, peer.state, advertised)) return -1;
+      }
+      return peers.length;
+    }
+  };
+  const meshChannels = Object.fromEntries(names.map((name) => [name, { server: false }]));
+  const descriptor = {
+    objectRole: framework.ZLinkObjectRole.Server,
+    placementWeight: 100,
+    populationCapacity: {
+      actors: { active: 0, reserved: 0, limit: 4 },
+      spots: { active: 0, reserved: 0, limit: 4 }
+    },
+    channelWeights: {}
+  };
+  const counts = { activeActorCount: 0, activeSpotCount: 0 };
+  const runtime = new internal.ZLinkRouteMeshRuntimeCoordinator({
+    meshNames: ['game'],
+    meshOptions: new Map([['game', { meshChannels }]]),
+    meshNode: () => node,
+    meshNodeDescriptor: placement ? () => descriptor : undefined,
+    localPlacementCounts: placement ? () => counts : undefined,
+    admission: new internal.ZLinkRuntimeAdmissionGate(),
+    publishRetiring: async () => {},
+    rollbackRetiring: async () => {},
+    publishDraining: async () => {},
+    publishHostDraining: async () => {},
+    drainResources: async () => {},
+    cleanupHostResources: async () => {},
+    forceStopResources: async () => {}
+  });
+  runtime.markServing();
+  return { runtime, node, peers, advertised, counts };
+}
+
+const routeMeshAllocationTest = 'unchanged RouteMesh queries have bounded allocation across peer counts';
+
+test(routeMeshAllocationTest, () => {
+  if (typeof global.gc !== 'function') {
+    const { spawnSync } = require('node:child_process');
+    const result = spawnSync(process.execPath, [
+      '--expose-gc', '--trace-gc',
+      `--test-name-pattern=${routeMeshAllocationTest}`,
+      '--test-reporter=tap', __filename
+    ], { encoding: 'utf8' });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr || 'RouteMesh allocation subprocess failed');
+    const samples = new Map();
+    let active;
+    let gcDuringSample = false;
+    for (const line of result.stdout.split('\n')) {
+      if (/\b(?:Scavenge|Mark-Compact|Mark-sweep|Mark-Sweep|MinorGC|MajorGC)\b/.test(line)) {
+        if (active !== undefined) gcDuringSample = true;
+      }
+      const start = line.match(/ALLOCATION_START (\S+) (\d+)/);
+      if (start !== null) {
+        active = `${start[1]} ${start[2]}`;
+        gcDuringSample = false;
+      }
+      const end = line.match(/ALLOCATION_END (\S+) (\d+) (-?[\d.]+)/);
+      if (end !== null) {
+        if (active === `${end[1]} ${end[2]}` && !gcDuringSample) {
+          const values = samples.get(end[1]) ?? [];
+          values.push(Number(end[3]));
+          samples.set(end[1], values);
+        }
+        active = undefined;
+      }
+    }
+    const median = (label) => {
+      const values = samples.get(label) ?? [];
+      assert.ok(values.length >= 3, `${label}: fewer than 3 GC-free rounds in 10 attempts`);
+      values.sort((left, right) => left - right);
+      const value = values[Math.floor(values.length / 2)];
+      console.log(`ALLOCATION_B_PER_CALL ${label} ${value.toFixed(2)} (${values.length} clean rounds)`);
+      return value;
+    };
+    // Prior clean measurements: reuse 0.37, fresh 56.38, 0-channel 176.06,
+    // 4-channel 408.08-525.56 B/call; largest observed 4-to-64 peer delta
+    // 26.07 B/call. The 640 B ceiling leaves 114 B headroom; 64 B growth
+    // leaves 38 B headroom while rejecting per-peer allocation.
+    assert.ok(median('reuse') <= 16, 'reuse control exceeded 16 B/call');
+    assert.ok(median('fresh') > 32, 'fresh object control must exceed 32 B/call');
+    for (const channels of [0, 4]) {
+      const small = median(`channels=${channels},peers=4`);
+      const large = median(`channels=${channels},peers=64`);
+      assert.ok(Math.max(small, large) <= 640 && large - small <= 64,
+        `${channels} channels: 4 peers ${small}, 64 peers ${large} B/call`);
+    }
+    return;
+  }
+
+  const iterations = 10_000;
+  function measure(label, query, expected) {
+    for (let round = 0; round < 10; round++) {
+      let warmed;
+      for (let index = 0; index < iterations; index++) warmed = query();
+      global.gc();
+      console.log(`ALLOCATION_START ${label} ${round}`);
+      const before = process.memoryUsage().heapUsed;
+      let result;
+      for (let index = 0; index < iterations; index++) result = query();
+      const after = process.memoryUsage().heapUsed;
+      console.log(`ALLOCATION_END ${label} ${round} ${((after - before) / iterations).toFixed(4)}`);
+      if (expected !== undefined) {
+        assert.equal(warmed, expected);
+        assert.equal(result, expected);
+      }
+    }
+  }
+
+  const sentinel = {};
+  measure('reuse', () => sentinel, sentinel);
+  measure('fresh', () => ({}));
+  for (const channels of [0, 4]) {
+    for (const peers of [4, 64]) {
+      const { runtime } = createRouteMeshQueryFixture(peers, channels);
+      const initial = runtime.snapshot('game');
+      assert.equal(initial.peers.length, peers);
+      assert.equal(initial.readyPeerCount, peers);
+      assert.equal(initial.channels.length, channels);
+      assert.equal(initial.sequence, 1n);
+      measure(`channels=${channels},peers=${peers}`, () => runtime.snapshot('game'), initial);
+    }
+  }
+});
+
+test('RouteMesh publishes read-only status that survives later publication and shutdown', () => {
+  const { runtime, peers } = createRouteMeshQueryFixture(1, 1, true);
+  const first = runtime.snapshot('game');
+  const sequence = first.sequence;
+  const observedAt = first.observedAt.getTime();
+  const originalPeer = first.peers[0].nodeRid;
+  for (const [target, key, value] of [
+    [first, 'sequence', 0n],
+    [first.peers, '0', null],
+    [first.peers[0], 'nodeRid', 'changed-by-caller'],
+    [first.channels, '0', null],
+    [first.channels[0], 'channelName', 'changed-by-caller'],
+    [first.placement, 'activeActorCount', 100]
+  ]) {
+    assert.equal(Reflect.set(target, key, value), false, String(key));
+  }
+  first.observedAt.setTime(0);
+  const unchanged = runtime.snapshot('game');
+  assert.equal(unchanged.sequence, sequence);
+  assert.equal(unchanged.observedAt.getTime(), observedAt);
+
+  peers[0].routingId = 'replacement';
+  const replacement = runtime.snapshot('game');
+  assert.equal(replacement.sequence, sequence + 1n);
+  assert.equal(replacement.peers[0].nodeRid, 'replacement');
+  runtime.stopObservers();
+  assert.equal(runtime.snapshot('game').state, framework.ZLinkTopologyState.Stopped);
+  assert.equal(first.sequence, sequence);
+  assert.equal(first.observedAt.getTime(), observedAt);
+  assert.equal(first.peers[0].nodeRid, originalPeer);
+  assert.equal(first.channels[0].channelName, 'channel-0');
+  assert.equal(first.placement.activeActorCount, 0);
+});
+
+test('RouteMesh queries publish one sequence for each peer, channel, or placement change', async () => {
+  const { runtime, node, peers, advertised, counts } = createRouteMeshQueryFixture(4, 1, true);
+  let published = runtime.snapshot('game');
+  function next() {
+    const snapshot = runtime.snapshot('game');
+    assert.equal(snapshot.sequence, published.sequence + 1n);
+    assert.equal(runtime.snapshot('game'), snapshot);
+    published = snapshot;
+    return snapshot;
+  }
+
+  peers[0] = { ...peers[0], routingId: 'peer-0-replacement' };
+  const replaced = next();
+  assert.equal(replaced.peers.length, 4);
+  assert.equal(replaced.readyPeerCount, 4);
+  assert.equal(replaced.peers[0].nodeRid, 'peer-0-replacement');
+
+  advertised[0].weight = 0;
+  assert.deepEqual(next().channels[0], {
+    channelName: 'channel-0', readyTargetCount: 0, isReady: false
+  });
+  advertised[0].weight = 1;
+  assert.deepEqual(next().channels[0], {
+    channelName: 'channel-0', readyTargetCount: 4, isReady: true
+  });
+  advertised[0].weight = 100;
+  assert.equal(runtime.snapshot('game'), published);
+
+  counts.activeActorCount = 1;
+  assert.equal(next().placement.activeActorCount, 1);
+  counts.activeSpotCount = 1;
+  assert.equal(next().placement.activeSpotCount, 1);
+  assert.equal(runtime.isReady('game'), true);
+  assert.equal(runtime.snapshot('game').observedAt.getTime(), published.observedAt.getTime());
+  const events = runtime.observe('game')[Symbol.asyncIterator]();
+  try {
+    assert.equal((await events.next()).value.status, published);
+    runtime.stopObservers();
+    const stopped = next();
+    assert.equal(stopped.state, framework.ZLinkTopologyState.Stopped);
+    assert.equal((await events.next()).value.status, stopped);
+    node.routeMeshState = node.visitRouteMeshPeers = () => {
+      assert.fail('terminal RouteMesh must not read the backend');
+    };
+    assert.equal(runtime.snapshot('game'), stopped);
+    assert.equal(runtime.isReady('game'), false);
+    const late = runtime.observe('game')[Symbol.asyncIterator]();
+    try {
+      assert.equal((await late.next()).value.status, stopped);
+    } finally {
+      await late.return();
+    }
+  } finally {
+    await events.return();
+  }
+});

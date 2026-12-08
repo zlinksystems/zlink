@@ -5,7 +5,9 @@ Usage: package-source.py <output-dir>
 
 Writes <output-dir>/zlink-framework-cpp-<VERSION>.tar.gz and prints its path.
 The archive holds framework/languages/cpp (as the top-level directory),
-framework/runtime (as runtime/), framework/LICENSE and the three
+framework/runtime (as runtime/), the fetched zlink-wire folder
+framework/runtime/wire (as runtime/wire/, from the working tree because it
+is not tracked; run scripts/wire/fetch-wire.sh first), framework/LICENSE and the three
 static-archive scripts of core/tools (as tools/).
 
 This is the only producer of the archive. scripts/dev/release-check.sh
@@ -20,7 +22,8 @@ hashes are unchanged (#1941). Both runs must yield the same bytes, so:
 - Entries are sorted by name and carry a fixed mtime, owner and group 0 and
   no user or group names; gzip stores no file name and no timestamp.
 - Only committed content is archived (git archive HEAD), and the archived
-  paths must have no uncommitted changes.
+  paths must have no uncommitted changes. The one exception is runtime/wire,
+  which must be the folder fetch-wire.sh verified against framework/wire.lock.
 """
 
 import gzip
@@ -37,6 +40,8 @@ from pathlib import Path
 ARCHIVE_MTIME = 946684800  # 2000-01-01T00:00:00Z
 
 CPP_DIR = "framework/languages/cpp"
+WIRE_DIR = "framework/runtime/wire"  # fetch-wire.sh output, git-untracked
+WIRE_LOCK = "framework/wire.lock"
 EXCLUDED_DIR = f"{CPP_DIR}/packaging"
 # repository path -> path inside the archive's top-level directory
 MAPPED_PATHS = (
@@ -53,8 +58,8 @@ MAPPED_PATHS = (
 )
 REQUIRED_FILES = (
     "CMakeLists.txt",
-    "runtime/protocol/generated/cpp/service_wire_constants.hpp",
-    "runtime/protocol/generated/cpp/service_wire_pilot_codec.hpp",
+    "runtime/wire/generated/cpp/service_wire_constants.hpp",
+    "runtime/wire/generated/cpp/service_wire_pilot_codec.hpp",
     "tools/hide_static_archive_internals.sh",
     "LICENSE",
     "http-client/LICENSE",
@@ -71,6 +76,31 @@ def git(root, *args):
     if result.returncode != 0:
         fail(f"git {' '.join(args)} failed: {result.stderr.decode(errors='replace').strip()}")
     return result.stdout
+
+
+def wire_entries(root, top):
+    """runtime/wire/** from the fetched folder; fails unless it matches wire.lock."""
+    wire = root / WIRE_DIR
+    lock = re.search(r"(?m)^commit=([0-9a-f]{40})\s*$", (root / WIRE_LOCK).read_text(encoding="utf-8"))
+    verified = wire / ".verified-commit"
+    if lock is None:
+        fail(f"{WIRE_LOCK} has no commit=")
+    if not verified.is_file() or verified.read_text(encoding="utf-8").strip() != lock.group(1):
+        fail(f"{WIRE_DIR} is missing or not the {WIRE_LOCK} commit; run: bash scripts/wire/fetch-wire.sh")
+    found = {}
+    for path in sorted(wire.rglob("*")):
+        parts = path.relative_to(wire).parts
+        if "node_modules" in parts or not path.is_file():
+            continue
+        name = f"{top}/runtime/wire/{'/'.join(parts)}"
+        info = tarfile.TarInfo(name)
+        info.mode = 0o644
+        info.size = path.stat().st_size
+        info.mtime = ARCHIVE_MTIME
+        info.uid = info.gid = 0
+        info.uname = info.gname = ""
+        found[name] = (info, path.read_bytes())
+    return found
 
 
 def archive_path(repository_path):
@@ -98,9 +128,9 @@ def main():
         fail("archived paths have uncommitted changes; commit them first (the archive is built from HEAD)")
 
     # The codec generator is the one --check entry point for every generated
-    # service-wire output (framework/runtime/protocol/README.ko.md).
+    # service-wire output (framework/runtime/wire/gen, fetched from zlink-wire).
     subprocess.run(
-        ["node", "framework/runtime/protocol/generate-service-wire-codecs.mjs", "--check"],
+        ["node", f"{WIRE_DIR}/gen/generate-service-wire-codecs.mjs", "--check"],
         cwd=root, check=True,
     )
 
@@ -128,6 +158,8 @@ def main():
             info.uname = info.gname = ""
             data = source_tar.extractfile(member).read() if member.isfile() else None
             entries[name] = (info, data)
+
+    entries.update(wire_entries(root, top))
 
     missing = [path for path in REQUIRED_FILES if f"{top}/{path}" not in entries]
     if missing:

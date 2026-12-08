@@ -539,7 +539,9 @@ class stateful_object_runtime_t
     task_t<std::vector<object_ref_t>>
     application_owner_refs_async (std::string local_node_id) const;
     task_t<std::vector<object_inventory_t>> inventory_async () const;
-    task_t<std::vector<object_inventory_t>> actor_inventory () const;
+    task_t<std::shared_ptr<std::vector<object_inventory_t>>> actor_inventory () const;
+    task_t<std::size_t> actor_count_async (
+      std::function<bool (const object_ref_t &, std::string_view, object_state_t)> active) const;
     task_t<std::optional<std::vector<object_inventory_t>>>
     try_begin_maintenance_inventory (bool actors_only = false);
     task_t<void> end_maintenance_inventory ();
@@ -727,6 +729,7 @@ class stateful_object_runtime_t
     std::shared_ptr<detail::actor_transfer_coordinator_t> _actor_transfers =
       std::make_shared<detail::actor_transfer_coordinator_t> ();
     std::vector<object_inventory_t> inventory_on_lane (bool actors_only) const;
+    bool is_inventory_actor_on_lane (const object_record_t &object) const;
 
     mutable runtime::state_lane_t _lane;
     // Lane-owned waiters of a seal; empty unless a seal waits for active turns.

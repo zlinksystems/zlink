@@ -24,12 +24,11 @@ import {
 /**
  * Spec stream-connector 32 §9: the one mapping from the error that ended a
  * connection to its close reason. A frame or header the connector cannot
- * decode and a payload over the receive limit are protocol violations; every
- * other failure — a transport read or write — is a transport error.
+ * decode is a protocol violation. Transport read and write failures are
+ * transport errors.
  */
 export function closeReasonFor(error: ZlinkStreamError): ZlinkStreamCloseReason {
-  return error.code === ZlinkStreamErrorCode.FrameDecodeFailed ||
-    error.code === ZlinkStreamErrorCode.FrameTooLarge
+  return error.code === ZlinkStreamErrorCode.FrameDecodeFailed
     ? 'ProtocolError'
     : 'TransportError';
 }
@@ -122,28 +121,6 @@ export class ZlinkStreamReceiveDispatcher {
     return { available: true, inbound: true };
   }
 
-  /**
-   * Spec stream-connector 32 §4.7 and §9: a decompressed payload over the
-   * receive limit is `FrameTooLarge` and ends the connection as a protocol
-   * error, like a wire payload over the limit. A payload that does not
-   * decompress fails only its packet.
-   */
-  private decodePayload(header: ZlinkStreamHeader, payload: Uint8Array): Uint8Array {
-    try {
-      return this.protocol.decodePayload(header, payload);
-    } catch (cause) {
-      const error = toStreamError(
-        cause,
-        ZlinkStreamErrorCode.DecompressionFailed,
-        'Decompression failed.'
-      );
-      if (error.code === ZlinkStreamErrorCode.FrameTooLarge) {
-        throw new ZlinkStreamConnectionEnd(error);
-      }
-      throw cause;
-    }
-  }
-
   private async dispatch(
     connection: ZlinkStreamConnection,
     header: ZlinkStreamHeader,
@@ -159,7 +136,7 @@ export class ZlinkStreamReceiveDispatcher {
       (header.name === ADMISSION_POSITION || header.name === ADMISSION_TICKET)
     ) {
       this.pendingRequests.receiveQueuePush(header.name, header.codec, () =>
-        this.decodePayload(header, payload)
+        this.protocol.decodePayload(header, payload)
       );
       return;
     }
@@ -168,7 +145,7 @@ export class ZlinkStreamReceiveDispatcher {
     if (header.kind === ZlinkStreamMessageKind.Response && header.requestSeq !== undefined) {
       if (
         this.pendingRequests.resolveEnqueue(header.requestSeq, header.codec, () =>
-          this.decodePayload(header, payload)
+          this.protocol.decodePayload(header, payload)
         )
       )
         return;
@@ -177,7 +154,7 @@ export class ZlinkStreamReceiveDispatcher {
           header.requestSeq,
           () => ({
             codec: header.codec,
-            payload: this.decodePayload(header, payload)
+            payload: this.protocol.decodePayload(header, payload)
           }),
           header.metadata
         );
@@ -200,7 +177,7 @@ export class ZlinkStreamReceiveDispatcher {
       let retryAfter: string | undefined;
       let queueRequired: string | undefined;
       try {
-        const remote = decodeRemoteError(this.decodePayload(header, payload));
+        const remote = decodeRemoteError(this.protocol.decodePayload(header, payload));
         error = remote;
         if (remote.cause.code === 'unavailable') {
           retryAfter = header.metadata.get(ADMISSION_RETRY_AFTER);
@@ -233,7 +210,7 @@ export class ZlinkStreamReceiveDispatcher {
         {
           name: header.name,
           metadata: header.metadata,
-          payload: { codec: header.codec, payload: this.decodePayload(header, payload) },
+          payload: { codec: header.codec, payload: this.protocol.decodePayload(header, payload) },
           actorId: actor?.actorId,
           [zlinkStreamActorBinding]: actor
         } as import('../Contracts').ZlinkStreamMessage<

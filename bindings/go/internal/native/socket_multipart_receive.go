@@ -6,8 +6,31 @@ package native
 #include <stdint.h>
 #include <stdlib.h>
 #include "zlink.h"
+
+#cgo nocallback go_adopt_received_slot
+
+typedef struct {
+    zlink_config_result_t result;
+    void *data;
+    size_t size;
+} go_received_slot_t;
+
+static inline go_received_slot_t go_adopt_received_slot(
+    zlink_msg_t *dest, zlink_msg_t *parts, size_t count, size_t index) {
+    go_received_slot_t slot = {zlink_msg_adopt(dest, &parts[index]), NULL, 0};
+    if (slot.result == ZLINK_CONFIG_OK) {
+        slot.size = zlink_msg_size(dest);
+        if (slot.size != 0)
+            slot.data = zlink_msg_data(dest);
+        if (index + 1 == count)
+            zlink_multipart_close(parts, count);
+    }
+    return slot;
+}
 */
 import "C"
+
+import "unsafe"
 
 const nativeRecvInitialCapacity = 8
 
@@ -17,11 +40,7 @@ func recvMultipart(nativeBuffer *[]C.zlink_msg_t, reuse []*Message, flags RecvFl
 	}
 	native := *nativeBuffer
 	for {
-		var partCount C.size_t
-		result, cerr := recv(
-			&native[0], C.size_t(len(native)), &partCount,
-			C.zlink_recv_flags_t(flags),
-		)
+		partCount, result, cerr := recv(&native[0], C.size_t(len(native)), C.zlink_recv_flags_t(flags))
 		if result == C.ZLINK_RECV_BUFFER_TOO_SMALL {
 			if partCount <= C.size_t(len(native)) {
 				return nil, newRecvError(RecvInternalError, int(C.EPROTO))
@@ -58,17 +77,18 @@ func adoptReceivedParts(native []C.zlink_msg_t, count int, reuse []*Message) ([]
 		if msg == nil {
 			msg = &Message{}
 		}
-		result, cerr := C.zlink_msg_adopt(&msg.msg, &native[i])
-		if err := configErrorFromCall(result, cerr); err != nil {
-			msg.closed = true
+		slot, cerr := C.go_adopt_received_slot(&msg.msg, &native[0], C.size_t(count), C.size_t(i))
+		if err := configErrorFromCall(slot.result, cerr); err != nil {
+			msg.moved()
 			closeMessageSlice(parts)
 			closeNativeMultipart(native, count)
 			return nil, err
 		}
 		msg.closed = false
+		msg.cachedData = unsafe.Slice((*byte)(slot.data), int(slot.size))
+		msg.hasCachedData = true
 		parts = append(parts, msg)
 	}
-	closeNativeMultipart(native, count)
 	for i := count; i < len(reuse); i++ {
 		reuse[i] = nil
 	}

@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,14 @@ namespace zlink::framework::runtime
 {
 
 struct route_mesh_runtime_service_test_access_t;
+
+struct route_mesh_snapshot_projection_t
+{
+    std::shared_ptr<const mesh_node_snapshot_t> previous;
+    std::optional<mesh_node_snapshot_t> changed;
+
+    const mesh_node_snapshot_t &value () const { return changed ? *changed : *previous; }
+};
 
 class route_mesh_runtime_service_t final : public route_mesh_runtime_t
 {
@@ -41,7 +50,7 @@ class route_mesh_runtime_service_t final : public route_mesh_runtime_t
       std::function<framework_runtime_state_t ()> host_state = {});
     ~route_mesh_runtime_service_t ();
 
-    mesh_node_snapshot_t snapshot (std::string mesh_name) const override;
+    std::shared_ptr<const mesh_node_snapshot_t> snapshot (std::string mesh_name) const override;
     std::unique_ptr<mesh_runtime_observation_t> observe (
       std::string mesh_name,
       std::size_t capacity,
@@ -67,9 +76,10 @@ class route_mesh_runtime_service_t final : public route_mesh_runtime_t
     }
 
     // A status query in two steps: the projection of the node, then its publication.
-    mesh_node_snapshot_t query_projection (const std::string &mesh_name) const;
-    mesh_node_snapshot_t complete_query (const std::string &mesh_name,
-                                         mesh_node_snapshot_t projection) const;
+    route_mesh_snapshot_projection_t query_projection (const std::string &mesh_name) const;
+    std::shared_ptr<const mesh_node_snapshot_t>
+    complete_query (const std::string &mesh_name,
+                    route_mesh_snapshot_projection_t projection) const;
 
     std::shared_ptr<state_t> _state;
 };

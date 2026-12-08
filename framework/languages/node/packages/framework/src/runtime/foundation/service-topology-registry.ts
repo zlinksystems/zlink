@@ -311,6 +311,48 @@ export class ServiceTopologyRegistry {
     return this.hasRemoteAdmit(nodeRoutingId) ? this.admittedPeer(nodeRoutingId) : undefined;
   }
 
+  localState(): ServiceNodeState {
+    return this.local.state;
+  }
+
+  visitPeerDescriptors(
+    visit: (descriptor: ServiceNodeDescriptor, admitted: boolean) => boolean
+  ): void {
+    // Keep the descriptor borrowed within this synchronous traversal.
+    for (const peer of this.peersByRid.values()) {
+      if (!visit(peer.descriptor, true)) return;
+    }
+    for (const peer of this.notRequiredByRid.values()) {
+      if (!visit(peer.descriptor, false)) return;
+    }
+  }
+
+  visitPeerDescriptorsByRid(
+    rid: string,
+    visit: (descriptor: ServiceNodeDescriptor, admitted: boolean) => void
+  ): void {
+    const admitted = this.peersByRid.get(rid);
+    if (admitted !== undefined) visit(admitted.descriptor, true);
+    const notRequired = this.notRequiredByRid.get(rid);
+    if (notRequired !== undefined) visit(notRequired.descriptor, false);
+  }
+
+  notRequiredPeerDescriptor(rid: string): ServiceNodeDescriptor | undefined {
+    return this.notRequiredByRid.get(rid)?.descriptor;
+  }
+
+  peerDescriptorChannels(
+    rid: string,
+    generation: bigint
+  ): readonly ServiceChannelDescriptor[] | undefined {
+    const descriptor = this.knownPeerDescriptor(rid);
+    return descriptor?.lifecycleGeneration === generation ? descriptor.channels : undefined;
+  }
+
+  hasKnownPeerDescriptor(rid: string): boolean {
+    return this.knownPeerDescriptor(rid) !== undefined;
+  }
+
   peers(): readonly AdmittedServicePeer[] {
     return this.peersCore();
   }
@@ -321,14 +363,6 @@ export class ServiceTopologyRegistry {
         compareOrdinal(left.descriptor.nodeRoutingId, right.descriptor.nodeRoutingId)
       )
       .map(clonePeer);
-  }
-
-  notRequiredPeers(): readonly ServiceNodeDescriptor[] {
-    return [...this.notRequiredByRid.values()]
-      .sort((left, right) =>
-        compareOrdinal(left.descriptor.nodeRoutingId, right.descriptor.nodeRoutingId)
-      )
-      .map((peer) => cloneDescriptor(peer.descriptor));
   }
 
   replaceDiscoveredNotRequired(descriptors: readonly ServiceNodeDescriptor[]): void {

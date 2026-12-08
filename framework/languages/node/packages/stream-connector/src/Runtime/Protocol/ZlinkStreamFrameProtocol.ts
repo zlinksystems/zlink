@@ -7,14 +7,12 @@ import {
   type ZlinkStreamEncodedPayload,
   type ZlinkStreamMetadata,
   ZlinkStreamCodec,
-  ZlinkStreamErrorCode,
   ZlinkStreamMessageKind,
   ZlinkStreamMetadataMap
 } from '../../Contracts';
 
 import { ZlinkStreamHeaderFlags } from '../../Contracts/ZlinkStreamEnums';
 import type { ZlinkStreamHeader } from '../../Contracts/ZlinkStreamModels';
-import { connectorError } from '../ZlinkStreamSupport';
 import { compressPayload, decompressIfNeeded } from './Compression/ZlinkStreamCompressionCodec';
 import { splitZlinkStreamFrames, ZlinkStreamFrameCodec } from './ZlinkStreamFrameCodec';
 import { buildHeader, ZlinkStreamHeaderCodec } from './ZlinkStreamHeaderCodec';
@@ -64,11 +62,7 @@ export class ZlinkStreamFrameProtocol {
       ticket === undefined
         ? ZlinkStreamHeaderCodec.encodeRetryHeader(original, requestSeq)
         : this.encodeTicketHeader(original, requestSeq, ticket);
-    return ZlinkStreamFrameCodec.encode(
-      header,
-      frame.subarray(payloadOffset),
-      this.options.maxSendPayloadSize
-    );
+    return ZlinkStreamFrameCodec.encode(header, frame.subarray(payloadOffset));
   }
 
   private encodeTicketHeader(original: Uint8Array, requestSeq: bigint, ticket: string): Uint8Array {
@@ -109,16 +103,7 @@ export class ZlinkStreamFrameProtocol {
     readonly header: ZlinkStreamHeader;
     readonly payload: Uint8Array;
   }[] {
-    return splitZlinkStreamFrames(chunk).map((frame) => {
-      const decoded = this.decode(frame);
-      if (decoded.payload.length > this.options.maxReceivePayloadSize) {
-        throw connectorError(
-          ZlinkStreamErrorCode.FrameTooLarge,
-          'Payload exceeds MaxReceivePayloadSize.'
-        );
-      }
-      return decoded;
-    });
+    return splitZlinkStreamFrames(chunk).map((frame) => this.decode(frame));
   }
 
   decodePayload(header: ZlinkStreamHeader, payload: Uint8Array): Uint8Array {
@@ -126,16 +111,11 @@ export class ZlinkStreamFrameProtocol {
       header,
       payload,
       this.options.compression,
-      this.options.compressionCodec,
-      this.options.maxReceivePayloadSize
+      this.options.compressionCodec
     );
   }
 
   private encodeFrame(header: ZlinkStreamHeader, payload: Uint8Array): Uint8Array {
-    return ZlinkStreamFrameCodec.encode(
-      ZlinkStreamHeaderCodec.encode(header),
-      payload,
-      this.options.maxSendPayloadSize
-    );
+    return ZlinkStreamFrameCodec.encode(ZlinkStreamHeaderCodec.encode(header), payload);
   }
 }

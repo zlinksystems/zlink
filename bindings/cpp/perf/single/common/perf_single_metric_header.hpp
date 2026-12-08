@@ -3,7 +3,6 @@
 
 #include <chrono>
 #include <cstddef>
-#include <cstring>
 #include <stdint.h>
 
 namespace perf_single_metric
@@ -14,8 +13,7 @@ static const uint32_t k_magic = 0x5A4C4E4BU;
 enum phase_t : uint8_t
 {
     phase_warmup = 0,
-    phase_active = 1,
-    phase_cooldown = 2
+    phase_active = 1
 };
 
 struct header_t
@@ -63,12 +61,8 @@ inline void store_u64_le (unsigned char *dst, uint64_t value)
 
 inline int64_t now_ns ()
 {
-    // PERF_POLICY.md 1.1: every runner reads elapsed time, deadlines, timeouts
-    // and the metric header `sent_ts_ns` from a monotonic clock. On this host
-    // `steady_clock` is `CLOCK_MONOTONIC`, whose epoch is boot time and is
-    // therefore shared by every perf process on the host, so a client stamp can
-    // be compared against a server clock. This mirrors the C reference
-    // (`bindings/c/perf/multi/common/perf_multi_metric_header.hpp` now_ns).
+    // Use the same monotonic clock for phase deadlines, receive/completion
+    // timestamps and the metric header's sent_ts_ns (PERF_POLICY.md §1.1).
     return static_cast<int64_t> (std::chrono::duration_cast<std::chrono::nanoseconds> (
                                    std::chrono::steady_clock::now ().time_since_epoch ())
                                    .count ());
@@ -140,13 +134,6 @@ inline bool stamp_payload (void *payload,
     header_t h;
     init_header (&h, run_id, phase, msg_size, seq, sent_ts_ns);
     return encode_header (payload, payload_size, h);
-}
-
-inline bool decode_payload_header (const void *payload, size_t payload_size, header_t *out)
-{
-    if (!decode_header (payload, payload_size, out))
-        return false;
-    return out->magic == k_magic;
 }
 
 inline bool is_expected (const header_t &h, uint32_t run_id, phase_t phase, size_t msg_size)

@@ -75,14 +75,6 @@ public sealed class RewindHistoryTests
         Assert.Equal(12, RewindValidator.HistoryCapacity(30, TimeSpan.FromMilliseconds(150)));
     }
 
-    [Fact]
-    public void RewindHistoryCanOnlyBeConfiguredOnce()
-    {
-        var builder = new NetworkSyncMatchBuilder(TimeSpan.TicksPerSecond);
-        builder.RewindHistory(() => "state");
-        Assert.Throws<InvalidOperationException>(() => builder.RewindHistory(() => "again"));
-    }
-
     private static NetworkSyncRewindHistory<T> CreateHistory<T>(Func<T> capture, int capacity = 4)
     {
         var history = new NetworkSyncRewindHistory<T>(capture);

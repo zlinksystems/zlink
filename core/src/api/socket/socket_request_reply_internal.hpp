@@ -705,6 +705,11 @@ void test_set_request_reply_timeout_after_remove_hook (
   request_reply_timeout_after_remove_hook_fn hook_, void *userdata_);
 void test_set_completion_pipe_budget_exhausted_hook (
   completion_pipe_budget_exhausted_test_hook_fn hook_, void *userdata_);
+typedef void (*request_submit_failure_before_erase_hook_fn) (
+  const std::shared_ptr<socket_request_reply_state_t> &state_,
+  const pending_request_identity_t &identity_, void *userdata_);
+void test_set_request_submit_failure_before_erase_hook (
+  request_submit_failure_before_erase_hook_fn hook_, void *userdata_);
 #endif
 }
 }

@@ -4,6 +4,7 @@ package systems.zlink.runtime.sockets;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.time.Duration;
+import java.lang.foreign.MemorySegment;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -25,6 +26,8 @@ import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.runtime.nativeapi.NativeErrno;
+import systems.zlink.runtime.nativeapi.Native;
+import systems.zlink.runtime.nativeapi.InternalAccess;
 
 class SubmitCloseAdmissionContractTest {
     @Test
@@ -99,7 +102,26 @@ class SubmitCloseAdmissionContractTest {
     }
 
     @Test
-    void failedNativeActionReleasesItsReservation() {
+    void closedSocketKeepsLocalIllegalStateForMultipartSend() {
+        TestSupport.assumeNative();
+        try (Context context = Zlink.createContext();
+             DealerSocket dealer = context.createDealerSocket()) {
+            NativeSocketRuntime runtime = ((NativeSocketBase) dealer).runtime();
+            dealer.close();
+            List<Message> parts = List.of(Message.from("closed-multipart"));
+            try {
+                assertThrows(IllegalStateException.class, () ->
+                    runtime.sendParts(null, parts, SendFlag.NONE, false));
+                assertThrows(IllegalStateException.class, () ->
+                    runtime.sendNoWaitPartsResult(null, parts));
+            } finally {
+                parts.forEach(Message::close);
+            }
+        }
+    }
+
+    @Test
+    void failedNativeActionDoesNotReserveSend() {
         TestSupport.assumeNative();
         try (Context context = Zlink.createContext();
              DealerSocket dealer = context.createDealerSocket()) {
@@ -109,18 +131,11 @@ class SubmitCloseAdmissionContractTest {
             RuntimeException failure = new RuntimeException(
                 "native preparation failed");
             assertSame(failure, assertThrows(RuntimeException.class,
-                () -> core.withNativeCall(() -> {
-                    throw failure;
-                })));
-            assertSame(failure, assertThrows(RuntimeException.class,
                 () -> owner.trackNoWaitSend((contextToken, idOut) -> {
                     throw failure;
                 })));
             dealer.close();
-            assertTerminated(() -> core.withNativeCall(() -> {
-                fail("released handle must never be used");
-                return null;
-            }));
+            assertTerminated(core::submitHandle);
             assertTerminated(() ->
                 owner.trackNoWaitSend((contextToken, idOut) -> {
                     fail("released handle must never be used");
@@ -163,47 +178,50 @@ class SubmitCloseAdmissionContractTest {
     }
 
     @Test
-    void closeCannotReleaseHandleBetweenBindingAdmissionAndCoreEntry()
+    void closeBeforeCoreEntryReturnsShutdownForCapturedHandle()
         throws Exception {
         TestSupport.assumeNative();
-        try (Context context = Zlink.createContext();
-             DealerSocket dealer = context.createDealerSocket()) {
-            SocketCore core = ((NativeSocketBase) dealer).runtime()
-                .socketCore();
-            CountDownLatch entered = new CountDownLatch(1);
-            CountDownLatch release = new CountDownLatch(1);
-            FutureTask<Void> submit = new FutureTask<>(() ->
-                core.withNativeCall(() -> {
-                    entered.countDown();
+        try (Context context = Zlink.createContext()) {
+            for (int iteration = 0; iteration < 40; iteration++) {
+                try (DealerSocket dealer = context.createDealerSocket();
+                     Message message = Message.from("close-race")) {
+                    SocketCore core = ((NativeSocketBase) dealer).runtime()
+                        .socketCore();
+                    CountDownLatch entered = new CountDownLatch(1);
+                    CountDownLatch release = new CountDownLatch(1);
+                    FutureTask<Integer> submit = new FutureTask<>(() -> {
+                        MemorySegment handle = ((NativeSocketBase) dealer)
+                            .runtime().handle();
+                        entered.countDown();
+                        try {
+                            assertTrue(release.await(TestSupport.DEFAULT_TIMEOUT_MS,
+                                TimeUnit.MILLISECONDS));
+                        } catch (InterruptedException failure) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(failure);
+                        }
+                        int result = Native.send(handle,
+                            InternalAccess.messageNativeHandle(message), 1L,
+                            0, MemorySegment.NULL, MemorySegment.NULL);
+                        assertEquals(NativeErrno.ESHUTDOWN, Native.errno());
+                        return result;
+                    });
+                    Thread sender = Thread.ofPlatform().start(submit);
                     try {
-                        assertTrue(release.await(TestSupport.DEFAULT_TIMEOUT_MS,
+                        assertTrue(entered.await(TestSupport.DEFAULT_TIMEOUT_MS,
                             TimeUnit.MILLISECONDS));
-                    } catch (InterruptedException failure) {
-                        Thread.currentThread().interrupt();
-                        throw new AssertionError(failure);
+                        dealer.close();
+                    } finally {
+                        release.countDown();
+                        sender.join(TestSupport.DEFAULT_TIMEOUT_MS);
                     }
-                    return null;
-                }));
-            Thread sender = Thread.ofPlatform().start(submit);
-            try {
-                assertTrue(entered.await(TestSupport.DEFAULT_TIMEOUT_MS,
-                    TimeUnit.MILLISECONDS));
-                ZlinkCloseException busy = assertThrows(
-                    ZlinkCloseException.class, dealer::close);
-                assertEquals(CloseResult.BUSY, busy.getResult());
-                assertEquals(NativeErrno.EBUSY, busy.getNativeErrno());
-            } finally {
-                release.countDown();
-                sender.join(TestSupport.DEFAULT_TIMEOUT_MS);
+                    assertEquals(SubmitResult.TERMINATED.value(),
+                        submit.get(TestSupport.DEFAULT_TIMEOUT_MS,
+                            TimeUnit.MILLISECONDS));
+                    assertTerminated(() -> dealer.send().message(message)
+                        .submit_sync());
+                }
             }
-            submit.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            dealer.close();
-            ZlinkSubmitException terminated = assertThrows(
-                ZlinkSubmitException.class, () -> core.withNativeCall(() -> {
-                    fail("closed socket must not enter the native action");
-                    return null;
-                }));
-            assertEquals(SubmitResult.TERMINATED, terminated.getResult());
         }
     }
 

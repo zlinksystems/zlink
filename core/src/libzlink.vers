@@ -89,6 +89,8 @@
     zlink_stopwatch_start;
     zlink_stopwatch_stop;
     zlink_stream_recv_packet;
+    zlink_stream_send_unreliable;
+    zlink_stream_get_udp_message_info;
     zlink_strerror;
     zlink_subscribe;
     zlink_subscription_at;

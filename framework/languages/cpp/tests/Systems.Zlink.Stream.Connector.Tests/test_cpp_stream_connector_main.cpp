@@ -6,10 +6,14 @@ int main (int argc, char **argv)
 {
     using namespace stream_connector_tests;
     if (argc == 2) {
+        if (std::string_view (argv[1]) == "large-payload")
+            return verify_large_payload_round_trip ();
         if (std::string_view (argv[1]) == "login-admission")
             return verify_login_admission ();
         return test_inbound_codec (argv[1]);
     }
+    if (const int failure = verify_large_payload_round_trip (); failure != 0)
+        return failure;
     if (const int failure = verify_inbound_framing (); failure != 0)
         return failure;
     if (const int failure = verify_encode_failure (); failure != 0)
@@ -28,7 +32,7 @@ int main (int argc, char **argv)
         return failure;
     if (const int failure = verify_coroutine_frame_lifetime (); failure != 0)
         return failure;
-    if (const int failure = verify_metadata_compression_and_payload_limits (); failure != 0)
+    if (const int failure = verify_metadata_compression_and_framing (); failure != 0)
         return failure;
     // Each stage calls the next before its local fixtures are destroyed.
     return verify_typed_connection_setup ();

@@ -81,6 +81,22 @@ internal struct OperationMessageBuffer
         _secondPart = null;
     }
 
+    internal Message this[int index]
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        get
+        {
+            if (_parts != null)
+                return _parts[index];
+            return index switch
+            {
+                0 when _singlePart != null => _singlePart,
+                1 when _secondPart != null => _secondPart,
+                _ => throw new ArgumentOutOfRangeException(nameof(index))
+            };
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void EnsureNotEmpty()
     {
@@ -126,4 +142,25 @@ internal struct OperationMessageBuffer
             return GetEnumerator();
         }
     }
+}
+
+
+// The completion owner only reads parts during submission. The operation
+// already owns them, so short messages need no separate list object.
+internal abstract class MultipartOperation : IReadOnlyList<Message>
+{
+    protected OperationMessageBuffer Parts;
+
+    int IReadOnlyCollection<Message>.Count => Parts.Count;
+
+    Message IReadOnlyList<Message>.this[int index] => Parts[index];
+
+    IEnumerator<Message> IEnumerable<Message>.GetEnumerator()
+    {
+        for (int i = 0; i < Parts.Count; i++)
+            yield return Parts[i];
+    }
+
+    IEnumerator IEnumerable.GetEnumerator() =>
+        ((IEnumerable<Message>)this).GetEnumerator();
 }

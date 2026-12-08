@@ -348,8 +348,8 @@ component 이벤트 스트림을 제공한다. Host termination은 framework run
 
 ```cpp
 // 노드·peer·channel의 immutable 현재 상태
-auto snapshot = mesh_runtime.snapshot ("game.room");
-const bool ready = mesh_runtime.is_ready ("game.room");
+const auto snapshot = mesh_runtime.snapshot ("game.room");
+const bool ready = snapshot->is_ready;
 
 // state/peer 전이가 순서대로 온다. capacity를 넘기면 느린 관찰자는 건너뛴다.
 auto observation = mesh_runtime.observe (

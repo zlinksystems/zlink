@@ -143,8 +143,13 @@ namespace yojimbo
     int UnreliableUnorderedChannel::GetPacketData( void *context, ChannelPacketData & packetData, uint16_t packetSequence, int availableBits )
     {
         (void) packetSequence;
+        return GetPacketDataFromSource( context, packetData, availableBits, nullptr );
+    }
 
-        if ( m_messageSendQueue->IsEmpty() )
+    int UnreliableUnorderedChannel::GetPacketDataFromSource( void *context, ChannelPacketData & packetData,
+                                                            int availableBits, UnreliablePacketSource * source )
+    {
+        if ( !source && m_messageSendQueue->IsEmpty() )
             return 0;
 
         if ( m_config.packetBudget > 0 )
@@ -160,7 +165,7 @@ namespace yojimbo
 
         while ( true )
         {
-            if ( m_messageSendQueue->IsEmpty() )
+            if ( !source && m_messageSendQueue->IsEmpty() )
                 break;
 
             if ( availableBits - usedBits < giveUpBits )
@@ -169,9 +174,9 @@ namespace yojimbo
             if ( numMessages == m_config.maxMessagesPerPacket )
                 break;
 
-            Message * message = m_messageSendQueue->Pop();
-
-            yojimbo_assert( message );
+            Message * message = source ? source->next() : m_messageSendQueue->Pop();
+            if ( !message )
+                break;
 
             MeasureStream measureStream;
             measureStream.SetContext( context );
@@ -203,6 +208,10 @@ namespace yojimbo
             if ( usedBits + messageBits > availableBits )
             {
                 m_messageFactory->ReleaseMessage( message );
+                // The caller retains the unaccepted suffix and resumes with
+                // its first message in a fresh packet.
+                if ( source )
+                    break;
                 continue;
             }
 

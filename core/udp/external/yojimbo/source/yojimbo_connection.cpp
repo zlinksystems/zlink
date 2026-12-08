@@ -237,8 +237,11 @@ namespace yojimbo
         return stream.GetBytesProcessed();
     }
 
-    bool Connection::GeneratePacket( void * context, uint16_t packetSequence, uint8_t * packetData, int maxPacketBytes, int & packetBytes )
+    bool Connection::GeneratePacket( void * context, uint16_t packetSequence, uint8_t * packetData, int maxPacketBytes, int & packetBytes, UnreliablePacketSource * source )
     {
+        if ( source && ( source->channelIndex < 0 || source->channelIndex >= m_connectionConfig.numChannels ) )
+            return false;
+
         ConnectionPacket packet;
 
         // The serialize BitWriter stores qwords, so its buffer size must be a multiple of 8
@@ -260,7 +263,21 @@ namespace yojimbo
             
             for ( int channelIndex = 0; channelIndex < m_connectionConfig.numChannels; ++channelIndex )
             {
-                int packetDataBits = m_channel[channelIndex]->GetPacketData( context, channelData[channelIndex], packetSequence, availableBits );
+                if ( source && channelIndex != source->channelIndex )
+                    continue;
+
+                int packetDataBits;
+                if ( source )
+                {
+                    if ( m_connectionConfig.channel[channelIndex].type != CHANNEL_TYPE_UNRELIABLE_UNORDERED )
+                        return false;
+                    auto * channel = static_cast<UnreliableUnorderedChannel*>( m_channel[channelIndex] );
+                    packetDataBits = channel->GetPacketDataFromSource( context, channelData[channelIndex], availableBits, source );
+                }
+                else
+                {
+                    packetDataBits = m_channel[channelIndex]->GetPacketData( context, channelData[channelIndex], packetSequence, availableBits );
+                }
                 if ( packetDataBits > 0 )
                 {
                     availableBits -= ConservativeChannelHeaderBits;
@@ -269,6 +286,9 @@ namespace yojimbo
                     numChannelsWithData++;
                 }
             }
+
+            if ( source && numChannelsWithData == 0 )
+                return false;
 
             if ( numChannelsWithData > 0 )
             {
@@ -302,6 +322,10 @@ namespace yojimbo
 
         packetBytes = WritePacket( context, *m_messageFactory, m_connectionConfig, packet, packetData, maxPacketBytes );
 
+        if ( packetBytes <= 0 )
+            return false;
+        if ( source )
+            source->serializedMessages = packet.channelEntry[0].message.numMessages;
         return true;
     }
 

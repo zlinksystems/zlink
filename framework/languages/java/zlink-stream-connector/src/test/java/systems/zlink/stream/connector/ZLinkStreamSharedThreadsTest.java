@@ -171,7 +171,6 @@ class ZLinkStreamSharedThreadsTest {
                 Duration.ofSeconds(1),
                 3,
                 Duration.ofSeconds(5),
-                64 * 1024,
                 true,
                 Duration.ofSeconds(1),
                 Duration.ofSeconds(5),
@@ -308,9 +307,7 @@ class ZLinkStreamSharedThreadsTest {
                                                                                                                 .encodeFrame(
                                                                                                                         pongHeader,
                                                                                                                         new byte
-                                                                                                                                [0],
-                                                                                                                        64
-                                                                                                                                * 1024))));
+                                                                                                                                [0]))));
                                                                     }
                                                                 }
                                                             });

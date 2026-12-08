@@ -142,11 +142,16 @@ zlink_recv_result_t zlink_router_recv (
         != 0)
         return zlink::recv_result_internal::from_errno (errno);
 
-    std::shared_ptr<zlink::part_helper_internal::handle_state_t> helper_state =
-      handle.socket->part_helper_state ();
     zlink::router_t *const router =
       static_cast<zlink::router_t *> (handle.socket);
     if (handle.socket->part_helper_recv_ready ()) {
+        // Taking a staged record never waits: admission precedes the
+        // part-helper state read, so an accepted close reports ESHUTDOWN.
+        std::optional<zlink::socket_public_api_scope_t> admission;
+        if (!handle.socket->begin_public_api_scope (&admission))
+            return zlink::recv_result_internal::from_errno (errno);
+        const std::shared_ptr<zlink::part_helper_internal::handle_state_t>
+          helper_state = handle.socket->part_helper_state ();
         zlink::part_helper_internal::recv_record_metadata_t staged_metadata = {};
         size_t staged_part_count = 0;
         bool staged_handled = false;
@@ -236,7 +241,11 @@ zlink_recv_result_t zlink_router_recv (
         }
 
         if (parts_capacity_ < part_count) {
-            if (!helper_state)
+            // Staging never waits: admission precedes the part-helper state.
+            std::optional<zlink::socket_public_api_scope_t> admission;
+            std::shared_ptr<zlink::part_helper_internal::handle_state_t>
+              helper_state;
+            if (handle.socket->begin_public_api_scope (&admission))
                 helper_state =
                   zlink::part_helper_internal::find_or_create_socket_state (
                     handle.socket);
@@ -305,6 +314,9 @@ zlink_config_result_t zlink_router_routes_snapshot (
         errno = EINVAL;
         return ZLINK_CONFIG_INVALID_ARGUMENT;
     }
+    std::optional<zlink::socket_public_api_scope_t> admission;
+    if (!handle.socket->begin_public_api_scope (&admission))
+        return zlink::config_result_internal::from_errno (errno);
     zlink::router_t *const router = static_cast<zlink::router_t *> (handle.socket);
     return zlink::config_result_internal::from_rc (
       router->routes_snapshot (routes_out_, capacity_, route_count_out_));

@@ -45,9 +45,9 @@ Server public contract의 단일 규범 원천은 `framework/doc/framework/commo
 - **토폴로지·라우팅**: `13-mesh-node`, `21-location-runtime`, `45-internal-routing-and-cache`,
   `46-internal-dispatch-loop`, `50-internal-message-ownership`.
 - **wire 프로토콜(규범)**: [`51-internal-service-wire-protocol`](./doc/framework/common/spec/server/02-channel-transport/06-wire-protocol.ko.md)
-  + [`service-wire-v1.schema.json`](./runtime/protocol/service-wire-v1.schema.json). **스키마가 유일
+  + `service-wire-v1.schema.json`(zlink-wire 저장소 소유, `scripts/wire/fetch-wire.sh`가 `runtime/wire/schema/`로 받는다). **스키마가 유일
   규범 wire source**다. command ID·frame·body는 스키마의 닫힌 정의를 따르며, 생성기
-  (`runtime/protocol/generate-service-wire-assets.mjs`)와 검증기(`validate-service-wire-schema.mjs`)를 통과해야 한다.
+  (zlink-wire `gen/generate-service-wire-assets.mjs`)와 검증기(`gen/validate-service-wire-schema.mjs`)를 통과해야 한다.
 - **relocation**: `28-relocation-flow`, `30-host-relocation-flow`, `52-internal-relocation-handoff`,
   `23-relocation-store-redis`, `43-internal-completion`, `44-internal-relocation-continuity`.
 - **liveness·admission**: `29-transport-liveness`, `49-internal-liveness-and-state`,

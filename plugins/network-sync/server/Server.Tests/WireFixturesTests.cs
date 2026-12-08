@@ -17,7 +17,10 @@ public sealed class WireFixturesTests
             var name = fixture.GetProperty("name").GetString()!;
             var packet = fixture.GetProperty("packet").GetString()!;
             // The Framework resolves packet names before decoding, and the server never receives Pong.
-            if (name is "name-mismatch" or "zero-tick-interval")
+            // The server only sends snapshots: the state/delta exclusivity and snapshot_us range rules are enforced
+            // by protocol/validate.py, not by the server's DTOs.
+            if (name is "name-mismatch" or "zero-tick-interval" or "snapshot-delta-missing-base-tick"
+                or "snapshot-state-and-delta" or "snapshot-without-state-or-delta" or "snapshot-us-zero")
                 continue;
             yield return [name, packet, fixture.GetProperty("payload").GetString()!, fixture.GetProperty("valid").GetBoolean()];
         }
@@ -32,6 +35,8 @@ public sealed class WireFixturesTests
         {
             "NetworkSyncInputV1" => RoundTrip<NetworkSyncInputV1<JsonElement, JsonElement>>,
             "NetworkSyncPingV1" => RoundTrip<NetworkSyncPingV1>,
+            "NetworkSyncSnapshotV1" when name.StartsWith("snapshot-delta", StringComparison.Ordinal) =>
+                RoundTrip<NetworkSyncDeltaSnapshotV1<JsonElement>>,
             "NetworkSyncSnapshotV1" => RoundTrip<NetworkSyncSnapshotV1<JsonElement>>,
             "NetworkSyncPongV1" => RoundTrip<NetworkSyncPongV1>,
             _ => throw new InvalidDataException($"Unknown fixture packet {packet}."),

@@ -2411,12 +2411,24 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return timerExecutor.schedule(task, Math.max(1L, delayNanos), TimeUnit.NANOSECONDS);
     }
 
+    Instant actorJoinPreparationTime() {
+        return instanceSpotActivationClock.instant();
+    }
+
+    void scheduleActorJoinPreparationExpiry(Instant deadline, Runnable task) {
+        scheduleRelocationCleanup(deadline, actorJoinPreparationTime(), task);
+    }
+
     void scheduleRelocationCleanup(Instant deadline, Runnable task) {
+        scheduleRelocationCleanup(deadline, Instant.now(), task);
+    }
+
+    private void scheduleRelocationCleanup(Instant deadline, Instant now, Runnable task) {
         Objects.requireNonNull(deadline, "deadline");
         Objects.requireNonNull(task, "task");
         long delayNanos;
         try {
-            delayNanos = Duration.between(Instant.now(), deadline).toNanos();
+            delayNanos = Duration.between(now, deadline).toNanos();
         } catch (ArithmeticException overflow) {
             delayNanos = Long.MAX_VALUE;
         }
