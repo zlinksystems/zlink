@@ -253,9 +253,9 @@ suite별 정책 문서에 반영한 다음 다른 바인딩으로 옮긴다.
       binding multi는 async terminal을 사용한다.
   - send (single): **한 스레드 + 공개 송신 terminal, 역압 끔**. 묶음의 N개를 차례로 제출하고
     같은 스레드가 받는다. 역압이 꺼져 있어 제출은 대기하지 않는다. Go는 그 goroutine을
-    active 구간 전체에서 하나의 OS thread에 고정하고, public blocking terminal이 없으므로
-    `Submit(ctx)` 뒤 같은 goroutine이 그 소켓의 `PollCompletion` poller `Wait()`를 구동해
-    `Admitted(ctx)`로 결과를 확인한다. Single REQREP는
+    active 구간 전체에서 하나의 OS thread에 고정한다. 공개 송신 terminal의 `SubmitOK`는 즉시
+    수락이고 `BACKPRESSURED`는 실패다(admission 대기 없음). REQREP의 reply completion만 같은
+    goroutine이 그 소켓의 `PollCompletion` poller `Wait()`로 진행한다. Single REQREP는
     [Single 정책 § 1.1](PERF_SINGLE_TEST_POLICY.md#11-실행-모델)의 묶음 순서(request N개 →
     replier N개 → reply 완료 N개)를 따른다.
   - send (multi): **비동기 concurrent send**. 두 구현 경로가 있으며, 둘 다
