@@ -342,50 +342,10 @@ protocol::client_server_server_admission_t raw_client_server_server_t::descripto
     return _lane.run_checked ([this] { return _options.descriptor; }).get ();
 }
 
-task_t<protocol::client_server_server_admission_t>
-raw_client_server_server_t::descriptor_task () const
-{
-    return _lane.run_task ([this] { return descriptor_owned (); });
-}
-
-protocol::client_server_server_admission_t raw_client_server_server_t::descriptor_owned () const
-{
-    return _options.descriptor;
-}
-
-task_t<void> raw_client_server_server_t::update_descriptor_task (
-  protocol::client_server_server_admission_t descriptor)
-{
-    return _lane.run_task ([this, descriptor = std::move (descriptor)] () mutable {
-        update_descriptor_owned (std::move (descriptor));
-    });
-}
-
-void raw_client_server_server_t::update_descriptor_owned (
-  protocol::client_server_server_admission_t descriptor)
-{
-    if (descriptor.channel_name != _options.descriptor.channel_name
-        || descriptor.server_routing_id != _options.descriptor.server_routing_id
-        || descriptor.lifecycle_generation != _options.descriptor.lifecycle_generation
-        || descriptor.security_identity != _options.descriptor.security_identity
-        || descriptor.advertised_endpoint != _options.descriptor.advertised_endpoint
-        || descriptor.descriptor_revision <= _options.descriptor.descriptor_revision) {
-        throw std::invalid_argument ("ClientServer descriptor update violates its immutable fence");
-    }
-    // Keep channel_name's storage immutable for the receive path off the lane.
-    _options.descriptor.descriptor_revision = descriptor.descriptor_revision;
-    _options.descriptor.weight = descriptor.weight;
-    _options.descriptor.state = descriptor.state;
-    _options.descriptor.effective_max_message_bytes = descriptor.effective_max_message_bytes;
-    _descriptor_update_pending = true;
-    if (_options.publish_descriptor)
-        _options.publish_descriptor (_options.descriptor);
-}
-
 protocol::client_server_server_admission_t raw_client_server_server_t::revise_descriptor_owned (
   std::optional<mesh::service_node_state_t> state, std::optional<std::uint32_t> weight)
 {
-    auto descriptor = descriptor_owned ();
+    auto &descriptor = _options.descriptor;
     const auto next_state = state.value_or (descriptor.state);
     const auto next_weight = weight.value_or (descriptor.weight);
     if (next_state != descriptor.state || next_weight != descriptor.weight) {
@@ -394,7 +354,9 @@ protocol::client_server_server_admission_t raw_client_server_server_t::revise_de
         ++descriptor.descriptor_revision;
         descriptor.state = next_state;
         descriptor.weight = next_weight;
-        update_descriptor_owned (descriptor);
+        _descriptor_update_pending = true;
+        if (_options.publish_descriptor)
+            _options.publish_descriptor (descriptor);
     }
     return descriptor;
 }
@@ -1152,7 +1114,8 @@ raw_client_server_client_t::pump_status_task () const
         const auto request_visit = _port ? _port->next_request_deadline () : std::nullopt;
         if (request_visit && (!next || *request_visit < *next))
             next = request_visit;
-        return pump_status_t{selectable_owned (), next};
+        return pump_status_t{
+          _ready ? std::make_optional (_options.expected_server.state) : std::nullopt, next};
     });
 }
 

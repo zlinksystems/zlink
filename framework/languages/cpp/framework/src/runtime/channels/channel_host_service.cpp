@@ -121,7 +121,7 @@ class channel_host_service_t::server_loop_t
         _handler_executor (std::move (handler_executor))
     {
         try {
-            _source = _server_owners->start (channel, {}, &_runtime.state_executor ()).get ();
+            _source = _server_owners->start (channel, {}, &_runtime.state_executor ());
             bind_application_dispatch ();
             _server_owners->publish_started (*_source);
         }
@@ -287,7 +287,7 @@ class channel_host_service_t::server_loop_t
         _handler_executor->drain ();
         _source->mailbox ().bind_application_dispatch ({}, {});
         _server_owners->finish_stop (_channel_name);
-        _source = nullptr;
+        _source.reset ();
     }
 
   private:
@@ -596,7 +596,7 @@ class channel_host_service_t::server_loop_t
     application_job_queue_t::supply_request_t _supply;
     std::shared_ptr<client_server::server_owner_registry_t> _server_owners;
     zlink::received_t _received;
-    client_server::raw_client_server_server_t *_source = nullptr;
+    std::shared_ptr<client_server::raw_client_server_server_t> _source;
     std::set<std::string> _pending_handshake_remotes;
     std::optional<int> _applied_peer_weight;
     std::unique_ptr<offload_executor_t> _handler_executor;

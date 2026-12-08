@@ -189,7 +189,7 @@ struct client_server_location_runtime_t::client_connection_t
 {
     client_server_server_descriptor_t descriptor;
     std::shared_ptr<raw_client_server_client_t> owner;
-    bool selector_ready = false;
+    std::optional<mesh::service_node_state_t> admitted_state;
     std::shared_ptr<pump_task_state_t> pump_task;
 };
 
@@ -1071,6 +1071,10 @@ task_t<bool> client_server_location_runtime_t::publish_servers_task (location_wr
         }
 
         const auto raw = server->owner.lock ();
+        if (!raw) {
+            published = false;
+            continue;
+        }
         auto admission = co_await raw->revise_descriptor_task (client_server_service_state (state),
                                                                static_cast<std::uint32_t> (weight));
         auto descriptor = to_descriptor (admission, *owner);
@@ -1268,6 +1272,8 @@ task_t<void> client_server_location_runtime_t::pump ()
         for (std::size_t offset = 0; offset < _server_pump_snapshot.size (); ++offset) {
             auto &server = *_server_pump_snapshot[(start + offset) % _server_pump_snapshot.size ()];
             const auto raw = server.owner.lock ();
+            if (!raw)
+                continue;
             std::shared_ptr<pump_task_state_t> current;
             {
                 std::lock_guard dispatch_lock (_server_progress_mutex);
@@ -1353,7 +1359,8 @@ client_server_location_runtime_t::run_worker_turn ()
             }
         }
         for (auto &[_, server] : _servers)
-            result.servers.push_back (server->owner.lock ());
+            if (auto owner = server->owner.lock ())
+                result.servers.push_back (std::move (owner));
         for (const auto &waiter : _ready_waiters) {
             if (waiter->deadline
                 && (!result.ready_deadline || *waiter->deadline < *result.ready_deadline))
@@ -1361,31 +1368,30 @@ client_server_location_runtime_t::run_worker_turn ()
         }
         return result;
     });
-    std::vector<bool> ready;
-    ready.reserve (snapshot.owners.size ());
+    std::vector<std::optional<mesh::service_node_state_t>> admitted_states;
+    admitted_states.reserve (snapshot.owners.size ());
     const auto include_activity = [&snapshot] (auto activity) {
         if (activity && (!snapshot.next_activity || *activity < *snapshot.next_activity))
             snapshot.next_activity = *activity;
     };
     for (const auto &owner : snapshot.owners) {
         const auto status = co_await owner->pump_status_task ();
-        ready.push_back (status.ready);
+        admitted_states.push_back (status.admitted_state);
         include_activity (status.next_activity);
     }
     for (const auto &server : snapshot.servers)
         include_activity (co_await server->next_liveness_activity_task ());
-    co_await _lane.run_task ([this, &snapshot, ready = std::move (ready)] {
-        std::map<raw_client_server_client_t *, bool> current_ready;
+    co_await _lane.run_task ([this, &snapshot, states = std::move (admitted_states)] {
+        std::map<raw_client_server_client_t *, std::optional<mesh::service_node_state_t>> current;
         for (std::size_t i = 0; i < snapshot.owners.size (); ++i)
-            current_ready.emplace (snapshot.owners[i].get (), ready[i]);
+            current.emplace (snapshot.owners[i].get (), states[i]);
         for (auto &[_, channel] : _clients) {
             for (auto &[__, connection] : channel->connections) {
-                const auto status = current_ready.find (connection.owner.get ());
-                if (status == current_ready.end ())
+                const auto status = current.find (connection.owner.get ());
+                if (status == current.end ())
                     continue;
-                const bool selectable = status->second;
-                if (selectable != connection.selector_ready) {
-                    connection.selector_ready = selectable;
+                if (status->second != connection.admitted_state) {
+                    connection.admitted_state = status->second;
                     channel->selector_dirty = true;
                 }
             }
@@ -1797,7 +1803,7 @@ client_server_location_runtime_t::select_ready_locked (
         channel.selector_candidates.clear ();
         channel.selector_candidates.reserve (channel.connections.size ());
         for (auto &[key, connection] : channel.connections) {
-            if (!connection.selector_ready
+            if (connection.admitted_state != mesh::service_node_state_t::serving
                 || connection.descriptor.state != framework_runtime_state_t::serving)
                 continue;
             channel.selector_candidates.push_back (
@@ -1809,11 +1815,12 @@ client_server_location_runtime_t::select_ready_locked (
     }
     const auto selected = channel.selector.select ();
     if (!selected) {
-        const bool has_ready_target =
+        // An admitted but ineligible member ends selection without an admission wait.
+        const bool has_admitted_target =
           std::any_of (channel.connections.begin (), channel.connections.end (),
-                       [] (const auto &entry) { return entry.second.selector_ready; });
-        const auto kind = has_ready_target ? framework_error_kind_t::unavailable
-                                           : framework_error_kind_t::not_found;
+                       [] (const auto &entry) { return entry.second.admitted_state.has_value (); });
+        const auto kind = has_admitted_target ? framework_error_kind_t::unavailable
+                                              : framework_error_kind_t::not_found;
         return result_t<std::shared_ptr<raw_client_server_client_t>>::failure (
           kind, "ClientServer has no selectable target snapshot");
     }

@@ -144,8 +144,6 @@ class raw_client_server_server_t
     void close ();
     std::string endpoint () const;
     protocol::client_server_server_admission_t descriptor () const;
-    task_t<protocol::client_server_server_admission_t> descriptor_task () const;
-    task_t<void> update_descriptor_task (protocol::client_server_server_admission_t descriptor);
     mesh::service_mailbox_t &mailbox () noexcept;
 
     std::size_t drain_monitor_events (mesh::service_liveness_registry_t::clock_t::time_point now);
@@ -173,8 +171,6 @@ class raw_client_server_server_t
                         const framework_exception_t &error);
 
   private:
-    protocol::client_server_server_admission_t descriptor_owned () const;
-    void update_descriptor_owned (protocol::client_server_server_admission_t descriptor);
     protocol::client_server_server_admission_t
     revise_descriptor_owned (std::optional<mesh::service_node_state_t> state,
                              std::optional<std::uint32_t> weight);
@@ -260,7 +256,7 @@ class raw_client_server_client_t
     task_t<bool> ready_task () const;
     struct pump_status_t
     {
-        bool ready;
+        std::optional<mesh::service_node_state_t> admitted_state;
         std::optional<mesh::service_liveness_registry_t::clock_t::time_point> next_activity;
     };
     task_t<pump_status_t> pump_status_task () const;

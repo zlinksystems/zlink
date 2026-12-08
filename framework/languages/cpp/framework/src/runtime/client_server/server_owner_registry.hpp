@@ -7,6 +7,7 @@
 
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace zlink::framework::runtime::client_server
@@ -29,8 +30,7 @@ class server_owner_registry_t final : public std::enable_shared_from_this<server
 
     path_t path_for (const channel_snapshot_t &channel) const noexcept;
 
-    // The host serializes entry creation and removal. Runners borrow the owner
-    // until their receive thread and accepted work have stopped.
+    // Retained cleanup and host lifecycle calls share the same entry registry.
     std::shared_ptr<raw_client_server_server_t>
     start (const channel_snapshot_t &channel,
            raw_client_server_server_options_t options = {},
@@ -52,6 +52,8 @@ class server_owner_registry_t final : public std::enable_shared_from_this<server
     const bool _has_store;
     std::map<std::string, std::string> _advertise_hosts;
     std::shared_ptr<listener_status_registry_t> _listeners;
+    // Keep a channel registered through native close, including a failed close.
+    std::mutex _owners_mutex;
     std::map<std::string, entry_t> _owners;
 };
 
