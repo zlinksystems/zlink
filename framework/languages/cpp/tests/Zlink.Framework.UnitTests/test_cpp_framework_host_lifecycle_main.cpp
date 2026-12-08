@@ -8,6 +8,9 @@
 int main (int argc, char **argv)
 {
     using namespace zlink::framework::test::host_lifecycle;
+    // A template main holds no outer owner; the app owner must be the last one.
+    if (argc == 2 && std::string_view (argv[1]) == "late-completion-after-terminal")
+        return verify_late_completion_after_terminal ();
     zlink::framework::completion_owner_t completion_owner;
     if (argc == 2 && std::string_view (argv[1]) == "relocation-missing-source")
         return verify_relocated_actor_follow_and_shutdown (false, true) ? EXIT_SUCCESS

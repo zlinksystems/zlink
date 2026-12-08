@@ -1948,6 +1948,12 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     TIMEOUT 30)
 
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_host_late_completion_after_terminal
+    COMMAND test_cpp_framework_host_lifecycle late-completion-after-terminal
+    LABELS "framework-contract;termination"
+    TIMEOUT 30)
+
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_relocation_missing_source
     COMMAND test_cpp_framework_host_lifecycle relocation-missing-source
     LABELS "framework-contract;relocation"

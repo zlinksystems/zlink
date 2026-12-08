@@ -161,4 +161,159 @@ int verify_shutdown_termination ()
     }
     return EXIT_SUCCESS;
 }
+
+namespace
+{
+constexpr std::string_view missing_owner_message =
+  "asynchronous completion requires a live completion owner";
+
+struct late_completion_probe_t
+{
+    std::atomic_bool missing_owner{false};
+    std::atomic_bool other_failure{false};
+    std::atomic_bool resumed{false};
+    std::atomic_bool destructor_entered{false};
+    std::atomic_bool terminal_ready_at_destructor{false};
+    std::atomic<const zlink::framework::task_t<zlink::framework::termination_result_t> *> shutdown{
+      nullptr};
+
+    void record (const std::exception &error) noexcept
+    {
+        if (std::string_view (error.what ()) == missing_owner_message)
+            missing_owner.store (true);
+        else
+            other_failure.store (true);
+    }
+};
+
+zlink::framework::task_t<void> await_late_completion (zlink::framework::task_t<void> pending,
+                                                      late_completion_probe_t *probe)
+{
+    try {
+        co_await pending;
+        probe->resumed.store (true);
+    }
+    catch (const std::exception &error) {
+        probe->record (error);
+    }
+}
+
+// Registers a completion from its destructor, as a hosted service that
+// releases Store or transport state on destruction does (#4789).
+class late_producer_service_t final : public zlink::framework::hosted_service_t
+{
+  public:
+    explicit late_producer_service_t (late_completion_probe_t &probe) : _probe (probe) {}
+
+    ~late_producer_service_t () override
+    {
+        _probe.destructor_entered.store (true);
+        if (const auto *shutdown = _probe.shutdown.load ())
+            _probe.terminal_ready_at_destructor.store (shutdown->await_ready ());
+        try {
+            zlink::framework::task_completion_source_t<void> source;
+            (void) await_late_completion (source.task (), &_probe);
+            (void) source.complete (zlink::framework::result_t<void>::success ());
+        }
+        catch (const std::exception &error) {
+            _probe.record (error);
+        }
+        catch (...) {
+            _probe.other_failure.store (true);
+        }
+    }
+
+    zlink::framework::task_t<void> start (zlink::framework::service_provider_t &) override
+    {
+        {
+            std::lock_guard lock (_mutex);
+            _started = true;
+        }
+        _changed.notify_all ();
+        co_return;
+    }
+
+    void stop () noexcept override
+    {
+        std::unique_lock lock (_mutex);
+        _changed.wait (lock, [&] { return _release; });
+    }
+
+    void wait_started ()
+    {
+        std::unique_lock lock (_mutex);
+        _changed.wait (lock, [&] { return _started; });
+    }
+
+    void release ()
+    {
+        {
+            std::lock_guard lock (_mutex);
+            _release = true;
+        }
+        _changed.notify_all ();
+    }
+
+  private:
+    late_completion_probe_t &_probe;
+    std::mutex _mutex;
+    std::condition_variable _changed;
+    bool _started = false;
+    bool _release = false;
+};
+} // namespace
+
+// Runs without a process-wide completion owner, like a template main (#4789).
+int verify_late_completion_after_terminal ()
+{
+    late_completion_probe_t probe;
+    std::optional<zlink::framework::task_t<zlink::framework::termination_result_t>> shutdown;
+    int exit_code = -1;
+    {
+        auto running = zlink::framework::app_t::create ();
+        auto service = std::make_unique<late_producer_service_t> (probe);
+        auto *service_view = service.get ();
+        running.add_hosted_service (std::move (service));
+        char program[] = "late-completion-after-terminal";
+        char *arguments[] = {program, nullptr};
+        std::thread run_thread ([&] { exit_code = running.run (1, arguments); });
+        service_view->wait_started ();
+        const auto serving_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (1);
+        while (!running.is_ready () && std::chrono::steady_clock::now () < serving_deadline)
+            std::this_thread::yield ();
+
+        shutdown.emplace (running.shutdown (std::chrono::seconds (2)));
+        probe.shutdown.store (&*shutdown);
+        service_view->release ();
+        run_thread.join ();
+        const auto result = shutdown->result ().value ();
+        if (result.outcome != zlink::framework::termination_outcome_t::stopped
+            || result.reason != zlink::framework::termination_reason_t::none || exit_code != 0) {
+            std::cerr << "late completion host must stop with Stopped/None and exit 0"
+                      << " outcome=" << static_cast<int> (result.outcome)
+                      << " reason=" << static_cast<int> (result.reason) << " exit=" << exit_code
+                      << '\n';
+            return EXIT_FAILURE;
+        }
+    }
+    // Spec 01-common-runtime §4.1: the owner closes after its producers stop.
+    if (probe.missing_owner.load ()) {
+        std::cerr << "hosted service destruction ran after the last completion owner closed\n";
+        return EXIT_FAILURE;
+    }
+    if (probe.other_failure.load () || !probe.destructor_entered.load ()) {
+        std::cerr << "late completion injection did not run cleanly\n";
+        return EXIT_FAILURE;
+    }
+    if (!probe.resumed.load ()) {
+        std::cerr << "late continuation must run before app destruction completes\n";
+        return EXIT_FAILURE;
+    }
+    // Spec 05 §14: the shutdown result follows local resource cleanup.
+    if (probe.terminal_ready_at_destructor.load ()) {
+        std::cerr << "shutdown result was published before hosted service destruction\n";
+        return EXIT_FAILURE;
+    }
+    return EXIT_SUCCESS;
+}
 }

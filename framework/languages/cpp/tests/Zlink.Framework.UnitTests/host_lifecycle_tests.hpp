@@ -6,6 +6,7 @@ namespace zlink::framework::test::host_lifecycle
 {
 int verify_relocation_topology ();
 int verify_shutdown_termination ();
+int verify_late_completion_after_terminal ();
 bool verify_remote_actor_create_target_owns_completion ();
 bool verify_first_request_after_remote_actor_create (int iterations);
 bool verify_degraded_host_republishes_descriptor_after_owner_claim ();
