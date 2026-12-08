@@ -164,7 +164,6 @@ final class ZLinkAcceptedSessionSendCloseTest {
                                     Duration.ofSeconds(30),
                                     3,
                                     TIMEOUT,
-                                    65536,
                                     false,
                                     Duration.ofSeconds(1),
                                     TIMEOUT,

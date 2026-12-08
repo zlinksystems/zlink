@@ -200,22 +200,10 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
     internal void MoveTo(ref ZlinkMsg dest)
     {
         EnsureSubmittable();
-        var rc = NativeMethods.zlink_msg_init(ref dest);
+        var rc = NativeMethods.zlink_msg_adopt(ref dest, ref NativeMsg);
         if (rc != 0)
             throw ZlinkException.CreateConfigException((ConfigResult)rc);
-        try
-        {
-            rc = NativeMethods.zlink_msg_move(ref dest, ref NativeMsg);
-            if (rc != 0)
-                throw ZlinkException.CreateConfigException((ConfigResult)rc);
-
-            Invalidate();
-        }
-        catch
-        {
-            NativeMethods.zlink_msg_close(ref dest);
-            throw;
-        }
+        Invalidate();
     }
 
     internal void RestoreFrom(ref ZlinkMsg src)
@@ -224,23 +212,11 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
             throw new InvalidOperationException(
                 "RestoreFrom requires an invalid message state.");
 
-        _knownSize = -1;
-        var rc = NativeMethods.zlink_msg_init(ref NativeMsg);
+        var rc = NativeMethods.zlink_msg_adopt(ref NativeMsg, ref src);
         if (rc != 0)
             throw ZlinkException.CreateConfigException((ConfigResult)rc);
-        try
-        {
-            rc = NativeMethods.zlink_msg_move(ref NativeMsg, ref src);
-            if (rc != 0)
-                throw ZlinkException.CreateConfigException((ConfigResult)rc);
-            IsValid = true;
-            _knownSize = -1;
-        }
-        catch
-        {
-            NativeMethods.zlink_msg_close(ref NativeMsg);
-            throw;
-        }
+        _knownSize = -1;
+        IsValid = true;
     }
 
     internal void CopyToForSubmit(ref ZlinkMsg dest)

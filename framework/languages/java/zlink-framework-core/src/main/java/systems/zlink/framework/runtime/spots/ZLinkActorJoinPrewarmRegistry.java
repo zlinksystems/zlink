@@ -1,9 +1,12 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -205,26 +208,55 @@ final class ZLinkActorJoinPrewarmRegistry {
         return drainParkedOnLane(expected);
     }
 
-    CompletionStage<Void> begin(
-            UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
-        return stateLane.runAsync(
-                () -> {
-                    Attempt current = byRelocation.get(relocationId);
-                    if (current != null) {
-                        current.terminal = terminal;
-                        current.liveAbort = superseded;
-                    }
-                    return (Void) null;
-                });
+    ZLinkStateLane stateLane() {
+        return stateLane;
+    }
+
+    CompletionStage<Boolean> begin(
+            UUID relocationId,
+            Instant arrivedAt,
+            Supplier<Instant> preparationDeadline,
+            CompletionStage<Void> terminal,
+            Runnable superseded) {
+        Supplier<Boolean> takeover =
+                () -> beginOnLane(relocationId, arrivedAt, preparationDeadline, terminal, superseded);
+        return stateLane.isOnLane()
+                ? CompletableFuture.completedFuture(takeover.get())
+                : stateLane.runAsync(takeover);
+    }
+
+    private boolean beginOnLane(
+            UUID relocationId,
+            Instant arrivedAt,
+            Supplier<Instant> preparationDeadline,
+            CompletionStage<Void> terminal,
+            Runnable superseded) {
+        Attempt current = byRelocation.get(relocationId);
+        if (current != null && current.terminal == terminal) return true;
+        Instant deadline = preparationDeadline.get();
+        // Ordinary Actor relocation shares PREPARE (relocation flow §4.3)
+        // and has no command-28 preparation. After assembly, claimRecovery
+        // requires an approval for any Join identified by ZLJR.
+        if (current == null && deadline == null) return false;
+        if (current == null || deadline == null || !arrivedAt.isBefore(deadline)) {
+            throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                    "Actor Join preparation is unavailable at PREPARE arrival");
+        }
+        current.terminal = terminal;
+        current.liveAbort = superseded;
+        return true;
     }
 
     CompletionStage<Void> expire(UUID relocationId) {
-        return stateLane
-                .runAsync(() -> releaseUnclaimedOnLane(relocationId))
-                .thenAccept(
-                        parked -> {
-                            if (parked != null) finishRelease(relocationId, parked);
-                        });
+        CompletionStage<List<ParkedMessage>> expiry;
+        synchronized (stateLane) {
+            expiry = stateLane.runAsync(() -> releaseUnclaimedOnLane(relocationId));
+        }
+        return expiry.thenAccept(
+                parked -> {
+                    if (parked != null) finishRelease(relocationId, parked);
+                });
     }
 
     CompletionStage<Void> discardUnclaimedForShutdown() {
@@ -307,10 +339,21 @@ final class ZLinkActorJoinPrewarmRegistry {
         failParkedOutsideLane(parked);
     }
 
-    CompletionStage<Void> releaseAsync(UUID relocationId) {
+    CompletionStage<Void> releaseAsync(UUID relocationId, CompletionStage<Void> terminal) {
         return stateLane
-                .runAsync(() -> releaseOnLane(relocationId))
-                .thenAccept(parked -> finishRelease(relocationId, parked));
+                .runAsync(
+                        () -> {
+                            Attempt current = byRelocation.get(relocationId);
+                            if (current == null) {
+                                // Supersession can remove the queue before its owner ends.
+                                return List.<ParkedMessage>of();
+                            }
+                            return current.terminal == terminal ? releaseOnLane(relocationId) : null;
+                        })
+                .thenAccept(
+                        parked -> {
+                            if (parked != null) finishRelease(relocationId, parked);
+                        });
     }
 
     private void finishRelease(Release release) {

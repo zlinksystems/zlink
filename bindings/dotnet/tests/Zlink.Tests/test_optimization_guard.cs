@@ -269,18 +269,22 @@ public sealed class test_optimization_guard
     }
 
     [Fact]
-    public void message_vector_move_captures_errno_before_dispose()
+    public void message_vector_adoption_captures_errno_before_dispose()
     {
         string source = File.ReadAllText(Path.Combine(BindingRoot(), "src",
             "Zlink", "Runtime", "Messaging", "Message.NativeVector.cs"));
-        int move = source.IndexOf("var rc = NativeMethods.zlink_msg_move(ref msg.",
+        Assert.Contains("result[i] = MoveFromNative(ref src[i]);", source,
             StringComparison.Ordinal);
-        Assert.True(move >= 0);
-        int capture = source.IndexOf("var errno = NativeMethods.GetLastPInvokeError();",
-            move, StringComparison.Ordinal);
-        int dispose = source.IndexOf("msg.Dispose();", move,
-            StringComparison.Ordinal);
-        Assert.True(capture > move && capture < dispose);
+        AssertSourceOrder(source, "Message.NativeVector.cs",
+            "var rc = NativeMethods.zlink_msg_adopt(ref result.NativeMsg, ref source);",
+            "throw ZlinkException.CreateConfigException((ConfigResult)rc);",
+            "result.Dispose();");
+
+        string errors = File.ReadAllText(Path.Combine(BindingRoot(), "src",
+            "Zlink", "Runtime", "Errors", "ZlinkException.Native.cs"));
+        AssertSourceOrder(errors, "ZlinkException.Native.cs",
+            "CreateConfigException(ConfigResult result)",
+            "return new ZlinkConfigException(result, NativeMethods.GetLastPInvokeError());");
     }
 
     [Fact]

@@ -106,7 +106,6 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     }
 
     public async ValueTask<ZlinkStreamFrame> ReadFrameAsync(
-        int maxReceivePayloadSize,
         CancellationToken cancellationToken
     )
     {
@@ -122,11 +121,11 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
             if (entry.Type != ZlinkUdpEventType.Message)
                 continue;
 
-            return DecodeFrame(entry, maxReceivePayloadSize);
+            return DecodeFrame(entry);
         }
     }
 
-    private static ZlinkStreamFrame DecodeFrame(ZlinkUdpEvent entry, int maxReceivePayloadSize)
+    private static ZlinkStreamFrame DecodeFrame(ZlinkUdpEvent entry)
     {
         var frame = entry.Data.AsMemory();
         if (!ZlinkStreamFrameCodec.TryDecode(frame.Span, out var header, out var payload))
@@ -134,8 +133,6 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
                 ZlinkStreamErrorCode.FrameDecodeFailed,
                 "A UDP message must contain one complete STREAM frame."
             );
-
-        ZlinkStreamFrameCodec.ValidateReceivePayload((uint)payload.Length, maxReceivePayloadSize);
         var first = ZlinkStreamFrameCodec.PrefixSize;
         return new ZlinkStreamFrame(
             frame.Slice(first, header.Length),

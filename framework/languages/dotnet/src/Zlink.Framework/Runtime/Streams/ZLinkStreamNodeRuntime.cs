@@ -594,6 +594,13 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 return true;
             }
 
+            if ((decoded.Flags & ZlinkStreamHeaderFlags.PayloadCompressed) != 0)
+                ZLinkStreamProtocolDefaults.EnsureDecompressedWithinLimit(
+                    _runtime.Registration.StreamCompressionCodec,
+                    payload.AsReadOnlyMemory(),
+                    _maxMessageSize
+                );
+
             if (decoded.Kind == ZlinkStreamMessageKind.Control)
             {
                 // Control is transport infrastructure and does not create an application session.

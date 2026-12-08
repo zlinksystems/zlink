@@ -33,8 +33,8 @@ internal sealed partial class SocketKernel
         bool allowNoData)
     {
         using var call = _handle.ReserveReceive();
-        var nativeParts = ArrayPool<ZlinkMsg>.Shared.Rent(
-            NativeMessageParts.StackPartLimit);
+        ZlinkMsg[]? rentedNativeParts = null;
+        Span<ZlinkMsg> nativeParts = stackalloc ZlinkMsg[NativeMessageParts.StackPartLimit];
         var receivedParts = Array.Empty<Message>();
         var nativeCount = 0;
         var adoptedCount = 0;
@@ -92,7 +92,9 @@ internal sealed partial class SocketKernel
                     if (growParts)
                     {
                         var expanded = ArrayPool<ZlinkMsg>.Shared.Rent(checked((int)count));
-                        ArrayPool<ZlinkMsg>.Shared.Return(nativeParts);
+                        if (rentedNativeParts != null)
+                            ArrayPool<ZlinkMsg>.Shared.Return(rentedNativeParts);
+                        rentedNativeParts = expanded;
                         nativeParts = expanded;
                     }
                     if (growTopic)
@@ -162,7 +164,8 @@ internal sealed partial class SocketKernel
                 fixed (ZlinkMsg* remaining = &nativeParts[adoptedCount])
                     NativeMethods.zlink_multipart_close((IntPtr)remaining,
                         (nuint)(nativeCount - adoptedCount));
-            ArrayPool<ZlinkMsg>.Shared.Return(nativeParts);
+            if (rentedNativeParts != null)
+                ArrayPool<ZlinkMsg>.Shared.Return(rentedNativeParts);
             if (receivedParts.Length != 0)
                 ArrayPool<Message>.Shared.Return(receivedParts, clearArray: true);
         }

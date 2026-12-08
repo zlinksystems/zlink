@@ -270,6 +270,11 @@ case "$platform" in
     install -m 0755 "$runtime" "$stage/lib/libzlink.so.$version"
     ln -s "libzlink.so.$version" "$stage/lib/libzlink.so.0"
     ln -s "libzlink.so.0" "$stage/lib/libzlink.so"
+    # Core 1.30.0+ archives also ship the UDP client next to the runtime;
+    # the .NET package takes it from this prefix (release-dotnet.yml).
+    if [[ -f "$binary_prefix/lib/libzlink_udp_client.so" ]]; then
+      install -m 0755 "$binary_prefix/lib/libzlink_udp_client.so" "$stage/lib/libzlink_udp_client.so"
+    fi
     runtime_path="lib/libzlink.so.$version"
     runtime_soname="libzlink.so.0"
     ;;

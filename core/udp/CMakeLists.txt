@@ -62,9 +62,13 @@ target_compile_features(zlink_udp_issuer PRIVATE c_std_11)
 target_link_libraries(zlink_udp_issuer PRIVATE yojimbo Threads::Threads)
 target_compile_definitions(zlink_udp_issuer PRIVATE
     $<$<BOOL:${ZLINK_UDP_HAVE_EXPLICIT_BZERO}>:ZLINK_UDP_HAVE_EXPLICIT_BZERO>)
+# The always-shared test reader links the crypto library, so it is PIC in every build.
+set_target_properties(zlink_udp_crypto PROPERTIES POSITION_INDEPENDENT_CODE ON)
 if(BUILD_SHARED_LIBS)
     set_target_properties(zlink_udp_issuer PROPERTIES C_VISIBILITY_PRESET hidden)
-    set_target_properties(yojimbo zlink_udp_crypto PROPERTIES POSITION_INDEPENDENT_CODE ON
+    set_target_properties(yojimbo PROPERTIES POSITION_INDEPENDENT_CODE ON
+        C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
+    set_target_properties(zlink_udp_crypto PROPERTIES
         C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
     target_compile_definitions(zlink_udp_issuer PUBLIC ZLINK_UDP_ISSUER_SHARED
         PRIVATE ZLINK_UDP_ISSUER_BUILD)

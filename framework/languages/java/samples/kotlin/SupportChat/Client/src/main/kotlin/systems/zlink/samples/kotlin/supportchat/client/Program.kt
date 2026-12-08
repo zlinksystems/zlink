@@ -38,7 +38,6 @@ private fun createClient(options: ClientOptions): ZLinkKotlinStreamConnector =
                 SampleTimings.RequestTimeout,
                 2,
                 SampleTimings.ConnectTimeout,
-                64 * 1024,
                 true,
                 Duration.ofSeconds(1),
                 SampleTimings.RequestTimeout.plusSeconds(5),
