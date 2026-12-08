@@ -1327,7 +1327,7 @@ assert.equal(
 );
 assert.equal(
   boundSessionRelocation.wireGolden,
-  'framework/runtime/protocol/golden/session-relocation-barrier-v1.json'
+  'framework/runtime/wire/golden/session-relocation-barrier-v1.json'
 );
 assert.equal(boundSessionRelocation.behaviorBranch, 'boundSessionRoute');
 assert.deepEqual(boundSessionRelocation.contractProfiles, [

@@ -184,6 +184,16 @@ final class ZLinkBoundActorReturnTest {
                         assertEquals(
                                 RoutingId.from("zone-a"),
                                 moveTo(zoneB, "room-a").actor().nodeRid());
+                        // Join completion precedes the Session owner's route update.
+                        long routeDeadline = System.nanoTime() + WAIT.toNanos();
+                        while (!roomA.spot().nodeRid().equals(binding.ref().nodeRid())
+                                && System.nanoTime() - routeDeadline < 0) {
+                            Thread.sleep(1);
+                        }
+                        assertEquals(
+                                roomA.spot().nodeRid(),
+                                binding.ref().nodeRid(),
+                                "Session binding route after Join to room-a");
                         assertEquals(
                                 RoutingId.from("zone-b"),
                                 moveTo(zoneB, "room-b").actor().nodeRid());
@@ -611,10 +621,11 @@ final class ZLinkBoundActorReturnTest {
                         .submit(String.class)
                         .toCompletableFuture()
                         .get(WAIT.toSeconds(), TimeUnit.SECONDS));
+        var completion = joined.get(WAIT.toSeconds(), TimeUnit.SECONDS);
         return assertInstanceOf(
                 ZLinkActorJoinCompletion.Accepted.class,
-                joined.get(WAIT.toSeconds(), TimeUnit.SECONDS),
-                "Join to " + spotId);
+                completion,
+                () -> "Join to " + spotId + ": " + completion);
     }
 
     private static DefaultZLinkFrameworkOptions options(

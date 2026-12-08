@@ -578,6 +578,37 @@
       }
     },
     {
+      "name": "zlink.stream.unreliable.dropped",
+      "kind": "counter",
+      "unit": "{packet}",
+      "labels": [
+        "reason"
+      ],
+      "labelValues": {
+        "reason": [
+          "stale_binding",
+          "invalid_kind"
+        ]
+      }
+    },
+    {
+      "name": "zlink.stream.connect_token.validations",
+      "kind": "counter",
+      "unit": "{validation}",
+      "labels": [
+        "result"
+      ],
+      "labelValues": {
+        "result": [
+          "accepted",
+          "invalid_or_expired",
+          "wrong_client",
+          "wrong_server",
+          "spent"
+        ]
+      }
+    },
+    {
       "name": "zlink.instance_spot.activations",
       "kind": "counter",
       "unit": "{activation}",

@@ -1733,7 +1733,7 @@ class user_spot_target_service_t final : public fw::hosted_service_t
         const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (120);
         while (!_stopping.load () && std::chrono::steady_clock::now () < deadline) {
             const auto snapshot = mesh_runtime.snapshot (_mesh_name);
-            if (snapshot.ready_peer_count > 0) {
+            if (snapshot->ready_peer_count > 0) {
                 auto reply =
                   routes
                     .request_to_node (_mesh_name, zlink::routing_id_t::from (_source_node_rid),
@@ -1743,7 +1743,7 @@ class user_spot_target_service_t final : public fw::hosted_service_t
                     .result ();
                 if (reply && reply.value ().node_rid == _source_node_rid) {
                     sink.append ("user-spot-source-peer-ready|ready=true|peers="
-                                 + std::to_string (snapshot.ready_peer_count));
+                                 + std::to_string (snapshot->ready_peer_count));
                     return;
                 }
             }
@@ -1934,7 +1934,7 @@ class user_spot_source_service_t final : public fw::hosted_service_t
     {
         const auto discovery_deadline =
           std::chrono::steady_clock::now () + std::chrono::seconds (60);
-        while (mesh_runtime.snapshot (_mesh_name).ready_peer_count == 0) {
+        while (mesh_runtime.snapshot (_mesh_name)->ready_peer_count == 0) {
             if (_stopping.load ()) {
                 return;
             }

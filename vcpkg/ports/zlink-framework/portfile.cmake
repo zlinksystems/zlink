@@ -6,10 +6,10 @@ vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
 vcpkg_download_distfile(ARCHIVE
     URLS "https://github.com/zlink-systems/zlink/releases/download/framework-cpp/v${VERSION}/zlink-framework-cpp-${VERSION}.tar.gz"
     FILENAME "zlink-framework-cpp-${VERSION}.tar.gz"
-    SHA512 5c59df6eb5c991d5bb979c683364ec3e87778ec9c31edab07721192cf134a107053f414f7bb7d8a501972d5a9da4026e0d75de3a987a47844512686db419bce1
+    SHA512 aa02f933683efa4efbb37e9dcf380e02f7dce7bd2988c064d058c64b567281f8e85786c26b20dd70d4373b958ac6624eed4be237118b42d11cfd0fa57285b39c
 )
 vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
-if(NOT EXISTS "${SOURCE_PATH}/runtime/protocol/generated/cpp/service_wire_constants.hpp")
+if(NOT EXISTS "${SOURCE_PATH}/runtime/wire/generated/cpp/service_wire_constants.hpp")
     message(FATAL_ERROR "The framework release archive is incomplete. Rebuild it with framework/languages/cpp/scripts/package-source.py.")
 endif()
 
@@ -19,8 +19,8 @@ vcpkg_cmake_configure(
         -DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=ON
         -DZLINK_FRAMEWORK_CPP_STAGE_STANDALONE_DEPENDENCIES=OFF
         -DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=ON
-        -DZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION=1.27.0
-        -DZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION=1.27.0
+        -DZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION=1.29.0
+        -DZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION=1.29.0
         # Resolve the server framework's binding and Core packages from the
         # vcpkg prefix instead of the repository's local-package layout.
         -DZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX=${CURRENT_INSTALLED_DIR}

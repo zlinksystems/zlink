@@ -49,13 +49,6 @@ final class ZLinkRuntimeMetricContractTest {
             fixture = new ObjectMapper().readTree(input);
         }
         ArrayNode metrics = (ArrayNode) fixture.path("metrics");
-        // #6533 adds the Java instrument ahead of the shared fixture update.
-        metrics.addObject()
-                .put("name", "zlink.stream.connect_token.validations")
-                .put("kind", "counter")
-                .put("unit", "{validation}")
-                .putArray("labels")
-                .add("result");
         Set<String> expected = new HashSet<>();
         metrics.forEach(metric -> expected.add(metric.path("name").asText()));
         Set<String> actual = new HashSet<>();

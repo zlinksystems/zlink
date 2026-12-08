@@ -8,6 +8,35 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed class AggregateInventoryGoldenConformanceTests
 {
     [Fact]
+    public async Task SingletonSpotRootMatchesCanonicalWireRegression()
+    {
+        var path = Common.FrameworkTestEnvironment.GetWirePath(
+            "golden/canonical-wire-regressions-v1.json"
+        );
+        using var fixture = JsonDocument.Parse(File.ReadAllBytes(path));
+        var vector = fixture.RootElement.GetProperty("E");
+        var input = vector.GetProperty("input");
+        var expected = vector.GetProperty("expected");
+        var participant = new ZLinkAggregateParticipant(
+            new ZLinkAuthorityKey(input.GetProperty("authorityKey").GetString()!),
+            input.GetProperty("expectedStoreVersion").GetString()!,
+            ZLinkAuthorityGenerationTransition.Preserve,
+            Hex(input, "authorityPayloadHex"),
+            Hex(input, "membershipMutationHex")
+        );
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var fence = new ZLinkAggregateFence(Guid.Parse("01234567-89ab-cdef-0123-456789abcdef"), 1);
+        var digest = await ZLinkAggregateInventory.SealAsync(store, "golden:", fence, [participant], default);
+        Assert.Equal(expected.GetProperty("digestSha256").GetString(), digest);
+        Assert.Equal(expected.GetProperty("sourceInventorySha256").GetString(), digest);
+        var rootKey = ZLinkAggregateInventory.RootKey("golden:", fence);
+        var records = Assert.IsType<ZLinkStoreScanResult.Page>(
+            await store.ScanAsync(new ZLinkStoreScanRequest("golden:", null, 256))
+        );
+        var found = Assert.Single(records.Value.Items, item => item.Key == rootKey);
+        Assert.Equal(Hex(expected, "rootJcsHex"), found.Value.Bytes.ToArray());
+    }
+    [Fact]
     public void StandaloneActorCommitMatchesGolden()
     {
         using var fixture = LoadFixture();

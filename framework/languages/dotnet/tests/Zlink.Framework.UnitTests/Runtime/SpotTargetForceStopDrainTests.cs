@@ -90,7 +90,12 @@ namespace Zlink.Framework.UnitTests.Runtime
                 await probe.CutoverSendStarted.Task.WaitAsync(ObservationLimit);
                 var stage = Assert.Single(retire.ActiveStages);
                 if (hold != SpotStopHold.Commit)
-                    AddAcceptedReplay(stage, spotId);
+                {
+                    await probe.SendBoundaryRecordBeforeCutoverAsync(
+                        CreateAcceptedReplayRecord(stage, spotId)
+                    );
+                    Assert.Equal(1, probe.DataSendCount);
+                }
                 probe.ReleaseCutoverSend.TrySetResult();
                 await repository.Entered.Task.WaitAsync(ObservationLimit);
                 if (hold != SpotStopHold.Commit)
@@ -212,7 +217,7 @@ namespace Zlink.Framework.UnitTests.Runtime
             }
         }
 
-        private static void AddAcceptedReplay(TargetStage stage, string spotId)
+        private static byte[] CreateAcceptedReplayRecord(TargetStage stage, string spotId)
         {
             var header = ZLinkEnvelopeCodec.EncodeHeader(
                 new(
@@ -233,6 +238,7 @@ namespace Zlink.Framework.UnitTests.Runtime
                 spotId,
                 null,
                 null,
+                operationId: new MeshOperationId(1, 1),
                 targetNodeGeneration: stage.TargetNodeLifecycleGeneration,
                 authorityOwnerGeneration: stage.SpotParticipant.AuthorityOwnerGeneration,
                 ownerLeaseGeneration: checked((ulong)stage.SourceOwner.LeaseGeneration),
@@ -244,11 +250,16 @@ namespace Zlink.Framework.UnitTests.Runtime
                     stage.SourceNodeLifecycleGeneration
                 )
             );
-            Assert.True(
-                ZLinkSpotRetireTargetRuntime.TrySetHeldRecords(
-                    stage,
-                    [new(1, ZLinkSpotAcceptedJournal.Encode(received))]
-                )
+            var job = Assert.Single(
+                ZLinkSpotRetireScheduler.ResolveFrozenAcceptedJobs([
+                    new(1, ZLinkSpotAcceptedJournal.Encode(received)),
+                ])
+            );
+            return ZLinkCanonicalSpotRelocationWriter.EncodeAcceptedJob(
+                job,
+                spotId,
+                stage.SpotParticipant,
+                stage.SourceNodeRid
             );
         }
     }

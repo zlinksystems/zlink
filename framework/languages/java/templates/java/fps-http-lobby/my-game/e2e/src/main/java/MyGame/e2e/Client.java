@@ -38,7 +38,6 @@ public final class Client implements AutoCloseable {
                                 Duration.ofSeconds(MESSAGE_SECONDS),
                                 defaults.maxReconnectAttempts(),
                                 defaults.connectTimeout(),
-                                defaults.maxSendPayloadSize(),
                                 defaults.heartbeatEnabled(),
                                 defaults.heartbeatInterval(),
                                 defaults.heartbeatTimeout(),

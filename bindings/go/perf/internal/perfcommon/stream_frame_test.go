@@ -6,11 +6,13 @@ import (
 	"bytes"
 	"encoding/binary"
 	"testing"
+
+	zlink "zlink.systems/zlink"
 )
 
 func TestStreamFrameRetainsCompletePacket(t *testing.T) {
-	header := NewMessage([]byte{0x12, 0x34})
-	body := NewMessage(bytes.Repeat([]byte{0x56, 0x78}, 32768))
+	header := newStreamTestMessage([]byte{0x12, 0x34})
+	body := newStreamTestMessage(bytes.Repeat([]byte{0x56, 0x78}, 32768))
 	defer header.Close()
 	defer body.Close()
 	framed := FrameStreamPacketMessage(header, body)
@@ -23,8 +25,8 @@ func TestStreamFrameRetainsCompletePacket(t *testing.T) {
 }
 
 func BenchmarkStreamFrame64KiB(b *testing.B) {
-	header := NewMessage([]byte{0x12, 0x34})
-	body := NewMessage(make([]byte, 65536))
+	header := newStreamTestMessage([]byte{0x12, 0x34})
+	body := newStreamTestMessage(make([]byte, 65536))
 	defer header.Close()
 	defer body.Close()
 	b.ResetTimer()
@@ -32,4 +34,10 @@ func BenchmarkStreamFrame64KiB(b *testing.B) {
 		framed := FrameStreamPacketMessage(header, body)
 		_ = framed.Close()
 	}
+}
+
+func newStreamTestMessage(payload []byte) *zlink.Message {
+	message, err := zlink.NewMessage(payload)
+	Must(err)
+	return message
 }

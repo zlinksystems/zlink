@@ -312,10 +312,21 @@ class KotlinDuplicateBindCallbackPresenceTest {
         assertEquals("\$zlink.actor.bound", header.name())
         val payload = ByteBuffer.wrap(frame.body)
         assertEquals(1, payload.get().unsigned())
-        assertTrue(payload.short.unsigned() > 0)
+        val slot = payload.short.unsigned()
+        assertTrue(slot > 0)
         val actorLength = payload.get().unsigned()
         assertEquals(actorLength, payload.remaining())
         assertEquals(actorId, String(frame.body, 4, actorLength, StandardCharsets.UTF_8))
+
+        // Stream Connector §4.6: the generation control follows bound on every transport.
+        val generationFrame = readNonHeartbeatFrame(socket)
+        assertEquals(ZLinkStreamMessageKind.CONTROL, generationFrame.header.kind())
+        assertEquals("\$zlink.actor.generation", generationFrame.header.name())
+        val generation = ByteBuffer.wrap(generationFrame.body)
+        assertEquals(1, generation.get().unsigned())
+        assertEquals(slot, generation.short.unsigned())
+        assertEquals(1, generation.short.unsigned())
+        assertEquals(0, generation.remaining())
     }
 
     private fun assertReply(socket: Socket, sequence: Long, expectedBody: String) {

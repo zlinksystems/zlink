@@ -8,6 +8,11 @@ package native
 #include <stdlib.h>
 #include "zlink.h"
 
+// Core consumes the attempt array synchronously and retains only the completion
+// integer context, never the addresses of the input or output slots.
+#cgo noescape go_send_from_parts
+#cgo nocallback go_send_from_parts
+
 static inline zlink_submit_result_t zlink_go_send_with_context(
     void *socket_, zlink_msg_t *parts_, size_t part_count_,
     zlink_send_flags_t flags_, uintptr_t user_context_,

@@ -26,7 +26,8 @@ extern "C" {
 #define ZLINK_UDP_TOKEN_KEY_BYTES 32
 #define ZLINK_UDP_TOKEN_USER_DATA_MAX_BYTES 256
 #define ZLINK_UDP_TOKEN_SERVERS_MAX 1
-#define ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS 3600
+/* Fixed maximum token lifetime (docs 02-udp-transport.md:101,112). */
+#define ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS 60
 
 enum zlink_udp_issue_result_code {
     ZLINK_UDP_ISSUE_OK = 0,
@@ -43,7 +44,7 @@ ZLINK_UDP_ISSUER_API uint32_t zlink_udp_issuer_abi_version(void);
 
 /*
  * Supply exactly one numeric IPv4:port or [IPv6]:port Spot address, a
- * 32-byte key. Lifetimes from 1 through 3600 seconds are valid; zero and
+ * 32-byte key. Lifetimes from 1 through 60 seconds are valid; zero and
  * larger lifetimes return INVALID_ARGUMENT. user_data may be NULL when
  * user_data_len is zero. The token pads user_data to 256 bytes with zeros.
  * Keep token_out and token_len separate from each other and from the inputs.

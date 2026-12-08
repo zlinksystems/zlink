@@ -98,10 +98,11 @@ internal sealed class SocketHandle : IDisposable
 
     private static bool IsOpen(long state) => (state & Closed) == 0;
 
-    internal NativeCall ReserveSubmit()
+    internal IntPtr SubmitHandle(out Context? context)
     {
-        RequireSubmitOpen(TryReserve());
-        return new NativeCall(this);
+        context = _context;
+        RequireSubmitOpen(context is not null && IsOpen(Volatile.Read(ref _state)));
+        return _handle;
     }
 
     internal NativeCall ReserveReceive()
@@ -111,7 +112,7 @@ internal sealed class SocketHandle : IDisposable
         return new NativeCall(this);
     }
 
-    internal void EnsureSubmitOpen() => RequireSubmitOpen(IsOpen(ReadSettledState()));
+    internal void EnsureSubmitOpen() => RequireSubmitOpen(IsOpen(Volatile.Read(ref _state)));
 
     private static void RequireSubmitOpen(bool open)
     {

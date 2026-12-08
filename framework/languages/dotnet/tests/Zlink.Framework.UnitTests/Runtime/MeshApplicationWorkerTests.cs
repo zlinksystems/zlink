@@ -744,7 +744,7 @@ public sealed class MeshApplicationWorkerTests
             Assert.Equal(SubmitResult.Ok, node.SendToNode(rid, [payload]));
             await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(workers.ToHashSet(), runner.ActiveOnSupervisorLane.ToHashSet());
-            Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
+            await AssertNoPermitsInUseAsync(jobs);
             Assert.Equal(4096, first!.Parts[0].Size);
 
             var stopped = pump.DisposeAsync().AsTask();
@@ -834,7 +834,7 @@ public sealed class MeshApplicationWorkerTests
             );
             await secondStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(workers, runner.ActiveOnSupervisorLane.ToHashSet());
-            Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
+            await AssertNoPermitsInUseAsync(jobs);
             Assert.Equal(4096, first!.Parts[0].Size);
             var stopped = pump.DisposeAsync().AsTask();
             Assert.False(stopped.IsCompleted);
@@ -965,7 +965,7 @@ public sealed class MeshApplicationWorkerTests
         await firstRecord.ApplicationJobAdmission!.ReleaseForHandlerStartAsync();
         using var secondRecord = await second.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await secondRecord.ApplicationJobAdmission!.ReleaseForHandlerStartAsync();
-        Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
+        await AssertNoPermitsInUseAsync(jobs);
     }
 
     [Theory]
@@ -1071,8 +1071,10 @@ public sealed class MeshApplicationWorkerTests
             }
             if (firstRequest)
                 Assert.False(requests[0].IsCompleted);
-            Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
-            Assert.Equal(0UL, target.Status().PendingApplicationMessages);
+            await AssertNoPermitsInUseAsync(
+                jobs,
+                () => target.Status().PendingApplicationMessages
+            );
         }
         finally
         {
@@ -1131,6 +1133,29 @@ public sealed class MeshApplicationWorkerTests
                         : source.SendToNode(targetRid, [payload])
                 );
         }
+    }
+
+    // While the pump is live, its receive turn may hold a transient supply
+    // reservation (reserve, non-blocking receive, release in finally) when a
+    // handler-start signal arrives. A permit still held once the pump is idle
+    // fails the bounded wait, so the check keeps its meaning.
+    private static async Task AssertNoPermitsInUseAsync(
+        ZLinkApplicationJobQueue jobs,
+        Func<ulong>? pendingApplicationMessages = null
+    )
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (
+            (
+                jobs.GetStatus().PermitsInUse != 0UL
+                || (pendingApplicationMessages?.Invoke() ?? 0UL) != 0UL
+            )
+            && DateTime.UtcNow < deadline
+        )
+            await Task.Delay(1);
+        Assert.Equal(0UL, jobs.GetStatus().PermitsInUse);
+        if (pendingApplicationMessages is not null)
+            Assert.Equal(0UL, pendingApplicationMessages());
     }
 
     private static TaskCompletionSource Signal() =>

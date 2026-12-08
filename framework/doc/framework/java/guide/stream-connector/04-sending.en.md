@@ -156,14 +156,17 @@ name. The default codec is JSON; MessagePack and Protobuf are provided by option
 An integration that must forward already encoded bytes keeps the codec number recorded in the
 payload.
 
-## 7. Size Limits
+## 7. Message Size and Send Validation
 
-A send payload over the limit fails with `validationFailed` **before the write to the transport**. The connection stays, so
-only that call fails and other packets are unaffected. A send that asked for compression is
-compared against the limit after compression.
+When a client sends a message that exceeds the server’s `maxMessageSize`, the server rejects
+the message and closes the connection. The connector observes a connection close.
 
-To exchange payloads larger than 64KB, raise the send limit explicitly in
-[Connector Options](03-connector-options.en.md).
+If metadata exceeds its limit or a length cannot fit in its wire field, the call fails with
+`validationFailed` before the transport write. The connection stays open.
+
+A UDP connection has only the physical limits set by its transport: 64 KiB for one reliable
+message and 890 bytes of header and payload for an unreliable one. A send over them fails with
+`validationFailed` before the transport write, and the connection stays open.
 
 ## 8. Next Chapters
 

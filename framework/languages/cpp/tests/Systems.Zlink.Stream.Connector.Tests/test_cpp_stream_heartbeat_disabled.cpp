@@ -24,7 +24,7 @@ int main ()
         header.codec = connector::codec_t::raw;
         header.name = name;
         const auto encoded = connector::detail::header_codec_t{}.encode (header);
-        return connector::detail::frame_codec_t::encode (encoded.value (), {}, options).value ();
+        return connector::detail::frame_codec_t::encode (encoded.value (), {}).value ();
     };
     const auto ping = frame (connector::detail::heartbeat_ping_name);
     const auto expected_pong = frame (connector::detail::heartbeat_pong_name);

@@ -10,6 +10,7 @@ const {
   normalizeStreamAuthenticationAdmission
 } = require('../../../packages/framework/dist/contracts/Configuration/RegistrationNormalizers');
 const {
+  ConnectTokenRecord,
   ConnectTokenVerification
 } = require('../../../packages/framework/dist/runtime/streams/connect-token-verification');
 
@@ -58,7 +59,7 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
     change() {}
   };
   const tokenVerification = enabled
-    ? new ConnectTokenVerification(settings, startedAt, 'spot', metrics)
+    ? new ConnectTokenVerification(settings, new ConnectTokenRecord(startedAt), 'spot', metrics)
     : undefined;
   const authenticationAdmission = new ZLinkAuthenticationAdmission(
     normalizeStreamAuthenticationAdmission({ authenticationPacketName: 'Join' })

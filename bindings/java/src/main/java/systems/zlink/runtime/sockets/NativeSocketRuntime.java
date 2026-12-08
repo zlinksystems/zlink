@@ -54,7 +54,7 @@ final class NativeSocketRuntime implements AutoCloseable {
     private final NettySocketPlane nettyPlane;
     private final SocketSendPlane sendPlane;
     private final SocketOptionSupport optionSupport;
-    private MemorySegment handle;
+    private volatile MemorySegment handle;
     private final boolean own;
     private final SocketType socketTypeHint;
     private final ThreadLocal<RecvScratch> recvScratch =
@@ -611,7 +611,8 @@ final class NativeSocketRuntime implements AutoCloseable {
     }
 
     void closeInternal() {
-        if (handle != null && handle.address() != 0) {
+        MemorySegment currentHandle = handle;
+        if (currentHandle != null && currentHandle.address() != 0) {
             int rc = own ? socketCore.closeNativeHandle() : CloseResult.OK.value();
             int errno = rc == CloseResult.OK.value() ? 0 : Native.errno();
             // A handle that is still open keeps its owner and retries on the next close.

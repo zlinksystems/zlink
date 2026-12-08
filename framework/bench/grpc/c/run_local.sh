@@ -5,7 +5,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${HERE}/../../../.." && pwd)"
 # shellcheck source=../runner_common.sh
 source "${HERE}/../runner_common.sh"
-bench_init c "grpc-c,zlink-c" "request-serial,request-backpressure,send-saturation" "1024,4096"
+bench_init c "grpc-c,zlink-c" "request-serial,request-backpressure,send-saturation"
 
 # BENCH_CORE_VERSION은 build.sh가 링크한 Core 패키지 버전이다(build.sh가 같은 기본값을 쓴다).
 ZLINK_C_CORE_VERSION="${ZLINK_C_CORE_VERSION:-$(sed -n 's/^LIBZLINK_VERSION=//p' "${REPO_ROOT}/VERSION")}"
@@ -59,8 +59,9 @@ for run in $(seq 1 "${RUNS}"); do
                client="${BUILD_DIR}/bench_c_with_grpc_zlink_client"; port=6207 ;;
     esac
     for pattern in "${patterns[@]}"; do
-      bench_skip_cell "${impl}" "${pattern}" && continue
       for payload in "${payloads[@]}"; do
+        bench_skip_cell "${impl}" "${pattern}" "${payload}" && continue
+        bench_begin_cell
         cell_dir="$(bench_cell_dir "${run}" "${impl}" "${pattern}" "${payload}")"
         mkdir -p "${cell_dir}"
         echo "[bench] run=${run} cell=${impl}-${pattern}-${payload}: start server, then client" >&2
@@ -69,6 +70,7 @@ for run in $(seq 1 "${RUNS}"); do
           PAYLOAD_SIZES="${payload}" PATTERNS="${pattern}" DURATION_SECONDS="${DURATION_SECONDS}" WARMUP_SECONDS="${WARMUP_SECONDS}" \
           "${client}" >"${cell_dir}/source.log" 2>&1 ||
           { echo "client failed: ${cell_dir}/source.log" >&2; exit 1; }
+        bench_record_quick_cell "${cell_dir}/results.json"
         cleanup_cell
         rm -f "${cell_dir}/target.pid"
         wait_for_ports_free 6200 6219

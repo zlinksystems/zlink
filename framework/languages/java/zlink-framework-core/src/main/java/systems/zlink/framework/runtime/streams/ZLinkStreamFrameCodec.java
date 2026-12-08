@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.streams;
 
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
@@ -24,15 +25,35 @@ public final class ZLinkStreamFrameCodec {
         if (body == null) {
             throw new IllegalArgumentException("body is required");
         }
-        if (header.length > 0xFFFF) {
+        ByteBuffer frame = ByteBuffer.allocate(frameSize(header.length, body.length));
+        writePrefix(frame, header.length, body.length);
+        frame.put(header).put(body);
+        return frame.array();
+    }
+
+    public static Message encode(byte[] header, ByteBuffer body) {
+        int bodyLength = body.remaining();
+        Message frame = Message.allocate(frameSize(header.length, bodyLength));
+        try {
+            ByteBuffer output = frame.mutableDataBuffer();
+            writePrefix(output, header.length, bodyLength);
+            output.put(header).put(body);
+            return frame;
+        } catch (RuntimeException | Error failure) {
+            frame.close();
+            throw failure;
+        }
+    }
+
+    private static int frameSize(int headerLength, int bodyLength) {
+        if (headerLength > 0xffff) {
             throw new IllegalArgumentException("stream header exceeds u16 header size");
         }
-        ByteBuffer frame = ByteBuffer.allocate(PREFIX_BYTES + header.length + body.length);
-        frame.putShort((short) header.length);
-        frame.putInt(body.length);
-        frame.put(header);
-        frame.put(body);
-        return frame.array();
+        return Math.addExact(PREFIX_BYTES + headerLength, bodyLength);
+    }
+
+    private static void writePrefix(ByteBuffer output, int headerLength, int bodyLength) {
+        output.putShort((short) headerLength).putInt(bodyLength);
     }
 
     public static Optional<DecodedFrame> tryDecode(byte[] frame) {
@@ -40,16 +61,58 @@ public final class ZLinkStreamFrameCodec {
             return Optional.empty();
         }
         ByteBuffer buffer = ByteBuffer.wrap(frame);
-        int headerSize = Short.toUnsignedInt(buffer.getShort());
-        int payloadSize = buffer.getInt();
-        if (payloadSize < 0 || frame.length != PREFIX_BYTES + headerSize + payloadSize) {
+        int headerSize = headerLength(buffer);
+        if (headerSize < 0) {
             return Optional.empty();
         }
+        buffer.position(PREFIX_BYTES);
         byte[] header = new byte[headerSize];
         buffer.get(header);
-        byte[] body = new byte[payloadSize];
+        byte[] body = new byte[buffer.remaining()];
         buffer.get(body);
         return Optional.of(new DecodedFrame(header, body));
+    }
+
+    private static int headerLength(ByteBuffer frame) {
+        if (frame.remaining() < PREFIX_BYTES) {
+            return -1;
+        }
+        int start = frame.position();
+        int header = Short.toUnsignedInt(frame.getShort(start));
+        int body = frame.getInt(start + Short.BYTES);
+        return body >= 0 && body == frame.remaining() - PREFIX_BYTES - header ? header : -1;
+    }
+
+    public static ByteBuffer packetBody(ByteBuffer frame) {
+        return frame.slice(PREFIX_BYTES, frame.remaining() - PREFIX_BYTES);
+    }
+
+    public static int requireHeaderLength(ByteBuffer frame) {
+        int headerLength = headerLength(frame);
+        if (headerLength < 0) {
+            throw new IllegalArgumentException("bound Actor push is not a STREAM frame");
+        }
+        return headerLength;
+    }
+
+    public static Message withActorSlot(ByteBuffer frame, int slot) {
+        int headerLength = requireHeaderLength(frame);
+        ByteBuffer header = frame.slice(PREFIX_BYTES, headerLength);
+        ByteBuffer payload = frame.slice(PREFIX_BYTES + headerLength,
+                frame.remaining() - PREFIX_BYTES - headerLength);
+        int slotOffset = ZLinkStreamHeaderCodec.actorSlotOffset(header, slot);
+        int slottedLength = slotOffset + Short.BYTES;
+        Message slotted = Message.allocate(frameSize(slottedLength, payload.remaining()));
+        try {
+            ByteBuffer output = slotted.mutableDataBuffer();
+            writePrefix(output, slottedLength, payload.remaining());
+            ZLinkStreamHeaderCodec.writeActorSlot(header, slotOffset, slot, output);
+            output.put(payload);
+            return slotted;
+        } catch (RuntimeException | Error failure) {
+            slotted.close();
+            throw failure;
+        }
     }
 
     public static byte[] encode(

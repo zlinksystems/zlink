@@ -873,10 +873,21 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    internal ValueTask BeginCanonicalRoutedActorJoinRestoreAsync(
+    internal ValueTask<Func<ValueTask>?> ClaimCanonicalRoutedActorJoinRestoreAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        Func<TimeProvider, TimeSpan> captureArrival
+    ) =>
+        _actorHandoffAdmissions.ReceiveRestoreAsync(
+            prepare,
+            ReleaseActorJoinPrewarm,
+            captureArrival
+        );
+
+    internal ValueTask ValidateCanonicalRoutedActorJoinRestoreAsync(
         string spotId,
-        ZLinkRemoteActorJoinRequest request
-    ) => _actorHandoffAdmissions.BeginRestoreAsync(request, spotId);
+        ZLinkRemoteActorJoinRequest request,
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare
+    ) => _actorHandoffAdmissions.ValidateRestoreAsync(request, spotId, prepare);
 
     internal async ValueTask PrepareCanonicalRoutedActorJoinTargetAsync(
         string spotId,
@@ -1220,6 +1231,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
         finally
         {
+            ReleaseActorJoinPrewarm(request.HandoffId);
             await _actorHandoffAdmissions
                 .AbortAsync(request.HandoffId, CancellationToken.None)
                 .ConfigureAwait(false);
@@ -4265,35 +4277,6 @@ internal sealed partial class ZLinkFrameworkRuntime
             // second dispatch failure; the old owner must not be retried.
             return;
         }
-        var parts = new[]
-        {
-            new ZLinkBackendActorPart(
-                actorRef,
-                sourceNodeRid,
-                sourceSessionRid,
-                replyRequestId,
-                replyFlags,
-                Message.From(header),
-                More: true,
-                RouteContext: routeContext,
-                SourceNodeGeneration: sourceNodeGeneration,
-                RequestSource: requestSource,
-                ApplicationMetadata: applicationMetadata
-            ),
-            new ZLinkBackendActorPart(
-                actorRef,
-                sourceNodeRid,
-                sourceSessionRid,
-                replyRequestId,
-                replyFlags,
-                Message.From(body),
-                More: false,
-                RouteContext: routeContext,
-                SourceNodeGeneration: sourceNodeGeneration,
-                RequestSource: requestSource,
-                ApplicationMetadata: applicationMetadata
-            ),
-        };
         if (!routeContext.IsDirectRoute)
         {
             var inboundHeader = relayedHeader!;
@@ -4375,6 +4358,35 @@ internal sealed partial class ZLinkFrameworkRuntime
                     $"session_route_watermark actor={actorId} session={sourceSessionRid} accepted={boundSessionFence.SessionSequence}"
                 );
         }
+        var parts = new[]
+        {
+            new ZLinkBackendActorPart(
+                actorRef,
+                sourceNodeRid,
+                sourceSessionRid,
+                replyRequestId,
+                replyFlags,
+                Message.From(header),
+                More: true,
+                RouteContext: routeContext,
+                SourceNodeGeneration: sourceNodeGeneration,
+                RequestSource: requestSource,
+                ApplicationMetadata: applicationMetadata
+            ),
+            new ZLinkBackendActorPart(
+                actorRef,
+                sourceNodeRid,
+                sourceSessionRid,
+                replyRequestId,
+                replyFlags,
+                Message.From(body),
+                More: false,
+                RouteContext: routeContext,
+                SourceNodeGeneration: sourceNodeGeneration,
+                RequestSource: requestSource,
+                ApplicationMetadata: applicationMetadata
+            ),
+        };
         var batch = ZLinkActorHandoffIngress.CaptureMovingFrames(
             Zlink.Framework.Runtime.Dispatch.ZLinkApplicationJobOrigin.Remote,
             this,

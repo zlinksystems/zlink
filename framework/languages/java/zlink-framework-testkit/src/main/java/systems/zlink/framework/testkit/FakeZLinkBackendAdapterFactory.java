@@ -1970,6 +1970,12 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
         @Override
         public ZLinkBackendActorBindOperation bindActor(
+                RoutingId sessionRid, ZLinkBackendActorRef actor, int actorSlot, int udpGeneration) {
+            return bindActor(sessionRid, actor);
+        }
+
+        @Override
+        public ZLinkBackendActorBindOperation bindActor(
                 RoutingId sessionRid, ZLinkBackendActorRef actor) {
             record("bindActor." + actor.actorId());
             return timeout -> CompletableFuture.completedFuture(null);
