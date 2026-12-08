@@ -108,7 +108,11 @@ internal sealed class WebSocketConnection(ClientWebSocket webSocket)
         if (buffer.Length >= requiredCapacity)
             return;
 
-        var next = ArrayPool<byte>.Shared.Rent(requiredCapacity);
+        var newLength = buffer.Length;
+        while (newLength < requiredCapacity)
+            newLength = checked(newLength * 2);
+
+        var next = ArrayPool<byte>.Shared.Rent(newLength);
         buffer.AsSpan(0, existingLength).CopyTo(next);
         ArrayPool<byte>.Shared.Return(buffer);
         buffer = next;
