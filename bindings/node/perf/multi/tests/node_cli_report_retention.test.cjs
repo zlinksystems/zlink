@@ -47,8 +47,6 @@ for (const suite of ['single', 'multi']) {
         PERF_SINGLE_SNDTIMEO_MS: '71',
         PERF_SINGLE_RCVTIMEO_MS: '73',
         PERF_SINGLE_PUBSUB_RCVTIMEO_MS: '79',
-        PERF_CORE_BUILD_TYPE: 'RelWithDebInfo',
-        PERF_CORE_REVISION: 'test-core-revision',
       },
     });
     assert.ifError(result.error);
@@ -69,8 +67,6 @@ for (const suite of ['single', 'multi']) {
         '| PAIR | inproc | 64 | 2 | receiver | 0 | 0 | 2 |',
         '| PAIR | inproc | 64 | 2 | sender | 0 | 0 | 2 |',
       ]);
-      assert.match(report, /^META,build,RelWithDebInfo$/m);
-      assert.match(report, /^META,core_revision,test-core-revision$/m);
       assert.match(report, /^- timeout_seconds: 15$/m);
       assert.match(report, /^- sndtimeo_ms: 71$/m);
       assert.match(report, /^- rcvtimeo_ms: 73$/m);
@@ -81,3 +77,38 @@ for (const suite of ['single', 'multi']) {
     }
   });
 }
+
+test('single CLI reports skipped Windows IPC and fails a run without measurements', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'node-single-no-measurements-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const preload = path.join(root, 'windows.cjs');
+  fs.writeFileSync(preload, "Object.defineProperty(process, 'platform', { value: 'win32' });\n");
+  const runtime = path.join(root, 'bin', 'zlink.dll');
+  fs.mkdirSync(path.dirname(runtime));
+  fs.writeFileSync(runtime, '');
+  fs.mkdirSync(path.join(root, 'CMake'));
+  fs.writeFileSync(path.join(root, 'CMake', 'zlinkTargets-relwithdebinfo.cmake'),
+    'IMPORTED_LOCATION_RELWITHDEBINFO "${_IMPORT_PREFIX}/bin/zlink.dll"\n');
+  const provenanceDir = path.join(root, 'share', 'zlink');
+  fs.mkdirSync(provenanceDir, { recursive: true });
+  fs.writeFileSync(path.join(provenanceDir, 'core-package-provenance.json'),
+    JSON.stringify({ source: { revision: 'test-core-revision' } }));
+
+  const cli = path.join(nodeRoot, 'dist-tools', 'perf', 'single', 'run_benchmarks.js');
+  const result = spawnSync(process.execPath, [
+    '--require', preload, cli, '--pattern', 'PAIR', '--transports', 'ipc', '--msg-sizes', '64',
+  ], {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: 35_000,
+    env: { ...process.env, TEMP: root, PERF_TASKSET: '0', PERF_CORE_RUNTIME: runtime },
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stderr, /no single benchmark cases were measured/);
+  assert.match(result.stdout, /^META,build,RelWithDebInfo$/m);
+  assert.match(result.stdout, /^META,core_revision,test-core-revision$/m);
+  assert.match(result.stdout, /\| 64B \| SKIP \|/);
+  assert.doesNotMatch(result.stdout, /^RESULT,/m);
+});

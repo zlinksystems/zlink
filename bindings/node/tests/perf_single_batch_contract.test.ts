@@ -156,38 +156,45 @@ test('single drains first, then waits indefinitely during active and shares one 
   assert.deepEqual(blockingTimeouts, [-1, -1, -1, -1, -1, 200, 125]);
 });
 
-test('single bounds the first receive if the active send phase crosses the deadline', async (t) => {
-  setEnv(t, 'PERF_SINGLE_BATCH', '1');
-  setEnv(t, 'PERF_SINGLE_RCVTIMEO_MS', '75');
-  const second = 1_000_000_000n;
-  let now = 0n;
-  let sent = 0;
-  const timeouts: number[] = [];
-  const socket = { options: { sendHwm: 0n, recvHwm: 0n, recvTimeout: -1 } };
-  t.mock.method(process.hrtime, 'bigint', () => now);
-  t.mock.method(console, 'error', () => {});
-  const wait = t.mock.fn((_events: unknown, timeout: number) => {
-    assert.equal(timeout, -1);
-    return 1;
-  });
-  t.mock.method(zlink, 'createPoller', () => ({ add() {}, wait, close() {} }));
+for (const [elapsedMs, queued] of [[25, false], [75, false], [75, true]] as const) {
+  test(`single probes the first receive ${elapsedMs} ms after the deadline (queued: ${queued})`, async (t) => {
+    setEnv(t, 'PERF_SINGLE_BATCH', '1');
+    setEnv(t, 'PERF_SINGLE_RCVTIMEO_MS', '75');
+    const second = 1_000_000_000n;
+    let now = 0n;
+    let sent = 0;
+    const receives: Array<[number, number]> = [];
+    const socket = { options: { sendHwm: 0n, recvHwm: 0n, recvTimeout: -1 } };
+    t.mock.method(process.hrtime, 'bigint', () => now);
+    t.mock.method(console, 'error', () => {});
+    const wait = t.mock.fn((_events: unknown, timeout: number) => {
+      assert.equal(timeout, -1);
+      return 1;
+    });
+    t.mock.method(zlink, 'createPoller', () => ({ add() {}, wait, close() {} }));
 
-  await assert.rejects(runOneWay(64, { transport: 'inproc', duration: 1 },
-    socket, socket, { parts: [] },
-    () => { sent += 1; now += second; },
-    (flags: number) => {
-      timeouts.push(socket.options.recvTimeout);
-      if (sent === 1) {
-        assert.equal(flags, RecvFlags.DontWait);
-        return true;
-      }
-      assert.equal(flags, RecvFlags.None);
-      throw new RecvError(RecvResult.NoData);
-    }), /receive timed out at batch message 1/);
-  assert.equal(sent, 2);
-  assert.equal(wait.mock.callCount(), 1);
-  assert.deepEqual(timeouts, [-1, 75]);
-});
+    const result = runOneWay(64, { transport: 'inproc', duration: 1 },
+      socket, socket, { parts: [] },
+      () => {
+        sent += 1;
+        now += second;
+        if (sent === 2) now += BigInt(elapsedMs) * 1_000_000n;
+      },
+      (flags: number) => {
+        receives.push([flags, socket.options.recvTimeout]);
+        if (flags === RecvFlags.None) throw new RecvError(RecvResult.NoData);
+        return sent === 1 || queued;
+      });
+    if (queued) assert.equal((await result).accepted, 0);
+    else await assert.rejects(result, /receive timed out at batch message 1/);
+
+    assert.equal(sent, 2);
+    assert.equal(wait.mock.callCount(), 1);
+    const probes = [[RecvFlags.DontWait, -1], [RecvFlags.DontWait, -1]];
+    if (elapsedMs < 75) probes.push([RecvFlags.None, 75 - elapsedMs]);
+    assert.deepEqual(receives, probes);
+  });
+}
 
 test('single rejects zero socket timeouts before launching a case', () => {
   for (const name of [
@@ -282,46 +289,56 @@ test('single REQREP exits with failure on a BACKPRESSURED request submission', (
   assert.doesNotMatch(result.stdout, /^RESULT,/m);
 });
 
-test('single REQREP fails when the completion poll times out after the active deadline',
-  { timeout: 15_000 }, async (t) => {
-    setEnv(t, 'PERF_SINGLE_BATCH', '1');
-    setEnv(t, 'PERF_SINGLE_RCVTIMEO_MS', '75');
-    const monotonicNow = process.hrtime.bigint;
-    const second = 1_000_000_000n;
-    let now: bigint | undefined;
-    let replies = 0;
-    let completionWaits = 0;
-    t.mock.method(process.hrtime, 'bigint', () => now ?? monotonicNow());
-    t.mock.method(console, 'error', () => {});
+for (const [elapsedMs, queued, expectedWaits] of [
+  [25, false, [50, 0]], [75, false, [0]], [75, true, [0]],
+] as const) {
+  test(`single REQREP drains completions ${elapsedMs} ms after the deadline (queued: ${queued})`,
+    { timeout: 15_000 }, async (t) => {
+      setEnv(t, 'PERF_SINGLE_BATCH', '1');
+      setEnv(t, 'PERF_SINGLE_RCVTIMEO_MS', '75');
+      const monotonicNow = process.hrtime.bigint;
+      const second = 1_000_000_000n;
+      let now: bigint | undefined;
+      let replies = 0;
+      const completionWaits: number[] = [];
+      t.mock.method(process.hrtime, 'bigint', () => now ?? monotonicNow());
+      t.mock.method(console, 'error', () => {});
 
-    const beginReply = zlink.Received.prototype.reply;
-    t.mock.method(zlink.Received.prototype, 'reply', function (this: Received) {
-      const operation = beginReply.call(this);
-      observeSubmit(operation as ReplySubmitOperation, () => {
-        replies += 1;
-        now = replies === 1 ? monotonicNow() + second : now! + second + 25_000_000n;
+      const beginReply = zlink.Received.prototype.reply;
+      t.mock.method(zlink.Received.prototype, 'reply', function (this: Received) {
+        const operation = beginReply.call(this);
+        function onReply(): void {
+          replies += 1;
+          now = replies === 1 ? monotonicNow() + second : now! + second + BigInt(elapsedMs) * 1_000_000n;
+        }
+        if (replies === 0 || queued) {
+          observeSubmit(operation as ReplySubmitOperation, onReply);
+        } else {
+          t.mock.method(operation, 'submit', onReply);
+        }
+        return operation;
       });
-      return operation;
-    });
 
-    const createPoller = zlink.createPoller;
-    t.mock.method(zlink, 'createPoller', () => {
-      const poller = createPoller();
-      const wait = poller.wait.bind(poller);
-      t.mock.method(poller, 'wait', (events: Parameters<typeof wait>[0], timeout: number) => {
-        if (replies < 2) return wait(events, timeout);
-        assert.equal(++completionWaits, 1);
-        assert.equal(timeout, 50);
-        return 0;
+      const createPoller = zlink.createPoller;
+      t.mock.method(zlink, 'createPoller', () => {
+        const poller = createPoller();
+        const wait = poller.wait.bind(poller);
+        t.mock.method(poller, 'wait', (events: Parameters<typeof wait>[0], timeout: number) => {
+          if (replies < 2) return wait(events, timeout);
+          assert.equal(timeout, expectedWaits[completionWaits.length]);
+          completionWaits.push(timeout);
+          return wait(events, timeout);
+        });
+        return poller;
       });
-      return poller;
-    });
 
-    await assert.rejects(runSocketReqRep(64, { transport: 'inproc', duration: 1 }, false),
-      /receive timed out waiting for reply completion/);
-    assert.equal(replies, 2);
-    assert.equal(completionWaits, 1);
-  });
+      const result = runSocketReqRep(64, { transport: 'inproc', duration: 1 }, false);
+      if (queued) assert.equal((await result).accepted, 0);
+      else await assert.rejects(result, /receive timed out waiting for reply completion/);
+      assert.equal(replies, 2);
+      assert.deepEqual(completionWaits, expectedWaits);
+    });
+}
 
 const multipartBatchSize = 4;
 const multipartPayloadSize = 1024;

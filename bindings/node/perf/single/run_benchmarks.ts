@@ -230,9 +230,6 @@ async function main() {
   options.msgSizes = [...new Set<number>(options.msgSizes)];
   options.transports = [...new Set<string>(options.transports)];
   options.transports = options.transports.filter((transport) => DEFAULT_SINGLE_TRANSPORTS.includes(transport));
-  if (process.platform === 'win32' && !options.transportsExplicit && !process.env.PERF_TRANSPORTS) {
-    options.transports = options.transports.filter((transport) => transport !== 'ipc');
-  }
   requireNumber(options.runs, '--runs', 1);
   requireNumber(options.duration, '--duration', Number.MIN_VALUE, false);
   for (const size of options.msgSizes) {
@@ -246,6 +243,8 @@ async function main() {
   const recvTimeout = singleSocketTimeoutMs('PERF_SINGLE_RCVTIMEO_MS');
   const pubsubRecvTimeout = singleSocketTimeoutMs('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout);
   const env = buildBinaryEnv(options);
+  const runtimePath = env.PERF_CORE_RUNTIME || env.ZLINK_LIBRARY_PATH;
+  const coreRuntime = runtimePath ? path.resolve(runtimePath) : '';
   const repoRoot = path.resolve(__dirname, '../../../../..');
   const renderer = path.join(repoRoot, 'bindings/python/perf/perf_report.py');
   fs.accessSync(renderer, fs.constants.R_OK);
@@ -382,8 +381,7 @@ async function main() {
       '--pubsub-rcvtimeo-ms', String(pubsubRecvTimeout),
       '--warmup-ms', String(SINGLE_WARMUP_MS),
       '--timeout-seconds', String(options.timeoutSeconds),
-      '--build-type', env.PERF_CORE_BUILD_TYPE || 'unknown',
-      '--core-revision', env.PERF_CORE_REVISION || 'unknown',
+      '--core-runtime', coreRuntime,
       '--results-tag', options.resultsTag,
       '--elapsed-seconds', String((performance.now() - startedAt) / 1000),
       '--fail-fast', failFast ? '1' : '0',
@@ -400,12 +398,21 @@ async function main() {
       args.push('--allow-manual-socket-overrides');
     }
     if (options.output) args.push('--output', path.resolve(options.output));
-    const result = spawnSync('python3', args, { cwd: repoRoot, stdio: 'inherit' });
+    const result = spawnSync('python3', args, {
+      cwd: repoRoot,
+      env: { ...process.env, PERF_CORE_RUNTIME: coreRuntime || undefined },
+      stdio: 'inherit'
+    });
     if (result.error) throw result.error;
     if (result.status === 0 || result.status === 1) {
       retainLatestReports(reportDir, 'node', 'single');
     }
-    process.exitCode = result.status ?? 1;
+    if (result.status === 0 && metricRows.length === 0) {
+      console.error('Error: no single benchmark cases were measured. Select a supported pattern and transport.');
+      process.exitCode = 1;
+    } else {
+      process.exitCode = result.status ?? 1;
+    }
   } finally {
     fs.rmSync(inputDir, { recursive: true, force: true });
   }

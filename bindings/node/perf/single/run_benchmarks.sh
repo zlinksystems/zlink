@@ -3,8 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REPO_ROOT="$(cd "$ROOT_DIR/../.." && pwd)"
-NODE_ADDON_BUILD_TYPE=Release
-NODE_ADDON_PATH="build/${NODE_ADDON_BUILD_TYPE}/zlink.node"
+NODE_ADDON_PATH="build/Release/zlink.node"
 
 CORE_VERSION_OPTION=""
 PART_COUNT="${PERF_PART_COUNT:-2}"
@@ -161,35 +160,5 @@ echo "Perf Node runtime: ${NODE_VERSION}"
 export PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}"
 export PERF_CORE_VERSION="${ZLINK_CORE_VERSION}"
 export PERF_CORE_RUNTIME="${ZLINK_PERF_RUNTIME_LIBZLINK}"
-
-PERF_CORE_BUILD_TYPE=""
-if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
-  PERF_CORE_REVISION="$(node -p "require(process.argv[1]).source?.revision ?? ''" "$core_manifest")"
-  runtime_relative_path="${ZLINK_PERF_RUNTIME_LIBZLINK#"$(realpath "$ZLINK_CORE_PACKAGE_PREFIX")"/}"
-  # Only use a CMake import configuration for the selected runtime.
-  for targets in "$ZLINK_CORE_LIB_DIR"/cmake/zlink/zlinkTargets-*.cmake; do
-    [[ -f "$targets" ]] || continue
-    if grep -Fq "\"\${_IMPORT_PREFIX}/${runtime_relative_path}\"" "$targets"; then
-      if [[ -n "$PERF_CORE_BUILD_TYPE" ]]; then
-        PERF_CORE_BUILD_TYPE=""
-        break
-      fi
-      PERF_CORE_BUILD_TYPE="$(sed -n 's/^# Generated CMake target import file for configuration "\([^"]*\)".*/\1/p' "$targets")"
-    fi
-  done
-else
-  PERF_CORE_REVISION="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
-  if [[ -n "$PERF_CORE_REVISION" && -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=normal)" ]]; then
-    PERF_CORE_REVISION+="-dirty"
-  fi
-  core_build_dir="$(dirname "$(dirname "$ZLINK_PERF_RUNTIME_LIBZLINK")")"
-  if [[ "${ZLINK_IS_WINDOWS_NATIVE}" -eq 1 ]]; then
-    core_build_dir="$(dirname "$core_build_dir")"
-  fi
-  if [[ -f "$core_build_dir/CMakeCache.txt" ]]; then
-    PERF_CORE_BUILD_TYPE="$(sed -n 's/^CMAKE_BUILD_TYPE:[^=]*=//p' "$core_build_dir/CMakeCache.txt")"
-  fi
-fi
-export PERF_CORE_BUILD_TYPE PERF_CORE_REVISION
 
 node dist-tools/perf/single/run_benchmarks.js "$@"

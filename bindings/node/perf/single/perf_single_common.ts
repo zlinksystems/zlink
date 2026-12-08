@@ -198,16 +198,15 @@ async function withBatchReceiver<T>(
     throw new Error(`receive timed out at batch message ${index + 1}`);
   }
 
-  function receiveBatchRemainder(index: number, activeDeadline?: bigint): void {
+  function drainThenReceive(index: number, activeDeadline?: bigint): void {
     if (receive(RecvFlags.DontWait)) return;
     receiveBlocking(index, receiveTimeout(activeDeadline));
   }
 
   function receiveBatchFirst(activeDeadline?: bigint): void {
     do {
-      const timeout = receiveTimeout(activeDeadline);
-      if (timeout !== -1) {
-        receiveBlocking(0, timeout);
+      if (activeDeadline !== undefined && currentEpochNs() >= activeDeadline) {
+        drainThenReceive(0, activeDeadline);
         return;
       }
       poller.wait(events, -1);
@@ -216,7 +215,7 @@ async function withBatchReceiver<T>(
 
   try {
     poller.add(receiver, [PollEventFlag.PollIn], 0);
-    return await run(receiveBatchFirst, receiveBatchRemainder, receiveTimeout);
+    return await run(receiveBatchFirst, drainThenReceive, receiveTimeout);
   } finally {
     poller.close();
     events.close();

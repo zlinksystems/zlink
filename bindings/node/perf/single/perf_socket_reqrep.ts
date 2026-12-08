@@ -102,12 +102,13 @@ export function runSocketReqRep(msgSize: number, options: SingleOptions, routedC
 
             // The public poller drains completions synchronously on this thread.
             // The microtask turn runs the resolved Promises on the same thread.
+            let timeout = receiveTimeout(activeDeadline);
             while (remaining > 0) {
-              const timeout = receiveTimeout(activeDeadline);
-              if (timeout === 0) break;
               const ready = poller.wait(events, timeout);
               await undefined;
-              if (timeout !== -1 && ready === 0) break;
+              if (remaining === 0 || timeout === 0) break;
+              // Give completions one final nonblocking drain after a timed wait.
+              timeout = timeout > 0 && ready === 0 ? 0 : receiveTimeout(activeDeadline);
             }
             if (remaining > 0) throw new Error('receive timed out waiting for reply completion');
             if (failed) throw failure;

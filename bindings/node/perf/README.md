@@ -48,7 +48,10 @@ Receives and requester completion waits that start during warmup or active
 measurement wait indefinitely. `PERF_SINGLE_RCVTIMEO_MS` bounds receive waits
 that start after the active deadline, including the first receive of an
 in-progress batch and requester completion waits. These waits share a budget
-that ends at the active deadline plus the receive timeout.
+that ends at the active deadline plus the receive timeout. After the deadline,
+the receiver first tries a nonblocking receive, even with no wait budget left.
+The requester also polls once without waiting before timing out at the budget
+limit.
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` can override that budget for PUBSUB.
 Send and receive timeout
 overrides must be positive integers. Their defaults are defined in the
@@ -63,7 +66,8 @@ Requests use the [Core request timeout default](../../../core/doc/spec/core/sock
 Both sockets use `SNDHWM=0` and `RCVHWM=0` by default. A backpressured
 submission fails the case. The single runner uses `python3` and the repository's
 shared report renderer. `## Socket Options` records each socket's applied HWM
-values and batch size for each case and repetition.
+values and batch size for each case and repetition. Windows IPC cases are
+marked SKIP. A run with no valid measured case exits with an error.
 
 The single test policy specifies the warmup, one-way and request/reply batch
 sizes, supported request/reply message sizes, and transport cooldown.
