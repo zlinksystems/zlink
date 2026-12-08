@@ -1144,46 +1144,62 @@ int verify_completion_dispatcher_hosts ()
     auto run_host = [] (app_t &host) {
         return std::async (std::launch::async, [&host] { return host.run (0, nullptr); });
     };
-    auto first = app_t::create ();
-    auto second = app_t::create ();
-    auto first_service = std::make_unique<ready_service_t> ();
-    auto second_service = std::make_unique<ready_service_t> ();
-    auto first_ready = first_service->started.get_future ();
-    auto second_ready = second_service->started.get_future ();
-    first.add_hosted_service (std::move (first_service));
-    second.add_hosted_service (std::move (second_service));
-    auto first_run = run_host (first);
-    auto second_run = run_host (second);
-    auto first_dispatcher = first_ready.get ();
-    auto second_dispatcher = second_ready.get ();
-    const bool same = !first_dispatcher.owner_before (second_dispatcher)
-                      && !second_dispatcher.owner_before (first_dispatcher);
-    first.shutdown ().result ().value ();
-    const auto first_exit = first_run.get ();
-    task_completion_source_t<int> source;
-    auto pending = source.task ();
-    std::promise<int> completed;
-    auto completion = completed.get_future ();
-    detail::observe_task_completion (
-      pending, [&] (const auto &value) { completed.set_value (value.value ()); });
-    source.complete (result_t<int>::success (1867));
-    const bool independent = completion.get () == 1867 && !second_dispatcher.expired ();
-    second.shutdown ().result ().value ();
-    const auto second_exit = second_run.get ();
+    // Each app owns its completion owner until the app is destroyed
+    // (01-common-runtime §4.1, #4789). Destroying both apps drains and joins
+    // the shared dispatcher; a later app creates a new one.
+    bool same = false;
+    bool independent = false;
+    int first_exit = -1;
+    int second_exit = -1;
+    std::weak_ptr<detail::completion_dispatcher_t> first_dispatcher;
+    std::weak_ptr<detail::completion_dispatcher_t> second_dispatcher;
+    {
+        auto first = app_t::create ();
+        auto second = app_t::create ();
+        auto first_service = std::make_unique<ready_service_t> ();
+        auto second_service = std::make_unique<ready_service_t> ();
+        auto first_ready = first_service->started.get_future ();
+        auto second_ready = second_service->started.get_future ();
+        first.add_hosted_service (std::move (first_service));
+        second.add_hosted_service (std::move (second_service));
+        auto first_run = run_host (first);
+        auto second_run = run_host (second);
+        first_dispatcher = first_ready.get ();
+        second_dispatcher = second_ready.get ();
+        same = !first_dispatcher.owner_before (second_dispatcher)
+               && !second_dispatcher.owner_before (first_dispatcher);
+        first.shutdown ().result ().value ();
+        first_exit = first_run.get ();
+        task_completion_source_t<int> source;
+        auto pending = source.task ();
+        std::promise<int> completed;
+        auto completion = completed.get_future ();
+        detail::observe_task_completion (
+          pending, [&] (const auto &value) { completed.set_value (value.value ()); });
+        source.complete (result_t<int>::success (1867));
+        independent = completion.get () == 1867 && !second_dispatcher.expired ();
+        second.shutdown ().result ().value ();
+        second_exit = second_run.get ();
+    }
     const bool joined = first_dispatcher.expired () && second_dispatcher.expired ()
                         && detail::completion_dispatcher_worker_count () == 0;
 
-    auto restarted = app_t::create ();
-    auto next_service = std::make_unique<ready_service_t> ();
-    auto next_ready = next_service->started.get_future ();
-    restarted.add_hosted_service (std::move (next_service));
-    auto next_run = run_host (restarted);
-    auto next_dispatcher = next_ready.get ();
-    const bool recreated = !next_dispatcher.expired ()
-                           && (next_dispatcher.owner_before (first_dispatcher)
-                               || first_dispatcher.owner_before (next_dispatcher));
-    restarted.shutdown ().result ().value ();
-    const auto next_exit = next_run.get ();
+    bool recreated = false;
+    int next_exit = -1;
+    std::weak_ptr<detail::completion_dispatcher_t> next_dispatcher;
+    {
+        auto restarted = app_t::create ();
+        auto next_service = std::make_unique<ready_service_t> ();
+        auto next_ready = next_service->started.get_future ();
+        restarted.add_hosted_service (std::move (next_service));
+        auto next_run = run_host (restarted);
+        next_dispatcher = next_ready.get ();
+        recreated = !next_dispatcher.expired ()
+                    && (next_dispatcher.owner_before (first_dispatcher)
+                        || first_dispatcher.owner_before (next_dispatcher));
+        restarted.shutdown ().result ().value ();
+        next_exit = next_run.get ();
+    }
     std::cout << "dispatcher-hosts shared=" << same << " independent=" << independent
               << " joined=" << joined << " recreated=" << recreated << std::endl;
     return same && independent && joined && recreated && next_dispatcher.expired ()
