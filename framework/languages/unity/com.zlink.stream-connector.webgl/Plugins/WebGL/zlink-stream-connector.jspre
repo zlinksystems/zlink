@@ -55,7 +55,6 @@ var ZlinkStreamConnectorBundle = (() => {
   var LZ4_MATCH_OFFSET_BYTES = 2;
   var LZ4_EXTENDED_LENGTH_NIBBLE = 15;
   var LZ4_EXTENDED_LENGTH_BYTE = 255;
-  var defaultMaxDecompressedPayloadSize = 64 * 1024;
   function lz4PickleUncompressed(payload) {
     if (payload.length === 0) {
       return new Uint8Array();
@@ -80,7 +79,7 @@ var ZlinkStreamConnectorBundle = (() => {
     return { data, resultDiff, resultLength: data.length + resultDiff };
   }
   function lz4UnpicklePayload(payload, maxSize) {
-    const maxDecompressedSize = maxSize != null ? maxSize : defaultMaxDecompressedPayloadSize;
+    const maxDecompressedSize = maxSize != null ? maxSize : Infinity;
     if (payload.length === 0) {
       return new Uint8Array();
     }
@@ -594,7 +593,7 @@ var ZlinkStreamConnectorBundle = (() => {
     return lz4PickleUncompressed(payload);
   }
   function lz4UnpicklePayload2(payload, maxDecompressedSize) {
-    return lz4UnpicklePayload(payload, maxDecompressedSize != null ? maxDecompressedSize : defaultMaxDecompressedPayloadSize);
+    return lz4UnpicklePayload(payload, maxDecompressedSize != null ? maxDecompressedSize : Infinity);
   }
   function utf8Encode(value) {
     return utf8Encoder.encode(value);
