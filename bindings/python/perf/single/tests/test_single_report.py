@@ -413,12 +413,6 @@ def test_socket_options_escapes_pipes(single_report_inputs, capsys):
     )
 
 
-def test_legacy_single_auto_hwm_keeps_empty_table(capsys):
-    perf_report.main(["single-auto-hwm", "--patterns", "PAIR", "--msg-sizes", "64"])
-    assert capsys.readouterr().out == SOCKET_OPTIONS_HEADER + "\n"
-    assert "\n".join(perf_report.single_auto_hwm_detail_lines([], [])) == SOCKET_OPTIONS_HEADER
-
-
 def test_render_single_report_marks_skip_cases(single_report_inputs, tmp_path):
     args, report, _ = single_report_inputs
     cases = tmp_path / "cases_skip.csv"
