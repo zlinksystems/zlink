@@ -1,7 +1,8 @@
 # UDP prototype vendored versions
 
-The yojimbo tree is the unmodified upstream `v1.15.2` tag at commit
-`f0cde95f5a27ca345f83dad65dc36712366077db`.
+The yojimbo tree is the upstream `v1.15.2` tag at commit
+`f0cde95f5a27ca345f83dad65dc36712366077db` with the one local patch listed in
+"Local patches" below. Everything else is unmodified upstream.
 
 | Component | Version | Evidence |
 |---|---:|---|
@@ -44,3 +45,20 @@ Removed individual files: `.clang-format`, `.gitignore`, `.mailmap`,
 build or identify the retained code. `shared.h` remains because the project's
 interop test includes it; the upstream example programs that also include it
 are removed. The upstream `LICENCE` remains.
+
+## Local patches
+
+Approved by the CEO on 2026-12-08 (zlink-systems/zlink#6533 scope 5; zlink-docs
+ §5.2 exception). The reason is
+connect-token key rotation (same spec §3.1): upstream netcode accepts one server
+private key, so tokens issued with the previous key during a rotation would be
+rejected. Reapply and retest this patch whenever the upstream tag changes.
+
+| File | Function or type | Change |
+|---|---|---|
+| ,  | ,  | Optional , a token-rejected callback, and an authenticated-issuance check flag. |
+|  |  (now a wrapper of ) | Decrypt the private connect token with the current key, then the previous key; zero the scratch copy on failure. |
+|  | , ,  | Reject tokens whose authenticated issue time (user data bytes 0-7) is before the server start, after the expiry, or in the future; report rejections; wipe the previous key on destroy. |
+| , ,  |  start with token validation,  | Pass the keys and the rejection callback through to netcode. |
+| ,  |  | Optionally discard unreliable messages left over after packet generation (latest-only channel, spec §3.3). |
+
