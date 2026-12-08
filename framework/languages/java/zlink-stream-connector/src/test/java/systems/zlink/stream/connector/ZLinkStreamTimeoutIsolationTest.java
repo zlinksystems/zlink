@@ -265,7 +265,6 @@ class ZLinkStreamTimeoutIsolationTest {
                 Duration.ofSeconds(1),
                 1,
                 Duration.ofSeconds(1),
-                64 * 1024,
                 heartbeat,
                 Duration.ofMillis(50),
                 Duration.ofMillis(400),

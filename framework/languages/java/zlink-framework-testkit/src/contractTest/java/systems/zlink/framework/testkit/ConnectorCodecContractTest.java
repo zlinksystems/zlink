@@ -165,8 +165,6 @@ final class ConnectorCodecContractTest {
                 Duration.ofSeconds(1),
                 1,
                 Duration.ofSeconds(1),
-                defaults.maxSendPayloadSize(),
-                defaults.maxReceivePayloadSize(),
                 defaults.heartbeatEnabled(),
                 defaults.heartbeatInterval(),
                 defaults.heartbeatTimeout(),
