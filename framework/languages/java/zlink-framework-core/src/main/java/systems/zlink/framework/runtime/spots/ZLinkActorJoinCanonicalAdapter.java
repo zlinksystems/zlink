@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSu
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
@@ -477,11 +478,22 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
         return prewarm.discardUnclaimedForShutdown();
     }
 
-    CompletionStage<Void> beginTarget(
-            UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
+    ZLinkStateLane preparationLane() {
+        return prewarm.stateLane();
+    }
+
+    Instant preparationTime() {
+        return spots.actorJoinPreparationTime();
+    }
+
+    CompletionStage<Boolean> beginTarget(
+            UUID relocationId,
+            Instant arrivedAt,
+            CompletionStage<Void> terminal,
+            Runnable superseded) {
         return prewarm.begin(
                 relocationId,
-                spots::actorJoinPreparationTime,
+                arrivedAt,
                 () -> {
                     CanonicalAdmission canonical = canonicalAdmissions.get(relocationId);
                     if (canonical != null) return canonical.preparationDeadline();

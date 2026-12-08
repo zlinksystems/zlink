@@ -6365,20 +6365,43 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     private ClaimedRecord claimRecord(RouterSocket pumpSocket) {
+        var handler = canonicalRelocationControlHandler;
+        return handler == null
+                ? receiveRecord(pumpSocket, null)
+                : handler.receiveCanonicalRecord(() -> receiveRecord(pumpSocket, handler));
+    }
+
+    private ClaimedRecord receiveRecord(
+            RouterSocket pumpSocket, ZLinkInternalMeshNode.CanonicalRelocationControlHandler handler) {
         var inbound = port.receiveNow(pumpSocket);
-        return inbound == null ? null : claimRecord(inbound);
+        return inbound == null ? null : claimRecord(inbound, handler);
     }
 
     private ClaimedRecord claimRecord(ZLinkJavaRawServicePort.Inbound inbound) {
+        var handler = canonicalRelocationControlHandler;
+        return handler == null
+                ? claimRecord(inbound, null)
+                : handler.receiveCanonicalRecord(() -> claimRecord(inbound, handler));
+    }
+
+    private ClaimedRecord claimRecord(
+            ZLinkJavaRawServicePort.Inbound inbound,
+            ZLinkInternalMeshNode.CanonicalRelocationControlHandler handler) {
         ZLinkServiceTopologyRegistry.Peer currentSource = null;
         long applicationSourceLifecycle = 0;
         byte[] head = null;
         ZLinkServiceM6AWireCodec.Header header = null;
         try {
-            RoutingId sourceRid = inbound.source();
-            long generation = inbound.routeGeneration();
+            var arrivedAt =
+                    handler != null
+                                    && inbound.commandByte()
+                                            == ServiceWireConstants.COMMAND_RELOCATION_PREPARE
+                            ? handler.prepareArrivalTime()
+                            : null;
             List<byte[]> frames = inbound.frames();
             head = frames.isEmpty() ? null : frames.getFirst();
+            RoutingId sourceRid = inbound.source();
+            long generation = inbound.routeGeneration();
             if (head != null && head.length >= PREFIX_BYTES) {
                 int infrastructureCommand = allowedInfrastructureControlCommand(head);
                 if (infrastructureCommand < 0
@@ -6424,6 +6447,16 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             || command == ServiceWireConstants.COMMAND_UPDATE
                             || command == ServiceWireConstants.COMMAND_REJECT) {
                         afterCommit = dispatchAdmission(inbound, command, head);
+                    } else if (command == ServiceWireConstants.COMMAND_RELOCATION_PREPARE
+                            && arrivedAt != null) {
+                        validateCanonicalRelocationControl(head);
+                        var claimed =
+                                handler.claimPrepare(
+                                        sourceRid,
+                                        inbound.requestSequence() == null ? null : 1L,
+                                        head,
+                                        arrivedAt);
+                        afterCommit = () -> replyToCanonicalPrepare(inbound, claimed);
                     }
                 }
             }
@@ -6553,7 +6586,12 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 return;
             }
             if (isCanonicalRelocationControl(command)) {
-                dispatchCanonicalRelocationControl(inbound);
+                if (command == ServiceWireConstants.COMMAND_RELOCATION_PREPARE
+                        && record.afterCommit != null) {
+                    record.afterCommit.run();
+                } else {
+                    dispatchCanonicalRelocationControl(inbound);
+                }
                 return;
             }
             if (command == ServiceWireConstants.COMMAND_REPLY_RELAY) {
@@ -7030,27 +7068,28 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                     inbound.requestSequence() == null ? null : 1L,
                                     command),
                             "canonical relocation handler returned null");
-            completion.whenComplete(
-                    (reply, failure) -> {
-                        if (failure != null) {
-                            return;
-                        }
-                        if (inbound.requestSequence() == null) {
-                            return;
-                        }
-                        try {
-                            port.reply(
-                                    requireStarted(),
-                                    inbound.source(),
-                                    inbound.requestSequence(),
-                                    List.of(canonicalPrepareReply(reply)));
-                        } catch (RuntimeException rejected) {
-                        }
-                    });
+            replyToCanonicalPrepare(inbound, completion);
         } catch (RuntimeException failure) {
             // Invalid or rejected maintenance records never enter an
             // application mailbox and have no request/reply terminal.
         }
+    }
+
+    private void replyToCanonicalPrepare(
+            ZLinkJavaRawServicePort.Inbound inbound, CompletionStage<byte[]> completion) {
+        var sequence = inbound.requestSequence();
+        if (sequence == null) return;
+        var source = inbound.source();
+        completion.whenComplete(
+                (reply, failure) -> {
+                    if (failure != null) return;
+                    try {
+                        port.reply(
+                                requireStarted(), source, sequence,
+                                List.of(canonicalPrepareReply(reply)));
+                    } catch (RuntimeException rejected) {
+                    }
+                });
     }
 
     private void dispatchActorDestroy(ZLinkJavaRawServicePort.Inbound inbound) {

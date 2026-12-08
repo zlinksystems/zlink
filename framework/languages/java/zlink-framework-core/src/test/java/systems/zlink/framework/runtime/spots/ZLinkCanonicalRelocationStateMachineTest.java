@@ -819,6 +819,48 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
+    void sourceDeadlineFailsAssemblyAfterPrepareTakeover() {
+        var deadlines = new java.util.ArrayList<Runnable>();
+        var accepted = new CompletableFuture<CompletionStage<Void>>();
+        CountingEndpoint endpoint = new CountingEndpoint() {
+            @Override
+            public CompletionStage<Boolean> beginPrepare(
+                    UUID id, Instant arrivedAt, CompletionStage<Void> terminal, Runnable superseded) {
+                accepted.complete(terminal);
+                return CompletableFuture.completedFuture(true);
+            }
+        };
+        Fixture f = fixture(endpoint, false, null, deadlines);
+        var request = f.request(new byte[] {1});
+        var prepare = prepare(f, request);
+        var reply = f.target.apply(
+                        f.sourceRid,
+                        1L,
+                        ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                        ZLinkCanonicalRelocationProtocol.encodePrepare(prepare))
+                .toCompletableFuture();
+        var attempt = targetAttempt(f.target, request.fence());
+        var assembly = attempt.assembler().assembled().toCompletableFuture();
+        assertSame(attempt.terminal(), accepted.getNow(null));
+        assertEquals(STAGE_DEADLINE.toEpochMilli(), prepare.deadlineUnixMs());
+        assertFalse(assembly.isDone(), "the state chunk is withheld after takeover");
+        assertFalse(reply.isDone());
+
+        List.copyOf(deadlines).forEach(Runnable::run);
+
+        assertTrue(assembly.isCompletedExceptionally(),
+                () -> "assembly still pending after advancing the source deadline; scheduled tasks: "
+                        + deadlines.size());
+        var failure = assertThrows(java.util.concurrent.CompletionException.class, assembly::join);
+        var classified = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, classified.kind());
+        var failed = ZLinkCanonicalRelocationProtocol.decodeFailed(reply.join());
+        assertEquals(ServiceWireConstants.FRAMEWORK_ERROR_WORKER_TIMED_OUT, failed.failureCode());
+        assertEquals(0, endpoint.staged.get());
+        assertEquals(0, f.prepareInvocations.get());
+    }
+
+    @Test
     void sourceDeadlineFailsRouteWaitAndDiscardsStaging() {
         var route = new CompletableFuture<Void>();
         var deadlines = new java.util.ArrayList<Runnable>();

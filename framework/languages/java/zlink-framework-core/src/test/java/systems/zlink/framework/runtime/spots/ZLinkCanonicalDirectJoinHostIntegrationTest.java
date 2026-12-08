@@ -358,6 +358,13 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
         }
     }
 
+    @org.junit.jupiter.api.Test
+    void canonicalPrepareReceivedBeforeDeadlineWinsWhileTargetLaneIsBusy() throws Exception {
+        try (var scheduler = new ZLinkRelocatedTimerRebindTest.ManualScheduler()) {
+            runCanonicalJoin(Scenario.NORMAL, scheduler, false, false, true);
+        }
+    }
+
     private void runCanonicalJoin(
             Scenario scenario,
             ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler,
@@ -409,6 +416,17 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             Boolean latePrepare,
             boolean raceExpiry)
             throws Exception {
+        runCanonicalJoin(scenario, scheduler, latePrepare, raceExpiry, false);
+    }
+
+    private void runCanonicalJoin(
+            Scenario scenario,
+            ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler,
+            Boolean latePrepare,
+            boolean raceExpiry,
+            boolean delayTargetLane)
+            throws Exception {
+        var releaseTargetLane = new CompletableFuture<Void>();
         currentScenario = scenario;
         nextJoined = new CompletableFuture<>();
         nextJoinRelease = new CompletableFuture<>();
@@ -488,6 +506,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             LEAVE_SUBMISSION_GATE.get().complete(null);
                             RESTORE_GATE.get().complete(null);
                             releaseAssembly.complete(null);
+                            releaseTargetLane.complete(null);
                             PUSH_TERMINAL.get().complete(null);
                             releaseSettlement.complete(null);
                         }) {
@@ -614,7 +633,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             targetDescriptor,
                             sourceSpots,
                             sourceAuthority,
-                            scenario);
+                            scenario,
+                            atArrival,
+                            raceAtArrival);
             var sourceSessionClient = new ZLinkSessionRelocationPeerClient(link.sourceNode());
             var targetSessionClient = new ZLinkSessionRelocationPeerClient(link.targetNode());
             var sourceBuilder =
@@ -737,23 +758,23 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             ZLinkSpotRetireControl.TargetEndpoint observedEndpoint =
                     new ZLinkSpotRetireControl.TargetEndpoint() {
                         @Override
-                        public CompletionStage<Void> beginPrepare(
-                                UUID id, CompletionStage<Void> terminal, Runnable superseded) {
+                        public ZLinkActorJoinCanonicalAdapter actorJoin() {
+                            return targetJoin;
+                        }
+
+                        @Override
+                        public CompletionStage<Boolean> beginPrepare(
+                                UUID id, Instant arrivedAt, CompletionStage<Void> terminal,
+                                Runnable superseded) {
                             boolean holdAssembly = holdFirstPrepare.getAndSet(false);
-                            CompletionStage<Void> begun;
-                            atArrival.set(raceAtArrival.getAndSet(null));
-                            try {
-                                begun = endpoint.beginPrepare(id, terminal, superseded);
-                            } finally {
-                                atArrival.remove();
-                            }
+                            var begun = endpoint.beginPrepare(id, arrivedAt, terminal, superseded);
                             if (!holdAssembly) {
                                 return begun;
                             }
                             return begun.thenCompose(
-                                    ignored -> {
+                                    claimed -> {
                                         beginPrepareReached.complete(null);
-                                        return releaseAssembly;
+                                        return releaseAssembly.thenApply(ignored -> claimed);
                                     });
                         }
 
@@ -890,7 +911,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     sourceQueue.enqueueRelocatable(
                             actorRecord("B1"),
                             () -> {
-                                if ((scheduler != null && (raceExpiry || !Boolean.FALSE.equals(latePrepare)))
+                                if ((scheduler != null && (raceExpiry || delayTargetLane || !Boolean.FALSE.equals(latePrepare)))
                                         || scenario == Scenario.SHUTDOWN_DURING_RESTORE) {
                                     EVENTS.add("source.replay:B1");
                                     return CompletableFuture.completedFuture(null);
@@ -1077,6 +1098,16 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                                             .thenApply(ignored -> submission))
                             .toCompletableFuture();
             assertFalse(moved.isDone(), "the source turn boundary must own capture admission");
+            ZLinkStateLane prepareLane = (ZLinkStateLane) readField(targetMachine, "stateLane");
+            if (delayTargetLane) {
+                targetNow.set(preparationDeadline.minusNanos(1));
+                var occupied = new CompletableFuture<Void>();
+                assertTrue(prepareLane.tryPost(() -> {
+                    occupied.complete(null);
+                    return releaseTargetLane;
+                }));
+                occupied.get(4, TimeUnit.SECONDS);
+            }
             activeTurn.complete(null);
             blocker.toCompletableFuture().get(1, TimeUnit.SECONDS);
             if (expiry != null && !Boolean.FALSE.equals(latePrepare)) {
@@ -1108,7 +1139,33 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 assertTrue(EVENTS.contains("canonical.prepare"));
                 return;
             }
-            if (Boolean.FALSE.equals(latePrepare)) {
+            if (delayTargetLane) {
+                try {
+                    long stop = System.nanoTime() + TimeUnit.SECONDS.toNanos(4);
+                    while ((!EVENTS.contains("canonical.prepare")
+                                    || ZLinkStateLaneTestAccess.queuedTurnCount(prepareLane) == 0)
+                            && System.nanoTime() < stop) {
+                        LockSupport.parkNanos(TimeUnit.MICROSECONDS.toNanos(100));
+                    }
+                    assertTrue(EVENTS.contains("canonical.prepare"));
+                    assertTrue(ZLinkStateLaneTestAccess.queuedTurnCount(prepareLane) > 0);
+                    targetNow.set(preparationDeadline);
+                    expiry.run();
+                } finally {
+                    releaseTargetLane.complete(null);
+                }
+                CompletableFuture.anyOf(beginPrepareReached, moved).get(4, TimeUnit.SECONDS);
+                assertTrue(beginPrepareReached.isDone(), "PREPARE must take over before expiry");
+                if (targetJoin.findPrewarm(relocationId).isEmpty()) {
+                    releaseAssembly.complete(null);
+                    PUSH_TERMINAL.get().complete(null);
+                    moved.get(4, TimeUnit.SECONDS);
+                    fail("PREPARE completed after losing its preparation");
+                }
+                releaseAssembly.complete(null);
+                PUSH_TERMINAL.get().complete(null);
+            }
+            if (Boolean.FALSE.equals(latePrepare) && !delayTargetLane) {
                 if (raceExpiry) {
                     CompletableFuture.anyOf(beginPrepareReached, moved).get(4, TimeUnit.SECONDS);
                     expiryRace.get(4, TimeUnit.SECONDS);
@@ -2015,6 +2072,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 new AtomicReference<>();
         private final AtomicReference<ZLinkUserSpotRetireTargetEndpoint> endpoint =
                 new AtomicReference<>();
+        private final ThreadLocal<Runnable> atArrival;
+        private final AtomicReference<Runnable> raceAtArrival;
         private final AtomicReference<Runnable> readyHook = new AtomicReference<>();
         private final AtomicReference<CompletionStage<Void>> b2Accepted = new AtomicReference<>();
         private final AtomicReference<ZLinkInternalMeshNode.ActorLeftHandler> sourceLeftHandler =
@@ -2171,7 +2230,11 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 ZLinkMeshNodeDescriptor targetDescriptor,
                 ZLinkSpotRuntime sourceSpots,
                 ZLinkAuthoritySnapshot sourceAuthority,
-                Scenario scenario) {
+                Scenario scenario,
+                ThreadLocal<Runnable> atArrival,
+                AtomicReference<Runnable> raceAtArrival) {
+            this.atArrival = atArrival;
+            this.raceAtArrival = raceAtArrival;
             this.sourceDescriptor = sourceDescriptor;
             this.sourceAuthority = sourceAuthority;
             this.scenario = scenario;
@@ -2246,13 +2309,15 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                             byte[] command = ((byte[]) arguments[1]).clone();
                                             EVENTS.add("canonical.prepare");
                                             canonicalPrepare.set(command.clone());
-                                            var reply =
-                                                    peer.get()
-                                                            .apply(
-                                                                    descriptor.rid(),
-                                                                    1L,
-                                                                    Byte.toUnsignedInt(command[3]),
-                                                                    command);
+                                            CompletionStage<byte[]> reply;
+                                            atArrival.set(raceAtArrival.getAndSet(null));
+                                            try {
+                                                reply = peer.get().apply(
+                                                        descriptor.rid(), 1L,
+                                                        Byte.toUnsignedInt(command[3]), command);
+                                            } finally {
+                                                atArrival.remove();
+                                            }
                                             ((CompletableFuture<Void>) arguments[3]).complete(null);
                                             yield reply.thenApply(
                                                     encoded -> {
