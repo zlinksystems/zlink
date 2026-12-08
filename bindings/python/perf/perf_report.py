@@ -411,9 +411,13 @@ def resolve_core_runtime_meta(path) -> tuple[str, str]:
         if manifest.is_file():
             revision = unknown
             try:
-                recorded = json.loads(manifest.read_text(encoding="utf-8"))["source"]["revision"]
+                source = json.loads(manifest.read_text(encoding="utf-8"))["source"]
+                recorded = source["revision"]
                 if isinstance(recorded, str):
                     revision = recorded.strip() or unknown
+                # The package records whether its source tree had local changes.
+                if revision != unknown and source.get("dirty") is True:
+                    revision = f"{revision}-dirty"
             except (OSError, ValueError, KeyError, TypeError):
                 pass
 
@@ -499,6 +503,8 @@ def render_single_report(args):
     result_lines = []
     failures = {}
 
+    if str(args.core_runtime).strip().lower() in ("", "unknown"):
+        raise ValueError("--core-runtime must name the Core runtime file or directory")
     build_type, core_revision = resolve_core_runtime_meta(args.core_runtime)
     lines.extend(
         [
@@ -510,7 +516,7 @@ def render_single_report(args):
             f"META,core_source,{os.environ.get('PERF_CORE_SOURCE', 'unknown')}",
             f"META,core_version,{os.environ.get('PERF_CORE_VERSION', 'unknown')}",
             f"META,core_revision,{core_revision}",
-            f"META,core_runtime,{os.environ.get('PERF_CORE_RUNTIME', 'unknown')}",
+            f"META,core_runtime,{args.core_runtime}",
             f"META,timestamp,{datetime.now().astimezone().isoformat(timespec='seconds')}",
             f"META,runs,{runs}",
             "",
@@ -612,14 +618,19 @@ def render_single_report(args):
     if result_lines:
         lines.append("## Result Data")
         lines.extend(result_lines)
+    # A run passes only when every expected case completed and at least one case was
+    # measured (all-skip or all-unsupported is a failure), doc/perf/PERF_POLICY.md smoke rule.
+    complete = expected == actual and actual > 0
+    status = "complete" if complete else "partial"
     lines.extend(["", "## Completion"])
-    lines.append(f"- status: {'complete' if expected == actual else 'partial'}")
+    lines.append(f"- status: {status}")
     lines.append(f"- expected_result_lines: {expected}")
     lines.append(f"- actual_result_lines: {actual}")
-    status = "complete" if expected == actual else "partial"
+    if actual == 0:
+        lines.append("- reason: no measured case")
     lines.extend(["", f"Saved result file: {args.report} (status={status})"])
     _write_report(lines, args.report, args.output)
-    return 0 if expected == actual else 1
+    return 0 if complete else 1
 
 
 def _cpu_name():
@@ -1111,7 +1122,7 @@ def main(argv=None):
     # The runner computes the case timeout from the policy formula; the renderer only shows it.
     render_single.add_argument("--timeout-seconds", type=int, required=True)
     render_single.add_argument(
-        "--core-runtime", type=Path, required=True, help="linked Core library or its directory"
+        "--core-runtime", required=True, help="linked Core library or its directory"
     )
     render_single.add_argument("--pubsub-rcvtimeo-ms", type=int, required=True)
     _add_single_socket_options_args(render_single)
