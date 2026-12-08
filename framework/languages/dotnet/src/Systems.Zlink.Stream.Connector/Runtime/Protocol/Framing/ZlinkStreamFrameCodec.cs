@@ -12,9 +12,11 @@ internal static class ZlinkStreamFrameCodec
     internal const int PrefixSize = sizeof(ushort) + sizeof(uint);
 
     /// <summary>
-    ///     The only frame length limit: the largest array the platform can allocate.
+    ///     The only frame length limit: the largest array the platform can allocate. It is the
+    ///     value of <c>Array.MaxLength</c>, spelled as a constant because the netstandard2.1
+    ///     target does not have that property.
     /// </summary>
-    internal static int MaxFrameLength => Array.MaxLength;
+    internal const int MaxFrameLength = 0x7FFFFFC7;
 
     public static byte[] Encode(ReadOnlySpan<byte> header, ReadOnlySpan<byte> payload)
     {
