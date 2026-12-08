@@ -11,6 +11,13 @@ internal static class ZlinkStreamFrameCodec
 {
     internal const int PrefixSize = sizeof(ushort) + sizeof(uint);
 
+    /// <summary>
+    ///     The only frame length limit: the largest array the platform can allocate. It is the
+    ///     value of <c>Array.MaxLength</c>, spelled as a constant because the netstandard2.1
+    ///     target does not have that property.
+    /// </summary>
+    internal const int MaxFrameLength = 0x7FFFFFC7;
+
     public static byte[] Encode(ReadOnlySpan<byte> header, ReadOnlySpan<byte> payload)
     {
         ValidateSendFrame(header.Length, payload.Length);
@@ -36,7 +43,7 @@ internal static class ZlinkStreamFrameCodec
         var payloadSize = BinaryPrimitives.ReadUInt32BigEndian(
             frame.Slice(sizeof(ushort), sizeof(uint))
         );
-        if (payloadSize > int.MaxValue)
+        if (PrefixSize + (long)headerSize + payloadSize > MaxFrameLength)
             return false;
 
         var totalSize = PrefixSize + headerSize + (int)payloadSize;
@@ -52,11 +59,15 @@ internal static class ZlinkStreamFrameCodec
     {
         if (headerLength > ushort.MaxValue)
             throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.FrameTooLarge,
+                ZlinkStreamErrorCode.ValidationFailed,
                 "Header exceeds u16 header_size."
             );
 
-        _ = checked(PrefixSize + headerLength + payloadLength);
+        if ((long)PrefixSize + headerLength + payloadLength > MaxFrameLength)
+            throw ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.ValidationFailed,
+                "Frame length exceeds the platform array range."
+            );
     }
 
     public static void WritePrefix(Span<byte> destination, int headerLength, int payloadLength)
@@ -99,18 +110,8 @@ internal static class ZlinkStreamFrameCodec
         payload.Span.CopyTo(destination[(PrefixSize + header.Length)..]);
     }
 
-    public static void ValidateSendPayload(int payloadLength, int maxPayloadSize)
-    {
-        if (payloadLength > maxPayloadSize)
-            throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.ValidationFailed,
-                "Payload exceeds MaxSendPayloadSize."
-            );
-    }
-
     public static async ValueTask<ZlinkStreamFrame> ReadAsync(
         IZlinkStreamConnection connection,
-        int maxPayloadSize,
         CancellationToken cancellationToken
     )
     {
@@ -120,12 +121,10 @@ internal static class ZlinkStreamFrameCodec
         var payloadSize = BinaryPrimitives.ReadUInt32BigEndian(
             prefix.AsSpan(sizeof(ushort), sizeof(uint))
         );
-        ValidateReceivePayload(payloadSize, maxPayloadSize);
-        var bodySize = checked((long)headerSize + payloadSize);
-        if (bodySize > int.MaxValue)
+        if (PrefixSize + (long)headerSize + payloadSize > MaxFrameLength)
             throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.FrameTooLarge,
-                "Frame body exceeds supported in-memory size."
+                ZlinkStreamErrorCode.FrameDecodeFailed,
+                "Frame length exceeds the platform array range."
             );
 
         var header = new byte[headerSize];
@@ -133,20 +132,6 @@ internal static class ZlinkStreamFrameCodec
         await ReadExactAsync(connection, header, cancellationToken).ConfigureAwait(false);
         await ReadExactAsync(connection, payload, cancellationToken).ConfigureAwait(false);
         return new ZlinkStreamFrame(header, payload);
-    }
-
-    public static void ValidateReceivePayload(uint payloadLength, int maxPayloadSize)
-    {
-        if (payloadLength > (uint)maxPayloadSize)
-            throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.FrameTooLarge,
-                "Payload exceeds MaxReceivePayloadSize."
-            );
-    }
-
-    public static long GetMaxReceiveFrameSize(int maxPayloadSize)
-    {
-        return PrefixSize + (long)ushort.MaxValue + maxPayloadSize;
     }
 
     private static async ValueTask ReadExactAsync(

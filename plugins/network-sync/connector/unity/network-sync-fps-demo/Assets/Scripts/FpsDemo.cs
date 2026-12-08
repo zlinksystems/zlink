@@ -16,9 +16,10 @@ namespace Zlink.NetworkSync.FpsDemo
         private DemoClient? client;
         private Task operation = Task.CompletedTask;
         private Point? queuedShot;
-        private double nextInputAt;
         private Point? origin;
         private Vector2? aimOrigin;
+        // Frame time not yet passed to the client because the previous update was still running.
+        private float pendingDelta;
 
         private static Rect PlayArea => new(12, 168, Mathf.Min(Screen.width - 24, 640), Screen.height - 180);
 
@@ -28,6 +29,7 @@ namespace Zlink.NetworkSync.FpsDemo
         {
             if (client is null || failure is not null)
                 return;
+            pendingDelta += Time.unscaledDeltaTime;
             if (Input.GetMouseButtonDown(0) && aimOrigin is { } position)
             {
                 var cursor = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
@@ -43,19 +45,9 @@ namespace Zlink.NetworkSync.FpsDemo
             var move = new Point(Axis(KeyCode.D, KeyCode.A), 0, Axis(KeyCode.W, KeyCode.S));
             var shot = queuedShot;
             queuedShot = null;
-            operation = ObserveAsync(PumpAsync(client, move, shot));
-        }
-
-        private async Task PumpAsync(DemoClient active, Point move, Point? shot)
-        {
-            await active.UpdateAsync(move, shot, lifetime.Token);
-            if (!active.TryGetPredictionTickInterval(out _, out var interval)) return;
-            var now = Time.realtimeSinceStartupAsDouble;
-            if (nextInputAt == 0)
-                nextInputAt = now + interval.TotalSeconds;
-            if (now < nextInputAt) return;
-            await active.SendTickAsync(move, lifetime.Token);
-            nextInputAt = now + interval.TotalSeconds;
+            var elapsed = TimeSpan.FromSeconds(pendingDelta);
+            pendingDelta = 0;
+            operation = ObserveAsync(client.UpdateAsync(move, shot, elapsed, lifetime.Token));
         }
 
         private static int Axis(KeyCode positive, KeyCode negative) =>
@@ -77,9 +69,9 @@ namespace Zlink.NetworkSync.FpsDemo
 
         private void OnGUI()
         {
-            SnapshotPair<RoomView> pair = default;
             var active = client;
-            var ready = active is not null && operation.IsCompleted && active.TryGetInterpolation(out pair);
+            var pair = active?.Frame ?? default;
+            var ready = active is not null && operation.IsCompleted && pair.HasState;
             GUILayout.BeginArea(new Rect(12, 10, Mathf.Min(Screen.width - 24, 640), 154));
             if (client is null)
             {

@@ -288,6 +288,7 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                         canonicalJoin.payload() == null
                                 ? new byte[0]
                                 : canonicalJoin.payload().payload(),
+                        host::actorJoinPreparationTime,
                         actor -> host.notifySpotActorLifecycle(entrySpot, actor, true),
                         actorId ->
                                 CompletableFuture.completedFuture(

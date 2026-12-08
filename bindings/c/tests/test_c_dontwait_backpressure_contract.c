@@ -118,38 +118,6 @@ static int fill_until_backpressured (void *router,
     return __LINE__;
 }
 
-/* Same fill, but the caller declines the token handle. Core still reserves the
-   wait token for the refused attempt. */
-static int fill_until_backpressured_null_id (void *router,
-                                             const zlink_routing_id_t *target,
-                                             const void *payload,
-                                             size_t payload_size,
-                                             size_t *accepted_out)
-{
-    size_t attempt;
-    for (attempt = 0; attempt != MAX_FILL_ATTEMPTS; ++attempt) {
-        zlink_msg_t part;
-        CHECK (init_part (&part, payload, payload_size) == 0);
-
-        errno = 0;
-        const zlink_submit_result_t result =
-          zlink_send_rid (router, target, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT,
-                          NULL, NULL);
-        const int submit_errno = zlink_errno ();
-        CHECK (check_part_consumed (&part) == 0);
-
-        if (result == ZLINK_SUBMIT_BACKPRESSURED) {
-            CHECK (submit_errno == EAGAIN);
-            CHECK (attempt != 0);
-            *accepted_out = attempt;
-            return 0;
-        }
-        CHECK (result == ZLINK_SUBMIT_OK);
-    }
-
-    return __LINE__;
-}
-
 static int fill_requests_until_backpressured (
   void *dealer,
   const void *payload,
@@ -513,33 +481,36 @@ int main (void)
     CHECK (no_duplicate_error == ZLINK_CONFIG_OK);
     CHECK (no_duplicate.revents == 0);
 
-    /* Declining the token handle does not decline the token: the refused
-       attempt still publishes one WRITABLE (nonzero ID, NULL context, same
-       RID) on this queue, so REQUEST completion consumers that share the
-       queue must classify records by kind instead of failing on it. */
-    size_t accepted_without_handle = 0;
-    CHECK (fill_until_backpressured_null_id (router, &target, logical_payload,
-                                             sizeof (logical_payload),
-                                             &accepted_without_handle) == 0);
-    CHECK (accepted_without_handle != 0);
+    /* A call that passes completion_id_out and no context receives its own
+       nonzero token, and that token produces one WRITABLE (NULL context, same
+       RID). Calls that pass neither handle register no token at all; see the
+       Core anonymous DONTWAIT contract test. */
+    size_t accepted_without_context = 0;
+    zlink_completion_id_t no_context_token = 0;
+    CHECK (fill_until_backpressured (router, &target, logical_payload,
+                                     sizeof (logical_payload), NULL,
+                                     &accepted_without_context,
+                                     &no_context_token) == 0);
+    CHECK (accepted_without_context != 0);
+    CHECK (no_context_token != 0);
     CHECK (check_no_completion (router) == 0);
-    for (index = 0; index != accepted_without_handle; ++index)
+    for (index = 0; index != accepted_without_context; ++index)
         CHECK (receive_part (dealer, logical_payload, sizeof (logical_payload)) == 0);
     memset (&event, 0, sizeof (event));
     poller_error = ZLINK_CONFIG_INTERNAL_ERROR;
     CHECK (zlink_poller_wait (poller, &event, 1, 5000, &poller_error) == 1);
     CHECK (poller_error == ZLINK_CONFIG_OK);
     CHECK ((event.events & ZLINK_POLLCOMPLETION) == ZLINK_POLLCOMPLETION);
-    zlink_completion_t anonymous_writable;
-    memset (&anonymous_writable, 0, sizeof (anonymous_writable));
-    CHECK (receive_single_writable (router, &anonymous_writable) == 0);
-    CHECK (anonymous_writable.completion_id != 0);
-    CHECK (anonymous_writable.completion_id != wait_token);
-    CHECK (anonymous_writable.user_context == NULL);
-    CHECK (anonymous_writable.peer_rid.size == target.size);
-    CHECK (memcmp (anonymous_writable.peer_rid.data, target.data, target.size) == 0);
-    CHECK (anonymous_writable.send_result == ZLINK_SEND_ADMITTED);
-    CHECK (anonymous_writable.send_terminal_errno == 0);
+    zlink_completion_t no_context_writable;
+    memset (&no_context_writable, 0, sizeof (no_context_writable));
+    CHECK (receive_single_writable (router, &no_context_writable) == 0);
+    CHECK (no_context_writable.completion_id == no_context_token);
+    CHECK (no_context_writable.completion_id != wait_token);
+    CHECK (no_context_writable.user_context == NULL);
+    CHECK (no_context_writable.peer_rid.size == target.size);
+    CHECK (memcmp (no_context_writable.peer_rid.data, target.data, target.size) == 0);
+    CHECK (no_context_writable.send_result == ZLINK_SEND_ADMITTED);
+    CHECK (no_context_writable.send_terminal_errno == 0);
     CHECK (check_no_completion (router) == 0);
 
     /* Explicit target removal retires a live token as TERMINAL/ENOENT with the

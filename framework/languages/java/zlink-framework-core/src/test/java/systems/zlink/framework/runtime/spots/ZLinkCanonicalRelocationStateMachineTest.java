@@ -12,6 +12,8 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -70,11 +72,15 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import java.io.IOException;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.file.Files;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -88,6 +94,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntConsumer;
+import java.util.zip.CRC32C;
 
 final class ZLinkCanonicalRelocationStateMachineTest {
     private static final Duration PREPARE_REPLY_WAIT = Duration.ofSeconds(3);
@@ -95,6 +102,24 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     static final ZLinkStoreCancellation OPEN = () -> false;
     private static final java.time.Clock STORE_CLOCK =
             java.time.Clock.fixed(Instant.parse("2026-11-08T00:00:00Z"), java.time.ZoneOffset.UTC);
+
+    @Test
+    void boundaryChecksumMatchesGoldenH() throws IOException {
+        var fixture = ZLinkWireFiles.golden("canonical-wire-regressions-v1.json");
+        var golden = new ObjectMapper().readTree(Files.readString(fixture)).required("H");
+        var expected = golden.required("expected");
+        var hex = HexFormat.of();
+        CRC32C checksum = new CRC32C();
+        int recordCount = 0;
+        for (var record : golden.required("frozenRecordHex")) {
+            ZLinkCanonicalRelocationStateMachine.appendBoundaryFrozenRecord(
+                    checksum, hex.parseHex(record.asText()));
+            recordCount++;
+        }
+
+        assertEquals(expected.required("boundaryRecordCount").intValue(), recordCount);
+        assertEquals(expected.required("boundaryChecksumCrc32c").longValue(), checksum.getValue());
+    }
 
     @Test
     void sourcePhaseCasPrecedesPrepareWithoutChangingApplicationPayload() {
@@ -794,6 +819,48 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
+    void sourceDeadlineFailsAssemblyAfterPrepareTakeover() {
+        var deadlines = new java.util.ArrayList<Runnable>();
+        var accepted = new CompletableFuture<CompletionStage<Void>>();
+        CountingEndpoint endpoint = new CountingEndpoint() {
+            @Override
+            public CompletionStage<Boolean> beginPrepare(
+                    UUID id, Instant arrivedAt, CompletionStage<Void> terminal, Runnable superseded) {
+                accepted.complete(terminal);
+                return CompletableFuture.completedFuture(true);
+            }
+        };
+        Fixture f = fixture(endpoint, false, null, deadlines);
+        var request = f.request(new byte[] {1});
+        var prepare = prepare(f, request);
+        var reply = f.target.apply(
+                        f.sourceRid,
+                        1L,
+                        ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                        ZLinkCanonicalRelocationProtocol.encodePrepare(prepare))
+                .toCompletableFuture();
+        var attempt = targetAttempt(f.target, request.fence());
+        var assembly = attempt.assembler().assembled().toCompletableFuture();
+        assertSame(attempt.terminal(), accepted.getNow(null));
+        assertEquals(STAGE_DEADLINE.toEpochMilli(), prepare.deadlineUnixMs());
+        assertFalse(assembly.isDone(), "the state chunk is withheld after takeover");
+        assertFalse(reply.isDone());
+
+        List.copyOf(deadlines).forEach(Runnable::run);
+
+        assertTrue(assembly.isCompletedExceptionally(),
+                () -> "assembly still pending after advancing the source deadline; scheduled tasks: "
+                        + deadlines.size());
+        var failure = assertThrows(java.util.concurrent.CompletionException.class, assembly::join);
+        var classified = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED, classified.kind());
+        var failed = ZLinkCanonicalRelocationProtocol.decodeFailed(reply.join());
+        assertEquals(ServiceWireConstants.FRAMEWORK_ERROR_WORKER_TIMED_OUT, failed.failureCode());
+        assertEquals(0, endpoint.staged.get());
+        assertEquals(0, f.prepareInvocations.get());
+    }
+
+    @Test
     void sourceDeadlineFailsRouteWaitAndDiscardsStaging() {
         var route = new CompletableFuture<Void>();
         var deadlines = new java.util.ArrayList<Runnable>();
@@ -852,7 +919,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         CountingEndpoint endpoint =
                 new CountingEndpoint() {
                     @Override
-                    public CompletionStage<Void> endPrepare(UUID relocationId) {
+                    public CompletionStage<Void> endPrepare(
+                            UUID relocationId, CompletionStage<Void> terminal) {
                         cleanupEntered.complete(null);
                         return cleanup;
                     }
@@ -1424,6 +1492,99 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 1,
                 fixture.endpoint.published.get(),
                 "the completed target prefix must not submit the same fence twice");
+    }
+
+    /**
+     * Golden H (canonical-wire-regressions-v1) through the production relay path: the source's
+     * CUTOVER (command 34) carries the relayed record count and the CRC-32C over the relayed
+     * frozen record bytes in relay order, and the target accepts that boundary as the whole
+     * relayed batch (spec 28 §4.4).
+     */
+    @Test
+    void cutoverBoundaryChecksumMatchesCanonicalWireRegression() throws Exception {
+        var boundary =
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(
+                                java.nio.file.Files.readString(
+                                        systems.zlink.framework.testfixtures.ZLinkWireFiles.golden(
+                                                "canonical-wire-regressions-v1.json")))
+                        .path("H");
+        var expected = boundary.path("expected");
+        var frozenRecords = new java.util.ArrayList<byte[]>();
+        boundary.path("frozenRecordHex")
+                .forEach(value -> frozenRecords.add(java.util.HexFormat.of().parseHex(value.asText())));
+        var staged = new CopyOnWriteArrayList<byte[]>();
+        CountingEndpoint endpoint =
+                new CountingEndpoint() {
+                    @Override
+                    public CompletionStage<Void> stageRelayedRecord(
+                            ZLinkSpotRetireControl.StageRequest request, byte[] frozenRecord) {
+                        staged.add(frozenRecord.clone());
+                        return CompletableFuture.completedFuture(null);
+                    }
+                };
+        var sentControls = new CopyOnWriteArrayList<byte[]>();
+        Fixture fixture =
+                fixture(
+                        endpoint,
+                        false,
+                        null,
+                        null,
+                        null,
+                        source ->
+                                (ZLinkInternalMeshNode)
+                                        Proxy.newProxyInstance(
+                                                ZLinkInternalMeshNode.class.getClassLoader(),
+                                                new Class<?>[] {ZLinkInternalMeshNode.class},
+                                                (proxy, method, args) -> {
+                                                    if (method.getName()
+                                                            .equals(
+                                                                    "sendCanonicalRelocationControl"))
+                                                        sentControls.add(
+                                                                ((byte[]) args[1]).clone());
+                                                    try {
+                                                        return method.invoke(source, args);
+                                                    } catch (InvocationTargetException failure) {
+                                                        throw failure.getCause();
+                                                    }
+                                                }));
+        var request = fixture.request(new byte[] {1});
+
+        fixture.source
+                .stage(fixture.targetRid, request, Duration.ofSeconds(2), STAGE_DEADLINE)
+                .toCompletableFuture()
+                .join();
+        for (byte[] record : frozenRecords) {
+            fixture.source
+                    .relay(fixture.targetRid, request.fence(), record, Duration.ofSeconds(2))
+                    .toCompletableFuture()
+                    .join();
+        }
+        var published =
+                fixture.source
+                        .publish(fixture.targetRid, request.fence(), Duration.ofSeconds(2))
+                        .toCompletableFuture();
+
+        var cutovers =
+                sentControls.stream()
+                        .filter(
+                                frame ->
+                                        Byte.toUnsignedInt(frame[3])
+                                                == ServiceWireConstants.COMMAND_RELOCATION_CUTOVER)
+                        .toList();
+        assertEquals(1, cutovers.size());
+        var cutover = ZLinkCanonicalRelocationProtocol.decodeCutover(cutovers.getFirst());
+        assertEquals(
+                expected.path("boundaryRecordCount").asLong(), cutover.boundaryRecordCount());
+        assertEquals(
+                expected.path("boundaryChecksumCrc32c").asLong(),
+                cutover.boundaryChecksumCrc32c());
+        published.join();
+        assertEquals(1, fixture.endpoint.published.get());
+        assertEquals(frozenRecords.size(), staged.size());
+        for (int index = 0; index < frozenRecords.size(); index++) {
+            assertArrayEquals(frozenRecords.get(index), staged.get(index));
+        }
     }
 
     @Test

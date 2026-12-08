@@ -111,6 +111,7 @@ class MessageCopyRetryContractTest {
             assertEquals(2, source.refCount());
             core.writable(core.submissions.getLast(), 0, 0);
             core.attempts.add(new CompletionNativeFixture.Attempt(SubmitResult.OK, 0, 42, true));
+            core.closeBusyDuringAdmission = true;
             FutureTask<Integer> drain = new FutureTask<>(owner::drain);
             Thread drainer = Thread.ofPlatform().start(drain);
             List<Message> acquired = new ArrayList<>();
@@ -135,6 +136,7 @@ class MessageCopyRetryContractTest {
             } finally {
                 core.releaseAdmission.countDown();
                 drainer.join(TestSupport.DEFAULT_TIMEOUT_MS);
+                core.closeBusyDuringAdmission = false;
                 closesAfterRetry = counts.closes(header);
                 Message.closeAll(acquired);
             }

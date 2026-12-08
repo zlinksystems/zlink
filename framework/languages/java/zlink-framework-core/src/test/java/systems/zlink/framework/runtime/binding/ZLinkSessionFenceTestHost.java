@@ -69,7 +69,7 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
                 .join();
         original = actors.boundSessionRoute(actor).orElseThrow();
         stream = new ZLinkJavaStreamSocket(context.createStreamSocket(), sessionNode);
-        sessions.publishStreamSession(session.sessionRid(), actor, 7, 1, stream, authority);
+        sessions.publishStreamSession(session.sessionRid(), actor, 7, 1, 1, stream, authority);
         assertTrue(relay(11, snapshot.ownerLeaseGeneration(), 7, actor.generation(), 1));
     }
 
@@ -360,7 +360,7 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
                 snapshot.ownerLeaseGeneration(),
                 actors.localNodeGeneration());
         sessions.publishStreamSession(
-                session.sessionRid(), remote, 8, 2, stream, snapshot.authorityOwnerGeneration());
+                session.sessionRid(), remote, 8, 2, 1, stream, snapshot.authorityOwnerGeneration());
         return remote;
     }
 
@@ -378,7 +378,7 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
     }
 
     public void replaceStreamBinding() {
-        sessions.publishStreamSession(session.sessionRid(), actor, 8, 1, stream, authority);
+        sessions.publishStreamSession(session.sessionRid(), actor, 8, 1, 1, stream, authority);
     }
 
     public void close() {

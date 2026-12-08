@@ -234,8 +234,8 @@ bool verify_relocating_status_closes_admission ()
     auto &target_mesh = target_services.get_required<zlink::framework::route_mesh_runtime_t> ();
     const auto peers_ready = wait_until (
       [&] {
-          return source_mesh.snapshot (host_relocation_mesh_name).ready_peer_count > 0
-                 && target_mesh.snapshot (host_relocation_mesh_name).ready_peer_count > 0;
+          return source_mesh.snapshot (host_relocation_mesh_name)->ready_peer_count > 0
+                 && target_mesh.snapshot (host_relocation_mesh_name)->ready_peer_count > 0;
       },
       std::chrono::seconds (7));
     auto &runtime = source_services.get_required<zlink::framework::framework_runtime_t> ();
@@ -339,8 +339,8 @@ bool verify_relocation_join_ignores_deadline ()
     auto &target_mesh = target_services.get_required<zlink::framework::route_mesh_runtime_t> ();
     const auto peers_ready = wait_until (
       [&] {
-          return source_mesh.snapshot (host_relocation_mesh_name).ready_peer_count > 0
-                 && target_mesh.snapshot (host_relocation_mesh_name).ready_peer_count > 0;
+          return source_mesh.snapshot (host_relocation_mesh_name)->ready_peer_count > 0
+                 && target_mesh.snapshot (host_relocation_mesh_name)->ready_peer_count > 0;
       },
       std::chrono::seconds (7));
     auto &runtime = source_services.get_required<zlink::framework::framework_runtime_t> ();
@@ -446,8 +446,8 @@ bool verify_relocation_reject_reports_requested_target ()
     auto &target_mesh = target_services.get_required<zlink::framework::route_mesh_runtime_t> ();
     const auto peers_ready = wait_until (
       [&] {
-          return source_mesh.snapshot (host_relocation_mesh_name).ready_peer_count > 0
-                 && target_mesh.snapshot (host_relocation_mesh_name).ready_peer_count > 0;
+          return source_mesh.snapshot (host_relocation_mesh_name)->ready_peer_count > 0
+                 && target_mesh.snapshot (host_relocation_mesh_name)->ready_peer_count > 0;
       },
       std::chrono::seconds (7));
     auto &runtime = source_services.get_required<zlink::framework::framework_runtime_t> ();

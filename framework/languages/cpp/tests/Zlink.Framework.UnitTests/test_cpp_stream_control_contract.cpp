@@ -337,8 +337,7 @@ int server_cases (bool debug,
         held.codec = wire::sc::codec_t::raw;
         held.name = "control.hold";
         const auto bytes = wire::sc::detail::frame_codec_t::encode (
-                             wire::sc::detail::header_codec_t{}.encode (held).value (), {},
-                             wire::sc::connector_options_t{})
+                             wire::sc::detail::header_codec_t{}.encode (held).value (), {})
                              .value ();
         auto entered = session.entered.get_future ();
         wire::asio::write (peer, wire::asio::buffer (bytes));

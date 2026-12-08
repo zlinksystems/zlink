@@ -36,10 +36,10 @@ import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -62,7 +62,11 @@ final class ZLinkActorClientMessageFollowRuntimePortTest {
     void targetJoinedSendFollowsExactCommittedSourceAndRefreshesTheNextCall() throws Exception {
         JsonNode scenario =
                 trafficScenario(
-                        fixture("framework/runtime/conformance/relocation-behavior-v1.json"),
+                        new ObjectMapper()
+                                .readTree(
+                                        Files.readString(
+                                                ZLinkWireFiles.conformance(
+                                                        "relocation-behavior-v1.json"))),
                         "message-follow-delayed-notice-next-call");
         JsonNode afterFirst = checkpoint(scenario, "afterFirstReplyBeforeNotice");
         JsonNode afterNext = checkpoint(scenario, "afterImmediateNextOperation");
@@ -481,18 +485,6 @@ final class ZLinkActorClientMessageFollowRuntimePortTest {
             }
         }
         throw new AssertionError("shared relocation fixture has no checkpoint " + name);
-    }
-
-    private static JsonNode fixture(String relativePath) throws Exception {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve(relativePath);
-            if (Files.isRegularFile(candidate)) {
-                return new ObjectMapper().readTree(Files.readString(candidate));
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared relocation fixture was not found: " + relativePath);
     }
 
     private static CompletableFuture<Void> preparePeer(

@@ -61,6 +61,9 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    정확히 같은지 검증하고, Core 릴리스 아카이브(`scripts/local-package/core/fetch-release.sh`)를 받아
    빌드·테스트·패키징한다. CI에서 Core를 다시 빌드하지 않는다.
 3. Framework: 대상 언어 VERSION을 갱신하고 `framework-<language>/vA.B.C` 태그를 push한다.
+   Framework Node의 릴리스 사전 검사는 `sync-unity-webgl-package.mjs --check`만 실행해 Unity WebGL jspre의 일치 여부를 확인한다.
+   `npm ci` 전에 `bash scripts/local-package/build-wsl.sh node`와 `bash scripts/local-package/http-client/build-wsl.sh node`를 차례로 실행해 binding·http-client 로컬 tgz를 만든다.
+   검사 전에 `framework/languages/node`에서 `npm ci && node scripts/esbuild-bundle.mjs packages/stream-connector/src/index.ts --bundle --format=iife --global-name=ZlinkStreamConnectorBundle --platform=browser --target=es2019 --supported:bigint=true --outfile=packages/stream-connector/dist/browser/index.global.js`로 브라우저 IIFE 번들을 만든다.
    C++·Node·JVM은 `framework-release.yml`, .NET은 `release-dotnet.yml`이 해당 언어 패키지만
    배포한다. 워크플로우는 pin한 binding 패키지가 레지스트리에서 실제로 제공될 때까지 기다린다.
    C++는 태그 전에 릴리스 브랜치에서 레시피를 쓴다(#1941). 버전 갱신을 커밋한 뒤
@@ -89,7 +92,9 @@ Python·Go·Rust binding은 `bindings-release.yml`에 job이 있으나 공개 �
    `framework/languages/node`의 `tutorial`·`tutorial/StreamClient`·`tutorial/HttpClient`·
    `quickstart`에서 `npm install --package-lock-only`로 lockfile을 다시 만들어 `main`에 넣는다.
    릴리스 bump는 `package.json`만 올리며, 새 버전을 가리키는 lockfile은 패키지가 게시된 뒤에만
-   만들 수 있다(#1002).
+   만들 수 있다(#1002). 따라서 이전 릴리스의 게시 뒤 lock 재생성 여부는 새 릴리스 bump를 시작할 때
+   `main`에서 `python3 scripts/local-package/sync-version.py --check --check-node-locks`로 별도 확인한다.
+   이 검사는 게시 뒤 동기화 상태를 확인하므로 릴리스 준비 PR에서 실행하는 기본 `--check`에는 포함하지 않는다.
 
 dispatch 예시:
 
@@ -168,7 +173,7 @@ Conan pin은 커밋된 lockfile의 recipe revision과 플랫폼 파일의 packag
 
 ## 8. CI(검증) 워크플로우
 
-배포와 별개로 도는 검증이다. **모두 `workflow_dispatch` 전용이며 push·PR로 자동 실행되지 않는다.**
+배포와 별개로 도는 검증이다. **대부분 `workflow_dispatch`로만 돈다.** 자동으로 도는 것은 언어별 워크플로의 schedule과 `mergify/**` 배치 push, `*-main-cache.yml`의 main push, 그리고 C++ 경로가 바뀐 main push 뒤 `framework-cpp.yml`을 한 번 돌리는 `framework-cpp-main-verify.yml`(#6699)이다.
 돌리려면 `gh workflow run <파일> --ref <브랜치>`로 띄운다. framework CI는 공개된 binding 패키지와
 Core 릴리스 아카이브만 사용하며, e2e는 `cross-language`만 포함한다. 7개 샘플(Bingo·DeliveryDispatch·GameQuest·ShoppingMall·SupportChat·
 TicTacToe·ZoneWorld)도 framework 빌드·CI·배포에 포함하지 않는다. 샘플은 로컬 gate
@@ -178,6 +183,7 @@ TicTacToe·ZoneWorld)도 framework 빌드·CI·배포에 포함하지 않는다.
 | 워크플로우 | 대상 | 매트릭스 |
 | --- | --- | --- |
 | `framework-cpp.yml` | C++ framework unit·contract 테스트 | ubuntu-24.04 |
+| `framework-cpp-main-verify.yml` | C++ 경로가 바뀐 main push 뒤 `framework-cpp.yml`(Linux)을 돌린다. 성공하면 main sccache·vcpkg cache도 저장한다 | ubuntu-24.04 |
 | `framework-dotnet.yml` | .NET framework unit·contract·stream connector 테스트 | 4 RID(win-x64·linux-x64·linux-arm64·osx-arm64) × net8.0 Debug / net10.0 Release |
 | `framework-node.yml` | Node framework gate, Chromium STREAM e2e, Node↔.NET cross-language smoke | 4 플랫폼(win-x64·linux-x64·linux-arm64·darwin-arm64) × Node 20/22 |
 | `pr-verify.yml` | Core ctest와 binding smoke, Java framework unit·contract 테스트, Windows x64 정적 계약 | ubuntu-24.04, Windows 정적 계약만 windows-2022 |

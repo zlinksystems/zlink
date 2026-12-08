@@ -12,12 +12,12 @@ import { RoleConfig } from '../shared/contracts';
 import { Measurement } from '../shared/measurement';
 import { port } from '../server-support/endpoints';
 import { ObjectsReadiness, runRole } from '../server-support/server-application';
-import { ChannelEchoHandler, ChannelEchoOnlyScenario } from './channel-echo-only-scenario';
+import { ChannelEchoHandler, ChannelEchoOnlyScenario, ChannelSendHandler } from './channel-echo-only-scenario';
 
 // §11.2 role host: manual RouteMesh or ClientServer, no Store and no objects.
 export async function runChannelEchoOnly(config: RoleConfig): Promise<void> {
   if (config.role !== 'channel')
-    throw new Error('ChannelServer supports the channel-echo-only source and target.');
+    throw new Error('ChannelServer requires the channel role.');
   const measurement = new Measurement(config, config.source);
   const readiness = config.source
     ? new ObjectsReadiness(false, 'The Channel target probe has not completed.')
@@ -28,7 +28,7 @@ export async function runChannelEchoOnly(config: RoleConfig): Promise<void> {
     {
       config,
       objects: readiness,
-      providers: [ChannelEchoHandler],
+      providers: [ChannelEchoHandler, ChannelSendHandler],
       configureFramework: (builder) => {
         if (config.topology === 'routemesh') {
           const mesh = builder
@@ -46,13 +46,12 @@ export async function runChannelEchoOnly(config: RoleConfig): Promise<void> {
         } else if (config.topology === 'clientserver') {
           const channel = builder.addClientServerChannel(config.channelName!);
           if (config.source) channel.client().connect(config.peerEndpoint!);
-          else
-            channel
-              .server()
-              .listen(port(listenerEndpoint))
-              .setBindHost('127.0.0.1')
-              .setAdvertiseHost('127.0.0.1')
-              .addRequestHandler('PerfEchoRequest', ChannelEchoHandler);
+          else {
+            const server = channel.server().listen(port(listenerEndpoint))
+              .setBindHost('127.0.0.1').setAdvertiseHost('127.0.0.1');
+            if (config.mode === 'send') server.addSendHandler('PerfEchoRequest', ChannelSendHandler);
+            else server.addRequestHandler('PerfEchoRequest', ChannelEchoHandler);
+          }
         } else throw new Error('Unsupported channel topology.');
       },
       workload: () => scenario?.run,

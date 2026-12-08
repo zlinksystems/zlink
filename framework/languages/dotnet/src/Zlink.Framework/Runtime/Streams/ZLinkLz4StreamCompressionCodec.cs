@@ -9,23 +9,14 @@ internal sealed class ZLinkLz4StreamCompressionCodec : IZlinkStreamCompressionCo
         return ZlinkStreamLz4PayloadCodec.Compress(payload);
     }
 
-    public static ReadOnlyMemory<byte> DecompressPayload(
-        ReadOnlyMemory<byte> payload,
-        int maxDecompressedPayloadSize
-    )
+    public static ReadOnlyMemory<byte> DecompressPayload(ReadOnlyMemory<byte> payload)
     {
-        if (
-            !ZlinkStreamLz4PayloadCodec.TryDecompress(
-                payload,
-                maxDecompressedPayloadSize,
-                out var decompressed
-            )
-        )
-            throw new InvalidOperationException(
-                "LZ4 decoded stream payload exceeds maximum stream payload size."
-            );
+        return ZlinkStreamLz4PayloadCodec.Decompress(payload);
+    }
 
-        return decompressed;
+    public static long GetDecompressedSize(ReadOnlyMemory<byte> payload)
+    {
+        return ZlinkStreamLz4PayloadCodec.GetDecompressedSize(payload);
     }
 
     public ReadOnlyMemory<byte> Compress(ReadOnlyMemory<byte> payload)
@@ -33,11 +24,8 @@ internal sealed class ZLinkLz4StreamCompressionCodec : IZlinkStreamCompressionCo
         return CompressPayload(payload);
     }
 
-    public ReadOnlyMemory<byte> Decompress(
-        ReadOnlyMemory<byte> payload,
-        int maxDecompressedPayloadSize
-    )
+    public ReadOnlyMemory<byte> Decompress(ReadOnlyMemory<byte> payload)
     {
-        return DecompressPayload(payload, maxDecompressedPayloadSize);
+        return DecompressPayload(payload);
     }
 }

@@ -3,7 +3,8 @@ import type {
   ZLinkClientServerRuntime,
   ZLinkMessageContext,
   ZLinkRouteClient,
-  ZLinkRouteMeshRuntime
+  ZLinkRouteMeshRuntime,
+  ZLinkSendHandler
 } from '@zlink-systems/framework';
 import { PerfClock } from '../shared/clock';
 import { DecimalText, PerfEchoReply, PerfEchoRequest, RoleConfig } from '../shared/contracts';
@@ -56,23 +57,29 @@ export class ChannelEchoOnlyScenario {
       );
       this.sequences = new Array<number>(config.workload.logicalStreams as number).fill(0);
       const request = measurement.request(0, ++this.sequences[0], true);
-      const reply = await this.client
-        .requestToChannel(config.channelName!, request)
-        .timeout(measurement.callTimeout())
-        .submit<PerfEchoReply>(AbortSignal.timeout(timeoutMs));
-      PayloadPattern.validateIdentity(request, reply);
-      measurement.pattern.validate(reply.payload);
-      measurement.setupEvidence = [
-        {
-          kind: 'typedProbeEcho',
-          source: 'ZLinkRouteClient.requestToChannel.submit<PerfEchoReply>',
-          observedValue: {
-            correlationId: request.correlationId,
-            receivedTicks: reply.receivedTicks,
-            clockDomainId: reply.clockDomainId
+      if (config.mode === 'send') {
+        await this.client.sendToChannel(config.channelName!, request).submit();
+        measurement.setupEvidence = [{ kind: 'sendAdmission',
+          source: 'ZLinkRouteClient.sendToChannel.submit', observedValue: request.correlationId }];
+      } else {
+        const reply = await this.client
+          .requestToChannel(config.channelName!, request)
+          .timeout(measurement.callTimeout())
+          .submit<PerfEchoReply>(AbortSignal.timeout(timeoutMs));
+        PayloadPattern.validateIdentity(request, reply);
+        measurement.pattern.validate(reply.payload);
+        measurement.setupEvidence = [
+          {
+            kind: 'typedProbeEcho',
+            source: 'ZLinkRouteClient.requestToChannel.submit<PerfEchoReply>',
+            observedValue: {
+              correlationId: request.correlationId,
+              receivedTicks: reply.receivedTicks,
+              clockDomainId: reply.clockDomainId
+            }
           }
-        }
-      ];
+        ];
+      }
       this.readiness.set(true, '', [
         {
           kind: 'channelTarget',
@@ -100,9 +107,18 @@ export class ChannelEchoOnlyScenario {
     const { config, measurement } = this;
     if (!measurement.canIssue) return;
     let request = measurement.request(stream, ++this.sequences[stream]);
-    const started = measurement.beginOperation();
+    const started = measurement.beginOperation(config.mode === 'send' ? 'send' : 'request');
     if (started === undefined) return;
     request = request.with({ sentTicks: DecimalText.of(started) });
+    if (config.mode === 'send') {
+      try {
+        await this.client.sendToChannel(config.channelName!, request).submit();
+        measurement.completeOperation(started);
+      } catch (error) {
+        measurement.completeOperation(started, error);
+      }
+      return;
+    }
     const pending = this.client
       .requestToChannel(config.channelName!, request)
       .timeout(measurement.callTimeout())
@@ -116,6 +132,24 @@ export class ChannelEchoOnlyScenario {
       .catch((error: unknown) => measurement.completeOperation(started, error));
     // Admission failure shares the reply failure, whose outcome is recorded once.
     await pending.admitted.catch(() => completion);
+  }
+}
+
+@Injectable()
+export class ChannelSendHandler implements ZLinkSendHandler<PerfEchoRequest> {
+  constructor(@Inject(Measurement) private readonly measurement: Measurement) {}
+
+  async handle(request: PerfEchoRequest, _context: ZLinkMessageContext): Promise<void> {
+    this.measurement.handlerEnter();
+    try {
+      this.measurement.validateRequest(request);
+      this.measurement.recordFirstSendProbe(request.correlationId);
+    } catch (error) {
+      this.measurement.recordDiagnostic(error);
+      throw error;
+    } finally {
+      this.measurement.handlerExit();
+    }
   }
 }
 

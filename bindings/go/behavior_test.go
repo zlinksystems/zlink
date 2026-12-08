@@ -805,6 +805,50 @@ func TestSubSubscribeAggregateRoundTrip(t *testing.T) {
 	if got := string(msg.Data()); got != "42.5" {
 		t.Fatalf("payload = %q, want %q", got, "42.5")
 	}
+	if err := msg.Close(); err != nil {
+		t.Fatalf("received part Close() error = %v", err)
+	}
+	if got := msg.Data(); got != nil {
+		t.Fatalf("received part Data() after Close() = %v, want nil", got)
+	}
+}
+
+func TestReceivedPartMoveClearsData(t *testing.T) {
+	ctx := newContext(t)
+	defer ctx.Close()
+
+	endpoint := inprocEndpoint("pubsub-received-move")
+	pubSocket, _ := ctx.PubSocket()
+	subSocket, _ := ctx.SubSocket()
+	defer pubSocket.Close()
+	defer subSocket.Close()
+
+	_ = pubSocket.Bind(endpoint)
+	_ = subSocket.Connect(endpoint)
+	_ = subSocket.SetSubscription("market.")
+	_ = subSocket.SetReceiveTimeout(5 * time.Second)
+
+	if _, err := pubSocket.Publish("market.price").Message(newMessage(t, "42.5")).Submit(context.Background()); err != nil {
+		t.Fatalf("Publish() error = %v", err)
+	}
+	var received zlink.TopicMessage
+	if ok, err := subSocket.Subscribe(&received, zlink.RecvFlagsNone); err != nil || !ok {
+		t.Fatalf("Subscribe() = %v, %v", ok, err)
+	}
+	defer received.Close()
+	part, err := received.SinglePartOrError()
+	if err != nil {
+		t.Fatalf("SinglePartOrError() error = %v", err)
+	}
+	if got := string(part.Data()); got != "42.5" {
+		t.Fatalf("received payload = %q, want %q", got, "42.5")
+	}
+	if _, err := pubSocket.Publish("market.echo").MoveMessage(part).Submit(context.Background()); err != nil {
+		t.Fatalf("Publish().MoveMessage() error = %v", err)
+	}
+	if got := part.Data(); got != nil {
+		t.Fatalf("received part Data() after move = %v, want nil", got)
+	}
 }
 
 func TestSubSubscribeLongTopics(t *testing.T) {

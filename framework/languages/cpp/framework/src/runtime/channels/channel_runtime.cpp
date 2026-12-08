@@ -882,11 +882,6 @@ void channel_runtime_t::mark_auto_connect_active ()
     _state->lane.run_checked ([&] { _state->auto_connect_active = true; }).get ();
 }
 
-bool channel_runtime_t::auto_connect_active () const
-{
-    return _state->lane.run_checked ([&] { return _state->auto_connect_active; }).get ();
-}
-
 void channel_runtime_t::drain () noexcept
 {
     _state->lane.run_checked ([&] { outbound_request_controller_t (*_state).drain (); }).get ();

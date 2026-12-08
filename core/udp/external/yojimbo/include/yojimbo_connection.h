@@ -67,7 +67,7 @@ namespace yojimbo
 
         void ReleaseMessage( Message * message );
 
-        bool GeneratePacket( void * context, uint16_t packetSequence, uint8_t * packetData, int maxPacketBytes, int & packetBytes );
+        bool GeneratePacket( void * context, uint16_t packetSequence, uint8_t * packetData, int maxPacketBytes, int & packetBytes, UnreliablePacketSource * source = nullptr );
 
         bool ProcessPacket( void * context, uint16_t packetSequence, const uint8_t * packetData, int packetBytes );
 

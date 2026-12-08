@@ -7,14 +7,13 @@ import java.util.AbstractList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import systems.zlink.TestSupport;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.Zlink;
-import systems.zlink.contracts.errors.CloseResult;
-import systems.zlink.contracts.errors.ZlinkCloseException;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.PubSocket;
@@ -25,13 +24,13 @@ import systems.zlink.runtime.nativeapi.NativeErrno;
 
 class PublishCloseAdmissionContractTest {
     @Test
-    void preparingPublishKeepsHandleAndPermitsAnotherPublish()
+    void preparingPublishObservesCoreShutdownAndPermitsAnotherPublish()
         throws Exception {
         assertAdmission(SendFlag.NONE);
     }
 
     @Test
-    void preparingNoWaitPublishKeepsHandleAndPermitsAnotherPublish()
+    void preparingNoWaitPublishObservesCoreShutdownAndPermitsAnotherPublish()
         throws Exception {
         assertAdmission(SendFlag.DONTWAIT);
     }
@@ -92,18 +91,20 @@ class PublishCloseAdmissionContractTest {
                 concurrent.get(TestSupport.DEFAULT_TIMEOUT_MS,
                     TimeUnit.MILLISECONDS);
                 assertFalse(blocked.isDone());
-                ZlinkCloseException busy = assertThrows(
-                    ZlinkCloseException.class, pub::close);
-                assertEquals(CloseResult.BUSY, busy.getResult());
-                assertEquals(NativeErrno.EBUSY, busy.getNativeErrno());
+                pub.close();
             } finally {
                 release.countDown();
                 sender.join(TestSupport.DEFAULT_TIMEOUT_MS);
                 if (other != null)
                     other.join(TestSupport.DEFAULT_TIMEOUT_MS);
             }
-            blocked.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            pub.close();
+            ExecutionException failure = assertThrows(ExecutionException.class,
+                () -> blocked.get(TestSupport.DEFAULT_TIMEOUT_MS,
+                    TimeUnit.MILLISECONDS));
+            ZlinkSubmitException terminated = assertInstanceOf(
+                ZlinkSubmitException.class, failure.getCause());
+            assertEquals(SubmitResult.TERMINATED, terminated.getResult());
+            assertEquals(NativeErrno.ESHUTDOWN, terminated.getNativeErrno());
         }
     }
 
