@@ -91,6 +91,7 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
                                  uint64_t generation_);
     int set_transport_lane_count (unsigned char lane_count_);
     int request_transport_pair_owner_decision (int peer_socket_type_);
+    int acquire_transport_pair_owner_progress ();
     bool claim_transport_pair_owner_request (uint64_t connection_id_,
                                              uint64_t pair_id_,
                                              uint64_t generation_);

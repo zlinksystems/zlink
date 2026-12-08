@@ -247,7 +247,7 @@ int zlink::session_base_t::request_transport_pair_owner_decision (
         _transport_pair_owner_generation = generation;
     }
 
-    if (_socket->acquire_transport_pair_owner_progress () != 0) {
+    if (acquire_transport_pair_owner_progress () != 0) {
         const int progress_errno = errno;
         std::lock_guard<std::mutex> lock (_transport_pair_owner_sync);
         if (_transport_pair_owner_request_state == transport_pair_owner_pending
@@ -258,11 +258,6 @@ int zlink::session_base_t::request_transport_pair_owner_decision (
         errno = progress_errno;
         return -1;
     }
-    {
-        std::lock_guard<std::mutex> lock (_transport_pair_owner_sync);
-        _transport_pair_owner_progress_held = true;
-    }
-
     // Reserve the response command before publishing the request. The socket
     // owner sends exactly one decision on every path without incrementing this
     // session again.
@@ -329,6 +324,17 @@ void zlink::session_base_t::process_transport_pair_owner_decision (
     _engine->transport_lane_count_decided (lane_count_, error_number_);
     if (error_number_ != 0)
         release_transport_pair_owner_progress_if_held ();
+}
+
+int zlink::session_base_t::acquire_transport_pair_owner_progress ()
+{
+    if (_socket->acquire_transport_pair_owner_progress () != 0)
+        return -1;
+
+    std::lock_guard<std::mutex> lock (_transport_pair_owner_sync);
+    zlink_assert (!_transport_pair_owner_progress_held);
+    _transport_pair_owner_progress_held = true;
+    return 0;
 }
 
 void zlink::session_base_t::release_transport_pair_owner_progress_if_held ()
@@ -748,6 +754,14 @@ void zlink::session_base_t::process_term (int linger_)
     }
     if (linger_ == 0)
         finish_termination (true);
+
+    // A peer close can reach this accepted ROUTER after its READY lease
+    // expired. Restart the owner through pipe_term publication. The idle
+    // detach check then keeps it available while the pipe awaits its ACK.
+    transport_pair_owner_progress_scope_t progress (_socket);
+    if (!_active && options.type == ZLINK_CORE_SOCKET_ROUTER)
+        *progress.held_state () =
+          _socket->acquire_transport_pair_owner_progress () == 0;
 
     // Without an engine there is no consumer for the queued tail.
     _pipe->terminate (linger_ != 0 && _engine != NULL);
