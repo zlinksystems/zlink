@@ -19,14 +19,6 @@ class udp_stream_peer_t
     int submit (uint8_t channel_, uint16_t generation_, uint16_t header_length_,
                 const void *body_, size_t size_)
     {
-        if (size_ > max_unreliable_body) {
-            errno = EMSGSIZE;
-            return -1;
-        }
-        if (!body_ || size_ == 0 || header_length_ > size_) {
-            errno = EINVAL;
-            return -1;
-        }
         std::lock_guard<std::mutex> guard (_mutex);
         if (!_connected) {
             errno = ENOTCONN;

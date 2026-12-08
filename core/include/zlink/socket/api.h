@@ -253,13 +253,16 @@ ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
 
 typedef struct zlink_stream_udp_message_info_t
 {
+    uint32_t size;
     uint32_t sequence;
     uint16_t binding_generation;
     uint8_t channel;
     uint8_t unreliable;
 } zlink_stream_udp_message_info_t;
 
-/* Pass the header from zlink_stream_recv_packet. A reliable header returns zeroed info. */
+/* Pass the header from zlink_stream_recv_packet and set info_->size to
+ * sizeof (*info_) before calling. Reliable headers return zero in every
+ * field except size. */
 ZLINK_EXPORT zlink_config_result_t zlink_stream_get_udp_message_info (
   const zlink_msg_t *header_, zlink_stream_udp_message_info_t *info_);
 

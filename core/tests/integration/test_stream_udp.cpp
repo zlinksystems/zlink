@@ -319,8 +319,12 @@ void test_udp_reliable (loss_link_t *loss_)
         TEST_ASSERT_EQUAL_UINT (frame.size () - 7, zlink_msg_size (&body));
         TEST_ASSERT_EQUAL_MEMORY (frame.data () + 7, zlink_msg_data (&body), frame.size () - 7);
         zlink_stream_udp_message_info_t info = {};
+        info.size = sizeof info;
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_stream_get_udp_message_info (&header, &info));
         TEST_ASSERT_EQUAL_UINT (0, info.unreliable);
+        TEST_ASSERT_EQUAL_UINT (0, info.channel);
+        TEST_ASSERT_EQUAL_UINT (0, info.binding_generation);
+        TEST_ASSERT_EQUAL_UINT32 (0, info.sequence);
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&header));
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&body));
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init (&header));
@@ -352,7 +356,7 @@ void test_udp_reliable (loss_link_t *loss_)
                               ready.routing_id.size);
     const uint8_t body_byte = 1;
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, zlink_stream_send_unreliable (
-      fixture.stream, &ready.routing_id, 7, 0, 0, &body_byte, 1));
+      fixture.stream, &ready.routing_id, 7, 0, 1, &body_byte, 1));
     TEST_ASSERT_EQUAL_INT (ENOTCONN, errno);
 }
 
@@ -386,7 +390,7 @@ void test_unbind_closes_peer_and_releases_port ()
                               ready.routing_id.size);
     const uint8_t body_byte = 1;
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_CONNECTED, zlink_stream_send_unreliable (
-      fixture.stream, &ready.routing_id, 7, 0, 0, &body_byte, 1));
+      fixture.stream, &ready.routing_id, 7, 0, 1, &body_byte, 1));
     TEST_ASSERT_EQUAL_INT (ENOTCONN, errno);
 }
 
@@ -461,6 +465,15 @@ void test_unreliable_channels ()
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT, zlink_stream_send_unreliable (
       fixture.stream, &ready.routing_id, 7, 0, 3, first, sizeof first));
     TEST_ASSERT_EQUAL_INT (EINVAL, errno);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT, zlink_stream_send_unreliable (
+      fixture.stream, &ready.routing_id, 7, 0, 1, nullptr, sizeof first));
+    TEST_ASSERT_EQUAL_INT (EINVAL, errno);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT, zlink_stream_send_unreliable (
+      fixture.stream, &ready.routing_id, 7, 0, 1, first, 0));
+    TEST_ASSERT_EQUAL_INT (EINVAL, errno);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT, zlink_stream_send_unreliable (
+      fixture.stream, &ready.routing_id, 7, 0, 0, first, sizeof first));
+    TEST_ASSERT_EQUAL_INT (EINVAL, errno);
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_HANDLE, zlink_stream_send_unreliable (
       nullptr, &ready.routing_id, 7, 0, 1, first, sizeof first));
     TEST_ASSERT_EQUAL_INT (EFAULT, errno);
@@ -504,6 +517,7 @@ void test_unreliable_channels ()
     TEST_ASSERT_EQUAL_UINT (sizeof latest, zlink_msg_size (&body));
     TEST_ASSERT_EQUAL_MEMORY (latest, zlink_msg_data (&body), sizeof latest);
     zlink_stream_udp_message_info_t info = {};
+    info.size = sizeof info;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_stream_get_udp_message_info (&header, &info));
     TEST_ASSERT_EQUAL_UINT (1, info.unreliable);
     TEST_ASSERT_EQUAL_UINT (0, info.channel);

@@ -191,12 +191,6 @@ int zlink::socket_base_t::bind (const char *endpoint_uri_)
         return -1;
     }
 
-    if (options.type == ZLINK_CORE_SOCKET_STREAM
-        && options.stream_recv_mode == ZLINK_STREAM_RECV_MODE_UNSPECIFIED) {
-        errno = EINVAL;
-        return -1;
-    }
-
     int rc = process_commands (0, false);
     if (unlikely (rc != 0))
         return -1;
@@ -204,6 +198,12 @@ int zlink::socket_base_t::bind (const char *endpoint_uri_)
     std::string protocol;
     std::string address;
     if (parse_uri (endpoint_uri_, protocol, address) || check_protocol (protocol)) {
+        return -1;
+    }
+
+    if (options.type == ZLINK_CORE_SOCKET_STREAM
+        && options.stream_recv_mode == ZLINK_STREAM_RECV_MODE_UNSPECIFIED) {
+        errno = EINVAL;
         return -1;
     }
 

@@ -17,6 +17,7 @@ internal unsafe struct ZlinkMsg
 [StructLayout(LayoutKind.Sequential)]
 internal struct ZlinkStreamUdpMessageInfo
 {
+    internal uint Size;
     internal uint Sequence;
     internal ushort BindingGeneration;
     internal byte Channel;

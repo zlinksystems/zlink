@@ -174,6 +174,7 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_zmp_ws_wss
   ${INTEGRATION_TEST_ROOT}/test_stream_socket
   ${INTEGRATION_TEST_ROOT}/test_stream_packet_progress
+  ${INTEGRATION_TEST_ROOT}/test_stream_udp_contract
   ${INTEGRATION_TEST_ROOT}/test_stream_threadsafe
   ${INTEGRATION_TEST_ROOT}/test_stream_multiclient_delivery
   ${INTEGRATION_TEST_ROOT}/test_stream_concurrent_pull_send

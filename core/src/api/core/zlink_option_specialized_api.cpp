@@ -252,7 +252,7 @@ zlink_config_result_t zlink_set_stream_option (void *handle_,
 {
     const int socket_option = map_stream_option (option_);
     if (socket_option < 0)
-        return ZLINK_CONFIG_INVALID_ARGUMENT;
+        return zlink::config_result_internal::from_errno (errno);
 
     return set_socket_only_option (handle_, socket_option, ZLINK_CORE_SOCKET_STREAM,
                                    ZLINK_CORE_SOCKET_STREAM, optval_, optvallen_);
@@ -265,7 +265,7 @@ zlink_config_result_t zlink_get_stream_option (void *handle_,
 {
     const int socket_option = map_stream_option (option_);
     if (socket_option < 0)
-        return ZLINK_CONFIG_INVALID_ARGUMENT;
+        return zlink::config_result_internal::from_errno (errno);
 
     return get_socket_only_option (handle_, socket_option, ZLINK_CORE_SOCKET_STREAM,
                                    ZLINK_CORE_SOCKET_STREAM, optval_, optvallen_);

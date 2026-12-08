@@ -1166,16 +1166,14 @@ bool zlink::stream_t::xsend_writable_target_for_pipe (
 
 #ifdef ZLINK_HAVE_UDP
 int zlink::stream_t::send_unreliable (
-  const zlink_routing_id_t &target_, uint8_t channel_, uint16_t generation_,
+  const zlink_routing_id_t *target_, uint8_t channel_, uint16_t generation_,
   uint16_t header_length_, const void *body_, size_t size_)
 {
-    if (target_.size != sizeof (uint32_t)) {
-        errno = EINVAL;
+    socket_public_api_scope_t admission (lifecycle_coordinator ());
+    if (!admission.acquired ()) {
+        errno = EFAULT;
         return -1;
     }
-    socket_public_api_scope_t admission (lifecycle_coordinator ());
-    if (!admission.acquired ())
-        return -1;
     std::shared_ptr<udp_stream_peer_t> peer;
     {
         socket_public_api_lock_scope_t guard (lifecycle_coordinator ());
@@ -1183,7 +1181,19 @@ int zlink::stream_t::send_unreliable (
             errno = ETERM;
             return -1;
         }
-        const uint32_t rid = get_uint32 (target_.data);
+        if (size_ > udp_stream_peer_t::max_unreliable_body) {
+            errno = EMSGSIZE;
+            return -1;
+        }
+        if (!body_ || size_ == 0 || header_length_ == 0 || header_length_ > size_) {
+            errno = EINVAL;
+            return -1;
+        }
+        if (!target_ || target_->size != sizeof (uint32_t)) {
+            errno = ENOTCONN;
+            return -1;
+        }
+        const uint32_t rid = get_uint32 (target_->data);
         pipe_t *const route = find_route (route_shard_for (rid), rid);
         if (!route || route->stream_route_closed () || !route->is_lifecycle_active ()) {
             errno = ENOTCONN;

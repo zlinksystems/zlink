@@ -114,7 +114,7 @@ internal static partial class NativeMethods
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
     internal static extern int zlink_stream_get_udp_message_info(
-        in ZlinkMsg header, out ZlinkStreamUdpMessageInfo info);
+        in ZlinkMsg header, ref ZlinkStreamUdpMessageInfo info);
 
     [DllImport(LibraryName, CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
     internal static extern unsafe int zlink_stream_recv_packet(IntPtr stream,

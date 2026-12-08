@@ -101,11 +101,17 @@ zlink_config_result_t zlink_stream_get_udp_message_info (
   const zlink_msg_t *header_, zlink_stream_udp_message_info_t *info_)
 {
     const auto *message = reinterpret_cast<const zlink::msg_t *> (header_);
-    if (!message || !message->check () || !info_) {
+    if (!message || !message->check () || !info_ || info_->size < sizeof (*info_)) {
         errno = EINVAL;
         return ZLINK_CONFIG_INVALID_ARGUMENT;
     }
-    *info_ = message->stream_udp_message_info ();
+#ifdef ZLINK_HAVE_UDP
+    auto info = message->stream_udp_message_info ();
+#else
+    zlink_stream_udp_message_info_t info = {};
+#endif
+    info.size = info_->size;
+    *info_ = info;
     return ZLINK_CONFIG_OK;
 }
 
