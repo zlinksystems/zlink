@@ -857,3 +857,18 @@ zlink::atomic_counter_t *zlink::msg_t::refcnt ()
             return NULL;
     }
 }
+
+void zlink::msg_t::set_stream_udp_message_info (
+  const zlink_stream_udp_message_info_t &info_)
+{
+    initialize_auxiliary ();
+    _u.base.auxiliary.stream_udp.type = auxiliary_stream_udp;
+    _u.base.auxiliary.stream_udp.info = info_;
+}
+
+zlink_stream_udp_message_info_t zlink::msg_t::stream_udp_message_info () const
+{
+    if (_u.base.auxiliary.bytes[0] == auxiliary_stream_udp)
+        return _u.base.auxiliary.stream_udp.info;
+    return {};
+}

@@ -165,7 +165,12 @@ typedef enum zlink_sub_option_t
 typedef enum zlink_stream_option_t
 {
     ZLINK_STREAM_OPT_NOTIFY = 0x3501,
-    ZLINK_STREAM_OPT_RECV_MODE = 0x3502
+    ZLINK_STREAM_OPT_RECV_MODE = 0x3502,
+    ZLINK_STREAM_OPT_UDP_PRIVATE_KEY = 0x3503,
+    ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY = 0x3504,
+    ZLINK_STREAM_OPT_UDP_PROTOCOL_ID = 0x3505,
+    ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY = 0x3506,
+    ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS = 0x3507
 } zlink_stream_option_t;
 
 typedef enum zlink_stream_recv_mode_t

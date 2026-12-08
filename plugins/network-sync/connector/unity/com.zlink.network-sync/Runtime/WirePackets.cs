@@ -57,13 +57,51 @@ namespace Zlink.NetworkSync
         public ulong T1Us { get; set; }
     }
 
-    internal sealed class NetworkSyncSnapshotV1<TState>
+    internal sealed class NetworkSyncSnapshotV1<TState> : IJsonOnDeserialized
     {
+        private TState? _state;
+        private JsonElement _delta;
+        private ulong? _baseTick;
+
         [JsonRequired, JsonPropertyName("anchor")]
         public MatchTimelineAnchor Anchor { get; set; } = null!;
 
-        [JsonRequired, JsonPropertyName("state")]
-        public TState? State { get; set; }
+        /// <summary>Full state. Absent when the snapshot carries a delta.</summary>
+        [JsonPropertyName("state"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public TState? State
+        {
+            get => _state;
+            set
+            {
+                _state = value;
+                HasState = true;
+            }
+        }
+
+        [JsonIgnore]
+        public bool HasState { get; private set; }
+
+        /// <summary>Tick of the baseline the delta applies to. Present only with <see cref="Delta"/>.</summary>
+        [JsonPropertyName("base_tick"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ulong? BaseTick
+        {
+            get => _baseTick;
+            set => _baseTick = value ?? throw new JsonException("base_tick must not be null.");
+        }
+
+        [JsonPropertyName("delta"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public JsonElement Delta
+        {
+            get => _delta;
+            set
+            {
+                _delta = value;
+                HasDelta = true;
+            }
+        }
+
+        [JsonIgnore]
+        public bool HasDelta { get; private set; }
 
         [JsonRequired, JsonPropertyName("last_action_id")]
         public ulong? LastActionId { get; set; }
@@ -76,6 +114,19 @@ namespace Zlink.NetworkSync
 
         [JsonRequired, JsonPropertyName("input_feedback")]
         public InputFeedback? InputFeedback { get; set; }
+
+        public void OnDeserialized()
+        {
+            if (HasState)
+            {
+                if (HasDelta || BaseTick is not null)
+                    throw new JsonException("A snapshot carries either state or base_tick with delta.");
+            }
+            else if (!HasDelta || BaseTick is null)
+            {
+                throw new JsonException("A snapshot without state needs both base_tick and delta.");
+            }
+        }
     }
 
     internal sealed class NetworkSyncPongV1
@@ -127,6 +178,7 @@ namespace Zlink.NetworkSync
     internal sealed class MatchTimelineAnchor
     {
         private ulong _tickUs;
+        private ulong? _snapshotUs;
 
         [JsonRequired, JsonPropertyName("match_id")]
         public string MatchId { get; set; } = null!;
@@ -146,6 +198,19 @@ namespace Zlink.NetworkSync
 
         [JsonRequired, JsonPropertyName("since_tick_us")]
         public ulong SinceTickUs { get; set; }
+
+        /// <summary>Optional snapshot period announced by the server.</summary>
+        [JsonPropertyName("snapshot_us"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ulong? SnapshotUs
+        {
+            get => _snapshotUs;
+            set => _snapshotUs = value switch
+            {
+                null => throw new JsonException("snapshot_us must not be null."),
+                0 => throw new JsonException("snapshot_us must be positive."),
+                _ => value,
+            };
+        }
     }
 
     internal sealed class InputFeedback

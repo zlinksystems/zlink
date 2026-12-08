@@ -3,7 +3,6 @@ package perfcommon
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"os"
 	"sync/atomic"
@@ -37,55 +36,23 @@ func MeasurementPartCount() int {
 	return measurementParts
 }
 
-func SubmitMeasurement(op zlink.PublishOp, message *zlink.Message, flags zlink.SendFlags) (bool, error) {
-	submit := op.MoveMessage(message)
+// MeasurementParts appends an already stamped payload and the benchmark tail.
+func MeasurementParts[S interface{ Bytes([]byte) S }](op interface{ Bytes([]byte) S }, payload []byte) S {
+	submit := op.Bytes(payload)
 	if MeasurementPartCount() == 2 {
-		tail := NewMessageWithSize(0)
-		defer tail.Close()
-		submit = submit.Message(tail)
+		submit = submit.Bytes(nil)
 	}
-	return submit.Flags(flags).Submit(context.Background())
+	return submit
 }
 
-func SubmitMeasurementSendSubmission(ctx context.Context, op zlink.SendOp, message *zlink.Message) (zlink.SendSubmission, error) {
-	submit := op.MoveMessage(message)
-	if MeasurementPartCount() == 2 {
-		tail := NewMessageWithSize(0)
-		defer tail.Close()
-		submit = submit.Message(tail)
+// ReplyMeasurement echoes the request parts through the reply token.
+func ReplyMeasurement(received *zlink.Received) error {
+	parts := received.Parts()
+	reply := received.Reply().Message(parts[0])
+	for _, part := range parts[1:] {
+		reply = reply.Message(part)
 	}
-	return submit.Submit(ctx)
-}
-
-func AdmitSubmission(poller *zlink.Poller, events []zlink.PollEvent, submission zlink.SendSubmission) error {
-	if submission == nil {
-		return fmt.Errorf("send returned no submission")
-	}
-	if submission.Result() == zlink.SubmitOK {
-		return nil
-	}
-	if submission.Result() != zlink.SubmitBackpressured {
-		return fmt.Errorf("send returned submit result %d", submission.Result())
-	}
-	readyContext, cancelReady := context.WithCancel(context.Background())
-	cancelReady()
-	for {
-		err := submission.Admitted(readyContext)
-		if !errors.Is(err, context.Canceled) {
-			return err
-		}
-		if _, err := poller.Wait(events, -1); err != nil {
-			return err
-		}
-	}
-}
-
-func SubmitSend(poller *zlink.Poller, events []zlink.PollEvent, submit zlink.SendSubmitOp) error {
-	submission, err := submit.Submit(context.Background())
-	if err != nil {
-		return err
-	}
-	return AdmitSubmission(poller, events, submission)
+	return reply.Submit(context.Background())
 }
 
 func MeasurementPayload(parts []*zlink.Message) (*zlink.Message, error) {
@@ -193,17 +160,6 @@ func SentTimestampNsFromMessagePhase(part *zlink.Message, expectedMsgSize int, p
 		return 0, false
 	}
 	return SentTimestampNsFromBytesPhase(part.Data(), expectedMsgSize, phase)
-}
-
-func LatencyNsFromMessageAt(part *zlink.Message, expectedMsgSize int, phase uint8, nowNs int64) (float64, bool) {
-	sentTsNs, ok := SentTimestampNsFromMessagePhase(part, expectedMsgSize, phase)
-	if !ok {
-		return 0, false
-	}
-	if nowNs < sentTsNs {
-		return 0, false
-	}
-	return float64(nowNs - sentTsNs), true
 }
 
 func LatencyNsFromBytesAt(payload []byte, expectedMsgSize int, phase uint8, nowNs int64) (float64, bool) {

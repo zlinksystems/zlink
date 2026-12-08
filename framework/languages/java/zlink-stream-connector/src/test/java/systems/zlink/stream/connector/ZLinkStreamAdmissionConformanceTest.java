@@ -298,8 +298,6 @@ final class ZLinkStreamAdmissionConformanceTest {
                 Duration.ofSeconds(1),
                 1,
                 Duration.ofSeconds(1),
-                65536,
-                65536,
                 false,
                 Duration.ofSeconds(1),
                 Duration.ofSeconds(1),

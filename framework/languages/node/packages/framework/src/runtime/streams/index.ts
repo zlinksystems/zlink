@@ -61,7 +61,7 @@ import {
 import { ZLinkBoundSessionService, type ZLinkBoundSessionTransport } from './bound-session-service';
 import { normalizeStreamAuthenticationAdmission } from '../../contracts/Configuration/RegistrationNormalizers';
 import { ZLinkAuthenticationAdmission } from './authentication-admission';
-import { ConnectTokenVerification } from './connect-token-verification';
+import { ConnectTokenRecord, ConnectTokenVerification } from './connect-token-verification';
 import type { AdmissionTickets } from './admission-tickets';
 import { AdmissionQueueNode } from './admission-queue-node';
 import {
@@ -306,12 +306,30 @@ export class ZLinkStreamRuntimeManager {
           });
     const streamAdapter = this.options.backendAdapterFactory.createStreamAdapter();
     const monitoringAdapter = this.options.backendAdapterFactory.createMonitoringAdapter();
+    // One connect token consumption record per server instance (02-udp-transport.md:87,115):
+    // nodes with the same Spot address, key and protocol share it.
+    const connectTokenRecords = new Map<string, ConnectTokenRecord>();
     for (const [nodeName, streamNode] of streamNodes) {
       const tokenOptions = streamNode.connectTokenVerification;
-      const connectTokenVerification =
-        tokenOptions?.enabled === true
-          ? new ConnectTokenVerification(tokenOptions, Date.now(), nodeName, this.options.metrics)
-          : undefined;
+      let connectTokenVerification: ConnectTokenVerification | undefined;
+      if (tokenOptions?.enabled === true) {
+        const recordKey = [
+          tokenOptions.spotAddress!,
+          Buffer.from(tokenOptions.key!).toString('hex'),
+          tokenOptions.protocolId!.toString()
+        ].join('/');
+        let record = connectTokenRecords.get(recordKey);
+        if (record === undefined) {
+          record = new ConnectTokenRecord(Date.now());
+          connectTokenRecords.set(recordKey, record);
+        }
+        connectTokenVerification = new ConnectTokenVerification(
+          tokenOptions,
+          record,
+          nodeName,
+          this.options.metrics
+        );
+      }
       const actorDispatchEnabled = streamNode.actorDispatchEnabled === true;
       const applicationMeshName = actorDispatchEnabled ? this.options.primaryMeshName : undefined;
       const nativeMeshNode = actorDispatchEnabled ? this.options.nativeMeshNode : undefined;
@@ -936,9 +954,9 @@ export class ZLinkStreamBindingRuntime {
     return this.frameMessages.createBinaryMessage(payload);
   }
 
-  decompressPayload(payload: Message): Message {
+  decompressPayload(payload: Message, maxMessageSize: number): Message {
     return simpleMessage(
-      decompressStreamPayload(messageToBytes(payload), this.compressionCodec)
+      decompressStreamPayload(messageToBytes(payload), this.compressionCodec, maxMessageSize)
     ) as Message;
   }
 

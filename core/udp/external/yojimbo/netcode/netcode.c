@@ -43,6 +43,11 @@
 
 #define NETCODE_CONNECT_TOKEN_NONCE_BYTES 24
 #define NETCODE_CONNECT_TOKEN_PRIVATE_BYTES 1024
+// Framework UDP transport draft, 02-udp-transport.md:97 (§3.1).
+#define NETCODE_CONNECT_TOKEN_ISSUE_CLOCK_SKEW_SECONDS 5
+// The issuer and netcode read whole-second clocks separately, so the observed lifetime of a
+// 60 s token can be 61 s; 62 s is rejected (02-udp-transport.md:112).
+#define NETCODE_CONNECT_TOKEN_LIFETIME_CLOCK_SKEW_SECONDS 1
 #define NETCODE_CHALLENGE_TOKEN_BYTES 300
 #define NETCODE_VERSION_INFO_BYTES 13
 #define NETCODE_MAX_PACKET_BYTES 1300
@@ -1857,14 +1862,15 @@ void netcode_replay_protection_advance_sequence( struct netcode_replay_protectio
     replay_protection->received_packet[index] = sequence;
 }
 
-void * netcode_read_packet( uint8_t * buffer, 
+static void * netcode_read_packet_with_keys( uint8_t * buffer,
                             int buffer_length, 
                             uint64_t * sequence, 
                             uint8_t * read_packet_key, 
                             uint64_t protocol_id, 
                             uint64_t current_timestamp, 
                             uint64_t min_connect_token_expire_timestamp, 
-                            uint8_t * private_key, 
+                            uint8_t * private_key,
+                            uint8_t * previous_private_key,
                             uint8_t * allowed_packets, 
                             struct netcode_replay_protection_t * replay_protection, 
                             void * allocator_context, 
@@ -1961,13 +1967,19 @@ void * netcode_read_packet( uint8_t * buffer,
 
         netcode_assert( buffer - start == 1 + NETCODE_VERSION_INFO_BYTES + 8 + 8 + NETCODE_CONNECT_TOKEN_NONCE_BYTES );
 
-        if ( netcode_decrypt_connect_token_private( buffer, 
-                                                    NETCODE_CONNECT_TOKEN_PRIVATE_BYTES, 
-                                                    version_info, 
-                                                    protocol_id, 
-                                                    packet_connect_token_expire_timestamp, 
-                                                    packet_connect_token_nonce, 
-                                                    private_key ) != NETCODE_OK )
+        uint8_t decrypted[NETCODE_CONNECT_TOKEN_PRIVATE_BYTES];
+        memcpy( decrypted, buffer, sizeof( decrypted ) );
+        int decrypted_ok = netcode_decrypt_connect_token_private(
+            decrypted, sizeof( decrypted ), version_info, protocol_id,
+            packet_connect_token_expire_timestamp, packet_connect_token_nonce, private_key );
+        if ( decrypted_ok != NETCODE_OK && previous_private_key )
+        {
+            memcpy( decrypted, buffer, sizeof( decrypted ) );
+            decrypted_ok = netcode_decrypt_connect_token_private(
+                decrypted, sizeof( decrypted ), version_info, protocol_id,
+                packet_connect_token_expire_timestamp, packet_connect_token_nonce, previous_private_key );
+        }
+        if ( decrypted_ok != NETCODE_OK )
         {
             netcode_printf( NETCODE_LOG_LEVEL_DEBUG, "ignored connection request packet. connect token failed to decrypt\n" );
             return NULL;
@@ -1978,6 +1990,7 @@ void * netcode_read_packet( uint8_t * buffer,
 
         if ( !packet )
         {
+            sodium_memzero( decrypted, sizeof( decrypted ) );
             netcode_printf( NETCODE_LOG_LEVEL_DEBUG, "ignored connection request packet. failed to allocate packet\n" );
             return NULL;
         }
@@ -1987,7 +2000,9 @@ void * netcode_read_packet( uint8_t * buffer,
         packet->protocol_id = packet_protocol_id;
         packet->connect_token_expire_timestamp = packet_connect_token_expire_timestamp;
         memcpy( packet->connect_token_nonce, packet_connect_token_nonce, NETCODE_CONNECT_TOKEN_NONCE_BYTES );
-        netcode_read_bytes( &buffer, packet->connect_token_data, NETCODE_CONNECT_TOKEN_PRIVATE_BYTES );
+        memcpy( packet->connect_token_data, decrypted, sizeof( decrypted ) );
+        sodium_memzero( decrypted, sizeof( decrypted ) );
+        buffer += NETCODE_CONNECT_TOKEN_PRIVATE_BYTES;
 
         netcode_assert( buffer - start == 1 + NETCODE_VERSION_INFO_BYTES + 8 + 8 + NETCODE_CONNECT_TOKEN_NONCE_BYTES + NETCODE_CONNECT_TOKEN_PRIVATE_BYTES );
 
@@ -2257,6 +2272,18 @@ void * netcode_read_packet( uint8_t * buffer,
         }
     }
 }
+
+void * netcode_read_packet( uint8_t * buffer, int buffer_length, uint64_t * sequence,
+                            uint8_t * read_packet_key, uint64_t protocol_id, uint64_t current_timestamp,
+                            uint64_t min_connect_token_expire_timestamp, uint8_t * private_key,
+                            uint8_t * allowed_packets, struct netcode_replay_protection_t * replay_protection,
+                            void * allocator_context, void* (*allocate_function)(void*,size_t) )
+{
+    return netcode_read_packet_with_keys( buffer, buffer_length, sequence, read_packet_key,
+        protocol_id, current_timestamp, min_connect_token_expire_timestamp, private_key, NULL,
+        allowed_packets, replay_protection, allocator_context, allocate_function );
+}
+
 
 // ----------------------------------------------------------------
 
@@ -4093,6 +4120,10 @@ void netcode_default_server_config( struct netcode_server_config_t * config )
 {
     netcode_assert( config );
     config->max_connect_token_lifetime = NETCODE_DEFAULT_MAX_CONNECT_TOKEN_LIFETIME;
+    memset( config->previous_private_key, 0, sizeof( config->previous_private_key ) );
+    config->has_previous_private_key = 0;
+    config->token_rejected_callback = NULL;
+    config->validate_authenticated_issuance = 0;
     config->allocator_context = NULL;
     config->allocate_function = netcode_default_allocate_function;
     config->free_function = netcode_default_free_function;
@@ -4195,18 +4226,6 @@ struct netcode_server_t * netcode_server_create_dual( NETCODE_CONST char * serve
 
     server_create_error = NETCODE_SERVER_CREATE_ERROR_NONE;
 
-    // tolerate a zeroed config: default the allocator functions so a forgotten
-    // netcode_default_server_config is an inconvenience, not a crash
-
-    struct netcode_server_config_t config_copy = *config;
-    if ( !config_copy.allocate_function )
-        config_copy.allocate_function = netcode_default_allocate_function;
-    if ( !config_copy.free_function )
-        config_copy.free_function = netcode_default_free_function;
-    if ( config_copy.max_connect_token_lifetime <= 0 )
-        config_copy.max_connect_token_lifetime = NETCODE_DEFAULT_MAX_CONNECT_TOKEN_LIFETIME;
-    config = &config_copy;
-
     // the overrides are called on the update path with no null check. a missing one is a
     // configuration error, refused here rather than dereferenced on the first update.
 
@@ -4272,7 +4291,8 @@ struct netcode_server_t * netcode_server_create_dual( NETCODE_CONST char * serve
         }
     }
 
-    struct netcode_server_t * server = (struct netcode_server_t*) config->allocate_function( config->allocator_context, sizeof( struct netcode_server_t ) );
+    void * (*allocate_function)(void*,size_t) = config->allocate_function ? config->allocate_function : netcode_default_allocate_function;
+    struct netcode_server_t * server = (struct netcode_server_t*) allocate_function( config->allocator_context, sizeof( struct netcode_server_t ) );
     if ( !server )
     {
         netcode_socket_destroy( &socket_ipv4 );
@@ -4292,7 +4312,13 @@ struct netcode_server_t * netcode_server_create_dual( NETCODE_CONST char * serve
         netcode_printf( NETCODE_LOG_LEVEL_INFO, "server listening on %s (network simulator)\n", server_address1_string );
     }
 
+    // Apply defaults in the owned config to avoid a temporary copy of the private keys.
     server->config = *config;
+    server->config.allocate_function = allocate_function;
+    if ( !server->config.free_function )
+        server->config.free_function = netcode_default_free_function;
+    if ( server->config.max_connect_token_lifetime <= 0 )
+        server->config.max_connect_token_lifetime = NETCODE_DEFAULT_MAX_CONNECT_TOKEN_LIFETIME;
     server->socket_holder.ipv4 = socket_ipv4;
     server->socket_holder.ipv6 = socket_ipv6;
     server->address = server_address1;
@@ -4335,6 +4361,7 @@ void netcode_server_destroy( struct netcode_server_t * server )
     netcode_socket_destroy( &server->socket_holder.ipv6 );
 
     sodium_memzero( server->config.private_key, NETCODE_KEY_BYTES );
+    sodium_memzero( server->config.previous_private_key, NETCODE_KEY_BYTES );
 
     server->config.free_function( server->config.allocator_context, server );
 }
@@ -4645,6 +4672,26 @@ void netcode_server_process_connection_request_packet( struct netcode_server_t *
         return;
     }
 
+    if ( server->config.validate_authenticated_issuance )
+    {
+        const uint8_t * user_data = connect_token_private.user_data;
+        uint64_t issued_at = 0;
+        int shift;
+        for ( shift = 0; shift < 8; ++shift )
+            issued_at |= (uint64_t) user_data[shift] << (8 * shift);
+        const unsigned data_bytes = user_data[8] | ( (unsigned) user_data[9] << 8 );
+        const uint64_t started_at = server->min_connect_token_expire_timestamp - server->config.max_connect_token_lifetime;
+        if ( data_bytes > NETCODE_USER_DATA_BYTES - 10
+             || issued_at > current_timestamp + NETCODE_CONNECT_TOKEN_ISSUE_CLOCK_SKEW_SECONDS
+             || issued_at < started_at || issued_at >= packet->connect_token_expire_timestamp
+             || packet->connect_token_expire_timestamp - issued_at > (uint64_t) server->config.max_connect_token_lifetime + NETCODE_CONNECT_TOKEN_LIFETIME_CLOCK_SKEW_SECONDS )
+        {
+            if ( server->config.token_rejected_callback )
+                server->config.token_rejected_callback( server->config.callback_context, from );
+            return;
+        }
+    }
+
     int found_server_address = 0;
     int i;
     for ( i = 0; i < connect_token_private.num_server_addresses; i++ )
@@ -4661,6 +4708,8 @@ void netcode_server_process_connection_request_packet( struct netcode_server_t *
     if ( !found_server_address )
     {   
         netcode_printf( NETCODE_LOG_LEVEL_DEBUG, "server ignored connection request. server address not in connect token whitelist\n" );
+        if ( server->config.token_rejected_callback )
+            server->config.token_rejected_callback( server->config.callback_context, from );
         return;
     }
 
@@ -4692,6 +4741,8 @@ void netcode_server_process_connection_request_packet( struct netcode_server_t *
     if ( connect_token_entry_index == NETCODE_CONNECT_TOKEN_ENTRY_REFUSED )
     {
         netcode_printf( NETCODE_LOG_LEVEL_DEBUG, "server ignored connection request. connect token has already been used\n" );
+        if ( server->config.token_rejected_callback )
+            server->config.token_rejected_callback( server->config.callback_context, from );
         return;
     }
 
@@ -5040,21 +5091,22 @@ void netcode_server_read_and_process_packet( struct netcode_server_t * server,
         return;
     }
 
-    void * packet = netcode_read_packet( packet_data, 
-                                         packet_bytes, 
-                                         &sequence, 
-                                         read_packet_key, 
-                                         server->config.protocol_id, 
-                                         current_timestamp, 
-                                         server->min_connect_token_expire_timestamp, 
-                                         server->config.private_key, 
-                                         allowed_packets, 
-                                         ( client_index != -1 ) ? &server->client_replay_protection[client_index] : NULL, 
-                                         server->config.allocator_context, 
-                                         server->config.allocate_function );
+    void * packet = netcode_read_packet_with_keys(
+        packet_data, packet_bytes, &sequence, read_packet_key,
+        server->config.protocol_id, current_timestamp,
+        server->config.validate_authenticated_issuance ? 0 : server->min_connect_token_expire_timestamp,
+        server->config.private_key,
+        server->config.has_previous_private_key ? server->config.previous_private_key : NULL,
+        allowed_packets, ( client_index != -1 ) ? &server->client_replay_protection[client_index] : NULL,
+        server->config.allocator_context, server->config.allocate_function );
 
     if ( !packet )
+    {
+        if ( server->config.token_rejected_callback && packet_data[0] == NETCODE_CONNECTION_REQUEST_PACKET
+             && packet_bytes == 1 + NETCODE_VERSION_INFO_BYTES + 8 + 8 + NETCODE_CONNECT_TOKEN_NONCE_BYTES + NETCODE_CONNECT_TOKEN_PRIVATE_BYTES )
+            server->config.token_rejected_callback( server->config.callback_context, from );
         return;
+    }
 
     netcode_server_process_packet_internal( server, from, packet, sequence, current_timestamp, encryption_index, client_index );
 }

@@ -20,7 +20,7 @@ import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.Enque
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.NodeReport;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.NodeReportReply;
 import systems.zlink.framework.runtime.streams.ZLinkAdmissionQueueMessages.ReleasePermit;
-import systems.zlink.framework.testsupport.ZLinkConformanceFixtures;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.util.Map;
 import java.util.stream.Stream;
@@ -42,7 +42,7 @@ final class ZLinkAdmissionQueueMessagesConformanceTest {
                     "$zlink.admission-queue.admit-permit", AdmitPermitReply.class);
 
     private static JsonNode fixture() throws Exception {
-        var fixture = ZLinkConformanceFixtures.file("admission-queue-messages-v1.json");
+        var fixture = ZLinkWireFiles.conformance("admission-queue-messages-v1.json");
         return MAPPER.readTree(fixture.toFile());
     }
 

@@ -29,6 +29,7 @@
 #include "yojimbo_address_conversion.h"
 #include "reliable.h"
 #include "netcode.h"
+#include <sodium.h>
 
 namespace yojimbo
 {
@@ -49,9 +50,27 @@ namespace yojimbo
     {
         // IMPORTANT: Please stop the server before destroying it!
         yojimbo_assert( !m_server );
+        sodium_memzero( m_privateKey, sizeof( m_privateKey ) );
     }
 
     bool Server::Start( int maxClients )
+    {
+        return StartInternal( maxClients, NULL, false );
+    }
+
+    bool Server::StartWithTokenValidation( int maxClients, const uint8_t * previousPrivateKey )
+    {
+        return StartInternal( maxClients, previousPrivateKey, true );
+    }
+
+    void Server::StaticTokenRejected( void * context, netcode_address_t * from )
+    {
+        char address[NETCODE_MAX_ADDRESS_STRING_LENGTH];
+        static_cast<Server*>( context )->GetAdapter().OnServerTokenRejected(
+            Address( netcode_address_to_string( from, address ) ) );
+    }
+
+    bool Server::StartInternal( int maxClients, const uint8_t * previousPrivateKey, bool validateToken )
     {
         yojimbo_assert( maxClients <= MaxClients );
 
@@ -70,6 +89,16 @@ namespace yojimbo
         netcodeConfig.free_function     = StaticFreeFunction;
         netcodeConfig.max_connect_token_lifetime = m_config.maxConnectTokenLifetime;
         netcodeConfig.callback_context = this;
+        if ( validateToken )
+        {
+            netcodeConfig.validate_authenticated_issuance = 1;
+            netcodeConfig.token_rejected_callback = StaticTokenRejected;
+            if ( previousPrivateKey )
+            {
+                memcpy( netcodeConfig.previous_private_key, previousPrivateKey, NETCODE_KEY_BYTES );
+                netcodeConfig.has_previous_private_key = 1;
+            }
+        }
         netcodeConfig.connect_disconnect_callback = StaticConnectDisconnectCallbackFunction;
         netcodeConfig.send_loopback_packet_callback = StaticSendLoopbackPacketCallbackFunction;
         const bool useCustomPacketIO = GetAdapter().UseCustomPacketIO();
@@ -81,6 +110,8 @@ namespace yojimbo
         }
 
         m_server = netcode_server_create(addressString, &netcodeConfig, GetTime());
+        sodium_memzero( netcodeConfig.private_key, sizeof( netcodeConfig.private_key ) );
+        sodium_memzero( netcodeConfig.previous_private_key, sizeof( netcodeConfig.previous_private_key ) );
 
         if ( !m_server )
         {
@@ -160,19 +191,27 @@ namespace yojimbo
         {
             const int maxClients = GetMaxClients();
             for ( int i = 0; i < maxClients; ++i )
-            {
-                if ( IsClientConnected( i ) )
-                {
-                    uint8_t * packetData = GetPacketBuffer();
-                    int packetBytes;
-                    uint16_t packetSequence = reliable_endpoint_next_packet_sequence( GetClientEndpoint(i) );
-                    if ( GetClientConnection(i).GeneratePacket( GetContext(), packetSequence, packetData, m_config.maxPacketSize, packetBytes ) )
-                    {
-                        reliable_endpoint_send_packet( GetClientEndpoint(i), packetData, packetBytes );
-                    }
-                }
-            }
+                SendPacket( i );
         }
+    }
+
+    bool Server::SendPacket( int clientIndex, UnreliablePacketSource * source )
+    {
+        if ( source )
+            source->serializedMessages = 0;
+        if ( !IsClientConnected( clientIndex ) )
+            return false;
+
+        uint8_t * packetData = GetPacketBuffer();
+        int packetBytes;
+        auto * endpoint = GetClientEndpoint( clientIndex );
+        const uint16_t sequence = reliable_endpoint_next_packet_sequence( endpoint );
+        if ( !GetClientConnection( clientIndex ).GeneratePacket( GetContext(), sequence, packetData,
+                                                                m_config.maxPacketSize, packetBytes, source ) )
+            return false;
+
+        reliable_endpoint_send_packet( endpoint, packetData, packetBytes );
+        return true;
     }
 
     void Server::ReceivePackets()

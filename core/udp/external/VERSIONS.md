@@ -1,7 +1,8 @@
 # UDP prototype vendored versions
 
-The yojimbo tree is the unmodified upstream `v1.15.2` tag at commit
-`f0cde95f5a27ca345f83dad65dc36712366077db`.
+The yojimbo tree is the upstream `v1.15.2` tag at commit
+`f0cde95f5a27ca345f83dad65dc36712366077db` with the one local patch listed in
+"Local patches" below. Everything else is unmodified upstream.
 
 | Component | Version | Evidence |
 |---|---:|---|
@@ -44,3 +45,24 @@ Removed individual files: `.clang-format`, `.gitignore`, `.mailmap`,
 build or identify the retained code. `shared.h` remains because the project's
 interop test includes it; the upstream example programs that also include it
 are removed. The upstream `LICENCE` remains.
+
+## Local patches
+
+Approved by the CEO on 2026-12-08 (zlink-systems/zlink#6533 scope 5; zlink-docs
+ §5.2 exception). The reason is
+connect-token key rotation (same spec §3.1). Upstream netcode accepts one server
+private key, so tokens issued with the previous key during a rotation would be
+rejected. The packet-generation entry point lets Core retain snapshots until a
+packet contains them. Reapply and retest the patch whenever the upstream tag
+changes.
+
+| File | Function or type | Change |
+|---|---|---|
+| `netcode/netcode.h`, `netcode/netcode.c` | `netcode_server_config_t` | Add the previous key, token-rejected callback, and authenticated-issuance validation settings. |
+| `netcode/netcode.c` | `netcode_read_packet_with_keys` | Retry private-token decryption with the previous key and clear the scratch copy on failure. |
+| `netcode/netcode.c` | Server request processing and teardown | Validate the authenticated issue time, report token rejections, and erase both configured keys on destroy. |
+| `netcode/netcode.c` | `NETCODE_CONNECT_TOKEN_ISSUE_CLOCK_SKEW_SECONDS` | Name the five-second issue-time tolerance from the Framework UDP transport draft §3.1. |
+| `netcode/netcode.c` | `NETCODE_CONNECT_TOKEN_LIFETIME_CLOCK_SKEW_SECONDS` | Accept an observed token lifetime of 61 s and reject 62 s for the fixed 60 s maximum (02-udp-transport.md:97,112). |
+| `include/yojimbo_adapter.h`, `include/yojimbo_server.h`, `source/yojimbo_server.cpp` | `Adapter::OnServerTokenRejected`, `Server::StartWithTokenValidation` | Pass the previous key and the token-rejection callback to netcode. Erase key copies after start and on destruction. |
+| `include/yojimbo_channel.h`, `include/yojimbo_unreliable_unordered_channel.h`, `source/yojimbo_unreliable_unordered_channel.cpp`, `include/yojimbo_connection.h`, `source/yojimbo_connection.cpp`, `include/yojimbo_server.h`, `source/yojimbo_server.cpp` | `Connection::GeneratePacket`, `Server::SendPacket` | Accept a temporary source for one unreliable channel and return the serialized message count. |
+| `include/yojimbo_server.h` | `Server::GetConfig` | Let the derived fast tick server read its packet size and fragment resend interval from the server configuration. |

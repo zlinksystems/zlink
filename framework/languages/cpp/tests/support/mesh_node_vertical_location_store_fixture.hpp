@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace framework_mesh_node_vertical_fixture
 {
@@ -34,7 +35,15 @@ class monitoring_mesh_store_t final
     void set_remote (std::optional<zlink::framework::mesh_node_descriptor_t> descriptor)
     {
         std::lock_guard lock (_mutex);
-        _remote = std::move (descriptor);
+        _remotes.clear ();
+        if (descriptor)
+            _remotes.push_back (std::move (*descriptor));
+    }
+
+    void set_remotes (std::vector<zlink::framework::mesh_node_descriptor_t> descriptors)
+    {
+        std::lock_guard lock (_mutex);
+        _remotes = std::move (descriptors);
     }
 
     zlink::framework::task_t<zlink::framework::location_write_result_t>
@@ -66,8 +75,10 @@ class monitoring_mesh_store_t final
         zlink::framework::location_page_t<zlink::framework::mesh_node_descriptor_t> page;
         if (_descriptor.mesh_name == mesh_name)
             page.items.push_back (_descriptor);
-        if (_remote && _remote->mesh_name == mesh_name)
-            page.items.push_back (*_remote);
+        for (const auto &remote : _remotes) {
+            if (remote.mesh_name == mesh_name)
+                page.items.push_back (remote);
+        }
         return zlink::framework::task_t<decltype (page)> (
           zlink::framework::result_t<decltype (page)>::success (std::move (page)));
     }
@@ -75,7 +86,7 @@ class monitoring_mesh_store_t final
   private:
     mutable std::mutex _mutex;
     zlink::framework::mesh_node_descriptor_t _descriptor;
-    std::optional<zlink::framework::mesh_node_descriptor_t> _remote;
+    std::vector<zlink::framework::mesh_node_descriptor_t> _remotes;
 };
 
 class monitoring_location_query_t final : public zlink::framework::location_runtime_query_t

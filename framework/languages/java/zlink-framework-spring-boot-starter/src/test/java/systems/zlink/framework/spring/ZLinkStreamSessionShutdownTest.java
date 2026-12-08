@@ -219,7 +219,6 @@ final class ZLinkStreamSessionShutdownTest {
                                         DEADLINE,
                                         1,
                                         DEADLINE,
-                                        64 * 1024,
                                         false,
                                         DEADLINE,
                                         DEADLINE,

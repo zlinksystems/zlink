@@ -15,7 +15,7 @@ mkdir -p "$2"
 logs=$(realpath "$2")
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 sha=$(git -C "$root" rev-parse HEAD)
-export ZLINK_INVENTORY_MATRIX_GOLDEN="$root/framework/runtime/protocol/golden/aggregate-storage-v1.json"
+export ZLINK_INVENTORY_MATRIX_GOLDEN="$root/framework/runtime/wire/golden/aggregate-storage-v1.json"
 export MSBUILDDISABLENODEREUSE=1 DOTNET_CLI_USE_MSBUILD_SERVER=0
 
 java_dir="$root/framework/languages/java"

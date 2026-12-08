@@ -37,7 +37,7 @@ namespace Zlink.NetworkSync.FpsDemo
         public int Hp { get; }
     }
 
-    internal sealed class DemoPredictor : INetworkSyncPredictor<Point, RoomView>
+    internal sealed class DemoPredictor : INetworkSyncPredictor<Point, Point, RoomView>
     {
         internal const double UnitsPerTick = 0.25;
         internal const double MatchTolerance = 0.01;
@@ -63,9 +63,10 @@ namespace Zlink.NetworkSync.FpsDemo
 
         internal DemoPredictor(string playerId) => PlayerId = playerId;
 
-        public void RunTick(ulong tick, Point input, bool replay)
+        public void RunTick(in NetworkSyncPredictionTick<Point, Point> tick)
         {
             // Mirrors only the normalized 0.25 step in framework/languages/dotnet/templates/fps-entry-lobby/my-game/server/MyGame.Match/Infrastructure/ZLink/NetworkSyncRoom.cs Step; walls and bounds remain authoritative.
+            var input = tick.Input;
             if (input.Y != 0) return;
             var length = Math.Sqrt(input.X * input.X + input.Z * input.Z);
             if (length == 0) return;

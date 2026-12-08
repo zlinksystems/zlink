@@ -71,6 +71,11 @@ class stream_t ZLINK_FINAL : public routing_socket_base_t
     int xsetsockopt (int option_, const void *optval_, size_t optvallen_) ZLINK_FINAL;
     int stream_mark_raw_part_receive () ZLINK_OVERRIDE;
     std::recursive_mutex *api_sync_mutex () ZLINK_OVERRIDE;
+#ifdef ZLINK_HAVE_UDP
+    int send_unreliable (const zlink_routing_id_t *target_, uint8_t channel_,
+                         uint16_t generation_, uint16_t header_length_,
+                         const void *body_, size_t size_);
+#endif
 
     // Pull one decoded PACKET-mode record. The public C adapter validates its
     // aggregate outputs, then calls this owner to apply the ordinary socket

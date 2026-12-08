@@ -42,7 +42,7 @@ int main (int argc, char **argv)
         detail::stream_header_t header;
         header.name = name;
         const auto encoded = detail::header_codec_t{}.encode (header);
-        const auto frame = detail::frame_codec_t::encode (encoded.value (), {body}, options);
+        const auto frame = detail::frame_codec_t::encode (encoded.value (), {body});
         boost::asio::write (peer, boost::asio::buffer (frame.value ()));
     };
     // Bounded spin on an observable count; no timing is assumed.

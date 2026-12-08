@@ -147,7 +147,7 @@ class role_t
           {"host", runtime.load () ? host_status (runtime.load ()->status ()) : json (nullptr)}};
         const auto topology = observed_topology ();
         if (topology == "routemesh" && mesh.load () && config.mesh_name)
-            status["routeMesh"] = mesh_status (mesh.load ()->snapshot (*config.mesh_name));
+            status["routeMesh"] = mesh_status (*mesh.load ()->snapshot (*config.mesh_name));
         else if (topology == "clientserver" && client_server.load () && config.channel_name)
             status["clientServer"] =
               client_server_status (client_server.load ()->snapshot (*config.channel_name));
@@ -208,11 +208,11 @@ class role_t
             // selectable remote target; the receiver proves dispatch by echo. A send/send source that is itself the
             // only Server of its return ChannelName has no remote target by design (awaitRemoteTargets=false).
             bool target = !config.source || !config.await_remote_targets;
-            for (const auto &c : snapshot.channels)
+            for (const auto &c : snapshot->channels)
                 target = target
                          || (c.channel_name == config.channel_name && c.is_ready
                              && c.ready_target_count > 0);
-            infrastructure = snapshot.is_ready && target;
+            infrastructure = snapshot->is_ready && target;
         } else if (host_ready && topology == "clientserver" && client_server.load ()
                    && config.channel_name) {
             const auto snapshot = client_server.load ()->snapshot (*config.channel_name);
@@ -221,7 +221,7 @@ class role_t
         if (config.object_role == "ObjectClient" && config.mesh_name) {
             const auto *mesh_runtime = mesh.load ();
             infrastructure = infrastructure && mesh_runtime
-                             && mesh_runtime->snapshot (*config.mesh_name).ready_peer_count > 0;
+                             && mesh_runtime->snapshot (*config.mesh_name)->ready_peer_count > 0;
         }
         const auto setup_evidence = measurement.setup_evidence ();
         const bool probe = setup_evidence.is_array () && !setup_evidence.empty ();

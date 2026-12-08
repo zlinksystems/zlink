@@ -63,7 +63,7 @@ export interface SocketNativeBinding {
   routerRecvMessage: (
     socket: NativeHandle,
     flags: number,
-    preferManagedParts: boolean,
+    managedPartLimit: number,
     routingIdStorage: Buffer | null,
     allocator: typeof Buffer.allocUnsafe
   ) => NativeReceivedRaw | null;
@@ -72,7 +72,7 @@ export interface SocketNativeBinding {
   ) => Array<{ routingId: Buffer | null; routeGeneration: bigint }>;
   routerRecvMessageNoWait: (
     socket: NativeHandle,
-    preferManagedParts: boolean,
+    managedPartLimit: number,
     routingIdStorage: Buffer | null,
     allocator: typeof Buffer.allocUnsafe
   ) => NativeReceivedRaw | null;

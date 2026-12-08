@@ -4521,6 +4521,16 @@ public sealed partial class EntrySpotActorDispatchTests
     [Fact]
     public async Task RemoteActorFrame_BoundSessionWithoutRouteLease_UsesBindingFenceForStaleHandling()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                GetType(),
+                nameof(
+                    RemoteActorFrame_BoundSessionWithoutRouteLease_UsesBindingFenceForStaleHandling
+                )
+            )
+        )
+            return;
+        using var finalizerProbe = new MessageFinalizerProbe();
         var node = new CapturingSpotNode();
         using var observer = new CapturingMessageFlowObserver();
         var (runtime, actorRef) = await CreateStartedRuntimeAsync(
@@ -4724,31 +4734,35 @@ public sealed partial class EntrySpotActorDispatchTests
                     SessionSequence: 1
                 )
             );
-            await runtime.DispatchRemoteActorFrameAsync(
-                actorRef.ActorId,
-                actorRef.Generation,
-                actorRef.NodeRid,
-                targetNodeGeneration: 1,
-                authorityOwnerGeneration: 3,
-                ownerLeaseGeneration: 0,
-                authenticatedRelayNodeRid: relayNode,
-                relayNodeRid: relayNode,
-                relayNodeGeneration: 1,
-                sourceNodeRid: relayNode,
-                sourceNodeGeneration: 1,
-                sourceSessionRid: sessionRid,
-                requestSource,
-                duplicateSequenceMetadata,
-                new MeshOperationId(81, 84),
-                messageFollowHopCount: 0,
-                replyRequestId: 7,
-                replyFlags: ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
-                replyCapability: "stale-reply",
-                deadlineUnixMs: ulong.MaxValue,
-                encodedRequestHeader,
-                Encoding.UTF8.GetBytes("duplicate-sequence-request"),
-                CancellationToken.None
-            );
+            var requestFinalizers = await finalizerProbe.CountAsync(async () =>
+            {
+                await runtime.DispatchRemoteActorFrameAsync(
+                    actorRef.ActorId,
+                    actorRef.Generation,
+                    actorRef.NodeRid,
+                    targetNodeGeneration: 1,
+                    authorityOwnerGeneration: 3,
+                    ownerLeaseGeneration: 0,
+                    authenticatedRelayNodeRid: relayNode,
+                    relayNodeRid: relayNode,
+                    relayNodeGeneration: 1,
+                    sourceNodeRid: relayNode,
+                    sourceNodeGeneration: 1,
+                    sourceSessionRid: sessionRid,
+                    requestSource,
+                    duplicateSequenceMetadata,
+                    new MeshOperationId(81, 84),
+                    messageFollowHopCount: 0,
+                    replyRequestId: 7,
+                    replyFlags: ZLinkActorBoundSessionRelay.ActorRecvInfoNoBind,
+                    replyCapability: "stale-reply",
+                    deadlineUnixMs: ulong.MaxValue,
+                    encodedRequestHeader,
+                    Encoding.UTF8.GetBytes("duplicate-sequence-request"),
+                    CancellationToken.None
+                );
+            });
+            Assert.Equal(0, requestFinalizers);
             var sequenceRequestError = Assert.Single(
                 observer.Events.Where(flow =>
                     flow.PacketName == "stale-bound-request"
@@ -4828,31 +4842,35 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Assert.Equal("request", disconnectCollisionError.MessageKind);
 
-            await runtime.DispatchRemoteActorFrameAsync(
-                actorRef.ActorId,
-                actorRef.Generation,
-                actorRef.NodeRid,
-                targetNodeGeneration: 1,
-                authorityOwnerGeneration: 3,
-                ownerLeaseGeneration: 0,
-                authenticatedRelayNodeRid: relayNode,
-                relayNodeRid: relayNode,
-                relayNodeGeneration: 1,
-                sourceNodeRid: relayNode,
-                sourceNodeGeneration: 1,
-                sourceSessionRid: sessionRid,
-                requestSource,
-                duplicateSequenceMetadata,
-                new MeshOperationId(81, 85),
-                messageFollowHopCount: 0,
-                replyRequestId: 0,
-                replyFlags: 0,
-                replyCapability: null,
-                deadlineUnixMs: ulong.MaxValue,
-                ZLinkStreamProtocolDefaults.EncodeHeader(oneWayHeader).ToArray(),
-                Encoding.UTF8.GetBytes("duplicate-sequence-send"),
-                CancellationToken.None
-            );
+            var sendFinalizers = await finalizerProbe.CountAsync(async () =>
+            {
+                await runtime.DispatchRemoteActorFrameAsync(
+                    actorRef.ActorId,
+                    actorRef.Generation,
+                    actorRef.NodeRid,
+                    targetNodeGeneration: 1,
+                    authorityOwnerGeneration: 3,
+                    ownerLeaseGeneration: 0,
+                    authenticatedRelayNodeRid: relayNode,
+                    relayNodeRid: relayNode,
+                    relayNodeGeneration: 1,
+                    sourceNodeRid: relayNode,
+                    sourceNodeGeneration: 1,
+                    sourceSessionRid: sessionRid,
+                    requestSource,
+                    duplicateSequenceMetadata,
+                    new MeshOperationId(81, 85),
+                    messageFollowHopCount: 0,
+                    replyRequestId: 0,
+                    replyFlags: 0,
+                    replyCapability: null,
+                    deadlineUnixMs: ulong.MaxValue,
+                    ZLinkStreamProtocolDefaults.EncodeHeader(oneWayHeader).ToArray(),
+                    Encoding.UTF8.GetBytes("duplicate-sequence-send"),
+                    CancellationToken.None
+                );
+            });
+            Assert.Equal(0, sendFinalizers);
             var sequenceSendDrop = Assert.Single(
                 observer.Events.Where(flow =>
                     flow.PacketName == "stale-bound-send"

@@ -41,7 +41,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var socket = new TestStreamSocket();
-        socket.FrameSent = _ =>
+        socket.FrameSent = (_, _) =>
         {
             if (socket.SentFrames.Count >= 2)
                 secondFrame.TrySetResult(socket.SentFrames.Last());
@@ -169,63 +169,49 @@ public sealed partial class StreamSessionForcedCleanupTests
             "test",
             time
         );
-        var setupRound = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var firstRound = new TaskCompletionSource<byte[][]>(
+        var interval = TimeSpan.FromSeconds(1);
+        var connectionOffset = TimeSpan.FromMilliseconds(300);
+        var latePeer = RoutingId.From("late");
+        var firstRound = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var secondRound = new TaskCompletionSource<byte[]>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        socket.AfterRecvPacket = () =>
+        socket.PollWaitStarted = () =>
         {
-            if (socket.DequeuedPacketCount > 0)
-                setupRound.TrySetResult();
+            if (!socket.SentFrames.IsEmpty)
+                firstRound.TrySetResult();
         };
-        socket.FrameSent = _ =>
+        socket.FrameSent = (routingId, frame) =>
         {
-            var frames = socket.SentFrames.ToArray();
-            if (frames.Length > 0)
-                firstRound.TrySetResult(frames);
-            if (frames.Length > 1)
-                secondRound.TrySetResult(frames[1]);
+            if (routingId == latePeer)
+                secondRound.TrySetResult(frame);
         };
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         node.Start();
-        await ConnectAsync("early");
-        time.Advance(TimeSpan.FromMilliseconds(300));
-        var late = await ConnectAsync("late");
-        var pong = ZLinkStreamProtocolDefaults.EncodeHeader(
-            new(
-                ZlinkStreamMessageKind.Control,
-                ZlinkStreamCodec.Raw,
-                ZlinkStreamHeaderFlags.None,
-                null,
-                ZlinkStreamControlProtocol.HeartbeatPongName,
-                ZlinkStreamMetadata.Empty
-            )
-        );
-        socket.EnqueuePacket(late, pong.Span, []);
-        await setupRound.Task.WaitAsync(deadline.Token);
+        await ConnectAndWaitForTimerAsync(RoutingId.From("early"));
+        time.Advance(connectionOffset);
+        await ConnectAndWaitForTimerAsync(latePeer);
 
         // Both ping phases have passed, but the late session's timer callback has not run.
         var firstTimer = time.AdvanceMonotonicAndFireTimerAsync(
             TimeSpan.FromMilliseconds(1100),
-            TimeSpan.FromMilliseconds(700)
+            interval - connectionOffset
         );
-        var firstPing = Assert.Single(await firstRound.Task.WaitAsync(deadline.Token));
-        Assert.Equal(ZlinkStreamControlProtocol.HeartbeatPingName, ReadFrameName(firstPing));
         await firstTimer.WaitAsync(deadline.Token);
+        await firstRound.Task.WaitAsync(deadline.Token);
+        var firstPing = Assert.Single(socket.SentFrames);
+        Assert.Equal(ZlinkStreamControlProtocol.HeartbeatPingName, ReadFrameName(firstPing));
+        Assert.False(secondRound.Task.IsCompleted);
 
         time.Advance(TimeSpan.Zero);
         var secondPing = await secondRound.Task.WaitAsync(deadline.Token);
         Assert.Equal(ZlinkStreamControlProtocol.HeartbeatPingName, ReadFrameName(secondPing));
 
-        async Task<RoutingId> ConnectAsync(string peer)
+        async Task ConnectAndWaitForTimerAsync(RoutingId routingId)
         {
-            var routingId = RoutingId.From(peer);
             monitor.Emit(
                 new ZLinkBackendSocketMonitorEvent(
                     ZLinkSocketNativeEventType.ConnectionReady,
@@ -237,7 +223,7 @@ public sealed partial class StreamSessionForcedCleanupTests
                 )
             );
             await lifetime.WaitConnectedAsync(routingId).WaitAsync(deadline.Token);
-            return routingId;
+            await WaitUntilAsync(() => time.HasTimerDueIn(interval));
         }
     }
 

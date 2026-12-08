@@ -95,10 +95,6 @@ class stream_connection_t : public std::enable_shared_from_this<stream_connectio
     virtual void async_read_some (
       std::size_t max_size,
       std::function<void (boost::system::error_code, std::vector<std::uint8_t>)> completion) = 0;
-    // Message-oriented transports must reject an oversized remote message
-    // before Beast materializes it. Byte-stream transports do not need a
-    // transport-level limit and keep the default implementation.
-    virtual void set_read_message_limit (std::size_t) {}
     virtual void async_write (std::vector<std::uint8_t> bytes,
                               std::function<void (boost::system::error_code)> completion) = 0;
     virtual boost::system::error_code shutdown_and_close () = 0;

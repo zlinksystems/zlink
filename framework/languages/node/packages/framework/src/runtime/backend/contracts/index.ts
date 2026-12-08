@@ -20,6 +20,7 @@ type Received = ZLinkBackendReceived;
 type TopicMessage = ZLinkBackendTopicMessage;
 type MonitorEventType = ZLinkBackendMonitorEventType;
 import type {
+  MeshNodeRuntimeState,
   MeshNodeStatus,
   MeshOperationId,
   MeshPeerEntry,
@@ -76,6 +77,13 @@ export type ZLinkBackendRequestSourceAcceptance = (
   | import('../../locations/request-source-resolver').ZLinkRequestSourceFence
   | undefined
   | Promise<import('../../locations/request-source-resolver').ZLinkRequestSourceFence | undefined>;
+
+export type ZLinkBackendRouteMeshPeerVisitor = (
+  index: number,
+  routingId: string,
+  state: MeshPeerEntry['state'],
+  channels: readonly { readonly name: string; readonly weight: number }[] | undefined
+) => boolean;
 
 export interface ZLinkBackendMeshNode {
   /**
@@ -304,10 +312,14 @@ export interface ZLinkBackendMeshNode {
   ): MeshOperationId;
   status(): MeshNodeStatus;
   peers(): MeshPeerEntry[];
-  peerChannels(
-    peerRid: unknown,
-    lifecycleGeneration: bigint
-  ): { readonly names: string[]; readonly weights: number[] };
+  routeMeshState(): MeshNodeRuntimeState;
+  // The previous peer order is a traversal hint. Borrowed channels are valid
+  // only during the synchronous callback. An index of -1 has no position in
+  // the hinted order. A false callback result stops the visit.
+  visitRouteMeshPeers(
+    order: readonly { readonly nodeRid: string }[] | undefined,
+    visit: ZLinkBackendRouteMeshPeerVisitor
+  ): number;
   createPublisher(): MeshPublisher;
   createSpot(): ServiceSpot;
   entrySpot(): ServiceSpot;

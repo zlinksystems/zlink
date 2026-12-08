@@ -8,6 +8,7 @@ import { runS2sSpotToChannelSendSendEchoTarget } from './s2s-spot-to-channel-sen
 const { config } = readConfig(process.argv.slice(2));
 const scenarios: Record<string, (() => Promise<void>) | undefined> = {
   'channel-echo-only': () => runChannelEchoOnly(config),
+  'stream-clientserver-comparison': () => runChannelEchoOnly(config),
   's2s-channel-to-spot-request-echo': () => runS2sChannelToSpotRequestEcho(config),
   's2s-channel-to-spot-send-send-echo': () => runS2sChannelToSpotSendSendEcho(config),
   's2s-spot-to-channel-request-echo': () => runS2sSpotToChannelRequestEchoTarget(config),

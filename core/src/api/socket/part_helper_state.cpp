@@ -8,6 +8,7 @@
 
 #include "api/socket/part_helper_internal.hpp"
 #include "sockets/common/socket_base.hpp"
+#include "sockets/common/socket_public_handle.hpp"
 
 std::shared_ptr<zlink::part_helper_internal::handle_state_t>
 zlink::part_helper_internal::find_socket_state (socket_base_t *socket_)
@@ -55,6 +56,9 @@ void zlink::part_helper_internal::cleanup_socket (socket_base_t *socket_)
         return;
     }
     socket_->clear_part_helper_state ();
+#ifdef ZLINK_BUILD_TESTS
+    zlink::socket_public_handle_t::test_point (2);
+#endif
 
     zlink::socket_base_t *held_receive_socket = NULL;
     recv_reset_cleanup_t cleanup;

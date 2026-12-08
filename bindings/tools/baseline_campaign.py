@@ -29,6 +29,12 @@ MULTI_STREAM_SIZES = [64, 256, 1024, 65536]
 MULTI_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss']
 DEFAULT_LANGS = ['cpp', 'java', 'node', 'dotnet', 'python', 'go', 'rust']
 PERF_PATH = re.compile(r'(^|/)bindings/[^/]+/perf/')
+# Compiler/linker/build tools that must not run next to a measurement (doc/perf/PERF_POLICY.md, machine conditions).
+BUILD_COMMANDS = {'cc1plus', 'cc1', 'rustc', 'ninja', 'javac', 'csc', 'tsc', 'collect2', 'ld', 'lld', 'mold'}
+GATE_BUSY_CORES = 1.0     # other processes may use less than one core while a measurement starts
+GATE_SAMPLE_SECONDS = 3.0
+GATE_POLL_SECONDS = 5.0   # pause between gate samples while another process still uses the machine
+
 TOOLCHAIN = [('python3', ['--version']), ('java', ['-version']), ('node', ['--version']),
              ('dotnet', ['--version']), ('go', ['version']), ('cargo', ['--version']),
              ('rustc', ['--version']), ('gcc', ['--version']), ('cmake', ['--version'])]
@@ -146,7 +152,25 @@ def descendants(pid):
     return result
 
 
-def gate_matches(excluded):
+def parse_cpu_set(text):
+    cpus = set()
+    for part in filter(None, (text or '').split(',')):
+        low, _, high = part.partition('-')
+        cpus.update(range(int(low), int(high or low) + 1))
+    return cpus
+
+
+def allowed_cpus(pid):
+    try:
+        for line in Path('/proc', pid, 'status').read_text().splitlines():
+            if line.startswith('Cpus_allowed_list:'):
+                return parse_cpu_set(line.split(':', 1)[1].strip())
+    except (OSError, ValueError):
+        pass
+    return set()
+
+
+def gate_matches(excluded, ignore_cpus=frozenset()):
     found = []
     for ent in os.scandir('/proc'):
         if not ent.name.isdigit() or int(ent.name) in excluded:
@@ -159,7 +183,11 @@ def gate_matches(excluded):
         # run_comparison.py, JVM/.NET hosts given perf paths) or a perf_* executable (ELF
         # benchmarks have no script suffix), plus the pyzmq reference benchmark.
         if any(PERF_PATH.search(x) or os.path.basename(x).startswith(('perf_', 'pyzmq_bench'))
-               for x in argv):
+               for x in argv) or (argv and os.path.basename(argv[0]) in BUILD_COMMANDS):
+            # A sibling measurement pinned entirely inside the ignored cpuset belongs to a parallel line.
+            cpus = allowed_cpus(ent.name)
+            if ignore_cpus and cpus and cpus <= ignore_cpus:
+                continue
             found.append(ent.name)
     return found
 
@@ -175,6 +203,31 @@ def load_state():
             except (OSError, IndexError):
                 pass
     return load, dstate, max(0.0, load - dstate)
+
+
+def cpu_snapshot():
+    cpus = {}
+    for line in Path('/proc/stat').read_text().splitlines():
+        if line.startswith('cpu') and line[3:4].isdigit():
+            cols = line.split()
+            values = [int(x) for x in cols[1:9]]
+            cpus[int(cols[0][3:])] = (sum(values), values[3] + values[4])
+    return cpus
+
+
+def busy_cores(ignore_cpus=frozenset(), seconds=GATE_SAMPLE_SECONDS):
+    """CPUs used by other processes over a short /proc/stat sample, excluding ignore_cpus."""
+    before = cpu_snapshot()
+    time.sleep(seconds)
+    after = cpu_snapshot()
+    busy = 0.0
+    for cpu, (total, idle) in after.items():
+        if cpu in ignore_cpus or cpu not in before:
+            continue
+        delta = total - before[cpu][0]
+        if delta > 0:
+            busy += (delta - (idle - before[cpu][1])) / delta
+    return busy
 
 
 def env_int(env, key, default):
@@ -220,16 +273,21 @@ def case_timeout_seconds(args, pattern, transport, size, env):
 
 def gated_run(cmd, cwd, env, timeout, output):
     excluded = descendants(os.getpid()) | {os.getpid()}
+    # Validation only, not policy: BASELINE_GATE_IGNORE_CPUS lists the cpus (and SMT siblings) of a
+    # sibling measurement line so the concurrency check in doc/perf/PERF_POLICY.md can run two
+    # lines at once. Parallel measurement itself is not allowed by the policy yet.
+    ignore_cpus = parse_cpu_set(os.environ.get('BASELINE_GATE_IGNORE_CPUS', ''))
     while True:
         load, dstate, effective = load_state()
-        matches = gate_matches(excluded)
-        if effective < 3 and not matches:
-            output.write(f'GATE attempt=1 start_load1={load:.2f} dstate={dstate} eff_load={effective:.2f} matching_processes=0\n')
+        busy = busy_cores(ignore_cpus)
+        matches = gate_matches(excluded, ignore_cpus)
+        if busy < GATE_BUSY_CORES and not matches:
+            output.write(f'GATE attempt=1 start_load1={load:.2f} dstate={dstate} eff_load={effective:.2f} busy_cores={busy:.2f} matching_processes=0\n')
             output.flush()
             break
-        output.write(f'WAIT attempt=1 load1={load:.2f} dstate={dstate} eff_load={effective:.2f} matching_processes={len(matches)}\n')
+        output.write(f'WAIT attempt=1 load1={load:.2f} dstate={dstate} eff_load={effective:.2f} busy_cores={busy:.2f} matching_processes={len(matches)}\n')
         output.flush()
-        time.sleep(30)
+        time.sleep(GATE_POLL_SECONDS)
     proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=output, stderr=subprocess.STDOUT,
                             start_new_session=True)
     try:

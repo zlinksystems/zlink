@@ -24,6 +24,16 @@ final class CompletionNativeFixture {
         }
     }
 
+    record UnreliableSubmission(byte[] rid, int channel, int generation, int headerLength,
+                                byte[] body, long targetAddress, long bodyAddress) {}
+
+    Attempt unreliableAttempt = new Attempt(SubmitResult.OK, 0, 0);
+    UnreliableSubmission unreliableSubmission;
+    boolean unreliableReceive = true;
+    byte[] udpInfoInput;
+    final Map<Integer, byte[]> udpOptions = new LinkedHashMap<>();
+    private MethodHandle coreStreamOption;
+
     record Submission(long context, long id, boolean request, byte[] rid) {}
     record Record(int kind, Submission submission, int result, int errno) {}
 
@@ -130,12 +140,54 @@ final class CompletionNativeFixture {
                 ADDRESS, JAVA_INT));
         receive(core, linker, replacements, "zlink_stream_recv_packet", "streamRecv",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT));
+        FunctionDescriptor streamOption = FunctionDescriptor.of(JAVA_INT, ADDRESS,
+            JAVA_INT, ADDRESS, JAVA_LONG);
+        coreStreamOption = linker.downcallHandle(
+            core.find("zlink_set_stream_option").orElseThrow(), streamOption);
+        replace(replacements, "zlink_set_stream_option", "setStreamOption", streamOption);
+        replace(replacements, "zlink_stream_send_unreliable", "streamSendUnreliable",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT,
+                JAVA_INT, ADDRESS, JAVA_LONG));
+        replace(replacements, "zlink_stream_get_udp_message_info", "streamUdpMessageInfo",
+            FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS));
         var lookupField = loader.getDeclaredField("LOOKUP");
         lookupField.setAccessible(true);
         lookupField.set(null, (SymbolLookup) name -> {
             MemorySegment symbol = replacements.get(name);
             return symbol == null ? core.find(name) : Optional.of(symbol);
         });
+    }
+
+    private int setStreamOption(MemorySegment stream, int option, MemorySegment value, long size)
+            throws Throwable {
+        if (option == 0x3503 || option == 0x3504 || option == 0x3505 || option == 0x3507) {
+            udpOptions.put(option, value.equals(MemorySegment.NULL)
+                ? null : value.reinterpret(size).toArray(JAVA_BYTE));
+            return ConfigResult.OK.value();
+        }
+        return (int) coreStreamOption.invokeExact(stream, option, value, size);
+    }
+
+    private int streamSendUnreliable(
+            MemorySegment stream, MemorySegment rid, int channel, int generation,
+            int headerLength, MemorySegment body, long size) throws Throwable {
+        unreliableSubmission = new UnreliableSubmission(
+            NativeRoutingIds.read(rid).toBytes(), channel, generation, headerLength,
+            body.reinterpret(size).toArray(JAVA_BYTE), rid.address(), body.address());
+        errno(unreliableAttempt.errno());
+        return unreliableAttempt.result().value();
+    }
+
+    private int streamUdpMessageInfo(MemorySegment header, MemorySegment output) {
+        MemorySegment info = output.reinterpret(12);
+        udpInfoInput = info.toArray(JAVA_BYTE);
+        if (unreliableReceive) {
+            info.set(JAVA_INT, 4, -1);
+            info.set(JAVA_SHORT, 8, (short) 0xffff);
+            info.set(JAVA_BYTE, 10, (byte) 0xff);
+            info.set(JAVA_BYTE, 11, (byte) 1);
+        }
+        return ConfigResult.OK.value();
     }
 
     private void replace(Map<String, MemorySegment> replacements, String symbol,

@@ -30,7 +30,6 @@ final class ScriptedStreamTransport implements ZLinkStreamTransportConnection {
                 Duration.ofSeconds(30),
                 1,
                 Duration.ofSeconds(5),
-                64 * 1024,
                 false,
                 Duration.ofSeconds(1),
                 Duration.ofSeconds(5),

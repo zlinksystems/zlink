@@ -5,17 +5,19 @@ using Zlink.Framework.Runtime.Diagnostics;
 
 namespace Zlink.Framework.Runtime.Streams;
 
+// A STREAM node's token keys over the consumption record it shares with every node of the
+// same server instance, Spot address, key and protocol (02-udp-transport.md: one record per
+// server instance). ZLinkStreamRuntimeManager owns the shared records.
 internal sealed class ZLinkConnectTokenVerificationRuntime
 {
     internal ZLinkConnectTokenVerificationRuntime(
         ZLinkConnectTokenVerificationOptions options,
-        DateTimeOffset startedAt,
-        TimeProvider timeProvider
+        ZLinkUdpConnectTokenRegistry registry
     )
     {
         Keys = new ZLinkUdpConnectTokenKeys(options.Key!, options.PreviousKey);
         ProtocolId = options.ProtocolId!.Value;
-        Registry = new ZLinkUdpConnectTokenRegistry(options.SpotAddress!, startedAt, timeProvider);
+        Registry = registry;
     }
 
     internal ZLinkUdpConnectTokenKeys Keys { get; }
