@@ -47,7 +47,8 @@ typedef enum zlink_stream_option_t
     ZLINK_STREAM_OPT_UDP_PRIVATE_KEY          = 0x3503, // udp:// 현재 접속 토큰 키 32 byte, bind 전 필수
     ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY = 0x3504, // udp:// 이전 키 32 byte, NULL·0으로 해제
     ZLINK_STREAM_OPT_UDP_PROTOCOL_ID          = 0x3505, // udp:// protocol ID (uint64_t, host order), bind 전 필수
-    ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY  = 0x3506  // 읽기 전용 uint32_t, §4.1
+    ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY  = 0x3506, // 읽기 전용 uint32_t, §4.1
+    ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS       = 0x3507  // udp:// 접속 토큰의 서버 주소(문자열 host:port), 와일드카드 bind면 필수
 } zlink_stream_option_t;
 
 typedef enum zlink_stream_recv_mode_t {
@@ -145,6 +146,9 @@ UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하�
   둘 중 하나가 없으면 `udp://` bind는 `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`이다. `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY`는 키 교대 중에만 설정하고
   NULL과 길이 0으로 해제한다. 키 길이가 32가 아니면 `ZLINK_CONFIG_INVALID_ARGUMENT`+`EINVAL`이다. 키 값은 로그·진단·getter로 내보내지 않는다.
   값은 Framework의 접속 토큰 발급·검증 설정과 같은 키와 protocol ID이다.
+  `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS`는 client가 받는 접속 토큰에 적힌 서버 주소(`host:port`)이다. 토큰의 주소 목록에 이 값이 없으면 연결을 받지 않는다.
+  bind 주소(`udp://0.0.0.0:port` 등)와 다를 수 있어 따로 받는다. Framework는 이 값을 Spot 주소(Framework UDP 전송 스펙 §3.1의 `SpotAddress`) 한 곳에서 넘기고 사본을 두지 않는다.
+  bind 주소가 와일드카드(`0.0.0.0`·`::`)인데 이 option이 없으면 `udp://` bind는 `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`이다. 구체적인 bind 주소면 없을 때 bind 주소를 쓴다.
 - **신뢰 채널:** 연결 계층의 신뢰 채널(yojimbo 채널 0) 메시지 하나에 [§6.1](#61-wire-framing)의 PACKET frame 하나를 바이트 그대로 싣는다.
   수신·송신·완료·연결 종료 계약은 TCP 연결과 같다(`zlink_send_rid`, `zlink_stream_recv_packet`).
 - **이벤트:** 토큰을 받아 연결되면 `ZLINK_EVENT_ACCEPTED`와 `ZLINK_EVENT_CONNECTION_READY`, 끊기면 `ZLINK_EVENT_DISCONNECTED`이다.
@@ -283,34 +287,34 @@ Queue는 `RCVHWM`을 따르며 가득 차면 pipe read를 멈춰 backpressure를
 ### 6.4 Packet 수신 정보: 비신뢰 packet의 channel과 binding 세대
 
 ```c
-typedef struct zlink_stream_packet_info_t
+typedef struct zlink_stream_udp_message_info_t
 {
-    uint32_t size;               // caller가 sizeof(zlink_stream_packet_info_t)로 채운다
-    uint8_t unreliable;          // 0: 신뢰 경로, 1: 비신뢰 경로(§4.1)
-    uint8_t channel;             // unreliable == 1일 때만 의미가 있다
-    uint16_t binding_generation; // unreliable == 1일 때만 의미가 있다
-} zlink_stream_packet_info_t;
+    uint32_t size;               // caller가 sizeof(zlink_stream_udp_message_info_t)로 채운다
+    uint32_t sequence;           // 비신뢰 packet의 채널별 seq(§4.1)
+    uint16_t binding_generation; // 송신자가 prefix에 실은 binding 세대
+    uint8_t channel;             // 비신뢰 채널 번호
+    uint8_t unreliable;          // 0: 신뢰 경로, 1: 비신뢰 경로
+} zlink_stream_udp_message_info_t;
 
-ZLINK_EXPORT zlink_recv_result_t zlink_stream_recv_packet_info (
-  void *stream_,
-  const zlink_routing_id_t **source_rid_out_,
-  zlink_msg_t *header_out_,
-  zlink_msg_t *body_out_,
-  zlink_stream_packet_info_t *info_out_,
-  zlink_recv_flags_t flags_);
+ZLINK_EXPORT zlink_config_result_t zlink_stream_get_udp_message_info (
+  const zlink_msg_t *header_, zlink_stream_udp_message_info_t *info_);
 ```
 
-`zlink_stream_recv_packet_info`는 `zlink_stream_recv_packet`과 같은 packet을 같은 순서·결과·ownership 규칙([§6.2](#62-output과-ownership))으로 받고,
-그 packet이 어느 경로로 왔는지를 `info_out_`에 함께 돌려준다. 비신뢰 packet이면 `unreliable = 1`과 송신자가 [§4.1](#41-udp-endpoint와-비신뢰-송신) prefix에 실은
-`channel`·`binding_generation`을 그대로 넣는다. core는 binding 세대를 해석하지 않는다. 지금 세대와 다른 packet을 버리고 세는 일은
-세대를 소유한 Framework가 한다(Framework UDP 전송 스펙 §3.3). 신뢰 경로(TCP·TLS·WS·WSS 연결과 UDP 신뢰 채널)의 packet은
-`unreliable = 0`, `channel = 0`, `binding_generation = 0`이다.
+수신은 지금처럼 `zlink_stream_recv_packet`(§6)으로 한다. 시그니처·동작·ownership은 바뀌지 않고, 비신뢰 packet도 같은 함수로 같은 queue에서 받는다.
+경로 정보가 필요한 호출자만 받은 `header_out_` message를 `zlink_stream_get_udp_message_info`에 넘겨 읽는다. core는 binding 세대를 해석하지 않는다.
+지금 세대와 다른 packet을 버리고 세는 일은 세대를 소유한 Framework가 한다(Framework UDP 전송 스펙 §3.3).
 
-- **기존 호출자 호환:** `zlink_stream_recv_packet`의 시그니처와 동작은 바뀌지 않는다. 비신뢰 packet도 일반 packet으로 받고 경로 정보만 받지 못한다.
-- **구조 크기:** `info_out_->size`는 호출 전에 caller가 `sizeof(zlink_stream_packet_info_t)`(이 판에서 8 byte)로 채운다. core는 `size` 이하 범위만 쓴다.
-  필드를 더할 때는 구조 끝에만 더하고 `size`로 판을 구분한다. `size`가 이 판의 크기(8)보다 작으면 `ZLINK_RECV_INVALID_STATE`+`EINVAL`이고 packet을 꺼내지 않는다.
-- `info_out_`이 NULL이면 다른 필수 output과 같이 `ZLINK_RECV_INVALID_HANDLE`+`EFAULT`이다. `NO_DATA`와 모든 실패는 `info_out_`을 바꾸지 않는다.
-- `ZLINK_HAVE_UDP` 없이 빌드한 core에서도 이 함수는 있고, 모든 packet이 `unreliable = 0`이다.
+| 경우 | 결과 | `info_` |
+|---|---|---|
+| 비신뢰 경로 header | `ZLINK_CONFIG_OK` | `unreliable = 1`, `channel`·`sequence`·`binding_generation`은 prefix 값 그대로 |
+| 신뢰 경로 header(TCP·TLS·WS·WSS 연결, UDP 신뢰 채널) | `ZLINK_CONFIG_OK` | `size` 밖의 모든 필드 0 |
+| `ZLINK_HAVE_UDP` 없이 빌드한 core | `ZLINK_CONFIG_OK` | 늘 신뢰 경로와 같다(모든 필드 0) |
+| `header_` 또는 `info_`가 NULL | `ZLINK_CONFIG_INVALID_ARGUMENT` | 바꾸지 않음, `errno == EINVAL` |
+| `info_->size` < 이 판의 크기(12 byte) | `ZLINK_CONFIG_INVALID_ARGUMENT` | 바꾸지 않음, `errno == EINVAL` |
+
+- **기존 호출자 호환:** `zlink_stream_recv_packet`만 쓰는 호출자는 바뀌는 것이 없다. 비신뢰 packet을 일반 packet으로 받을 뿐이다.
+- **구조 크기:** caller가 호출 전에 `info_->size`를 `sizeof(zlink_stream_udp_message_info_t)`(이 판에서 12 byte)로 채운다. core는 `size` 범위 안에서만 쓴다.
+  필드는 구조 끝에만 더하고 `size`로 판을 구분한다. 더 큰 `size`를 넘긴 새 호출자에게 옛 core는 아는 범위만 채운다.
 
 ## 7. Completion과 thread safety
 
