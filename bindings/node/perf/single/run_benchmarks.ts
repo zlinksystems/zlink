@@ -2,38 +2,29 @@
 
 'use strict';
 
-const { execFileSync, spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {
   defaultSingleMsgSizes,
   defaultSingleTransports,
   DEFAULT_SINGLE_TRANSPORTS,
   MIN_MSG_SIZE,
+  SINGLE_WARMUP_MS,
   integerEnv,
   hasPrimaryMetricsFromResultLines,
-  medianMetrics,
   parseCommonArgs,
   parseSingleBatch,
   primaryMetricsFromResultLines,
   resolveSinglePatternNames,
   sleepMillis
 } = require('../common/perf_metrics');
-const {
-  buildSingleOptionItems,
-  effectiveOptionLines,
-  resultDataLines,
-  singleTableHeaderLine,
-  singleTableSeparatorLine,
-  singleTableRowLine
-} = require('../common/perf_c_emitter');
 const { retainLatestReports } = require('../common/perf_report');
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
 const DEFAULT_TRANSPORT_TRANSITION_MS = 3_000;
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
 const SINGLE_WS_TO_INPROC_COOLDOWN_MS = 30_000;
-const SOCKET_OPTIONS_PATTERN =
-  /^SOCKET_OPTIONS,send_sndhwm=\d+,send_rcvhwm=\d+,recv_sndhwm=\d+,recv_rcvhwm=\d+,batch=([1-9]\d*)$/;
 
 const PATTERNS = {
   PAIR: { script: 'perf_pair.js' },
@@ -49,8 +40,8 @@ interface PerfMetrics {
   throughput: number;
   bandwidth: number;
   latency: number;
-  latency_p95?: number;
-  latency_p99?: number;
+  latency_p95: number;
+  latency_p99: number;
 }
 
 function usage() {
@@ -106,7 +97,7 @@ function buildPinnedSpawn(command, args, options) {
   };
 }
 
-function isPlatformSkip(_pattern, transport) {
+function isPlatformSkip(transport: string) {
   return process.platform === 'win32' && transport === 'ipc';
 }
 
@@ -165,7 +156,10 @@ function buildBinaryEnv(options): NodeJS.ProcessEnv {
 
 function resolveSingleTimeoutSeconds(duration: number) {
   const override = Number(process.env.PERF_SINGLE_TIMEOUT_SECONDS || 0);
-  return Number.isFinite(override) && override > 0 ? override : Math.max(30, duration * 6 + 15);
+  if (Number.isFinite(override) && override > 0) {
+    return Math.trunc(override);
+  }
+  return Math.max(30, Math.ceil(duration * 6) + 15);
 }
 
 async function runSingleCase(scriptName, transport, msgSize, options, env) {
@@ -204,9 +198,9 @@ async function runSingleCase(scriptName, transport, msgSize, options, env) {
       child.once('close', (code) => resolve(code ?? 1));
     });
     const stderrLines = stderr.trim().split(/\r?\n/);
-    const socketLines = stderrLines.filter((line) => line.startsWith('SOCKET_OPTIONS,'));
-    const socketOptions = socketLines.length === 1 ? SOCKET_OPTIONS_PATTERN.exec(socketLines[0]) : null;
-    const detail = stderrLines.find((line) => line && !line.startsWith('SOCKET_OPTIONS,'));
+    const isSocketOption = (line: string) => line === 'SOCKET_OPTIONS' || line.startsWith('SOCKET_OPTIONS,');
+    const socketOptions = stderrLines.filter(isSocketOption);
+    const detail = stderrLines.find((line) => line && !isSocketOption(line));
     const lines = stdout.trim().split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     const failure = timedOut ? `timeout after ${timeoutMs}ms`
       : exitCode !== 0 ? `rc=${exitCode}${detail ? ` ${detail}` : ''}` : undefined;
@@ -248,103 +242,39 @@ async function main() {
   }
   options.timeoutSeconds = resolveSingleTimeoutSeconds(options.duration);
   const env = buildBinaryEnv(options);
+  const repoRoot = path.resolve(__dirname, '../../../../..');
+  const renderer = path.join(repoRoot, 'bindings/python/perf/perf_report.py');
+  fs.accessSync(renderer, fs.constants.R_OK);
   const failFast = process.env.PERF_FAIL_FAST === '1';
-  const socketRecords: string[] = [];
-  const batchSizes = new Set<string>();
-
-  // C single TeeStream: the saved report file and stdout receive the
-  // EXACT same byte stream. We buffer every emitted line and write the
-  // file at the end so node's report is byte-identical to C's.
-  const out = [];
-  const emit = (line = '') => {
-    console.log(line);
-    out.push(line);
-  };
-  // Python `print("\nX")` = blank line then X. emitSection mirrors that.
-  const emitSection = (line) => {
-    emit('');
-    emit(line);
-  };
-
-  const optionItems = buildSingleOptionItems({
-    runs: options.runs,
-    duration: options.duration,
-    timeoutSeconds: options.timeoutSeconds,
-    patterns: names,
-    transports: options.transports,
-    msgSizes: options.msgSizes,
-    pinCpu: pinCpuEnabled(options),
-    env
-  });
-
-  // C: print_effective_options does print("\n## Effective Options ...").
-  // The report file's first line is therefore an empty line.
-  let commit = 'unknown';
-  try {
-    commit = execFileSync('git', ['rev-parse', '--short', 'HEAD'], {
-      cwd: path.resolve(__dirname, '../../../..'),
-      encoding: 'utf8'
-    }).trim();
-  } catch {
-    // Keep report generation available outside a Git checkout.
-  }
-  emit('');
-  emit(`META,commit,${commit}`);
-  emit(`META,core_source,${process.env.PERF_CORE_SOURCE || 'unknown'}`);
-  emit(`META,core_version,${process.env.PERF_CORE_VERSION || 'unknown'}`);
-  emit(`META,core_runtime,${process.env.PERF_CORE_RUNTIME || 'unknown'}`);
-  emit(`META,node_runtime,${process.versions.node}`);
-  if (process.env.ZLINK_PERF_RUNTIME_LIBZLINK) {
-    emit(`META,runtime_libzlink,${process.env.ZLINK_PERF_RUNTIME_LIBZLINK}`);
-    emit('');
-  }
-  for (const line of effectiveOptionLines('node', 'single', 'start', optionItems)) {
-    emit(line);
-  }
-
-  // combo_results keyed (pattern, transport, size) -> ComboRecord.
-  const comboResults = new Map();
-  const comboKey = (pattern, transport, size) => `${pattern}|${transport}|${size}`;
-  const allFailures = [];
-  const requestedComboCount = names.length * options.transports.length * options.msgSizes.length;
+  const startedAt = performance.now();
+  const metricRows: string[] = [];
+  const caseRows: string[] = [];
+  const socketRows: string[] = [];
 
   const transportTransitionMs = Math.max(
     0, integerEnv('PERF_TRANSPORT_TRANSITION_MS', DEFAULT_TRANSPORT_TRANSITION_MS)
   );
   let previousTransport: string | undefined;
-  let tablesEmitted = false;
+  let stopped = false;
+  const transports: string[] = options.transports;
+  const sizes: number[] = options.msgSizes;
 
   for (const name of names) {
     const runner = PATTERNS[name];
     if (!runner) {
       throw new Error(`unsupported single pattern: ${name}`);
     }
-    const transports: string[] = options.transports;
-    const sizes: number[] = options.msgSizes;
-
-    if (tablesEmitted) {
-      emit('');
-      emit('===============================================================================');
-      emit('');
-    }
-    emit(`## PATTERN: ${name} (${name.endsWith('_REQREP') ? 'request/reply' : 'one-way'})`);
-    tablesEmitted = true;
-
-    if (transports.length === 0) {
-      emit(`  Skipping ${name}: no matching transports.`);
-      continue;
-    }
-    if (sizes.length === 0) {
-      emit(`  Skipping ${name}: no message sizes configured.`);
-      continue;
-    }
-
-    emit(`  > Benchmarking current for ${name}...`);
-
     for (const transport of transports) {
-      if (isPlatformSkip(name, transport)) {
-        emit(`    Skipping ${transport}: unavailable on Windows.`);
-        for (const size of sizes) comboResults.set(comboKey(name, transport, size), { status: 'skip' });
+      if (isPlatformSkip(transport)) {
+        for (const size of sizes) {
+          caseRows.push(`${name},${transport},${size},unsupported,unavailable on Windows`);
+        }
+        continue;
+      }
+      if (stopped) {
+        for (const size of sizes) {
+          caseRows.push(`${name},${transport},${size},fail,no_data`);
+        }
         continue;
       }
 
@@ -352,213 +282,72 @@ async function main() {
         const cooldownMs = transport === 'inproc' && (previousTransport === 'ws' || previousTransport === 'wss')
           ? Math.max(transportTransitionMs, SINGLE_WS_TO_INPROC_COOLDOWN_MS) : transportTransitionMs;
         if (cooldownMs > 0) {
-          emit(`    [transport cooldown ${cooldownMs}ms]`);
+          console.error(`    [transport cooldown ${cooldownMs}ms]`);
           await sleepMillis(cooldownMs);
         }
       }
       previousTransport = transport;
-      emit(`    Testing ${transport}:`);
-
-      const showRunLabels = options.runs > 1;
-      if (!showRunLabels) {
-        emit(`      ${singleTableHeaderLine()}`);
-        emit(`      ${singleTableSeparatorLine()}`);
-      }
 
       const samples = new Map<number, PerfMetrics[]>(sizes.map((size) => [size, []]));
-      const failedSizes = new Map();
-      const failedRecords = new Map();
+      const failures = new Map<number, string>();
       let transportUnsupported = false;
 
-      for (let run = 0; run < options.runs && !transportUnsupported; run += 1) {
-        let rowIndent = '      ';
-        if (showRunLabels) {
-          emit(`      run ${run + 1}/${options.runs}:`);
-          emit(`        ${singleTableHeaderLine()}`);
-          emit(`        ${singleTableSeparatorLine()}`);
-          rowIndent = '        ';
-        }
-        let aborted = false;
-        for (let sizeIdx = 0; sizeIdx < sizes.length; sizeIdx += 1) {
-          const msgSize = sizes[sizeIdx];
-          let metrics: PerfMetrics;
+      runs: for (let run = 1; run <= options.runs; run += 1) {
+        for (const size of sizes) {
           try {
-            const { lines, socketOptions, failure } = await runSingleCase(runner.script, transport, msgSize, options, env);
-            if (socketOptions) {
-              socketRecords.push(`${name} current ${transport} ${msgSize}B run=${run + 1}: ${socketOptions[0]}`);
-              batchSizes.add(socketOptions[1]);
+            const { lines, socketOptions, failure } = await runSingleCase(runner.script, transport, size, options, env);
+            for (const socketOption of socketOptions) {
+              socketRows.push(`${name},${transport},${size},${run},${socketOption}`);
             }
             if (failure) throw new Error(failure);
-            if (isUnsupportedLines(lines) && !hasPrimaryMetricsFromResultLines(name, msgSize, lines)) {
+            if (isUnsupportedLines(lines) && !hasPrimaryMetricsFromResultLines(name, size, lines)) {
               transportUnsupported = true;
-              for (const remain of sizes.slice(sizeIdx)) {
-                emit(`${rowIndent}${singleTableRowLine(remain, 'unsupported', null, name)}`);
-              }
-              break;
+              break runs;
             }
-            if (!socketOptions) throw new Error('missing or malformed SOCKET_OPTIONS');
-            const resultPrefix = `RESULT,current,${name},${transport},${msgSize},`;
+            const resultPrefix = `RESULT,current,${name},${transport},${size},`;
             const resultLines = lines.filter((line) => line.startsWith('RESULT,'));
             if (resultLines.length !== 5 || resultLines.some((line) =>
               !line.startsWith(resultPrefix) || !line.slice(line.lastIndexOf(',') + 1).trim())) {
               throw new Error('missing or malformed RESULT lines');
             }
-            metrics = primaryMetricsFromResultLines(name, msgSize, resultLines);
+            const metrics: PerfMetrics = primaryMetricsFromResultLines(name, size, resultLines);
             if (!Object.values(metrics).every(Number.isFinite)) {
               throw new Error('non-finite RESULT metric');
             }
+            samples.get(size).push(metrics);
           } catch (error) {
-            const reason = errorText(error);
-            failedSizes.set(msgSize, reason);
-            allFailures.push([name, transport, msgSize, reason]);
-            const rec = { status: 'fail' };
-            failedRecords.set(msgSize, rec);
-            emit(`${rowIndent}${singleTableRowLine(msgSize, 'fail', rec, name)}`);
+            failures.set(size, errorText(error));
             if (failFast) {
-              aborted = true;
-              break;
+              stopped = true;
+              break runs;
             }
-            continue;
-          }
-          samples.get(msgSize).push(metrics);
-          emit(`${rowIndent}${singleTableRowLine(msgSize, 'success', {
-            throughput: metrics.throughput,
-            bandwidth: metrics.bandwidth,
-            latency: metrics.latency,
-            latency_p95: metrics.latency_p95,
-            latency_p99: metrics.latency_p99
-          }, name)}`);
-        }
-        if (aborted) {
-          break;
-        }
-      }
-
-      if (transportUnsupported) {
-        for (const size of sizes) {
-          comboResults.set(comboKey(name, transport, size), { status: 'unsupported' });
-        }
-      } else {
-        for (const size of sizes) {
-          const list = samples.get(size);
-          if (failedSizes.has(size) || !list || list.length === 0) {
-            comboResults.set(
-              comboKey(name, transport, size),
-              failedRecords.get(size) || { status: 'fail' }
-            );
-            if (!failedSizes.has(size)) {
-              allFailures.push([name, transport, size, 'no_data']);
-            }
-            continue;
-          }
-          const merged = medianMetrics(list);
-          comboResults.set(comboKey(name, transport, size), {
-            status: 'success',
-            throughput: merged.throughput,
-            bandwidth: merged.bandwidth,
-            latency: merged.latency,
-            latency_p95: merged.latency_p95,
-            latency_p99: merged.latency_p99
-          });
-        }
-      }
-
-      if (showRunLabels) {
-        emit('      median:');
-        emit(`        ${singleTableHeaderLine()}`);
-        emit(`        ${singleTableSeparatorLine()}`);
-        for (const size of sizes) {
-          const record = comboResults.get(comboKey(name, transport, size));
-          if (record && record.status === 'success') {
-            emit(`        ${singleTableRowLine(size, 'success', record, name)}`);
-          } else if (record && record.status === 'unsupported') {
-            emit(`        ${singleTableRowLine(size, 'unsupported', null, name)}`);
-          } else {
-            emit(`        ${singleTableRowLine(size, 'fail', record, name)}`);
           }
         }
       }
 
-      emit(`    Testing ${transport}: Done`);
-      if (failFast && allFailures.length > 0) {
-        break;
+      for (const size of sizes) {
+        const key = `${name},${transport},${size}`;
+        if (transportUnsupported) {
+          caseRows.push(`${key},unsupported,`);
+          continue;
+        }
+        const sizeSamples = samples.get(size);
+        if (failures.has(size) || sizeSamples.length !== options.runs) {
+          const reason = failures.get(size) ?? 'no_data';
+          caseRows.push(`${key},fail,"${reason.replace(/"/g, '""')}"`);
+          continue;
+        }
+        caseRows.push(`${key},success,`);
+        for (const [runIndex, metrics] of sizeSamples.entries()) {
+          for (const [metric, value] of Object.entries(metrics)) {
+            metricRows.push(`${key},${runIndex + 1},${metric},${value}`);
+          }
+        }
       }
     }
-
-    if (failFast && allFailures.length > 0) {
-      break;
-    }
   }
 
-  if (allFailures.length > 0) {
-    emitSection('## Failures');
-    for (const [pattern, transport, size, reason] of allFailures) {
-      emit(`- ${pattern} current ${transport} ${size}B: ${reason}`);
-    }
-  }
-
-  emitSection('## Socket Options');
-  for (const record of socketRecords) emit(`- ${record}`);
-
-  let unsupportedComboCount = 0;
-  let skipComboCount = 0;
-  let actualResultLines = 0;
-  const successRecords = [];
-  for (const [key, record] of comboResults) {
-    if (record.status === 'unsupported') {
-      unsupportedComboCount += 1;
-    } else if (record.status === 'skip') {
-      skipComboCount += 1;
-    } else if (record.status === 'success') {
-      actualResultLines += 5;
-      const [pattern, transport, size] = key.split('|');
-      successRecords.push({
-        pattern,
-        transport,
-        size: Number(size),
-        throughput: record.throughput,
-        bandwidth: record.bandwidth,
-        latency: record.latency,
-        latency_p95: record.latency_p95,
-        latency_p99: record.latency_p99
-      });
-    }
-  }
-  const expectedResultLines = Math.max(
-    0,
-    (requestedComboCount - unsupportedComboCount - skipComboCount) * 5
-  );
-  const status = expectedResultLines === actualResultLines ? 'complete' : 'partial';
-
-  emit('');
-  const resultOptions = optionItems.map(([key, value]) =>
-    [key, key === 'batch' ? [...batchSizes].join(',') || 'unavailable' : value]);
-  for (const line of effectiveOptionLines('node', 'single', 'result', resultOptions)) {
-    emit(line);
-  }
-  if (successRecords.length > 0) {
-    emitSection('## Result Data');
-    for (const line of resultDataLines(successRecords)) {
-      emit(line);
-    }
-  }
-  const unsupportedTransports = new Set<string>();
-  for (const [key, record] of comboResults) {
-    if (record.status !== 'unsupported') continue;
-    const [pattern, transport] = key.split('|');
-    unsupportedTransports.add(`UNSUPPORTED,current,${pattern},${transport}`);
-  }
-  for (const line of unsupportedTransports) emit(line);
-  emitSection('## Completion');
-  emit(`- success: ${successRecords.length}`);
-  emit(`- unsupported: ${unsupportedComboCount}`);
-  emit(`- skip: ${skipComboCount}`);
-  emit(`- fail: ${(expectedResultLines - actualResultLines) / 5}`);
-  emit(`- status: ${status}`);
-  emit(`- expected_result_lines: ${expectedResultLines}`);
-  emit(`- actual_result_lines: ${actualResultLines}`);
-
-  const reportDir = path.join(options.resultsDir, 'single', 'report');
+  const reportDir = path.resolve(options.resultsDir, 'single', 'report');
   fs.mkdirSync(reportDir, { recursive: true });
   const stamp = formatStamp(new Date());
   const tag = options.resultsTag ? `_${sanitizeTag(options.resultsTag)}` : '';
@@ -566,18 +355,58 @@ async function main() {
     reportDir,
     `perf_node_single_${platformTag()}_${stamp}${tag}.txt`
   );
-  emit('');
-  emit(`Saved result file: ${resultFile} (status=${status})`);
 
-  fs.writeFileSync(resultFile, `${out.join('\n')}\n`, 'utf8');
-  retainLatestReports(reportDir, 'node', 'single');
-  if (options.output) {
-    fs.writeFileSync(options.output, `${out.join('\n')}\n`, 'utf8');
+  const inputDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zlink-node-single-'));
+  try {
+    const metrics = writeCsv(inputDir, 'metrics.csv', metricRows);
+    const cases = writeCsv(inputDir, 'cases.csv', caseRows);
+    const socketOptions = writeCsv(inputDir, 'socket-options.csv', socketRows);
+    const args = [
+      renderer, 'render-single',
+      '--metrics', metrics,
+      '--cases', cases,
+      '--socket-options', socketOptions,
+      '--report', resultFile,
+      '--lang', 'node',
+      '--patterns', names.join(','),
+      '--transports', transports.join(','),
+      '--msg-sizes', sizes.join(','),
+      '--runs', String(options.runs),
+      '--duration', String(options.duration),
+      '--sndtimeo-ms', String(integerEnv('PERF_SINGLE_SNDTIMEO_MS', 200)),
+      '--rcvtimeo-ms', String(integerEnv('PERF_SINGLE_RCVTIMEO_MS', 200)),
+      '--warmup-ms', String(SINGLE_WARMUP_MS),
+      '--results-tag', options.resultsTag,
+      '--elapsed-seconds', String((performance.now() - startedAt) / 1000),
+      '--fail-fast', failFast ? '1' : '0',
+      '--pin-cpu', pinCpuEnabled(options) ? '1' : '0',
+      '--io-threads', env.PERF_IO_THREADS,
+      '--hwm', env.PERF_SINGLE_HWM,
+      '--send-hwm', env.PERF_SINGLE_SNDHWM,
+      '--recv-hwm', env.PERF_SINGLE_RCVHWM,
+      '--sndbuf', env.PERF_SINGLE_SNDBUF,
+      '--rcvbuf', env.PERF_SINGLE_RCVBUF
+    ];
+    if (env.PERF_SINGLE_BATCH) args.push('--batch', env.PERF_SINGLE_BATCH);
+    if (env.PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES === '1') {
+      args.push('--allow-manual-socket-overrides');
+    }
+    if (options.output) args.push('--output', path.resolve(options.output));
+    const result = spawnSync('python3', args, { cwd: repoRoot, stdio: 'inherit' });
+    if (result.error) throw result.error;
+    if (result.status === 0 || result.status === 1) {
+      retainLatestReports(reportDir, 'node', 'single');
+    }
+    process.exitCode = result.status ?? 1;
+  } finally {
+    fs.rmSync(inputDir, { recursive: true, force: true });
   }
+}
 
-  if (status !== 'complete') {
-    process.exitCode = 1;
-  }
+function writeCsv(directory: string, filename: string, rows: string[]) {
+  const file = path.join(directory, filename);
+  fs.writeFileSync(file, rows.length ? rows.join('\n') + '\n' : '', 'utf8');
+  return file;
 }
 
 function formatStamp(date) {

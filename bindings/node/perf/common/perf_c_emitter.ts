@@ -2,14 +2,7 @@
 
 'use strict';
 
-// Faithful port of the C perf report emitters so that node perf report
-// output is byte-identical to the C reference for matching
-// patterns/sizes (presentation only — measured values are unchanged):
-//   - single: bindings/c/perf/single/run_comparison.py
-//   - multi:  bindings/c/perf/run_comparison.py
-// Only the human-readable layout is reproduced here; measurement,
-// aggregation and the (already-fixed) termination logic stay in the
-// runners.
+// Report formatting for Node multi, based on bindings/c/perf/run_comparison.py.
 
 const os = require('node:os');
 const fs = require('node:fs');
@@ -53,62 +46,6 @@ function parseEnvInt(name, fallback) {
 
 function parseEnvPairInt(primary, fallbackName, fallback) {
   return parseEnvInt(primary, parseEnvInt(fallbackName, fallback));
-}
-
-// --- single table format (C single/run_comparison.py) -------------------
-
-function singleTableHeaderLine() {
-  return (
-    '| Size     |       Throughput |    Bandwidth |  Lat.Mean(ms) |'
-    + '   Lat.P95(ms) |   Lat.P99(ms) |'
-  );
-}
-
-function singleTableSeparatorLine() {
-  return (
-    '|----------|------------------|--------------|--------------|--------------|'
-    + '--------------|'
-  );
-}
-
-function singleFormatThroughput(pattern, throughputPerSec) {
-  // f"{tp/1e3:6.2f} Kmsg/s"
-  const unit = pattern.endsWith('_REQREP') ? 'Kops/s' : 'Kmsg/s';
-  return `${fixed(throughputPerSec / 1e3, 2, 6)} ${unit}`;
-}
-
-function singleFormatBandwidth(bandwidthMbS) {
-  return `${fixed(bandwidthMbS, 2, 8)} MB/s`;
-}
-
-function singleFormatLatencyMs(latencyMs) {
-  return `${fixed(latencyMs, 3, 8)} ms`;
-}
-
-function singleTableRowLine(size, status, record, pattern) {
-  let tp;
-  let bw;
-  let lat;
-  let lat95;
-  let lat99;
-  if (status === 'success' && record) {
-    const [, p95, p99] = resolveLatencyTriplet(
-      record.latency, record.latency_p95, record.latency_p99
-    );
-    tp = singleFormatThroughput(pattern, record.throughput);
-    bw = singleFormatBandwidth(record.bandwidth);
-    lat = singleFormatLatencyMs(record.latency);
-    lat95 = singleFormatLatencyMs(p95 !== undefined && p95 !== null ? p95 : 0.0);
-    lat99 = singleFormatLatencyMs(p99 !== undefined && p99 !== null ? p99 : 0.0);
-  } else if (status === 'unsupported') {
-    tp = bw = lat = lat95 = lat99 = 'UNSUPPORTED';
-  } else {
-    tp = bw = lat = lat95 = lat99 = 'FAIL';
-  }
-  return (
-    `| ${padEnd(`${size}B`, 8)} | ${padStart(tp, 16)} | ${padStart(bw, 12)} | `
-    + `${padStart(lat, 12)} | ${padStart(lat95, 12)} | ${padStart(lat99, 12)} |`
-  );
 }
 
 // --- multi table format (C run_comparison.py _emit_table_*) -------------
@@ -299,30 +236,6 @@ function isoWithOffset(date) {
 
 // --- effective options --------------------------------------------------
 
-function buildSingleOptionItems(opts) {
-  const { env } = opts;
-  return [
-    ['runs', String(opts.runs)],
-    ['duration_seconds', String(opts.duration)],
-    ['timeout_seconds', String(opts.timeoutSeconds)],
-    ['fail_fast', env.PERF_FAIL_FAST === '1' ? '1' : '0'],
-    ['pin_cpu', opts.pinCpu ? 'on' : 'off'],
-    ['io_threads', env.PERF_IO_THREADS],
-    ['batch', env.PERF_SINGLE_BATCH || 'pattern- and size-dependent'],
-    ['part_count', env.PERF_PART_COUNT || '2'],
-    ['hwm', env.PERF_SINGLE_HWM],
-    ['sndhwm', env.PERF_SINGLE_SNDHWM],
-    ['rcvhwm', env.PERF_SINGLE_RCVHWM],
-    ['sndbuf', env.PERF_SINGLE_SNDBUF],
-    ['rcvbuf', env.PERF_SINGLE_RCVBUF],
-    ['sndtimeo_ms', String(parseEnvInt('PERF_SINGLE_SNDTIMEO_MS', 200))],
-    ['rcvtimeo_ms', String(parseEnvInt('PERF_SINGLE_RCVTIMEO_MS', 200))],
-    ['patterns', opts.patterns.join(',')],
-    ['transports', opts.transports.length > 0 ? [...new Set(opts.transports)].sort().join(',') : 'none'],
-    ['msg_sizes', opts.msgSizes.length > 0 ? [...new Set<number>(opts.msgSizes)].sort((a, b) => a - b).join(',') : 'none']
-  ];
-}
-
 function buildMultiOptionItems(opts) {
   const transports = [...new Set(opts.transports)].sort();
   const sizes = [...new Set<number>(opts.msgSizes)].sort((a, b) => a - b);
@@ -419,35 +332,6 @@ function effectiveOptionLines(lang, suite, label, items) {
   return lines;
 }
 
-// --- result data block (C emit_result_lines) ---------------------------
-
-function resultDataLines(records) {
-  // records: array of { pattern, transport, size, throughput, bandwidth,
-  // latency, latency_p95, latency_p99 } that succeeded.
-  const sorted = [...records].sort((a, b) => {
-    if (a.pattern !== b.pattern) return a.pattern < b.pattern ? -1 : 1;
-    if (a.transport !== b.transport) return a.transport < b.transport ? -1 : 1;
-    return a.size - b.size;
-  });
-  const lines = [];
-  for (const r of sorted) {
-    // C single run_comparison.py emit_result_lines(): key is
-    // (pattern,transport,size) only, then metrics are emitted in this
-    // FIXED order. (C *multi* differs — see multiResultDataLines.)
-    const metrics = [
-      ['throughput', r.throughput],
-      ['bandwidth', r.bandwidth],
-      ['latency', r.latency],
-      ['latency_p95', r.latency_p95],
-      ['latency_p99', r.latency_p99]
-    ];
-    for (const [name, value] of metrics) {
-      lines.push(`RESULT,current,${r.pattern},${r.transport},${r.size},${name},${fixed(value, name.startsWith('latency') ? 6 : 3, 0)}`);
-    }
-  }
-  return lines;
-}
-
 // --- multi META preamble lines (C print_meta_lines) ---------------------
 
 function metaLines(items) {
@@ -461,10 +345,6 @@ function metaLines(items) {
 // sort therefore orders the per-(pattern,transport,size) metric lines
 // ALPHABETICALLY by metric name:
 //   bandwidth < latency < latency_p95 < latency_p99 < throughput
-// This differs from C single (single/run_comparison.py keys only
-// (pattern,transport,size) and emits a fixed throughput-first order —
-// see resultDataLines). Emit the alphabetical order here so the multi
-// RESULT block is byte-identical to the C multi reference.
 function multiResultDataLines(records) {
   const sorted = [...records].sort((a, b) => {
     if (a.pattern !== b.pattern) return a.pattern < b.pattern ? -1 : 1;
@@ -692,9 +572,6 @@ function createAutoHwmCollector() {
 module.exports = {
   STREAM_VARIANT_PATTERNS,
   resolveLatencyTriplet,
-  singleTableHeaderLine,
-  singleTableSeparatorLine,
-  singleTableRowLine,
   multiTableHeaderLine,
   multiTableSeparatorLine,
   multiTableRowLine,
@@ -702,10 +579,8 @@ module.exports = {
   normalizeMultiPatternName,
   buildMetaItems,
   metaLines,
-  buildSingleOptionItems,
   buildMultiOptionItems,
   effectiveOptionLines,
-  resultDataLines,
   multiResultDataLines,
   createAutoHwmCollector
 };

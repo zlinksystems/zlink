@@ -2,7 +2,7 @@
 
 import type { DealerSocket, Message, RecvFlags, RouterSocket } from '../../src';
 import {
-  appendMeasurement, connectSockets, emitSocketOptions, receiveBatchRemainder,
+  appendMeasurement, connectSockets, emitSocketOptions,
   resolveBatchSize, runBatchPhases, withBatchReceiver, withSockets, type Batch, type SingleOptions
 } from './perf_single_common';
 
@@ -74,8 +74,8 @@ export function runSocketReqRep(msgSize: number, options: SingleOptions, routedC
 
       try {
         poller.add(client, [zlink.PollEventFlag.PollCompletion], 0);
-        return await withBatchReceiver(replier, receive, (receiveFirst) =>
-          runBatchPhases(msgSize, options, size, async (batch) => {
+        return await withBatchReceiver(replier, receive, (receiveFirst, receiveRemainder) =>
+          runBatchPhases(msgSize, options, size, async (batch, activeDeadline) => {
             activeBatch = batch;
             remaining = batch.size;
             for (let i = 0; i < batch.size; i += 1) {
@@ -91,7 +91,7 @@ export function runSocketReqRep(msgSize: number, options: SingleOptions, routedC
 
             for (let i = 0; i < batch.size; i += 1) {
               if (i === 0) receiveFirst();
-              else receiveBatchRemainder(receive, i);
+              else receiveRemainder(i, activeDeadline);
               const parts = request.parts;
               let reply = request.reply().message(parts[0]);
               for (let part = 1; part < parts.length; part += 1) {

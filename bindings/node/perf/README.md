@@ -44,9 +44,10 @@ complete all N replies on the requester. The active window defaults to five
 seconds. The last batch finishes even when its remaining messages fall outside
 the window. Only valid messages received or completed within the active window
 contribute to the five RESULT metrics. Latency is a reference value.
-The first receive and the requester's completion poll wait indefinitely.
-`PERF_SINGLE_RCVTIMEO_MS` (default 200 ms) bounds blocking receives for the
-rest of a batch. Requests use the public API's default timeout.
+The first receive, warmup and active batch receives, and the requester's
+completion poll wait indefinitely. `PERF_SINGLE_RCVTIMEO_MS` (default 200 ms)
+bounds blocking waits for the remaining receives that begin after the active
+deadline. Requests use Core's default timeout of 5,000 ms.
 `PERF_SINGLE_TIMEOUT_SECONDS` bounds the child process.
 
 ```bash
@@ -54,8 +55,9 @@ rest of a batch. Requests use the public API's default timeout.
 ```
 
 Both sockets use `SNDHWM=0` and `RCVHWM=0` by default. A backpressured
-submission fails the case. The report records both sockets' applied HWM
-values and the actual batch size for each case in `## Socket Options`.
+submission fails the case. The single runner uses `python3` and the repository's
+shared report renderer. `## Socket Options` records each socket's applied HWM
+values and batch size for each case and repetition.
 
 The single test policy specifies the warmup, one-way and request/reply batch
 sizes, supported request/reply message sizes, and transport cooldown.

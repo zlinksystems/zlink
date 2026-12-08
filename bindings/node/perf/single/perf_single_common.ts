@@ -10,7 +10,7 @@ const zlink: typeof import('../../src') = require('@zlink-systems/zlink');
 const { MonitorEventType, PollEventFlag, RecvFlags, RecvResult } = zlink;
 const {
   createMetricCollector, createPayload, createRunId,
-  integerEnv, MIN_MSG_SIZE, parseSingleBatch, stampPayload, summarizeMetrics
+  integerEnv, MIN_MSG_SIZE, parseSingleBatch, SINGLE_WARMUP_MS, stampPayload, summarizeMetrics
 } = require('../common/perf_metrics');
 const currentEpochNs: () => bigint = require('../common/perf_metrics').currentEpochNs;
 const { benchmarkEndpoint } = require('../common/perf_endpoint');
@@ -19,8 +19,6 @@ const { configureTlsClient, configureTlsServer } = require('../common/perf_tls')
 const EMPTY_PART = Buffer.alloc(0);
 const PART_COUNT = process.env.PERF_PART_COUNT === '1' ? 1 : 2;
 const NS_PER_MS = 1_000_000n;
-// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
-const SINGLE_WARMUP_MS = 1_000;
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
 const SINGLE_BATCH_BYTE_BUDGET = 4 * 1024 * 1024;
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
@@ -59,7 +57,7 @@ function applyContextPolicy(ctx: Context): void {
   ctx.options.autoHwmEnabled = false;
 }
 
-function applySocketPolicy(socket: MeasurementSocket, receiveTimeout: number): void {
+function applySocketPolicy(socket: MeasurementSocket): void {
   const manual = process.env.PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES === '1';
   const hwm = manual ? integerEnv('PERF_SINGLE_HWM', 0) : 0;
   if (manual && (integerEnv('PERF_SINGLE_SNDBUF', -1) >= 0
@@ -69,7 +67,7 @@ function applySocketPolicy(socket: MeasurementSocket, receiveTimeout: number): v
   socket.options.sendHwm = BigInt(manual ? integerEnv('PERF_SINGLE_SNDHWM', hwm) : 0);
   socket.options.recvHwm = BigInt(manual ? integerEnv('PERF_SINGLE_RCVHWM', hwm) : 0);
   socket.options.sendTimeout = integerEnv('PERF_SINGLE_SNDTIMEO_MS', 200);
-  socket.options.recvTimeout = receiveTimeout;
+  socket.options.recvTimeout = -1;
   socket.options.submitRetryMode = zlink.SubmitRetryMode.Off;
   socket.options.linger = 0;
 }
@@ -77,8 +75,7 @@ function applySocketPolicy(socket: MeasurementSocket, receiveTimeout: number): v
 async function withSockets<S extends MeasurementSocket, R extends MeasurementSocket, T>(
   createSender: (ctx: Context) => S,
   createReceiver: (ctx: Context) => R,
-  run: (sender: S, receiver: R) => Promise<T>,
-  pubsub = false
+  run: (sender: S, receiver: R) => Promise<T>
 ): Promise<T> {
   const ctx = zlink.createContext();
   let sender: S | undefined;
@@ -87,10 +84,8 @@ async function withSockets<S extends MeasurementSocket, R extends MeasurementSoc
     applyContextPolicy(ctx);
     sender = createSender(ctx);
     receiver = createReceiver(ctx);
-    const recvTimeout = integerEnv('PERF_SINGLE_RCVTIMEO_MS', 200);
-    applySocketPolicy(sender, -1);
-    applySocketPolicy(receiver, pubsub
-      ? integerEnv('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout) : recvTimeout);
+    applySocketPolicy(sender);
+    applySocketPolicy(receiver);
     return await run(sender, receiver);
   } finally {
     try {
@@ -158,10 +153,8 @@ async function connectSockets(
 function emitSocketOptions(sender: MeasurementSocket, receiver: MeasurementSocket, batch: number) {
   const { sendHwm: sendSndHwm, recvHwm: sendRcvHwm } = sender.options;
   const { sendHwm: recvSndHwm, recvHwm: recvRcvHwm } = receiver.options;
-  console.error(
-    `SOCKET_OPTIONS,send_sndhwm=${sendSndHwm},send_rcvhwm=${sendRcvHwm}`
-    + `,recv_sndhwm=${recvSndHwm},recv_rcvhwm=${recvRcvHwm},batch=${batch}`
-  );
+  console.error(`SOCKET_OPTIONS,sender,${sendSndHwm},${sendRcvHwm},${batch}`);
+  console.error(`SOCKET_OPTIONS,receiver,${recvSndHwm},${recvRcvHwm},${batch}`);
   if (process.env.PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES !== '1'
       && [sendSndHwm, sendRcvHwm, recvSndHwm, recvRcvHwm].some(hwm => hwm !== 0n)) {
     throw new Error('single benchmark requires SNDHWM=0 and RCVHWM=0 on both sockets');
@@ -171,40 +164,53 @@ function emitSocketOptions(sender: MeasurementSocket, receiver: MeasurementSocke
 async function withBatchReceiver<T>(
   receiver: MeasurementSocket,
   receive: (flags: ReceiveFlags) => boolean,
-  run: (receiveFirst: () => void) => Promise<T>
+  run: (
+    receiveFirst: () => void,
+    receiveRemainder: (index: number, activeDeadline?: bigint) => void
+  ) => Promise<T>,
+  pubsub = false
 ): Promise<T> {
   const poller = zlink.createPoller();
   const events = zlink.createPollEvents(1);
+  const recvTimeout = integerEnv('PERF_SINGLE_RCVTIMEO_MS', 200);
+  const finishTimeout = pubsub
+    ? integerEnv('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout) : recvTimeout;
+  let finishTimeoutApplied = false;
+
+  function receiveBatchRemainder(index: number, activeDeadline?: bigint): void {
+    if (receive(RecvFlags.DontWait)) return;
+    // A network drain can temporarily run out of messages. Only a wait
+    // entered after the active deadline uses the batch finish timeout.
+    if (!finishTimeoutApplied && activeDeadline !== undefined && currentEpochNs() >= activeDeadline) {
+      receiver.options.recvTimeout = finishTimeout;
+      finishTimeoutApplied = true;
+    }
+    try {
+      if (receive(RecvFlags.None)) return;
+    } catch (error) {
+      if (!(error instanceof zlink.RecvError && error.result === RecvResult.NoData)) throw error;
+    }
+    throw new Error(`receive timed out at batch message ${index + 1}`);
+  }
+
   try {
     poller.add(receiver, [PollEventFlag.PollIn], 0);
     return await run(() => {
       do {
         poller.wait(events, -1);
       } while (!receive(RecvFlags.DontWait));
-    });
+    }, receiveBatchRemainder);
   } finally {
     poller.close();
     events.close();
   }
 }
 
-function receiveBatchRemainder(receive: (flags: ReceiveFlags) => boolean, index: number): void {
-  if (receive(RecvFlags.DontWait)) return;
-  // A network batch can have transport gaps even after all submissions.
-  // NO_DATA from the drain means wait for the next part of the same batch.
-  try {
-    if (receive(RecvFlags.None)) return;
-  } catch (error) {
-    if (!(error instanceof zlink.RecvError && error.result === RecvResult.NoData)) throw error;
-  }
-  throw new Error(`receive timed out at batch message ${index + 1}`);
-}
-
 async function runBatchPhases(
   msgSize: number,
   options: SingleOptions,
   size: number,
-  runBatch: (batch: Batch) => void | Promise<void>
+  runBatch: (batch: Batch, activeDeadline?: bigint) => void | Promise<void>
 ) {
   const runId = createRunId();
   const payload = createPayload(msgSize);
@@ -225,9 +231,10 @@ async function runBatchPhases(
     }
   };
 
-  async function runUntil(deadline: bigint) {
+  async function runUntil(deadline: bigint, active = false) {
+    const activeDeadline = active ? deadline : undefined;
     while (currentEpochNs() < deadline) {
-      const completion = runBatch(batch);
+      const completion = runBatch(batch, activeDeadline);
       if (completion !== undefined) await completion;
     }
   }
@@ -236,7 +243,7 @@ async function runBatchPhases(
   const activeStartNs = currentEpochNs();
   const activeStopNs = activeStartNs + BigInt(Math.round(options.duration * 1_000_000_000));
   collector = createMetricCollector({ runId, msgSize, activeStartNs, activeStopNs });
-  await runUntil(activeStopNs);
+  await runUntil(activeStopNs, true);
   return collector.finish();
 }
 
@@ -247,20 +254,21 @@ function runOneWay(
   receiver: MeasurementSocket,
   envelope: Received | TopicMessage,
   send: (payload: Buffer) => void,
-  receive: (flags: ReceiveFlags) => boolean
+  receive: (flags: ReceiveFlags) => boolean,
+  pubsub = false
 ) {
   const size = resolveBatchSize(msgSize);
   emitSocketOptions(sender, receiver, size);
-  return withBatchReceiver(receiver, receive, (receiveFirst) =>
-    runBatchPhases(msgSize, options, size, (batch) => {
+  return withBatchReceiver(receiver, receive, (receiveFirst, receiveRemainder) =>
+    runBatchPhases(msgSize, options, size, (batch, activeDeadline) => {
       for (let i = 0; i < batch.size; i += 1) send(batch.nextPayload());
       receiveFirst();
       batch.record(envelope.parts);
       for (let i = 1; i < batch.size; i += 1) {
-        receiveBatchRemainder(receive, i);
+        receiveRemainder(i, activeDeadline);
         batch.record(envelope.parts);
       }
-    }));
+    }), pubsub);
 }
 
 function parseSingleBinaryArgs(argv: string[]) {
@@ -295,6 +303,6 @@ async function runCase(
 
 export {
   appendMeasurement, applyContextPolicy, connectSockets, emitSocketOptions,
-  receiveBatchRemainder, resolveBatchSize,
+  resolveBatchSize,
   runBatchPhases, runCase, runOneWay, withBatchReceiver, withSockets
 };

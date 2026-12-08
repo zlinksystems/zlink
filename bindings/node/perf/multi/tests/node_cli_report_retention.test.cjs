@@ -29,16 +29,44 @@ for (const suite of ['single', 'multi']) {
     }
 
     const cli = path.join(nodeRoot, 'dist-tools', 'perf', suite, 'run_benchmarks.js');
-    const result = spawnSync(process.execPath, [cli, '--pattern', ' '], {
+    const args = suite === 'single'
+      ? ['--pattern', 'PAIR', '--transports', 'inproc', '--msg-sizes', '64',
+          '--runs', '2', '--duration', '0.1', '--batch', '2', '--output', 'report-copy.txt']
+      : ['--pattern', ' '];
+    const result = spawnSync(process.execPath, [cli, ...args], {
       cwd: root,
       encoding: 'utf8',
-      env: { ...process.env, PERF_RESULTS_MAX_FILES: String(keepCount) }
+      timeout: 35_000,
+      env: {
+        ...process.env,
+        PERF_RESULTS_MAX_FILES: String(keepCount),
+        PERF_PART_COUNT: '2',
+        PERF_TASKSET: '0',
+        PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES: '0',
+        PERF_SINGLE_TIMEOUT_SECONDS: '15',
+      },
     });
+    assert.ifError(result.error);
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 
     const nodeReports = fs.readdirSync(reportDir).filter((name) => name.startsWith('perf_node_'));
     const cReports = fs.readdirSync(reportDir).filter((name) => name.startsWith('perf_c_'));
     assert.equal(nodeReports.length, keepCount);
     assert.equal(cReports.length, 2);
+    if (suite === 'single') {
+      const report = fs.readFileSync(path.join(reportDir, nodeReports.sort().at(-1)), 'utf8');
+      assert.equal(fs.readFileSync(path.join(root, 'report-copy.txt'), 'utf8'), report);
+      assert.match(report, /^## Socket Options$/m);
+      const socketRows = report.split(/\r?\n/).filter(line => line.startsWith('| PAIR |'));
+      assert.deepEqual(socketRows.sort(), [
+        '| PAIR | inproc | 64 | 1 | receiver | 0 | 0 | 2 |',
+        '| PAIR | inproc | 64 | 1 | sender | 0 | 0 | 2 |',
+        '| PAIR | inproc | 64 | 2 | receiver | 0 | 0 | 2 |',
+        '| PAIR | inproc | 64 | 2 | sender | 0 | 0 | 2 |',
+      ]);
+      assert.match(report, /^- warmup_ms: 1000$/m);
+      assert.match(report, /^- status: complete$/m);
+      assert.equal(report.match(/^RESULT,current,PAIR,inproc,64,/gm)?.length, 5);
+    }
   });
 }

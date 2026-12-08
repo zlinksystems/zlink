@@ -16,7 +16,7 @@ const { decodeMetricHeader } = require('../perf/common/perf_metrics');
 const savedPartCount = process.env.PERF_PART_COUNT;
 process.env.PERF_PART_COUNT = '2';
 const {
-  emitSocketOptions, receiveBatchRemainder, resolveBatchSize, runBatchPhases, runCase, runOneWay,
+  emitSocketOptions, resolveBatchSize, runBatchPhases, runCase, runOneWay,
 } = require('../perf/single/perf_single_common');
 if (savedPartCount === undefined) delete process.env.PERF_PART_COUNT;
 else process.env.PERF_PART_COUNT = savedPartCount;
@@ -111,21 +111,38 @@ test('single uses the policy defaults for one-way and REQREP batch sizes', () =>
   }
 });
 
-test('single waits in blocking recv on NO_DATA while draining the batch', () => {
-  const receive = test.mock.fn((flags: number) => flags === RecvFlags.None);
-  receiveBatchRemainder(receive, 1);
-  assert.deepEqual(receive.mock.calls.map(({ arguments: args }) => args),
-    [[RecvFlags.DontWait], [RecvFlags.None]]);
-});
-
-test('single fails the batch when blocking recv times out after NO_DATA', () => {
-  const receive = test.mock.fn((flags: number) => {
-    if (flags === RecvFlags.None) throw new RecvError(RecvResult.NoData);
-    return false;
+test('single leaves batch receives unbounded until the active deadline', async (t) => {
+  setEnv(t, 'PERF_SINGLE_BATCH', '3');
+  setEnv(t, 'PERF_SINGLE_RCVTIMEO_MS', '200');
+  const second = 1_000_000_000n;
+  let now = 0n;
+  let received = 0;
+  let sent = 0;
+  const blockingTimeouts: number[] = [];
+  const socket = { options: { sendHwm: 0n, recvHwm: 0n, recvTimeout: -1 } };
+  t.mock.method(process.hrtime, 'bigint', () => now);
+  t.mock.method(console, 'error', () => {});
+  const wait = t.mock.fn((_events: unknown, timeout: number) => {
+    assert.equal(timeout, -1);
+    return 1;
   });
-  assert.throws(() => receiveBatchRemainder(receive, 1), /receive timed out at batch message 2/);
-  assert.deepEqual(receive.mock.calls.map(({ arguments: args }) => args),
-    [[RecvFlags.DontWait], [RecvFlags.None]]);
+  t.mock.method(zlink, 'createPoller', () => ({ add() {}, wait, close() {} }));
+
+  await assert.rejects(runOneWay(64, { transport: 'inproc', duration: 1 },
+    socket, socket, { parts: [] }, () => { sent += 1; }, (flags: number) => {
+      const first = received % 3 === 0;
+      if (flags === RecvFlags.DontWait && !first) return false;
+      if (!first) blockingTimeouts.push(socket.options.recvTimeout);
+      if (received === 5) throw new RecvError(RecvResult.NoData);
+      received += 1;
+      if (received === 3 || received === 5) now += second;
+      return true;
+    }), /receive timed out at batch message 3/);
+
+  assert.equal(sent, 6);
+  assert.equal(received, 5);
+  assert.equal(wait.mock.callCount(), 2);
+  assert.deepEqual(blockingTimeouts, [-1, -1, -1, 200]);
 });
 
 test('single fails when either socket reads back nonzero HWM unless manual overrides are enabled', (t) => {
@@ -145,8 +162,8 @@ test('single fails when either socket reads back nonzero HWM unless manual overr
   const overridden = { options: { sendHwm: 0n, recvHwm: 1n } };
   process.env.PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES = '1';
   emitSocketOptions(normal, overridden, 4);
-  assert.deepEqual(log.mock.calls.at(-1)?.arguments,
-    ['SOCKET_OPTIONS,send_sndhwm=0,send_rcvhwm=0,recv_sndhwm=0,recv_rcvhwm=1,batch=4']);
+  assert.deepEqual(log.mock.calls.slice(-2).map(({ arguments: args }) => args),
+    [['SOCKET_OPTIONS,sender,0,0,4'], ['SOCKET_OPTIONS,receiver,0,1,4']]);
 });
 
 test('single fails when the active window completes without a valid measurement', async (t) => {
@@ -239,8 +256,9 @@ async function assertMultipartCaseResults(
     process.exitCode = savedExitCode;
   }
 
-  assert.deepEqual(errors.mock.calls[0]?.arguments, [
-    `SOCKET_OPTIONS,send_sndhwm=0,send_rcvhwm=0,recv_sndhwm=0,recv_rcvhwm=0,batch=${multipartBatchSize}`,
+  assert.deepEqual(errors.mock.calls.map(({ arguments: args }) => args), [
+    [`SOCKET_OPTIONS,sender,0,0,${multipartBatchSize}`],
+    [`SOCKET_OPTIONS,receiver,0,0,${multipartBatchSize}`],
   ]);
   const rows = output.mock.calls.map(({ arguments: args }) => String(args[0]).split(','));
   assert.deepEqual(rows.map((row) => row.slice(0, 5)),
@@ -261,6 +279,7 @@ test('single WSS PUBSUB delivers two wire parts of 1024 and 0 bytes', { timeout:
     const socket = createSubSocket(ctx);
     const subscribe = socket.subscribe.bind(socket);
     t.mock.method(socket, 'subscribe', (message: TopicMessage, flags?: ReceiveFlags) => {
+      assert.equal(socket.options.recvTimeout, -1);
       const result = subscribe(message, flags);
       if (result) {
         assertMeasurementParts(message.parts);
