@@ -1338,6 +1338,7 @@ if(WITH_UDP)
     "${UDP_DIR}/client/include" "${UDP_DIR}/issuer/include")
 
   add_executable(test_stream_udp integration/test_stream_udp.cpp)
+  target_include_directories(test_stream_udp PRIVATE "${UDP_DIR}/external/yojimbo/netcode")
   target_link_libraries(test_stream_udp PRIVATE libzlink unity stream_udp_test_client
     ${CMAKE_THREAD_LIBS_INIT})
   if(WIN32)

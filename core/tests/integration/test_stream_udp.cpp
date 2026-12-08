@@ -5,6 +5,8 @@
 #include <zlink_udp_issuer.h>
 #include <unity.h>
 
+#include "netcode.h"
+
 #include <boost/asio.hpp>
 #include <array>
 #include <chrono>
@@ -162,7 +164,7 @@ struct fixture_t
     }
 
     std::array<uint8_t, ZLINK_UDP_CONNECT_TOKEN_BYTES> token (
-      uint64_t id_, const key_t &key_, int issued_offset_ = 0) const
+      uint64_t id_, const key_t &key_, int issued_offset_ = 0, int lifetime_ = 30) const
     {
         const std::string address = loss ? loss->endpoint () : endpoint.substr (6);
         const char *addresses[] = {address.c_str ()};
@@ -174,7 +176,7 @@ struct fixture_t
         size_t length = 0;
         TEST_ASSERT_EQUAL_INT (ZLINK_UDP_ISSUE_OK, zlink_udp_issue_connect_token (
           protocol_id, id_, addresses, 1, authenticated_data.data (),
-          authenticated_data.size (), 30, key_.data (), key_.size (),
+          authenticated_data.size (), lifetime_, key_.data (), key_.size (),
           encoded.data (), encoded.size (), &length));
         TEST_ASSERT_EQUAL_UINT (encoded.size (), length);
         return encoded;
@@ -416,6 +418,37 @@ void test_token_reject_and_replay ()
     fixture.event (client.get (), ZLINK_EVENT_HANDSHAKE_FAILED_AUTH);
 }
 
+void test_token_lifetime_limit ()
+{
+    fixture_t fixture;
+    std::array<uint8_t, ZLINK_UDP_CONNECT_TOKEN_BYTES> valid;
+    std::time_t issued;
+    do {
+        issued = std::time (nullptr);
+        valid = fixture.token (1, current_key, 0, 3600);
+    } while (std::time (nullptr) != issued);
+    auto client = connect (1, valid);
+    fixture.await_client_connected (client.get ());
+    fixture.event (client.get (), ZLINK_EVENT_CONNECTION_READY);
+    client.reset ();
+    fixture.event (nullptr, ZLINK_EVENT_DISCONNECTED);
+
+    // Construct the out-of-contract lifetime without the production issuer's guard.
+    std::array<uint8_t, NETCODE_USER_DATA_BYTES> claims{};
+    std::array<uint8_t, ZLINK_UDP_CONNECT_TOKEN_BYTES> invalid{};
+    const std::string address = fixture.endpoint.substr (6);
+    const char *addresses[] = {address.c_str ()};
+    issued = std::time (nullptr);
+    for (size_t i = 0; i < 8; ++i)
+        claims[i] = static_cast<uint8_t> (static_cast<uint64_t> (issued) >> (8 * i));
+    TEST_ASSERT_EQUAL_INT (NETCODE_OK, netcode_generate_connect_token (
+      1, addresses, addresses, 3601, 10, 2, protocol_id, current_key.data (),
+      claims.data (), invalid.data ()));
+    client = connect (2, invalid);
+    const auto rejected = fixture.event (client.get (), ZLINK_EVENT_HANDSHAKE_FAILED_AUTH);
+    TEST_ASSERT_EQUAL_UINT (0, rejected.routing_id.size);
+}
+
 void test_unreliable_packet_overflow_is_deferred ()
 {
     fixture_t fixture;
@@ -574,6 +607,7 @@ int main ()
     UNITY_BEGIN ();
     RUN_TEST (test_reliable_frames_and_disconnect);
     RUN_TEST (test_token_reject_and_replay);
+    RUN_TEST (test_token_lifetime_limit);
     RUN_TEST (test_unbind_closes_peer_and_releases_port);
     RUN_TEST (test_unreliable_channels);
     RUN_TEST (test_unreliable_packet_overflow_is_deferred);
