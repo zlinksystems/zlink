@@ -184,6 +184,7 @@ public sealed class BoundSessionCloseOrderTests
         });
         using var app = builder.Build();
         await app.StartAsync();
+        var opened = new List<Systems.Zlink.Stream.Connector.Runtime.Transport.IZlinkStreamConnection>();
         try
         {
             var actors = app.Services.GetRequiredService<IZLinkActorManager>();
@@ -195,6 +196,7 @@ public sealed class BoundSessionCloseOrderTests
                 DTokenNodeSession.Actors[transport] = created.Actor;
             }
             DTokenNodeSession.Accepted = 0;
+            DTokenNodeSession.DelayAfterReplyMs = 300;
             var token = ZLinkUdpConnectTokenIssuer.Issue(
                 new ZLinkUdpConnectTokenKeys(key),
                 protocol,
@@ -220,7 +222,7 @@ public sealed class BoundSessionCloseOrderTests
                     },
                     deadline.Token
                 );
-                try
+                opened.Add(connection);
                 {
                     var header = new ZlinkStreamHeader(
                         ZlinkStreamMessageKind.Request,
@@ -247,18 +249,20 @@ public sealed class BoundSessionCloseOrderTests
                             return kind;
                     }
                 }
-                finally
-                {
-                    await connection.CloseAsync(CancellationToken.None);
-                }
             }
 
+            // The spec confirms a token only after the authentication handler returns, and a disconnect
+            // before that releases it. The handler replies before it returns, so the first connection
+            // stays open until the second login is decided; closing it on the first response races
+            // with the confirmation and would release the token.
             Assert.Equal(ZlinkStreamMessageKind.Response, await LoginAsync(first));
             Assert.Equal(ZlinkStreamMessageKind.Error, await LoginAsync(second));
             Assert.Equal(1, Volatile.Read(ref DTokenNodeSession.Accepted));
         }
         finally
         {
+            foreach (var connection in opened)
+                await connection.CloseAsync(CancellationToken.None);
             await app.StopAsync();
         }
     }
@@ -536,6 +540,7 @@ public abstract class DTokenNodeSession(IZLinkSessionContext context) : IZLinkSe
         ActorRef
     > Actors = new();
     internal static int Accepted;
+    internal static int DelayAfterReplyMs;
     public IZLinkSessionContext Context { get; } = context;
 
     public ValueTask OnConnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
@@ -560,6 +565,7 @@ public abstract class DTokenNodeSession(IZLinkSessionContext context) : IZLinkSe
         Interlocked.Increment(ref Accepted);
         await Context.Actors.BindAsync(Actors[login.Actor], ct);
         await Context.Client.Reply(new Pong()).Async();
+        await Task.Delay(TimeSpan.FromMilliseconds(DelayAfterReplyMs), CancellationToken.None);
     }
 }
 
