@@ -85,7 +85,7 @@ binding ratio (%) = binding throughput / C throughput * 100
 - 목표는 평균의 소수점 아래를 버린 정수이고 100%를 넘지 않는다(100% 초과는 100%). 큰 크기에서 C가 그 언어보다 느린 칸이 섞여 평균이 100%를 넘는 경우가 있어서다
 - 판정: 언어의 같은 분류·구간 평균이 목표 이상이면 통과. 줄(transport·pattern) 단위 판정은 하지 않는다
 - `inproc`은 기록하되 평균과 판정에서 뺀다. 처리량이 없는 칸(실패·timeout)은 평균에서 빼고 기록지에 적는다
-- Single 기준값: ulalax-ws1, main `65a82da233`, Core 1.26.0, 칸마다 C 1회 → 언어 1회, 5초, `bindings/tools/baseline_campaign.py`로 측정([측정치·비율](https://zlink-docs.zlink.systems/perf/bindings/2026-11-30-ws1-binding-perf/), #5748)
+- Single 기준값: ulalax-ws1, main `65a82da233`, Core 1.26.0, 칸마다 C 1회 → 언어 1회, 5초, `bindings/tools/baseline_campaign.py`로 측정(#5748. 이 측정의 페이지는 2026-12-09 정규 측정으로 바뀌어 지웠다. 현재 기록은 [측정 결과](https://zlink-docs.zlink.systems/perf/bindings/#측정-결과))
 - Multi 기준값: 같은 호스트·같은 방법, 2026-12-01, `baseline_campaign.py --suite multi`. 측정 드라이버는 #6333 head `64eb505cfd`(worktree patch)다. 분류는 단순 = `DEALER_DEALER`·`PUBSUB`·`STREAM`, routed = `DEALER_ROUTER_SENDSEND`·`ROUTER_ROUTER_SENDSEND`, request/reply = `DEALER_ROUTER_REQREP`·`ROUTER_ROUTER_REQREP`
 
 Single suite:
