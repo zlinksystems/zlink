@@ -101,8 +101,11 @@ TEST (AuthorityAggregateRelocation, CutoverBoundaryChecksumMatchesCanonicalWireR
     ASSERT_TRUE (input.good ()) << "fixture open failed: " << path;
     const auto vector = nlohmann::json::parse (input).at ("H");
     std::vector<std::vector<std::uint8_t>> records;
-    for (const auto &record : vector.at ("frozenRecordHex"))
-        records.push_back (zlink::framework::tests::from_hex (record.get<std::string> ()));
+    for (const auto &record : vector.at ("frozenRecordHex")) {
+        auto &frozen = records.emplace_back ();
+        for (const auto byte : zlink::framework::tests::from_hex (record.get<std::string> ()))
+            frozen.push_back (std::to_integer<std::uint8_t> (byte));
+    }
     const auto &expected = vector.at ("expected");
     EXPECT_EQ (records.size (), expected.at ("boundaryRecordCount").get<std::size_t> ());
     EXPECT_EQ (compute_relocation_boundary_checksum (records,
