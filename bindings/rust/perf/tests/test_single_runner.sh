@@ -27,11 +27,10 @@ case "$transport" in
     tcp) if [[ "${TEST_STALL_RECEIVE:-0}" == 1 ]]; then exec /bin/sleep 5; fi ;;
 esac
 for metric in throughput bandwidth latency latency_p95 latency_p99; do
-    value=1
-    if [[ "${TEST_INVALID_RESULT:-0}" == 1 && "$metric" == throughput ]]; then
-        value=NaN
+    if [[ "${TEST_MISSING_RESULT:-0}" == 1 && "$metric" == throughput ]]; then
+        continue
     fi
-    echo "RESULT,current,$pattern,$transport,$size,$metric,$value"
+    echo "RESULT,current,$pattern,$transport,$size,$metric,1"
 done
 FIXTURE
 
@@ -108,13 +107,15 @@ rc=0
 TEST_STALL_RECEIVE=1 PERF_SINGLE_TIMEOUT_SECONDS=1 bash "$RUNNER" "${common[@]}" \
     --transports tcp --output "$WORK/timeout.txt" > "$WORK/runner.log" 2>&1 || rc=$?
 [[ "$rc" == 1 ]]
+grep -Fxq 'PAIR tcp 64B run 1 failed (rc=124)' "$WORK/runner.log"
 grep -Fxq -- '- PAIR current tcp 64B: timeout' "$WORK/timeout.txt"
 [[ "$(grep -Fxc -- '- timeout_seconds: 1' "$WORK/timeout.txt")" == 2 ]]
 for role in sender receiver; do
     grep -Fxq "| PAIR | tcp | 64 | 1 | $role | 0 | 0 | 1024 |" "$WORK/timeout.txt"
 done
 
-bash "$RUNNER" "${common[@]}" --transports tcp --rcvtimeo 19 --output "$WORK/workspace.txt" \
+PERF_CORE_RUNTIME=unknown bash "$RUNNER" "${common[@]}" --transports tcp --rcvtimeo 19 \
+    --output "$WORK/workspace.txt" \
     > "$WORK/runner.log" 2>&1
 grep -Fxq "META,core_runtime,$WORK/core-build/lib/libzlink.so" "$WORK/workspace.txt"
 grep -Fxq 'META,build,Debug' "$WORK/workspace.txt"
@@ -129,21 +130,35 @@ chmod +x "$WORK/bin/uname"
 rc=0
 bash "$RUNNER" "${common[@]}" --transports ipc --output "$WORK/windows.txt" \
     > "$WORK/runner.log" 2>&1 || rc=$?
-[[ "$rc" == 0 ]]
+[[ "$rc" == 1 ]]
 grep -Fxq 'SKIP,current,PAIR,ipc,windows_ipc_unsupported' "$WORK/runner.log"
 grep -Fq '| 64B | SKIP | SKIP | SKIP | SKIP | SKIP |' "$WORK/windows.txt"
-grep -Fxq -- '- status: complete' "$WORK/windows.txt"
+grep -Fxq -- '- status: partial' "$WORK/windows.txt"
+grep -Fxq -- '- reason: no measured case' "$WORK/windows.txt"
 grep -Fxq 'META,build,unknown' "$WORK/windows.txt"
 grep -Fxq -- '- expected_result_lines: 0' "$WORK/windows.txt"
 ! grep -Fq '| PAIR | ipc |' "$WORK/windows.txt"
 rc=0
-bash "$RUNNER" "${common[@]}" --transports ipc --smoke > "$WORK/runner.log" 2>&1 || rc=$?
+bash "$RUNNER" "${common[@]}" --transports ipc,wss --smoke --results-dir "$WORK/smoke-results" \
+    --output "$WORK/smoke-none.txt" > "$WORK/runner.log" 2>&1 || rc=$?
 [[ "$rc" == 1 ]]
-grep -Fxq 'SMOKE FAIL no measured cases; select a runnable pattern and transport' "$WORK/runner.log"
+grep -Fxq -- '- status: partial' "$WORK/smoke-none.txt"
+grep -Fxq -- '- reason: no measured case' "$WORK/smoke-none.txt"
+grep -Fq '| 64B | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |' "$WORK/smoke-none.txt"
 rc=0
-TEST_INVALID_RESULT=1 bash "$RUNNER" "${common[@]}" --transports tcp --smoke \
+TEST_MISSING_RESULT=1 bash "$RUNNER" "${common[@]}" --transports tcp --smoke \
     > "$WORK/runner.log" 2>&1 || rc=$?
 [[ "$rc" == 1 ]]
-grep -Fxq 'SMOKE FAIL cases=0 non_success=1' "$WORK/runner.log"
-bash "$RUNNER" "${common[@]}" --transports ipc,tcp --smoke > "$WORK/runner.log" 2>&1
-grep -Fq 'SMOKE PASS cases=1' "$WORK/runner.log"
+grep -Fxq -- '- PAIR current tcp 64B: missing_result_lines' "$WORK/runner.log"
+grep -Fxq -- '- reason: no measured case' "$WORK/runner.log"
+bash "$RUNNER" "${common[@]}" --transports ipc,tcp --smoke --results-dir "$WORK/smoke-results" \
+    --output "$WORK/smoke-complete.txt" > "$WORK/runner.log" 2>&1
+grep -Fxq -- '- status: complete' "$WORK/smoke-complete.txt"
+grep -Fxq -- '- actual_result_lines: 5' "$WORK/smoke-complete.txt"
+[[ ! -e "$WORK/smoke-results" ]]
+rc=0
+bash "$RUNNER" "${common[@]}" --transports tcp --pattern UNKNOWN --smoke \
+    --output "$WORK/smoke-invalid.txt" > "$WORK/runner.log" 2>&1 || rc=$?
+[[ "$rc" == 2 ]]
+grep -Fq 'empty case input' "$WORK/runner.log"
+[[ ! -e "$WORK/smoke-invalid.txt" ]]

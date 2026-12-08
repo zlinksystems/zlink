@@ -373,9 +373,15 @@ TMP_METRICS="$(mktemp)"
 TMP_CASES="$(mktemp)"
 TMP_STDERR="$(mktemp)"
 TMP_SOCKET_OPTIONS="$(mktemp)"
+if [[ "${SMOKE}" -eq 1 ]]; then
+    RESULTS_FILE="${TMP_CASES}.report"
+fi
 cleanup() {
     local status=$?
     rm -f "${TMP_METRICS}" "${TMP_CASES}" "${TMP_STDERR}" "${TMP_SOCKET_OPTIONS}"
+    if [[ "${SMOKE}" -eq 1 ]]; then
+        rm -f "${RESULTS_FILE}"
+    fi
     print_total_time "${status}"
 }
 trap cleanup EXIT
@@ -465,26 +471,13 @@ for pat in "${PATTERNS[@]}"; do
                 if [[ "${case_status}" == "fail" ]]; then
                     break
                 fi
-                if ! run_metrics="$(awk -F, -v pattern="${pat}" -v transport="${transport}" \
-                    -v size="${size}" -v run="${run}" '
-                    $1 == "RESULT" && $6 ~ /^(throughput|bandwidth|latency|latency_p95|latency_p99)$/ {
-                        if (NF != 7 || $2 != "current" || $3 != pattern || $4 != transport ||
-                            $5 != size || $7 !~ /^[0-9]+([.][0-9]+)?$/ || seen[$6]++) {
-                            invalid = 1
-                        } else {
-                            print pattern "," transport "," size "," run "," $6 "," $7
-                            count++
-                        }
-                    }
-                    END { if (invalid || count != 5) exit 1 }
-                    ' <<< "${OUTPUT}")"; then
-                    case_status="fail"
-                    case_reason="missing_or_invalid_result_lines run=${run}"
-                    break
+                run_metrics="$(awk -F, -v prefix="${pat},${transport},${size},${run}," \
+                    '$1 == "RESULT" { print prefix $6 "," $7 }' <<< "${OUTPUT}")"
+                if [[ -n "${run_metrics}" ]]; then
+                    case_metrics+=("${run_metrics}")
                 fi
-                case_metrics+=("${run_metrics}")
             done
-            if [[ "${case_status}" == "success" ]]; then
+            if [[ "${case_status}" == "success" && "${#case_metrics[@]}" -gt 0 ]]; then
                 printf '%s\n' "${case_metrics[@]}" >> "${TMP_METRICS}"
             fi
             case_reason="${case_reason//\"/\"\"}"
@@ -497,21 +490,6 @@ for pat in "${PATTERNS[@]}"; do
     done
 done
 
-if [[ "${SMOKE}" -eq 1 ]]; then
-    SMOKE_CASES="$(awk -F',' '$4 == "success" { count++ } END { print count + 0 }' "${TMP_CASES}")"
-    SMOKE_NON_SUCCESS="$(awk -F',' '$4 != "success" && $4 != "skip" { count++ } END { print count + 0 }' "${TMP_CASES}")"
-    if [[ "${SMOKE_NON_SUCCESS}" -ne 0 ]]; then
-        echo "SMOKE FAIL cases=${SMOKE_CASES} non_success=${SMOKE_NON_SUCCESS}" >&2
-        exit 1
-    fi
-    if [[ "${SMOKE_CASES}" -eq 0 ]]; then
-        echo "SMOKE FAIL no measured cases; select a runnable pattern and transport" >&2
-        exit 1
-    fi
-    echo "SMOKE PASS cases=${SMOKE_CASES} pattern=${PATTERN} transports=${TRANSPORTS:-default}"
-    exit 0
-fi
-
 report_rc=0
 PYTHONDONTWRITEBYTECODE=1 python3 "${PERF_REPORT_PY}" render-single \
   --metrics "${TMP_METRICS}" \
@@ -523,7 +501,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 "${PERF_REPORT_PY}" render-single \
   --runs "${RUNS}" \
   --duration "${DURATION}" \
   --timeout-seconds "${BIN_TIMEOUT_SECONDS}" \
-  --core-runtime "${PERF_CORE_RUNTIME}" \
+  --core-runtime "${CORE_RUNTIME_PATH}" \
   --results-tag "${RESULTS_TAG}" \
   --output "${OUTPUT_FILE}" \
   --pin-cpu "${PIN_CPU}" \
@@ -543,5 +521,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 "${PERF_REPORT_PY}" render-single \
   --lang rust \
   --fail-fast "${PERF_FAIL_FAST:-0}" || report_rc=$?
 
-prune_reports "${REPORT_DIR}"
+if [[ "${SMOKE}" -eq 0 ]]; then
+    prune_reports "${REPORT_DIR}"
+fi
 exit "${report_rc}"
