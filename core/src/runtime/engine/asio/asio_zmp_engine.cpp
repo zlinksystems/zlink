@@ -503,6 +503,10 @@ bool zlink::asio_zmp_engine_t::parse_hello (const unsigned char *data_, size_t s
                 error (protocol_error);
                 return false;
             }
+#ifdef ZLINK_BUILD_TESTS
+            invoke_accepted_progress_test_hook (
+              accepted_progress_test_hello_before_acquire, socket ());
+#endif
             // The accepted session publishes its bind at READY as well.
             if (session ()->acquire_transport_pair_owner_progress () != 0) {
                 set_last_error (zmp_error_internal,
@@ -510,6 +514,10 @@ bool zlink::asio_zmp_engine_t::parse_hello (const unsigned char *data_, size_t s
                 error (protocol_error);
                 return false;
             }
+#ifdef ZLINK_BUILD_TESTS
+            invoke_accepted_progress_test_hook (
+              accepted_progress_test_hello_after_acquire, socket ());
+#endif
         }
     }
 

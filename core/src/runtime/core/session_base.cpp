@@ -25,6 +25,31 @@
 #endif
 #include "core/ctx.hpp"
 
+#ifdef ZLINK_BUILD_TESTS
+#include <atomic>
+
+namespace
+{
+std::atomic<zlink::accepted_progress_test_hook_fn> accepted_progress_test_hook (
+  NULL);
+}
+
+void zlink::test_set_accepted_progress_hook (
+  accepted_progress_test_hook_fn hook_)
+{
+    accepted_progress_test_hook.store (hook_, std::memory_order_release);
+}
+
+void zlink::invoke_accepted_progress_test_hook (
+  accepted_progress_test_stage_t stage_, socket_base_t *socket_)
+{
+    const accepted_progress_test_hook_fn hook =
+      accepted_progress_test_hook.load (std::memory_order_acquire);
+    if (hook)
+        hook (stage_, socket_);
+}
+#endif
+
 namespace
 {
 // STREAM request/response style traffic can oscillate on stale message-credit
@@ -649,7 +674,17 @@ void zlink::session_base_t::engine_ready ()
     // The bind command was queued before this release. The socket mailbox
     // therefore admits the READY pipe and synchronizes its current control
     // state before the temporary executor is allowed to stop.
+#ifdef ZLINK_BUILD_TESTS
+    if (!_active)
+        invoke_accepted_progress_test_hook (
+          accepted_progress_test_ready_before_release, _socket);
+#endif
     release_transport_pair_owner_progress_if_held ();
+#ifdef ZLINK_BUILD_TESTS
+    if (!_active)
+        invoke_accepted_progress_test_hook (
+          accepted_progress_test_ready_after_release, _socket);
+#endif
 }
 
 void zlink::session_base_t::engine_error (bool handshaked_, zlink::i_engine::error_reason_t reason_)
