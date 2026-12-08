@@ -41,6 +41,16 @@ pattern-specific costs.
 patterns (`DEALER_ROUTER_REQREP`, `ROUTER_ROUTER_REQREP`). All seven support
 `tcp`, `tls`, `ws`, `wss`, `inproc`, and `ipc` (`ipc` is skipped on Windows).
 
+Policy transport matrix:
+
+- `PAIR`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
+- `PUBSUB`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
+- `DEALER_DEALER`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
+- `DEALER_ROUTER`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
+- `ROUTER_ROUTER`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
+- `DEALER_ROUTER_REQREP`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
+- `ROUTER_ROUTER_REQREP`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
+
 Each pattern, transport, size, and run launches its own benchmark process.
 One thread creates and drives both sockets. Both sockets set `SNDHWM 0` and
 `RCVHWM 0` before binding or connecting. A rejected submission or nonzero HWM
