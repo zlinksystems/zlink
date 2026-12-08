@@ -3,6 +3,7 @@ using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
 
@@ -40,10 +41,22 @@ public sealed partial class RelocationBehaviorConformanceTests
         );
     }
 
+#if DEBUG
+    [Fact]
+    public async Task ActorJoin_uses_prepare_receipt_time_while_admission_lane_is_busy()
+    {
+        await RunActorJoinPreparationExpiryAsync(
+            expireBeforeRestore: false,
+            holdAdmissionLane: true
+        );
+    }
+#endif
+
     private static async Task RunActorJoinPreparationExpiryAsync(
         bool expireBeforeRestore,
         bool expireDuringRestore = false,
-        bool deferExpiryTimers = false
+        bool deferExpiryTimers = false,
+        bool holdAdmissionLane = false
     )
     {
         using var flowListener = Environment.GetEnvironmentVariable(
@@ -77,7 +90,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         trace.ReleaseSourceLeave.SetResult();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
         var targetCommits = 0;
-        if (expireDuringRestore)
+        if (expireDuringRestore || holdAdmissionLane)
             store.AfterActorAuthorityWriteAsync = (snapshot, _, _) =>
             {
                 if (
@@ -138,9 +151,13 @@ public sealed partial class RelocationBehaviorConformanceTests
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
 
-        var expiryArmed = expireDuringRestore
+        var expiryArmed = expireDuringRestore || holdAdmissionLane
             ? clock.WaitForNextTimerAsync(preparationTimeout, occurrences: 2)
             : Task.CompletedTask;
+        var releaseAdmissionLane = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        ValueTask heldAdmissionLane = default;
         try
         {
             await source
@@ -151,7 +168,23 @@ public sealed partial class RelocationBehaviorConformanceTests
             await trace.WaitAsync("sourceStateCapturing");
             Assert.Contains("targetAdmissionReplied", trace.Events);
             using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var drained = target.Runtime.WaitForAcceptedActorHandoffsAsync(wait.Token);
+#if DEBUG
+            ZLinkStateLane? admissionLane = null;
+            if (holdAdmissionLane)
+                ZLinkStateLane.WorkObserver.Value = (_, lane) => admissionLane = lane;
+#endif
+            Task drained;
+            try
+            {
+                drained = target.Runtime.WaitForAcceptedActorHandoffsAsync(wait.Token);
+            }
+            finally
+            {
+#if DEBUG
+                if (holdAdmissionLane)
+                    ZLinkStateLane.WorkObserver.Value = null;
+#endif
+            }
             Assert.False(drained.IsCompleted);
 
             if (expireBeforeRestore)
@@ -202,7 +235,30 @@ public sealed partial class RelocationBehaviorConformanceTests
                 }
             }
 
-            releaseCapture.SetResult();
+#if DEBUG
+            if (holdAdmissionLane)
+            {
+                Assert.NotNull(admissionLane);
+                var laneEntered = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                );
+                heldAdmissionLane = admissionLane.RunAsync(async () =>
+                {
+                    laneEntered.SetResult();
+                    await releaseAdmissionLane.Task;
+                });
+                await laneEntered.Task.WaitAsync(wait.Token);
+                Assert.Equal(0, admissionLane.QueuedWorkCount);
+                releaseCapture.SetResult();
+                // PREPARE has submitted its claim, but the lane cannot execute it yet.
+                await WaitUntilAsync(() => admissionLane.QueuedWorkCount == 1);
+                clock.AdvanceMonotonic(preparationTimeout);
+                releaseAdmissionLane.SetResult();
+                await heldAdmissionLane;
+            }
+            else
+#endif
+                releaseCapture.SetResult();
             if (expireDuringRestore)
             {
                 await trace.WaitAsync("targetStateRestoring");
@@ -226,6 +282,12 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion.Completion);
                 Assert.Equal("target", completion.Node);
                 Assert.Contains("targetStateRestored", trace.Events);
+                if (holdAdmissionLane)
+                {
+                    await drained;
+                    Assert.Single(trace.Events, name => name == "targetStateRestored");
+                    Assert.Equal(1, Volatile.Read(ref targetCommits));
+                }
                 if (expireDuringRestore)
                 {
                     await trace.WaitAsync("joinedSendDelivered");
@@ -238,6 +300,8 @@ public sealed partial class RelocationBehaviorConformanceTests
         }
         finally
         {
+            releaseAdmissionLane.TrySetResult();
+            await heldAdmissionLane;
             releaseCapture.TrySetResult();
             releaseRestore.TrySetResult();
         }
