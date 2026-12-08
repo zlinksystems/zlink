@@ -72,10 +72,8 @@ public sealed partial class StreamConnectorTests
         Control("$zlink.actor.generation", [1, 0, 7, 0xff, 0xff]);
         Enqueue("udp-actor", "first"u8.ToArray(), slot: 7, generation: ushort.MaxValue);
         Control(ZlinkStreamActors.UnboundControlName, [1, 0, 7]);
-        Control("$zlink.actor.generation", [1, 0, 7, 0, 99]);
         Control(ZlinkStreamActors.BoundControlName, BoundPayload(7, "second"));
         Enqueue("udp-actor", [3], slot: 7, generation: 99);
-        Control("$zlink.actor.generation", [2, 0, 7, 0, 99]);
         Control("$zlink.actor.generation", [1, 0, 7, 0x80, 0]);
         Control(ZlinkStreamActors.UnboundControlName, [1, 0, 7], new ZlinkUdpPacketInfo(7, 0, 0));
         Enqueue(ZlinkStreamAdmissionQueue.PositionName, [], generation: 0);
@@ -278,6 +276,56 @@ public sealed partial class StreamConnectorTests
         {
             await connection.CloseAsync(CancellationToken.None);
         }
+    }
+
+    [Theory]
+    [InlineData(new byte[] { 2, 0, 7, 0, 1 })] // unknown version
+    [InlineData(new byte[] { 1, 0, 0, 0, 1 })] // slot 0
+    [InlineData(new byte[] { 1, 0, 7, 0, 0 })] // generation 0
+    [InlineData(new byte[] { 1, 0, 8, 0, 1 })] // slot missing from the table
+    [InlineData(new byte[] { 1, 0, 7, 0 })] // length mismatch
+    public async Task InvalidActorGenerationControlIsADecodeError(byte[] payload)
+    {
+        // Stream Connector §4.6: these .actor.generation payloads are decode errors.
+        var native = new FakeUdpClient { ConnectImmediately = true };
+        await using var connector = CreateUdpConnector(
+            UdpOptions(new Uri("tls://127.0.0.1:1"), new byte[2048]),
+            native
+        );
+        var error = new TaskCompletionSource<ZlinkStreamError>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var subscription = connector.OnErrorReceived(
+            (failure, _) =>
+            {
+                error.TrySetResult(failure);
+                return ValueTask.CompletedTask;
+            }
+        );
+
+        await connector.Connect.Async();
+        native.Events.Enqueue(
+            new(
+                ZlinkUdpEventType.Message,
+                Data: ZlinkStreamFrameCodec.Encode(
+                    ControlHeader(new ZlinkStreamHeaderCodec(), ZlinkStreamActors.BoundControlName),
+                    BoundPayload(7, "actor")
+                )
+            )
+        );
+        native.Events.Enqueue(
+            new(
+                ZlinkUdpEventType.Message,
+                Data: ZlinkStreamFrameCodec.Encode(
+                    ControlHeader(new ZlinkStreamHeaderCodec(), "$zlink.actor.generation"),
+                    payload
+                )
+            )
+        );
+        Assert.Equal(
+            ZlinkStreamErrorCode.FrameDecodeFailed,
+            (await error.Task.WaitAsync(UdpTestTimeout)).Code
+        );
     }
 
     [Fact]

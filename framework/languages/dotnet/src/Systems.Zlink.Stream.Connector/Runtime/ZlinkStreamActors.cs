@@ -85,9 +85,12 @@ internal sealed class ZlinkStreamActors(
 
     internal void SetBindingGeneration(ReadOnlySpan<byte> payload)
     {
-        if (payload.IsEmpty || payload[0] != ZlinkStreamControlProtocol.ActorControlVersion)
-            return;
-        if (payload.Length != ZlinkStreamControlProtocol.ActorGenerationPayloadSize)
+        // Stream Connector §4.6: an unknown version, slot 0, generation 0, a slot missing from the
+        // table, or a length mismatch is a decode error.
+        if (
+            payload.Length != ZlinkStreamControlProtocol.ActorGenerationPayloadSize
+            || payload[0] != ZlinkStreamControlProtocol.ActorControlVersion
+        )
             throw DecodeError("Actor generation control payload is invalid.");
 
         var slot = BinaryPrimitives.ReadUInt16BigEndian(
@@ -96,9 +99,14 @@ internal sealed class ZlinkStreamActors(
         var generation = BinaryPrimitives.ReadUInt16BigEndian(
             payload[ZlinkStreamControlProtocol.ActorGenerationOffset..]
         );
+        if (slot == 0 || generation == 0)
+            throw DecodeError("Actor generation control payload is invalid.");
         lock (_gate)
-            if (_bySlot.TryGetValue(slot, out var node))
-                node.Value.SetBindingGeneration(generation);
+        {
+            if (!_bySlot.TryGetValue(slot, out var node))
+                throw DecodeError($"Actor slot '{slot}' is not bound.");
+            node.Value.SetBindingGeneration(generation);
+        }
     }
 
     internal async ValueTask ConnectionEndedAsync()
