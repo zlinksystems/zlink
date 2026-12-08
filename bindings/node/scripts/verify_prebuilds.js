@@ -73,6 +73,8 @@ function isWindowsSystemDll(name) {
     normalized === 'ws2_32.dll' ||
     normalized === 'iphlpapi.dll' ||
     normalized === 'mswsock.dll' ||
+    // Windows QoS (qWAVE): Core 1.30.0 UDP imports it in zlink.dll and zlink_udp_client.dll.
+    normalized === 'qwave.dll' ||
     normalized === 'libnode.dll' ||
     normalized.startsWith('api-ms-win-')
   );
