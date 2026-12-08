@@ -24,7 +24,7 @@
     },
     {
       "path": "include/zlink/socket/api.h",
-      "sha256": "71dd16c3eb5a3e6f8ba049cb4c2c21b9dd1d30391a52841fec779646c77953c1"
+      "sha256": "673bf07e5f5dd1a364e933cdd46e61aaf67afcea0ee64f1e1b870103ef36c67d"
     },
     {
       "path": "include/zlink_enum.h",
@@ -110,8 +110,8 @@
     "zlink_pub_option_t",
     "zlink_publish",
     "zlink_receive_flow_state_t",
-    "zlink_recv_flags_t",
     "zlink_recv",
+    "zlink_recv_flags_t",
     "zlink_recv_result_t",
     "zlink_reply",
     "zlink_reply_token_t",
@@ -147,7 +147,10 @@
     "zlink_stopwatch_intermediate",
     "zlink_stopwatch_start",
     "zlink_stopwatch_stop",
+    "zlink_stream_get_udp_message_info",
     "zlink_stream_recv_packet",
+    "zlink_stream_send_unreliable",
+    "zlink_stream_udp_message_info_t",
     "zlink_strerror",
     "zlink_sub_option_t",
     "zlink_subscribe",

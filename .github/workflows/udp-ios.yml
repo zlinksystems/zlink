@@ -134,7 +134,7 @@ jobs:
           set -euo pipefail
           PORT=40123; PROTO=0x7a11; KEY=$(printf '00%.0s' $(seq 32))
           # device_probe defaults: protocol 0x7a11, client id 5000+index, token index 0 => client id 5000
-          build-host/udp_token_issuer "127.0.0.1:$PORT" 300 5000 "$PROTO" "$KEY" tokens.bin
+          build-host/udp_token_issuer "127.0.0.1:$PORT" 60 5000 "$PROTO" "$KEY" tokens.bin
           ls -l tokens.bin
           ZLINK_UDP_AUTH_TRACE=1 build-host/zlink_udp_server "$PORT" "$PROTO" "$KEY" > server.log 2>&1 &
           SERVER_PID=$!
