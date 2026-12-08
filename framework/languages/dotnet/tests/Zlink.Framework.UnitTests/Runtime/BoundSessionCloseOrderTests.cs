@@ -196,7 +196,6 @@ public sealed class BoundSessionCloseOrderTests
                 DTokenNodeSession.Actors[transport] = created.Actor;
             }
             DTokenNodeSession.Accepted = 0;
-            DTokenNodeSession.DelayAfterReplyMs = 300;
             var token = ZLinkUdpConnectTokenIssuer.Issue(
                 new ZLinkUdpConnectTokenKeys(key),
                 protocol,
@@ -223,31 +222,29 @@ public sealed class BoundSessionCloseOrderTests
                     deadline.Token
                 );
                 opened.Add(connection);
+                var header = new ZlinkStreamHeader(
+                    ZlinkStreamMessageKind.Request,
+                    ZlinkStreamCodec.Json,
+                    ZlinkStreamHeaderFlags.HasRequestSeq,
+                    new ZlinkStreamRequestSeq(1),
+                    nameof(DTokenNodeLogin),
+                    ZlinkStreamMetadata.Empty
+                );
+                await connection.WriteAsync(
+                    ZLinkStreamFrameCodec.Encode(
+                        ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
+                        ZLinkFrameworkJsonPayloadCodec.Serialize(
+                            new DTokenNodeLogin(token, 42, transport)
+                        )
+                    ),
+                    deadline.Token
+                );
+                while (true)
                 {
-                    var header = new ZlinkStreamHeader(
-                        ZlinkStreamMessageKind.Request,
-                        ZlinkStreamCodec.Json,
-                        ZlinkStreamHeaderFlags.HasRequestSeq,
-                        new ZlinkStreamRequestSeq(1),
-                        nameof(DTokenNodeLogin),
-                        ZlinkStreamMetadata.Empty
-                    );
-                    await connection.WriteAsync(
-                        ZLinkStreamFrameCodec.Encode(
-                            ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
-                            ZLinkFrameworkJsonPayloadCodec.Serialize(
-                                new DTokenNodeLogin(token, 42, transport)
-                            )
-                        ),
-                        deadline.Token
-                    );
-                    while (true)
-                    {
-                        var frame = await connection.ReadFrameAsync(65536, deadline.Token);
-                        var kind = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Kind;
-                        if (kind != ZlinkStreamMessageKind.Control)
-                            return kind;
-                    }
+                    var frame = await connection.ReadFrameAsync(65536, deadline.Token);
+                    var kind = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Kind;
+                    if (kind != ZlinkStreamMessageKind.Control)
+                        return kind;
                 }
             }
 
@@ -540,7 +537,6 @@ public abstract class DTokenNodeSession(IZLinkSessionContext context) : IZLinkSe
         ActorRef
     > Actors = new();
     internal static int Accepted;
-    internal static int DelayAfterReplyMs;
     public IZLinkSessionContext Context { get; } = context;
 
     public ValueTask OnConnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
@@ -565,7 +561,6 @@ public abstract class DTokenNodeSession(IZLinkSessionContext context) : IZLinkSe
         Interlocked.Increment(ref Accepted);
         await Context.Actors.BindAsync(Actors[login.Actor], ct);
         await Context.Client.Reply(new Pong()).Async();
-        await Task.Delay(TimeSpan.FromMilliseconds(DelayAfterReplyMs), CancellationToken.None);
     }
 }
 

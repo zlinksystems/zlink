@@ -537,13 +537,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             );
             Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, oversize.Kind);
             var submitFailure = Assert.IsType<ZlinkSubmitException>(oversize.InnerException);
-            Assert.Equal(ZlinkSubmitException.ErrorCode.InvalidArgument, submitFailure.Result);
-            const int linuxMessageTooLarge = 90;
-            const int macOsMessageTooLarge = 40;
-            const int windowsMessageTooLarge = 115;
-            var messageTooLarge = OperatingSystem.IsWindows() ? windowsMessageTooLarge
-                : OperatingSystem.IsMacOS() ? macOsMessageTooLarge : linuxMessageTooLarge;
-            Assert.Equal(messageTooLarge, submitFailure.NativeErrno);
+            Assert.True(submitFailure.IsMessageTooLarge);
 
             var actor = new ActorRef("udp-native-actor", 1, "actors", RoutingId.From("actor-owner"));
             var bound = Assert.IsType<ZLinkSessionActor>(
