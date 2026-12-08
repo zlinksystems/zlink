@@ -18,6 +18,7 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Map;
 import java.util.NavigableSet;
 import java.util.Optional;
@@ -43,29 +44,38 @@ final class ZLinkStreamConnectTokenVerification {
     private final long protocolId;
     private final String spotAddress;
     private final String nodeName;
-    private final Instant startedAt;
     private final Clock clock;
     private final ZLinkMessageFlowTracer flow;
+    private final ConsumptionRecord record;
 
-    // The same monitor protects session reservations and both indexes of the consumption record.
-    private final Map<String, Reservation> tokens = new HashMap<>();
-    private final NavigableSet<Reservation> byExpiry =
-            new TreeSet<>(
-                    Comparator.comparing(Reservation::expiresAt).thenComparing(Reservation::hash));
-
+    /**
+     * Shares the consumption record with started nodes that verify the same Spot address,
+     * current key and protocol ID. The authentication handler reserves and settles tokens
+     * in this record for UDP and secure STREAM transports alike.
+     */
     ZLinkStreamConnectTokenVerification(
             ZLinkConnectTokenVerificationOptions options,
             String nodeName,
             Clock clock,
-            ZLinkMessageFlowTracer flow) {
+            ZLinkMessageFlowTracer flow,
+            List<ZLinkStreamConnectTokenVerification> started) {
         this.key = options.key();
         this.previousKey = options.previousKey();
         this.protocolId = options.protocolId().orElseThrow();
         this.spotAddress = options.spotAddress();
         this.nodeName = nodeName;
         this.clock = clock;
-        this.startedAt = clock.instant();
         this.flow = flow;
+        this.record =
+                started.stream()
+                        .filter(
+                                other ->
+                                        other.protocolId == protocolId
+                                                && other.spotAddress.equals(spotAddress)
+                                                && MessageDigest.isEqual(other.key, key))
+                        .map(other -> other.record)
+                        .findFirst()
+                        .orElseGet(() -> new ConsumptionRecord(clock.instant()));
     }
 
     private Result reserve(
@@ -74,6 +84,8 @@ final class ZLinkStreamConnectTokenVerification {
             ZLinkUdpConnectTokenOpener.Opened opened,
             long clientId) {
         Instant now = clock.instant();
+        var byExpiry = record.byExpiry;
+        var tokens = record.tokens;
         while (!byExpiry.isEmpty() && !byExpiry.first().expiresAt().isAfter(now)) {
             Reservation expired = byExpiry.pollFirst();
             tokens.remove(expired.hash());
@@ -87,7 +99,7 @@ final class ZLinkStreamConnectTokenVerification {
         if (lifetime.isNegative()
                 || lifetime.compareTo(Duration.ofSeconds(61)) > 0
                 || !expiresAt.isAfter(now)
-                || issuedAt.isBefore(startedAt.minusSeconds(allowance))
+                || issuedAt.isBefore(record.startedAt.minusSeconds(allowance))
                 || issuedAt.isAfter(now.plusSeconds(allowance))) {
             return Result.INVALID_OR_EXPIRED;
         }
@@ -139,7 +151,7 @@ final class ZLinkStreamConnectTokenVerification {
         }
 
         void begin(ZLinkStreamHeader header) {
-            synchronized (ZLinkStreamConnectTokenVerification.this) {
+            synchronized (record) {
                 if (!closed.getAsBoolean()) {
                     active = new Authentication(header);
                 }
@@ -150,7 +162,7 @@ final class ZLinkStreamConnectTokenVerification {
         public Optional<ZLinkConnectTokenClaims> tryVerify(byte[] token, long clientId) {
             Authentication current;
             boolean spent;
-            synchronized (ZLinkStreamConnectTokenVerification.this) {
+            synchronized (record) {
                 current = active;
                 if (current == null || closed.getAsBoolean()) return Optional.empty();
                 spent = consumed || current.reservation != null;
@@ -173,7 +185,7 @@ final class ZLinkStreamConnectTokenVerification {
                 }
             }
             Result result;
-            synchronized (ZLinkStreamConnectTokenVerification.this) {
+            synchronized (record) {
                 if (active != current || closed.getAsBoolean()) return Optional.empty();
                 if (current.reservation != null) {
                     result = Result.SPENT;
@@ -189,7 +201,7 @@ final class ZLinkStreamConnectTokenVerification {
 
         CompletionStage<ZLinkSessionActor> bind(Supplier<CompletionStage<ZLinkSessionActor>> bind) {
             Authentication current;
-            synchronized (ZLinkStreamConnectTokenVerification.this) {
+            synchronized (record) {
                 current = active;
                 if (closed.getAsBoolean()
                         || (!consumed && (current == null || current.reservation == null))) {
@@ -202,7 +214,7 @@ final class ZLinkStreamConnectTokenVerification {
             return bind.get()
                     .thenApply(
                             actor -> {
-                                synchronized (ZLinkStreamConnectTokenVerification.this) {
+                                synchronized (record) {
                                     if (current != null && active == current) current.bound = true;
                                 }
                                 return actor;
@@ -210,13 +222,13 @@ final class ZLinkStreamConnectTokenVerification {
         }
 
         void reject(ZLinkStreamHeader header) {
-            synchronized (ZLinkStreamConnectTokenVerification.this) {
+            synchronized (record) {
                 if (active != null && active.header == header) active.rejected = true;
             }
         }
 
         void finish(ZLinkStreamHeader header, boolean succeeded) {
-            synchronized (ZLinkStreamConnectTokenVerification.this) {
+            synchronized (record) {
                 if (active == null || (header != null && active.header != header)) return;
 
                 Authentication completed = active;
@@ -226,15 +238,32 @@ final class ZLinkStreamConnectTokenVerification {
 
                 if (succeeded && completed.bound && !completed.rejected && !closed.getAsBoolean()) {
                     consumed = true;
-                } else if (tokens.get(reservation.hash()) == reservation) {
-                    tokens.remove(reservation.hash());
-                    byExpiry.remove(reservation);
+                } else if (record.tokens.get(reservation.hash()) == reservation) {
+                    record.tokens.remove(reservation.hash());
+                    record.byExpiry.remove(reservation);
                 }
             }
         }
     }
 
     private record Reservation(String hash, Instant expiresAt) {}
+
+    /**
+     * One server instance's record of reserved and spent tokens. Its monitor protects both indexes
+     * and the state of every session that verifies against it.
+     */
+    private static final class ConsumptionRecord {
+        private final Instant startedAt;
+        private final Map<String, Reservation> tokens = new HashMap<>();
+        private final NavigableSet<Reservation> byExpiry =
+                new TreeSet<>(
+                        Comparator.comparing(Reservation::expiresAt)
+                                .thenComparing(Reservation::hash));
+
+        ConsumptionRecord(Instant startedAt) {
+            this.startedAt = startedAt;
+        }
+    }
 
     private static final class Authentication {
         private final ZLinkStreamHeader header;
