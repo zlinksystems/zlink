@@ -174,7 +174,7 @@ PUBSUB            = [ready] -> [post_ready_settle] -> [warmup] -> [active(durati
 | post-ready settle | bounded stabilization | PUBSUB only | `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` |
 | warmup | time-based, same batch loop, not counted | 1,000 ms (§1.1.3) | none (fixed) |
 | active | time-based, repeated batches | 5 seconds (§1.1.3) | `PERF_SINGLE_DURATION_SECONDS` |
-| batch finish | receive the remaining messages in the in-progress batch (complete them for REQREP) | all patterns | timeout bound from the `PERF_SINGLE_RCVTIMEO_MS` family |
+| batch finish | receive the remaining messages in the in-progress batch (complete them for REQREP). The bound is not renewed per receive: it is one cumulative budget that ends batch finish at `deadline + RCVTIMEO` | all patterns | timeout bound from the `PERF_SINGLE_RCVTIMEO_MS` family |
 
 ### 2.0.1 Fixed Handshake per Single Pattern
 

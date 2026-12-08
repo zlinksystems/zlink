@@ -375,6 +375,7 @@ def _single_effective_options(args, section):
         f"- rcvbuf: {args.rcvbuf or buf}",
         f"- sndtimeo_ms: {args.sndtimeo_ms}",
         f"- rcvtimeo_ms: {args.rcvtimeo_ms}",
+        f"- pubsub_rcvtimeo_ms: {args.pubsub_rcvtimeo_ms}",
         f"- batch: {args.batch or '§1.1.3'}",
         f"- warmup_ms: {args.warmup_ms}",
         f"- pin_cpu: {args.pin_cpu or '0'}",
@@ -442,6 +443,9 @@ def render_single_report(args):
                                 "UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |"
                             )
                             continue
+                        if status == "skip":
+                            lines.append(f"        | {size}B | SKIP | SKIP | SKIP | SKIP | SKIP |")
+                            continue
                         metric_values = {
                             metric: _metric_value_for_run(rows, key, metric, run_index)
                             for metric in REQUIRED_METRICS
@@ -462,6 +466,9 @@ def render_single_report(args):
                         f"      | {size}B | UNSUPPORTED | UNSUPPORTED | "
                         "UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |"
                     )
+                    continue
+                if status == "skip" and not failure_reasons:
+                    lines.append(f"      | {size}B | SKIP | SKIP | SKIP | SKIP | SKIP |")
                     continue
                 expected += len(REQUIRED_METRICS)
                 if all(len(rows[key].get(metric, [])) == runs for metric in REQUIRED_METRICS):
@@ -683,7 +690,7 @@ def render_multi_report(args):
                             )
                             continue
                         if status == "skip":
-                            lines.append(f"        | {size}B | FAIL | FAIL | FAIL | FAIL | FAIL |")
+                            lines.append(f"        | {size}B | SKIP | SKIP | SKIP | SKIP | SKIP |")
                             continue
                         metric_values = {
                             metric: _metric_value_for_run(rows, key, metric, run_index)
@@ -707,7 +714,7 @@ def render_multi_report(args):
                     )
                     continue
                 if status == "skip":
-                    lines.append(f"      | {size}B | FAIL | FAIL | FAIL | FAIL | FAIL |")
+                    lines.append(f"      | {size}B | SKIP | SKIP | SKIP | SKIP | SKIP |")
                     skips.append(f"{pattern} {transport} {size}B: {reason or 'skip'}")
                     continue
                 expected += len(REQUIRED_METRICS)
@@ -1008,8 +1015,11 @@ def main(argv=None):
     render_single.add_argument("--warmup-ms", type=int, required=True)
     # The runner computes the case timeout from the policy formula; the renderer only shows it.
     render_single.add_argument("--timeout-seconds", type=int, required=True)
-    render_single.add_argument("--core-revision", default="unknown")
-    render_single.add_argument("--build-type", default="Release")
+    # Core repository HEAD with a "-dirty" suffix when the Core worktree has changes.
+    render_single.add_argument("--core-revision", required=True)
+    # The actual Core build type the runner linked against (for example Release).
+    render_single.add_argument("--build-type", required=True)
+    render_single.add_argument("--pubsub-rcvtimeo-ms", type=int, required=True)
     _add_single_socket_options_args(render_single)
 
     render_multi = subparsers.add_parser("render-multi")

@@ -45,6 +45,7 @@ EFFECTIVE_OPTIONS = """- lang: rust
 - rcvbuf: -1
 - sndtimeo_ms: 200
 - rcvtimeo_ms: 200
+- pubsub_rcvtimeo_ms: 300
 - batch: §1.1.3
 - warmup_ms: 1234
 - pin_cpu: 0
@@ -90,6 +91,7 @@ def single_report_inputs(tmp_path):
         "--lang", "rust",
         "--sndtimeo-ms", "200",
         "--rcvtimeo-ms", "200",
+        "--pubsub-rcvtimeo-ms", "300",
     ]
     return args, report, socket_options
 
@@ -312,3 +314,19 @@ def test_legacy_single_auto_hwm_keeps_empty_table(capsys):
     perf_report.main(["single-auto-hwm", "--patterns", "PAIR", "--msg-sizes", "64"])
     assert capsys.readouterr().out == SOCKET_OPTIONS_HEADER + "\n"
     assert "\n".join(perf_report.single_auto_hwm_detail_lines([], [])) == SOCKET_OPTIONS_HEADER
+
+
+def test_render_single_report_marks_skip_cases(single_report_inputs, tmp_path):
+    args, report, _ = single_report_inputs
+    cases = tmp_path / "cases_skip.csv"
+    cases.write_text(
+        "PAIR,tcp,64,success,\nDEALER_ROUTER_REQREP,inproc,4096,skip,windows ipc\n",
+        encoding="utf-8",
+    )
+    index = args.index("--cases")
+    args = args[: index + 1] + [str(cases)] + args[index + 2 :]
+    with pytest.raises(SystemExit):
+        perf_report.main(args + ["--allow-manual-socket-overrides"])
+    rendered = report.read_text(encoding="utf-8")
+    assert "| 4096B | SKIP | SKIP | SKIP | SKIP | SKIP |" in rendered
+    assert "DEALER_ROUTER_REQREP current inproc 4096B" not in rendered.split("## Failures", 1)[-1].split("## Socket Options", 1)[0]
