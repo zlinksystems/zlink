@@ -94,3 +94,54 @@ using sockets.
   policy.
 - raw sockets: `CONNECTION_READY` event counting
 - SPOT: explicit benchmark barrier protocol; no separate service-event gate
+
+## Single socket performance
+
+Run one short matrix against a released Core from the repository root.
+
+```bash
+bindings/rust/perf/run_benchmarks.sh --core-version 1.28.0 \
+  --pattern ALL --transports tcp,inproc --msg-sizes 64,65536 --duration 1 --runs 1
+```
+
+Each pattern, transport, size, and run starts a fresh benchmark process. One
+application thread creates and operates both sockets. Both sockets set SNDHWM
+and RCVHWM to 0 before bind or connect. The case fails on nonzero HWM readback
+unless manual socket overrides are enabled. A refused submission fails the case.
+
+After both sockets report `CONNECTION_READY`, PUBSUB waits for subscription
+propagation. Every pattern then runs the same batches for a fixed 1,000 ms
+warmup and an active window of 5 seconds by default. Each batch sends N
+messages and drains N receives. Request/reply submits N_rr requests, handles
+N_rr requests on the replier, then completes N_rr replies on the requester. The thread
+finishes the current batch when the active window closes. Throughput and
+reference latency use valid messages received or replies completed before the
+deadline. Official payloads have two parts, the metric payload and an empty
+tail. The runner excludes malformed messages from the metrics and fails the
+case if the active window yields zero valid measurements.
+
+`--batch N` overrides `PERF_SINGLE_BATCH` for both pattern types. The one-way
+default N is `min(1024, max(1, floor(4 MiB / msg_size)))`. The two REQREP
+patterns accept the following message sizes.
+
+| Message size (B) | Default N_rr |
+| ---: | ---: |
+| 64, 256, 1024 | 1024 |
+| 4096 | 466 |
+| 16384 | 7 |
+| 65536 | 1 |
+
+`--duration` overrides `PERF_SINGLE_DURATION_SECONDS`. The
+`SOCKET_OPTIONS` line and the saved report record the HWM readback and the
+effective N or N_rr for each case. Use `--part-count 1` for a direct-send
+diagnostic.
+
+Diagnostic HWM overrides require
+`PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1`. `--hwm` defaults to 0 and
+provides the fallback for `--send-hwm` and `--recv-hwm`. Their environment
+equivalents are `PERF_SINGLE_HWM`, `PERF_SINGLE_SNDHWM`, and
+`PERF_SINGLE_RCVHWM`. Rust supports the OS buffer default (`-1`) for
+`--buf`, `--sndbuf`, and `--rcvbuf`. `PERF_SINGLE_SNDTIMEO_MS` and
+`PERF_SINGLE_RCVTIMEO_MS` default to 200 ms. PUBSUB defaults to a 1,000 ms
+settle (`PERF_SINGLE_PUBSUB_READY_SETTLE_MS`) and inherits the receive
+timeout unless `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` is set.

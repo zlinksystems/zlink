@@ -55,7 +55,7 @@ else
 fi
 CORE_LIB_DIR="${CORE_BUILD_DIR}/lib"
 CORE_LIB="${CORE_LIB_DIR}/libzlink.so"
-PERF_REPORT_PY="${REPO_DIR}/bindings/python/perf/perf_report.py"
+PERF_REPORT_PY="${SCRIPT_DIR}/single/report.py"
 START_SECONDS="$(date +%s)"
 TOTAL_TIME_ENABLED=0
 
@@ -84,17 +84,17 @@ OUTPUT_FILE=""
 SMOKE=0
 REUSE_BUILD=0
 CLEAN_BUILD=0
-PIN_CPU=0
+PIN_CPU="${PERF_TASKSET:-0}"
 BUILD_DIR=""
 IO_THREADS="${PERF_IO_THREADS:-}"
-HWM=""
-SEND_HWM=""
-RECV_HWM=""
-SNDBUF=""
-RCVBUF=""
+BATCH="${PERF_SINGLE_BATCH:-}"
+HWM="${PERF_SINGLE_HWM:-0}"
+SEND_HWM="${PERF_SINGLE_SNDHWM:-}"
+RECV_HWM="${PERF_SINGLE_RCVHWM:-}"
+SNDBUF="${PERF_SINGLE_SNDBUF:--1}"
+RCVBUF="${PERF_SINGLE_RCVBUF:--1}"
 SNDTIMEO_MS="${PERF_SINGLE_SNDTIMEO_MS:-200}"
 RCVTIMEO_MS="${PERF_SINGLE_RCVTIMEO_MS:-200}"
-AUTO_HWM_PROFILE="${PERF_CTX_AUTO_HWM_PROFILE:-}"
 
 print_help() {
     cat <<'EOF'
@@ -114,17 +114,20 @@ Options:
   --clean-build
   --pin-cpu
   --io-threads N
-  --hwm N
-  --send-hwm N
-  --recv-hwm N
-  --buf SIZE
-  --sndbuf SIZE
-  --rcvbuf SIZE
+  --batch N               Override N or N_rr (takes precedence over PERF_SINGLE_BATCH).
+                          One-way N defaults to min(1024, max(1, floor(4 MiB / size))).
+                          REQREP N_rr defaults to 1024 at 64/256/1024 B, 466 at
+                          4096 B, 7 at 16384 B, and 1 at 65536 B.
+                          REQREP rejects other sizes. The report shows each effective batch size.
+  --hwm N                 Diagnostic HWM fallback (default: 0, requires manual override).
+  --send-hwm N            Diagnostic SNDHWM override.
+  --recv-hwm N            Diagnostic RCVHWM override.
+  --buf SIZE, --sndbuf SIZE, --rcvbuf SIZE
+                          Rust supports the OS buffer default (-1).
   --sndtimeo N
   --rcvtimeo N
   --send-timeout-ms N
   --recv-timeout-ms N
-  --auto-hwm-profile NAME
   --results-dir PATH
   --results-tag NAME
   --output PATH
@@ -151,6 +154,7 @@ while [[ $# -gt 0 ]]; do
         --smoke)     SMOKE=1;         shift ;;
         --build-dir) BUILD_DIR="$2"; shift 2 ;;
         --io-threads) IO_THREADS="$2"; shift 2 ;;
+        --batch) BATCH="$2"; shift 2 ;;
         --hwm) HWM="$2"; shift 2 ;;
         --send-hwm) SEND_HWM="$2"; shift 2 ;;
         --recv-hwm) RECV_HWM="$2"; shift 2 ;;
@@ -159,7 +163,6 @@ while [[ $# -gt 0 ]]; do
         --rcvbuf) RCVBUF="$2"; shift 2 ;;
         --sndtimeo|--send-timeout-ms) SNDTIMEO_MS="$2"; shift 2 ;;
         --rcvtimeo|--recv-timeout-ms) RCVTIMEO_MS="$2"; shift 2 ;;
-        --auto-hwm-profile) AUTO_HWM_PROFILE="$2"; shift 2 ;;
         --results-dir) RESULTS_ROOT="$2"; shift 2 ;;
         --results-tag) RESULTS_TAG="$2"; shift 2 ;;
         --output)    OUTPUT_FILE="$2"; shift 2 ;;
@@ -177,6 +180,26 @@ if [[ "${PART_COUNT}" != "1" && "${PART_COUNT}" != "2" ]]; then
     exit 1
 fi
 export PERF_PART_COUNT="${PART_COUNT}"
+
+for value in "${DURATION}" "${RUNS}" ${BATCH:+"${BATCH}"}; do
+    if [[ ! "${value}" =~ ^[1-9][0-9]*$ ]]; then
+        echo "duration, runs, and batch must be positive integers" >&2
+        exit 1
+    fi
+done
+
+if [[ "${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}" == "1" ]]; then
+    for value in "${HWM}" "${SEND_HWM:-0}" "${RECV_HWM:-0}"; do
+        if [[ ! "${value}" =~ ^[0-9]+$ ]]; then
+            echo "diagnostic HWM values must be unsigned integers" >&2
+            exit 1
+        fi
+    done
+    if [[ "${SNDBUF}" != "-1" || "${RCVBUF}" != "-1" ]]; then
+        echo "Rust has no public SNDBUF/RCVBUF override" >&2
+        exit 1
+    fi
+fi
 
 if [[ "${REUSE_BUILD}" -eq 1 && "${CLEAN_BUILD}" -eq 1 ]]; then
     echo "--reuse-build and --clean-build are mutually exclusive" >&2
@@ -269,22 +292,16 @@ elif [[ ! -x "${SINGLE_DIR}/perf_pair" ]]; then
 fi
 TOTAL_TIME_ENABLED=1
 [[ -n "${IO_THREADS}" ]] && export PERF_IO_THREADS="${IO_THREADS}"
-if [[ -n "${SEND_HWM}" ]]; then
-    export PERF_SINGLE_SNDHWM="${SEND_HWM}"
-elif [[ -n "${HWM}" ]]; then
-    export PERF_SINGLE_SNDHWM="${HWM}"
-fi
-if [[ -n "${RECV_HWM}" ]]; then
-    export PERF_SINGLE_RCVHWM="${RECV_HWM}"
-elif [[ -n "${HWM}" ]]; then
-    export PERF_SINGLE_RCVHWM="${HWM}"
-fi
-[[ -n "${SNDBUF}" ]] && export PERF_SINGLE_SNDBUF="${SNDBUF}"
-[[ -n "${RCVBUF}" ]] && export PERF_SINGLE_RCVBUF="${RCVBUF}"
+export PERF_SINGLE_HWM="${HWM}"
+export PERF_SINGLE_SNDHWM="${SEND_HWM}"
+export PERF_SINGLE_RCVHWM="${RECV_HWM}"
 export PERF_SINGLE_SNDTIMEO_MS="${SNDTIMEO_MS}"
 export PERF_SINGLE_RCVTIMEO_MS="${RCVTIMEO_MS}"
-export PERF_SMOKE="${SMOKE}"
-[[ -n "${AUTO_HWM_PROFILE}" ]] && export PERF_CTX_AUTO_HWM_PROFILE="${AUTO_HWM_PROFILE}"
+export PERF_SINGLE_REPORT_SOCKET_OPTIONS=1
+BATCH_ARGS=()
+if [[ -n "${BATCH}" ]]; then
+    BATCH_ARGS=(--batch "${BATCH}")
+fi
 
 RUN_PREFIX=()
 if [[ "${PIN_CPU}" -eq 1 ]]; then
@@ -296,7 +313,9 @@ if [[ "${PIN_CPU}" -eq 1 ]]; then
         echo "--pin-cpu requires taskset" >&2
         exit 1
     fi
-    RUN_PREFIX=("taskset" "-c" "0")
+    allowed_cpus="$(taskset -pc "$$")"
+    allowed_cpus="${allowed_cpus##*: }"
+    RUN_PREFIX=("taskset" "-c" "${allowed_cpus%%[-,]*}")
 fi
 
 IFS=',' read -ra SIZE_LIST <<< "${MSG_SIZES}"
@@ -313,17 +332,21 @@ PATTERN_DISPLAY="$(IFS=','; printf '%s' "${PATTERNS[*]}")"
 
 TMP_METRICS="$(mktemp)"
 TMP_CASES="$(mktemp)"
+TMP_STDERR="$(mktemp)"
+TMP_SOCKET_OPTIONS="$(mktemp)"
 cleanup() {
     local status=$?
-    rm -f "${TMP_METRICS}" "${TMP_CASES}"
+    rm -f "${TMP_METRICS}" "${TMP_CASES}" "${TMP_STDERR}" "${TMP_SOCKET_OPTIONS}"
     print_total_time "${status}"
 }
 trap cleanup EXIT
 METRICS_REGEX='^(throughput|bandwidth|latency|latency_p95|latency_p99)$'
-BIN_TIMEOUT_SECONDS="${PERF_SINGLE_TIMEOUT_SECONDS:-$(( DURATION * 6 + 15 ))}"
-if [[ "${BIN_TIMEOUT_SECONDS}" -lt 30 ]]; then
-    BIN_TIMEOUT_SECONDS=30
+DEFAULT_TIMEOUT=$((DURATION * 6 + 15))
+if ((DEFAULT_TIMEOUT < 30)); then
+    DEFAULT_TIMEOUT=30
 fi
+BIN_TIMEOUT_SECONDS="${PERF_SINGLE_TIMEOUT_SECONDS:-${DEFAULT_TIMEOUT}}"
+previous_transport=""
 
 stop_early=0
 for pat in "${PATTERNS[@]}"; do
@@ -352,6 +375,10 @@ for pat in "${PATTERNS[@]}"; do
             continue
         fi
         SEEN_PATTERN_TRANSPORTS["${transport}"]=1
+        if [[ -n "${previous_transport}" && "${previous_transport}" != "${transport}" ]]; then
+            sleep_millis "${PERF_TRANSPORT_TRANSITION_MS:-3000}"
+        fi
+        previous_transport="${transport}"
         for size in "${SIZE_LIST[@]}"; do
             if [[ "${stop_early}" -eq 1 ]]; then
                 break
@@ -359,13 +386,21 @@ for pat in "${PATTERNS[@]}"; do
             case_status="success"
             case_reason=""
             for run in $(seq 1 "${RUNS}"); do
-                if ! OUTPUT="$(timeout "${BIN_TIMEOUT_SECONDS}s" "${RUN_PREFIX[@]}" "${BIN}" \
+                if OUTPUT="$(timeout "${BIN_TIMEOUT_SECONDS}s" "${RUN_PREFIX[@]}" "${BIN}" \
                     --pattern "${pat}" \
                     --transport "${transport}" \
                     --msg-size "${size}" \
-                    --duration "${DURATION}" 2>&1)"; then
+                    --duration "${DURATION}" "${BATCH_ARGS[@]}" 2>"${TMP_STDERR}")"; then
+                    rc=0
+                else
+                    rc=$?
                     case_status="fail"
-                    case_reason="binary_exit"
+                    case_reason="binary_exit=${rc}"
+                fi
+                awk '/^SOCKET_OPTIONS,/' "${TMP_STDERR}" >> "${TMP_SOCKET_OPTIONS}"
+                if [[ "${rc}" -ne 0 ]]; then
+                    printf '%s %s %sB run %s failed (rc=%s)\n' "${pat}" "${transport}" "${size}" "${run}" "${rc}" >&2
+                    sed '/^SOCKET_OPTIONS,/d' "${TMP_STDERR}" >&2
                 fi
                 unsupported_line="$(printf '%s\n' "${OUTPUT}" | awk -F',' '/^UNSUPPORTED,/ {print; exit}')"
                 if [[ -n "${unsupported_line}" ]]; then
@@ -396,7 +431,6 @@ for pat in "${PATTERNS[@]}"; do
                 stop_early=1
                 break
             fi
-            sleep_millis "${PERF_SINGLE_CASE_COOLDOWN_MS:-0}"
         done
     done
 done
@@ -412,7 +446,8 @@ if [[ "${SMOKE}" -eq 1 ]]; then
     exit 0
 fi
 
-python3 "${PERF_REPORT_PY}" render-single \
+report_rc=0
+PYTHONDONTWRITEBYTECODE=1 python3 "${PERF_REPORT_PY}" \
   --metrics "${TMP_METRICS}" \
   --cases "${TMP_CASES}" \
   --report "${RESULTS_FILE}" \
@@ -425,13 +460,15 @@ python3 "${PERF_REPORT_PY}" render-single \
   --output "${OUTPUT_FILE}" \
   --pin-cpu "${PIN_CPU}" \
   --io-threads "${IO_THREADS}" \
-  --hwm "${HWM}" \
-  --send-hwm "${SEND_HWM}" \
-  --recv-hwm "${RECV_HWM}" \
+  --batch "${BATCH}" \
+  --part-count "${PART_COUNT}" \
+  --timeout "${BIN_TIMEOUT_SECONDS}" \
+  --socket-options "${TMP_SOCKET_OPTIONS}" \
   --sndtimeo-ms "${SNDTIMEO_MS}" \
   --rcvtimeo-ms "${RCVTIMEO_MS}" \
   --elapsed-seconds "${SECONDS}" \
   --lang rust \
-  --fail-fast "${PERF_FAIL_FAST:-0}"
+  --fail-fast "${PERF_FAIL_FAST:-0}" || report_rc=$?
 
 prune_reports "${REPORT_DIR}"
+exit "${report_rc}"
