@@ -10,14 +10,19 @@
 #include <gtest/gtest.h>
 #include <chrono>
 #include <future>
+#include <optional>
 #include <variant>
 
 namespace zlink::framework::test::actor_maintenance_join
 {
 namespace
 {
-void exercise_preparation_expiry (bool restore_arrives_first)
+using host_access_t = fw::runtime::host::public_host_runtime_test_access_t;
+using join_prepare_stage_t = host_access_t::join_prepare_stage_t;
+
+void exercise_preparation_expiry (std::optional<join_prepare_stage_t> prepare_stage)
 {
+    const bool restore_arrives_first = prepare_stage.has_value ();
     auto evidence = std::make_shared<observations_t> ();
     if (restore_arrives_first)
         evidence->join_timeout = 60s;
@@ -64,8 +69,8 @@ void exercise_preparation_expiry (bool restore_arrives_first)
     if (restore_arrives_first) {
         const auto native = target_spots.native_node ();
         ASSERT_TRUE (native);
-        fw::runtime::host::public_host_runtime_test_access_t::after_actor_join_prepare (
-          *native, actor_id,
+        host_access_t::observe_actor_join_prepare (
+          *native, actor_id, *prepare_stage,
           [prepare_received, resume = release_first_chunk.get_future ().share ()] {
               // The target control batch cannot handle the first State chunk
               // until the PREPARE receiver returns.
@@ -115,11 +120,15 @@ void exercise_preparation_expiry (bool restore_arrives_first)
 
 TEST (ActorJoinPrepareExpiry, SourceJoinFailsUnavailableAfterTargetPreparationExpires)
 {
-    exercise_preparation_expiry (false);
+    exercise_preparation_expiry (std::nullopt);
 }
 
 TEST (ActorJoinPrepareExpiry, RestoreReceivedBeforeExpiryRetainsPreparationThroughAssembly)
 {
-    exercise_preparation_expiry (true);
+    exercise_preparation_expiry (join_prepare_stage_t::accepted);
+}
+TEST (ActorJoinPrepareExpiry, RestoreQueuedBeforeExpiryRetainsPreparationUntilAcceptance)
+{
+    exercise_preparation_expiry (join_prepare_stage_t::received);
 }
 } // namespace zlink::framework::test::actor_maintenance_join

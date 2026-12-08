@@ -166,19 +166,25 @@ void public_host_runtime_test_access_t::observe_remote_join (
     });
 }
 
-void public_host_runtime_test_access_t::after_actor_join_prepare (
-  public_host_runtime_t &host, std::string actor_id, std::function<void ()> received)
+void public_host_runtime_test_access_t::observe_actor_join_prepare (
+  public_host_runtime_t &host, std::string actor_id, join_prepare_stage_t stage,
+  std::function<void ()> observe)
 {
     lifecycle_turn (host, [&] {
         host._actor_join_relocation_prepare_validator =
           [validate = std::move (host._actor_join_relocation_prepare_validator),
-           actor_id = std::move (actor_id), received = std::move (received)] (
+           actor_id = std::move (actor_id), stage, observe = std::move (observe)] (
             const auto &prepare, auto received_at, auto deadline,
             auto ready) -> task_t<std::optional<result_t<void>>> {
+              const bool matches = ready
+                                   && prepare.object.kind == protocol::relocation_object_kind_t::actor
+                                   && prepare.object.object_id == actor_id;
+              if (matches && stage == join_prepare_stage_t::received)
+                  observe ();
               const auto valid =
                 co_await validate (prepare, received_at, deadline, std::move (ready));
-              if (valid && *valid && prepare.object.object_id == actor_id)
-                  received ();
+              if (matches && stage == join_prepare_stage_t::accepted && valid && *valid)
+                  observe ();
               co_return valid;
           };
     });
