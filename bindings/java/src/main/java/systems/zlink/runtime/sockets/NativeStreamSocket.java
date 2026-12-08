@@ -3,7 +3,6 @@
 package systems.zlink.runtime.sockets;
 
 import systems.zlink.internal.ContractAccess;
-import systems.zlink.internal.NativeErrorCodes;
 import systems.zlink.internal.sockets.SocketOption;
 
 import systems.zlink.contracts.sockets.*;
@@ -23,10 +22,10 @@ import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import systems.zlink.contracts.errors.ConfigResult;
 import systems.zlink.contracts.errors.ZlinkConfigException;
-import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.runtime.nativeapi.Native;
 import systems.zlink.runtime.nativeapi.NativeRoutingIds;
 import systems.zlink.runtime.nativeapi.NativeLayouts;
+import systems.zlink.runtime.nativeapi.NativeSubmitErrors;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -190,13 +189,7 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
                 headerLength, body, body.byteSize());
             if (result == SubmitResult.NOT_SUPPORTED.value()) return false;
             if (result != SubmitResult.OK.value()) {
-                ZlinkSubmitException failure =
-                    new ZlinkSubmitException(SubmitResult.fromValue(result), Native.errno());
-                if (failure.getResult() == SubmitResult.INVALID_ARGUMENT
-                        && failure.getNativeErrno() == NativeErrorCodes.EMSGSIZE) {
-                    throw new IllegalArgumentException("Unreliable STREAM body exceeds Core limit", failure);
-                }
-                throw failure;
+                throw NativeSubmitErrors.submitException(result, Native.errno());
             }
             return true;
         } finally {

@@ -8,6 +8,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
@@ -555,17 +557,21 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
         submission.toCompletableFuture().join();
     }
 
-    @Test
-    void unreliableBoundSessionSendUsesStoredGenerationAndProjectsClosedConnection() {
+    @ParameterizedTest
+    @CsvSource({"NOT_CONNECTED, 0, UNAVAILABLE", "INVALID_ARGUMENT, 90, INVALID_OPERATION"})
+    void unreliableBoundSessionSendUsesStoredGenerationAndProjectsCoreFailure(
+            SubmitResult result, int nativeErrno, ZLinkFrameworkErrorKind expectedKind) {
         int udpGeneration = 1;
-        var closed = new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+        var coreFailure = new ZlinkSubmitException(result, nativeErrno);
+        var submissions = new AtomicInteger();
         var stream = streamProxy((method, args) -> {
+            submissions.incrementAndGet();
             assertEquals("sendUnreliableAsync", method.getName());
             var header = (ZLinkStreamHeader) args[1];
             assertEquals(7, header.actorSlot().orElseThrow());
             assertEquals(200, args[3]);
             assertEquals(udpGeneration, args[4]);
-            return CompletableFuture.failedFuture(closed);
+            return CompletableFuture.failedFuture(coreFailure);
         });
         var runtime = new ZLinkBoundSessionRuntime(stream, null, SESSION, "actor-1",
                 new RawSerializer(), null, null, new ZLinkSessionActorsRuntime.ActorSlot(7, udpGeneration),
@@ -573,8 +579,9 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
         var call = runtime.send("payload").unreliable(200);
         var failure = assertThrows(CompletionException.class, () -> call.submit().toCompletableFuture().join());
         var framework = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
-        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, framework.kind());
-        assertSame(closed, framework.getCause());
+        assertEquals(expectedKind, framework.kind());
+        assertSame(coreFailure, framework.getCause());
+        assertEquals(1, submissions.get());
     }
 
     private static ZLinkStreamHeader oneWayHeader(String packetName) {

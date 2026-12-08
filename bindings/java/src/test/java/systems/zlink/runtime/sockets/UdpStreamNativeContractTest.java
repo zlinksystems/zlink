@@ -90,11 +90,10 @@ class UdpStreamNativeContractTest {
             assertFalse(socket.sendUnreliable(rid, 0, 0, header, payload));
             core.unreliableAttempt = new CompletionNativeFixture.Attempt(
                 SubmitResult.INVALID_ARGUMENT, NativeErrorCodes.EMSGSIZE, 0);
-            var limit = assertThrows(IllegalArgumentException.class,
+            var limit = assertThrows(ZlinkSubmitException.class,
                 () -> socket.sendUnreliable(rid, 0, 0, header, new byte[889]));
-            assertEquals("Unreliable STREAM body exceeds Core limit", limit.getMessage());
-            assertEquals(NativeErrorCodes.EMSGSIZE,
-                assertInstanceOf(ZlinkSubmitException.class, limit.getCause()).getNativeErrno());
+            assertEquals(SubmitResult.INVALID_ARGUMENT, limit.getResult());
+            assertEquals(NativeErrorCodes.EMSGSIZE, limit.getNativeErrno());
             core.unreliableAttempt = new CompletionNativeFixture.Attempt(
                 SubmitResult.INVALID_ARGUMENT, NativeErrorCodes.EINVAL, 0);
             assertThrows(ZlinkSubmitException.class,
