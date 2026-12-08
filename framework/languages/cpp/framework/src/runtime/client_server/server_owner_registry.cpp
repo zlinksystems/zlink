@@ -34,12 +34,13 @@ server_owner_registry_t::start (const channel_snapshot_t &channel,
                                 raw_client_server_server_options_t options,
                                 offload_executor_t *executor)
 {
+    const auto runtime = detail::channel_runtime_t::from (_bus);
+    const bool manual = path_for (channel) == path_t::manual;
+    std::unique_lock lock (_owners_mutex);
     auto [position, inserted] = _owners.try_emplace (channel.name);
     if (!inserted)
         throw std::logic_error ("ClientServer Server already started: " + channel.name);
     auto &entry = position->second;
-    const auto runtime = detail::channel_runtime_t::from (_bus);
-    const bool manual = !options.transport_poller;
     try {
         if (manual) {
             entry.manual_poller = std::make_unique<zlink::poller_t> ();
@@ -81,6 +82,7 @@ server_owner_registry_t::start (const channel_snapshot_t &channel,
     }
     catch (...) {
         const auto startup_failure = std::current_exception ();
+        lock.unlock ();
         if (manual && !runtime.runtime_failures ()->capture ([&] { finish_stop (channel.name); })) {
             runtime.runtime_failures ()->retain (
               [registry = shared_from_this (), name = channel.name] {
@@ -101,6 +103,7 @@ void server_owner_registry_t::publish_started (const raw_client_server_server_t 
 
 void server_owner_registry_t::finish_stop (const std::string &channel_name)
 {
+    std::lock_guard lock (_owners_mutex);
     const auto found = _owners.find (channel_name);
     if (found == _owners.end ())
         return;

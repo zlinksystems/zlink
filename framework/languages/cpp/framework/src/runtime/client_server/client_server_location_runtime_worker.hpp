@@ -33,7 +33,7 @@ struct client_server_location_runtime_t::client_connection_t
 {
     client_server_server_descriptor_t descriptor;
     std::shared_ptr<raw_client_server_client_t> owner;
-    bool selector_ready = false;
+    std::optional<mesh::service_node_state_t> admitted_state;
     std::shared_ptr<pump_task_state_t> pump_task;
 };
 

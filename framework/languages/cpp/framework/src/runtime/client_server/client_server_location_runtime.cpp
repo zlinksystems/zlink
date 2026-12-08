@@ -794,7 +794,7 @@ client_server_location_runtime_t::select_ready_locked (
         channel.selector_candidates.clear ();
         channel.selector_candidates.reserve (channel.connections.size ());
         for (auto &[key, connection] : channel.connections) {
-            if (!connection.selector_ready
+            if (connection.admitted_state != mesh::service_node_state_t::serving
                 || connection.descriptor.state != framework_runtime_state_t::serving)
                 continue;
             channel.selector_candidates.push_back (
@@ -806,11 +806,12 @@ client_server_location_runtime_t::select_ready_locked (
     }
     const auto selected = channel.selector.select ();
     if (!selected) {
-        const bool has_ready_target =
+        // An admitted but ineligible member ends selection without an admission wait.
+        const bool has_admitted_target =
           std::any_of (channel.connections.begin (), channel.connections.end (),
-                       [] (const auto &entry) { return entry.second.selector_ready; });
-        const auto kind = has_ready_target ? framework_error_kind_t::unavailable
-                                           : framework_error_kind_t::not_found;
+                       [] (const auto &entry) { return entry.second.admitted_state.has_value (); });
+        const auto kind = has_admitted_target ? framework_error_kind_t::unavailable
+                                              : framework_error_kind_t::not_found;
         return result_t<std::shared_ptr<raw_client_server_client_t>>::failure (
           kind, "ClientServer has no selectable target snapshot");
     }
