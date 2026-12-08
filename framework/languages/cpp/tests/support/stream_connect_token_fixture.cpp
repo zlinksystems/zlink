@@ -10,6 +10,7 @@
 #include <boost/dll/shared_library.hpp>
 
 #include <cstdlib>
+#include <ctime>
 #include <iostream>
 
 namespace zlink::framework::test::stream_connect_tokens
@@ -76,11 +77,10 @@ token_t issue (std::uint8_t key,
                std::chrono::seconds issued_offset,
                std::uint32_t lifetime)
 {
-    using namespace std::chrono;
     constexpr auto payload_size = 3u;
     std::array<std::uint8_t, 10 + payload_size> user_data{};
-    const auto now = duration_cast<seconds> (system_clock::now ().time_since_epoch ());
-    const auto issued_at = static_cast<std::uint64_t> ((now + issued_offset).count ());
+    // Use netcode's whole-second clock for the authenticated issue time.
+    const auto issued_at = static_cast<std::uint64_t> (std::time (nullptr) + issued_offset.count ());
     for (std::size_t index = 0; index < sizeof (issued_at); ++index)
         user_data[index] = static_cast<std::uint8_t> (issued_at >> (8 * index));
     user_data[8] = payload_size;
