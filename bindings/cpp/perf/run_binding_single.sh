@@ -117,8 +117,8 @@ SINGLE_RCVHWM="${PERF_SINGLE_RCVHWM:-}"
 SINGLE_SNDBUF="${PERF_SINGLE_SNDBUF:-}"
 SINGLE_RCVBUF="${PERF_SINGLE_RCVBUF:-}"
 ALLOW_MANUAL_SOCKET_OVERRIDES="${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}"
-SINGLE_SNDTIMEO_MS="${PERF_SINGLE_SNDTIMEO_MS:-200}"
-SINGLE_RCVTIMEO_MS="${PERF_SINGLE_RCVTIMEO_MS:-200}"
+SINGLE_SNDTIMEO_MS="${PERF_SINGLE_SNDTIMEO_MS:-}"
+SINGLE_RCVTIMEO_MS="${PERF_SINGLE_RCVTIMEO_MS:-}"
 PERF_COMPARISON_SCRIPT="${ROOT_DIR}/bindings/cpp/perf/single/run_comparison.py"
 
 usage() {
@@ -409,11 +409,11 @@ for hwm in "${SINGLE_HWM}" "${SINGLE_SNDHWM}" "${SINGLE_RCVHWM}"; do
     exit 1
   fi
 done
-if [[ -n "${SINGLE_SNDTIMEO_MS}" && ( ! "${SINGLE_SNDTIMEO_MS}" =~ ^[0-9]+$ || "${SINGLE_SNDTIMEO_MS}" -lt 1 ) ]]; then
+if [[ -n "${SINGLE_SNDTIMEO_MS}" && ! "${SINGLE_SNDTIMEO_MS}" =~ ^0*[1-9][0-9]*$ ]]; then
   echo "PERF_SINGLE_SNDTIMEO_MS must be a positive integer." >&2
   exit 1
 fi
-if [[ -n "${SINGLE_RCVTIMEO_MS}" && ( ! "${SINGLE_RCVTIMEO_MS}" =~ ^[0-9]+$ || "${SINGLE_RCVTIMEO_MS}" -lt 1 ) ]]; then
+if [[ -n "${SINGLE_RCVTIMEO_MS}" && ! "${SINGLE_RCVTIMEO_MS}" =~ ^0*[1-9][0-9]*$ ]]; then
   echo "PERF_SINGLE_RCVTIMEO_MS must be a positive integer." >&2
   exit 1
 fi
@@ -656,6 +656,12 @@ RUN_ENV+=(PERF_CORE_VERSION="${ZLINK_CORE_VERSION}")
 RUN_ENV+=(PERF_CORE_RUNTIME="${PERF_CORE_RUNTIME_PATH}")
 RUN_ENV+=(PERF_CORE_REVISION="${PERF_CORE_PROVENANCE_REVISION:-unknown}")
 RUN_ENV+=(PERF_CORE_DIRTY="${PERF_CORE_DIRTY_VALUE}")
+if [[ "${IS_WINDOWS}" -eq 1 ]]; then
+  RUN_ENV+=(PERF_BUILD_TYPE=Release)
+else
+  BUILD_TYPE="$(sed -n 's/^CMAKE_BUILD_TYPE:STRING=//p' "${BUILD_DIR}/CMakeCache.txt")"
+  RUN_ENV+=(PERF_BUILD_TYPE="${BUILD_TYPE:-Release}")
+fi
 if [[ -n "${PERF_CORE_RELEASE_TAG_VALUE}" ]]; then
   RUN_ENV+=(PERF_CORE_RELEASE_TAG="${PERF_CORE_RELEASE_TAG_VALUE}")
 fi
@@ -723,8 +729,6 @@ print_effective_option() {
 
 DISPLAY_PATTERN_CSV="${PATTERN_CSV}"
 DISPLAY_DURATION_SECONDS="${SINGLE_DURATION_SECONDS}"
-DISPLAY_SNDTIMEO_MS="${SINGLE_SNDTIMEO_MS}"
-DISPLAY_RCVTIMEO_MS="${SINGLE_RCVTIMEO_MS}"
 DEFAULT_IO_THREADS_LABEL="default(binary=1)"
 EFFECTIVE_IO_THREADS="$(value_or_default "${PERF_IO_THREADS}" "${DEFAULT_IO_THREADS_LABEL}")"
 
@@ -737,8 +741,8 @@ print_effective_option "reuse_build" "$( [[ "${BUILD_MODE}" == "reuse" ]] && ech
 print_effective_option "clean_build" "$( [[ "${BUILD_MODE}" == "clean" ]] && echo 1 || echo 0 )"
 print_effective_option "runs" "${RUNS}"
 print_effective_option "duration_seconds" "${DISPLAY_DURATION_SECONDS}"
-print_effective_option "sndtimeo_ms" "${DISPLAY_SNDTIMEO_MS}"
-print_effective_option "rcvtimeo_ms" "${DISPLAY_RCVTIMEO_MS}"
+print_effective_option "sndtimeo_ms" "$(value_or_default "${SINGLE_SNDTIMEO_MS}" "default(benchmark)")"
+print_effective_option "rcvtimeo_ms" "$(value_or_default "${SINGLE_RCVTIMEO_MS}" "default(benchmark)")"
 print_effective_option "pin_cpu" "${PIN_CPU}"
 print_effective_option "io_threads" "${EFFECTIVE_IO_THREADS}"
 print_effective_option "msg_sizes" "$(value_or_default "${PERF_MSG_SIZES}" "default(benchmark)")"

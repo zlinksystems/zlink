@@ -91,13 +91,25 @@ size_t default_batch_size (size_t size, measurement_kind kind)
     throw std::invalid_argument ("no REQREP batch size for payload " + std::to_string (size));
 }
 
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2: SNDTIMEO and RCVTIMEO must be at
+// least 1 ms. Zero is a usage error.
+constexpr int SINGLE_SOCKET_TIMEOUT_MS = 200;
+
+int socket_timeout_ms (const char *name, int fallback = SINGLE_SOCKET_TIMEOUT_MS)
+{
+    const int timeout = env_number (name, fallback);
+    if (timeout == 0)
+        throw std::invalid_argument (std::string (name) + " must be at least 1 ms");
+    return timeout;
+}
+
 struct socket_options_t
 {
     zlink::byte_count_t send_hwm = zlink::byte_count_t::bytes (0);
     zlink::byte_count_t recv_hwm = zlink::byte_count_t::bytes (0);
     int send_buffer = -1;
     int recv_buffer = -1;
-    std::chrono::milliseconds send_timeout{env_number ("PERF_SINGLE_SNDTIMEO_MS", 200)};
+    std::chrono::milliseconds send_timeout = single_send_timeout ();
 
     socket_options_t ()
     {
@@ -175,11 +187,16 @@ void configure_context (zlink::context_t &context)
     options.auto_hwm_enabled (false);
 }
 
+std::chrono::milliseconds single_send_timeout ()
+{
+    return std::chrono::milliseconds (socket_timeout_ms ("PERF_SINGLE_SNDTIMEO_MS"));
+}
+
 std::chrono::milliseconds batch_receive_timeout (bool pubsub)
 {
-    const int timeout = env_number ("PERF_SINGLE_RCVTIMEO_MS", 200);
+    const int timeout = socket_timeout_ms ("PERF_SINGLE_RCVTIMEO_MS");
     return std::chrono::milliseconds (
-      pubsub ? env_number ("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", timeout) : timeout);
+      pubsub ? socket_timeout_ms ("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", timeout) : timeout);
 }
 
 void setup_connected_pair (zlink::socket_t &binder, zlink::socket_t &connector,
@@ -260,7 +277,7 @@ bool measurement_t::wait_for_batch_input (zlink::poller_t &poller,
                                          std::chrono::milliseconds timeout) const
 {
     zlink::poll_event_t event;
-    if (current_phase != metric::phase_active || timeout < 0ms)
+    if (current_phase != metric::phase_active)
         return poller.wait (&event, 1, -1ms) != 0;
 
     // Reaching the active deadline switches an outstanding wait to batch finish.

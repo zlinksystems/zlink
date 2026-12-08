@@ -128,6 +128,7 @@ if(ZLINK_CPP_REGISTER_CTEST AND UNIX AND NOT WIN32)
   add_test(NAME perf_cpp_single_batch
     COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/single/tests/perf_batch.py"
       $<TARGET_FILE:cpp_perf_pair> $<TARGET_FILE:cpp_perf_dealer_router_reqrep>
+      $<TARGET_FILE:cpp_perf_pubsub>
   )
   set_tests_properties(perf_cpp_single_batch PROPERTIES
     LABELS "perf-regression" TIMEOUT 25)

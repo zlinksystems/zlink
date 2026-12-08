@@ -55,11 +55,14 @@ backpressure fails the case immediately.
 - `--batch N` / `PERF_SINGLE_BATCH` overrides the batch size. See
   [the single test policy §1.1.3](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창)
   for warmup, batch defaults, and supported REQREP payload sizes.
-- `PERF_SINGLE_RCVTIMEO_MS` bounds the batch finish after the active deadline,
-  including pending REQREP receives and completions.
-  PUBSUB may override it with `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`.
+- `PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` must be at least 1 ms.
+  Zero is a usage error under [the single test policy §7.2](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout).
+  RCVTIMEO bounds all receives after the active deadline, including the first
+  receive of an in-progress batch and pending REQREP completions. Active
+  receives wait without RCVTIMEO. PUBSUB may override RCVTIMEO with
+  `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`.
   The runner bounds each case with `PERF_SINGLE_TIMEOUT_SECONDS`.
-  Requests use the Core default timeout of 5,000 ms.
+  Requests use the [Core default request timeout](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
   Transport cooldown follows [the single test policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout).
 - `--hwm` defaults to 0. `--hwm`, `--send-hwm`, `--recv-hwm`, `--buf`,
   `--sndbuf` and `--rcvbuf` are debug options gated by

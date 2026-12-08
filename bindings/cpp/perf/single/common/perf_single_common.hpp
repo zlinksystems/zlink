@@ -79,6 +79,7 @@ void setup_connected_pair (zlink::socket_t &binder, zlink::socket_t &connector,
 zlink::routing_id_t configure_router (zlink::router_socket_t &socket, const char *id);
 void settle_pubsub ();
 bool pubsub_no_drop ();
+std::chrono::milliseconds single_send_timeout ();
 std::chrono::milliseconds batch_receive_timeout (bool pubsub = false);
 
 template <typename Operation>

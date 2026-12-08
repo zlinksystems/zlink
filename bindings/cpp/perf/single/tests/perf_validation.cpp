@@ -90,7 +90,7 @@ void run_reqrep_without_reply_token ()
                 requester, replier, [&] { return requester.request (); });
 }
 
-void check_batch_receive_timeout ()
+void check_batch_receive_timeout (bool first_after_deadline)
 {
     zlink::context_t context;
     configure_context (context);
@@ -120,22 +120,29 @@ void check_batch_receive_timeout ()
             }
 
             active_started = std::chrono::steady_clock::now ();
-            sender.send ().message (zlink::message_t::from ("first")).submit ();
-            receive_batch_message (message, receive, measurement, poller, finish_timeout);
-            require (message.parts ().size () == 1
-                       && message.parts ().front ().to_string () == "first",
-                     "missing first batch part");
-            received_first = true;
-            message.close ();
+            if (first_after_deadline) {
+                std::this_thread::sleep_until (active_started + 1005ms);
+            } else {
+                sender.send ().message (zlink::message_t::from ("first")).submit ();
+                receive_batch_message (message, receive, measurement, poller, finish_timeout);
+                require (message.parts ().size () == 1
+                           && message.parts ().front ().to_string () == "first",
+                         "missing first batch part");
+                received_first = true;
+                message.close ();
+            }
             receive_batch_message (message, receive, measurement, poller, finish_timeout);
         });
     }
     catch (const zlink::recv_error_t &error) {
         require (error.result () == zlink::recv_result_t::no_data, "unexpected receive error");
-        require (received_first, "first receive failed before the missing remainder");
+        require (received_first != first_after_deadline, "unexpected completed receive");
         const auto elapsed = std::chrono::steady_clock::now () - active_started;
         require (elapsed >= 950ms + finish_timeout, "RCVTIMEO expired before batch finish");
-        std::cout << "active receive with missing remainder failed after "
+        require (elapsed < 1500ms, "receive exceeded the batch finish deadline");
+        std::cout << (first_after_deadline ? "first receive after deadline"
+                                          : "active receive with missing remainder")
+                  << " failed after "
                   << std::chrono::duration_cast<std::chrono::milliseconds> (elapsed).count ()
                   << " ms\n";
         return;
@@ -176,7 +183,8 @@ int main ()
         expect_failure ([] { run_measurement (false); }, "no valid messages in active window");
         expect_failure (run_malformed_reqrep, "no valid messages in active window");
         expect_failure (run_reqrep_without_reply_token, "REQREP message has no reply token");
-        check_batch_receive_timeout ();
+        check_batch_receive_timeout (false);
+        check_batch_receive_timeout (true);
 
         zlink::context_t context;
         zlink::pair_socket_t socket (context);

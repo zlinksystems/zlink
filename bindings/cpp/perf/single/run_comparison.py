@@ -386,7 +386,10 @@ def select_transports() -> List[str]:
     env_transports = parse_env_list("PERF_TRANSPORTS", str)
     if not env_transports:
         return list(base)
-    return [t for t in base if t in env_transports]
+    selected = [t for t in base if t in env_transports]
+    if IS_WINDOWS and "ipc" in env_transports:
+        selected.append("ipc")
+    return selected
 
 
 def select_msg_sizes() -> List[int]:
@@ -497,6 +500,8 @@ def run_single_test(
     # Single policy invariant:
     # one benchmark process executes exactly one pattern/transport/size/run
     # case. Repetition, aggregation, and table formatting stay in the runner.
+    if IS_WINDOWS and transport == "ipc":
+        return RunOutcome(status="skip", reason="skip (Windows ipc)")
     binary_path = os.path.join(build_dir, binary_name + EXE_SUFFIX)
     env = get_env_for_lib(current_lib_dir)
     cmd = build_bench_cmd(binary_path, [lib_name, transport, str(size)], pin_cpu)
@@ -640,8 +645,9 @@ def collect_missing_build_targets(
 
 
 def render_single_report(
-    args, patterns, transports, sizes, warmup_ms, elapsed,
+    args, patterns, transports, sizes, elapsed,
     cases, samples, socket_option_rows, result_file,
+    *, warmup_ms, sndtimeo_ms, rcvtimeo_ms, timeout_sec, build_type,
 ) -> int:
     manual = env_flag_enabled("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES")
     renderer = os.path.join(ROOT_DIR, "bindings", "python", "perf", "perf_report.py")
@@ -670,14 +676,17 @@ def render_single_report(
             "--lang", RESULT_LANG, "--patterns", ",".join(patterns),
             "--transports", ",".join(transports), "--msg-sizes", ",".join(map(str, sizes)),
             "--runs", str(args.runs),
-            "--duration", str(parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5)),
-            "--sndtimeo-ms", str(parse_env_int("PERF_SINGLE_SNDTIMEO_MS", 200)),
-            "--rcvtimeo-ms", str(parse_env_int("PERF_SINGLE_RCVTIMEO_MS", 200)),
+            "--duration", str(args.duration), "--timeout-seconds", str(timeout_sec),
+            "--sndtimeo-ms", str(sndtimeo_ms), "--rcvtimeo-ms", str(rcvtimeo_ms),
+            "--build-type", build_type,
             "--warmup-ms", str(warmup_ms), "--results-tag=" + args.results_tag,
             "--elapsed-seconds", f"{elapsed:.3f}", "--fail-fast", str(int(FAIL_FAST)),
             "--pin-cpu", str(int(args.pin_cpu)), "--io-threads",
             str(max(1, parse_env_int("PERF_IO_THREADS", 1))),
         ]
+        core_revision = env_get("PERF_CORE_REVISION").strip()
+        if core_revision and core_revision != "unknown":
+            cmd.extend(["--core-revision", core_revision])
         if args.output:
             cmd.extend(["--output", args.output])
         if env_get("PERF_SINGLE_BATCH"):
@@ -721,11 +730,12 @@ def main() -> int:
     if args.runs < 1:
         print("Error: --runs must be >= 1.", file=sys.stderr)
         return 1
-    if args.duration is not None and args.duration < 1:
+    if args.duration is None:
+        args.duration = parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5)
+    if args.duration < 1:
         print("Error: --duration must be >= 1.", file=sys.stderr)
         return 1
-    if args.duration is not None:
-        os.environ["PERF_SINGLE_DURATION_SECONDS"] = str(args.duration)
+    os.environ["PERF_SINGLE_DURATION_SECONDS"] = str(args.duration)
 
     try:
         patterns = parse_pattern_arg(args.pattern)
@@ -743,10 +753,8 @@ def main() -> int:
         build_dir = normalize_build_dir(args.build_dir or auto_build_dir)
 
     current_lib_dir = derive_current_lib_dir(build_dir)
-    default_timeout_sec = max(
-        30,
-        parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5) * 6 + 15,
-    )
+    # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
+    default_timeout_sec = max(30, args.duration * 6 + 15)
     timeout_sec = max(
         1,
         parse_env_int(
@@ -811,15 +819,32 @@ def main() -> int:
             return 1
         os.makedirs(os.path.dirname(args.output), exist_ok=True)
 
-    warmup_binary = os.path.join(build_dir, resolve_binary_name(patterns[0]) + EXE_SUFFIX)
+    settings_pattern = "PUBSUB" if "PUBSUB" in patterns else patterns[0]
+    settings_binary = os.path.join(
+        build_dir, resolve_binary_name(settings_pattern) + EXE_SUFFIX
+    )
     try:
-        warmup_ms = int(subprocess.check_output(
-            [warmup_binary, "--warmup-ms"], env=get_env_for_lib(current_lib_dir),
+        settings = subprocess.check_output(
+            [settings_binary, "--single-settings"], env=get_env_for_lib(current_lib_dir),
             text=True, timeout=timeout_sec,
-        ))
+        )
+        warmup_ms, sndtimeo_ms, rcvtimeo_ms = map(int, settings.strip().split(","))
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        print(f"Error: could not read benchmark warmup: {exc}", file=sys.stderr)
+        print(f"Error: could not read benchmark settings: {exc}", file=sys.stderr)
         return 1
+
+    build_type = env_get("PERF_BUILD_TYPE")
+    if not build_type:
+        config = os.path.basename(build_dir)
+        build_type = config if config in BUILD_CONFIG_DIRS else "Release"
+        cmake_dir = derive_cmake_build_dir(build_dir)
+        if cmake_dir and config not in BUILD_CONFIG_DIRS:
+            with open(os.path.join(cmake_dir, "CMakeCache.txt"), encoding="utf-8") as cache:
+                for line in cache:
+                    key, _, value = line.strip().partition("=")
+                    if key == "CMAKE_BUILD_TYPE:STRING" and value:
+                        build_type = value
+                        break
 
     cases = {(pattern, transport, size): ("fail", "not_run")
              for pattern in patterns for transport in transports for size in sizes}
@@ -869,18 +894,21 @@ def main() -> int:
             if abort:
                 break
 
-            if transport_transition_ms > 0 and transport_idx + 1 < len(transports):
+            if transport_idx + 1 < len(transports):
                 cooldown_ms = transport_transition_ms
                 if transport in ("ws", "wss") and transports[transport_idx + 1] == "inproc":
                     cooldown_ms = max(cooldown_ms, SINGLE_WS_TO_INPROC_COOLDOWN_MS)
-                print(f"  [transport cooldown {cooldown_ms}ms]", flush=True)
-                time.sleep(cooldown_ms / 1000.0)
+                if cooldown_ms > 0:
+                    print(f"  [transport cooldown {cooldown_ms}ms]", flush=True)
+                    time.sleep(cooldown_ms / 1000.0)
         if abort:
             break
 
     rc = render_single_report(
-        args, patterns, transports, sizes, warmup_ms, time.monotonic() - started,
+        args, patterns, transports, sizes, time.monotonic() - started,
         cases, samples, socket_option_rows, result_file,
+        warmup_ms=warmup_ms, sndtimeo_ms=sndtimeo_ms, rcvtimeo_ms=rcvtimeo_ms,
+        timeout_sec=timeout_sec, build_type=build_type,
     )
     if rc in (0, 1):
         enforce_file_retention(os.path.dirname(result_file))

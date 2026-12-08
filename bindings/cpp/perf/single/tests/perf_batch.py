@@ -62,3 +62,21 @@ print(unsupported_size.stderr, end="", file=sys.stderr)
 assert unsupported_size.returncode != 0
 assert "no REQREP batch size for payload 2048" in unsupported_size.stderr
 assert not unsupported_size.stdout
+
+
+for name, binary in (
+    ("PERF_SINGLE_SNDTIMEO_MS", sys.argv[1]),
+    ("PERF_SINGLE_RCVTIMEO_MS", sys.argv[1]),
+    ("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", sys.argv[3]),
+):
+    invalid = subprocess.run(
+        [binary, "--single-settings"],
+        env={**env, name: "0"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    print(invalid.stderr, end="", file=sys.stderr)
+    assert invalid.returncode != 0
+    assert name in invalid.stderr
+    assert not invalid.stdout
