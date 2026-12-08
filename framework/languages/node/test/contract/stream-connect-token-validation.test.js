@@ -59,7 +59,13 @@ for (const [name, options, inputId, result] of [
   ['another client ID', {}, 7n, 'wrong_client'],
   ['another Spot address', { address: '127.0.0.1:34601' }, clientId, 'wrong_server'],
   ['expired token', { lifetime: 1 }, clientId, 'invalid_or_expired'],
-  ['overlong lifetime', { lifetime: 62 }, clientId, 'invalid_or_expired'],
+  // The issuer caps lifetime at 60 s; issuing 2 s in the past gives an observed lifetime of 62 s.
+  [
+    'overlong lifetime',
+    { lifetime: 60, issuedAt: BigInt(Math.floor(Date.now() / 1000) - 2) },
+    clientId,
+    'invalid_or_expired'
+  ],
   [
     'issue time before startup allowance',
     { issuedAt: BigInt(Math.floor(Date.now() / 1000) - 10) },
