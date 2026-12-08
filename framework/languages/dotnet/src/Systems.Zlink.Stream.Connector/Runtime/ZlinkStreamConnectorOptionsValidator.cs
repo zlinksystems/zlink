@@ -36,16 +36,14 @@ internal static class ZlinkStreamConnectorOptionsValidator
             throw Validation("ConnectTimeout must be positive.");
         if (options.RequestTimeout <= TimeSpan.Zero)
             throw Validation("RequestTimeout must be positive.");
+        if (options.MaxAdmissionWait <= TimeSpan.Zero)
+            throw Validation("MaxAdmissionWait must be positive.");
         if (options.WaitTimeout <= TimeSpan.Zero)
             throw Validation("WaitTimeout must be positive.");
 
         ValidateHeartbeat(options.Heartbeat);
         ValidateReconnect(options.Reconnect);
 
-        if (options.MaxSendPayloadSize <= 0)
-            throw Validation("MaxSendPayloadSize must be positive.");
-        if (options.MaxReceivePayloadSize <= 0)
-            throw Validation("MaxReceivePayloadSize must be positive.");
         if (!Enum.IsDefined(typeof(ZlinkStreamDispatchMode), options.DispatchMode))
             throw Validation("DispatchMode is invalid.");
 

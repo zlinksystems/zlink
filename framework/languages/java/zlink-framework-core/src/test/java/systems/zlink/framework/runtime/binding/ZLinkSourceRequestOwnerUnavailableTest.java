@@ -94,16 +94,21 @@ final class ZLinkSourceRequestOwnerUnavailableTest {
                     ((ZLinkJavaRawSpotNode) source.spotNode())
                             .rememberSpotAuthority(targetRid, "source-owner-spot", 1, 1, 1);
                     CompletableFuture<?> request =
-                            source.requestSpot(
-                                            "source-spot",
-                                            targetRid,
-                                            "source-owner-spot",
-                                            1,
-                                            target.lifecycleGeneration(),
-                                            new byte[0],
-                                            List.of(payload),
+                            ZLinkJavaRawSpotNodeM6BTest.submitSpotRequest(
+                                            source.operationRegistry(),
                                             Duration.ofSeconds(5),
-                                            null)
+                                            operation ->
+                                                    source.requestSpot(
+                                                            "source-spot",
+                                                            targetRid,
+                                                            "source-owner-spot",
+                                                            1,
+                                                            target.lifecycleGeneration(),
+                                                            new byte[0],
+                                                            List.of(payload),
+                                                            source.operationRegistry(),
+                                                            operation,
+                                                            null))
                                     .toCompletableFuture();
                     try (var reply = (ZLinkBackendReceived) request.get(5, TimeUnit.SECONDS)) {
                         assertEquals(

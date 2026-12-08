@@ -90,14 +90,14 @@ public sealed class GeneratedRelocationCodecConformanceTests
     }
 
     private static byte[] ReadGolden(string name, string property) =>
-        ReadFixture($"framework/runtime/protocol/golden/{name}.json", property);
+        ReadFixture($"golden/{name}.json", property);
 
     private static byte[] ReadProjection(string name, string property) =>
-        ReadFixture($"framework/runtime/protocol/generated/fixtures/{name}-pilot.json", property);
+        ReadFixture($"generated/fixtures/{name}-pilot.json", property);
 
     private static byte[] ReadFixture(string relativePath, string property)
     {
-        var path = Path.Combine(Common.FrameworkTestEnvironment.GetRepoRoot(), relativePath);
+        var path = Common.FrameworkTestEnvironment.GetWirePath(relativePath);
         using var fixture = JsonDocument.Parse(File.ReadAllText(path));
         return Convert.FromHexString(fixture.RootElement.GetProperty(property).GetString()!);
     }

@@ -8,23 +8,41 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-private class Node(val id: String, module: String, config: Path, root: Path, logs: Path) {
+private const val DOCKER_CLEANUP_SECONDS = 120L
+
+private class Node(
+    val id: String,
+    module: String,
+    config: Path,
+    root: Path,
+    logs: Path,
+    foreground: Boolean,
+) {
     private val output = LinkedBlockingQueue<String>()
     private val process =
         DockerRuntime.process(
-                listOf(
-                    Path.of(
-                            System.getProperty("java.home"),
-                            "bin",
-                            if (isWindows()) "java.exe" else "java",
-                        )
-                        .toString(),
-                    "--enable-native-access=ALL-UNNAMED",
-                    "-cp",
-                    (root.resolve("server/$module/build/install/$module/lib").toString() + "/*"),
-                    "MyGame.$module.ProgramKt",
-                    config.toString(),
-                ),
+                (if (foreground && !isWindows())
+                    listOf("sh", "-c", "trap '' INT; exec \"$@\"", "node")
+                else emptyList()) +
+                    listOf(
+                        Path.of(
+                                System.getProperty("java.home"),
+                                "bin",
+                                if (isWindows()) "java.exe" else "java",
+                            )
+                            .toString(),
+                        "--enable-native-access=ALL-UNNAMED",
+                        "-Dstdout.encoding=UTF-8",
+                        "-Dstderr.encoding=UTF-8",
+                    ) +
+                    (if (foreground && isWindows()) listOf("-Xrs") else emptyList()) +
+                    listOf(
+                        "-cp",
+                        (root.resolve("server/$module/build/install/$module/lib").toString() +
+                            "/*"),
+                        "MyGame.$module.ProgramKt",
+                        config.toString(),
+                    ),
                 config,
             )
             .directory(root.toFile())
@@ -35,7 +53,7 @@ private class Node(val id: String, module: String, config: Path, root: Path, log
     init {
         thread(name = "$id-output", isDaemon = true) {
             logs.resolve("$id-stdout.log").toFile().bufferedWriter().use { writer ->
-                process.inputReader().useLines { lines ->
+                process.inputReader(Charsets.UTF_8).useLines { lines ->
                     lines.forEach {
                         writer.appendLine(it)
                         writer.flush()
@@ -69,8 +87,15 @@ private class Node(val id: String, module: String, config: Path, root: Path, log
     fun stop() {
         check(process.isAlive) { "$id exited unexpectedly: ${process.exitValue()}" }
         command(Control.SHUTDOWN)
-        waitFor(Control.STOPPED)
-        if (!process.waitFor(Control.PROCESS_SECONDS, TimeUnit.SECONDS)) {
+        val stopped = waitFor(Control.STOPPED)
+        if (DockerRuntime.enabled) {
+            check(stopped == Control.STOPPED) { "$id shutdown failed: $stopped" }
+            if (!process.waitFor(DOCKER_CLEANUP_SECONDS, TimeUnit.SECONDS)) {
+                System.err.println("infra cleanup delay: $id ${DOCKER_CLEANUP_SECONDS}s")
+                process.destroyForcibly().waitFor()
+                return
+            }
+        } else if (!process.waitFor(Control.PROCESS_SECONDS, TimeUnit.SECONDS)) {
             DockerRuntime.threadDump(process)
             error("$id failed to exit; thread dump is in $id-stdout.log")
         }
@@ -93,7 +118,11 @@ private class Node(val id: String, module: String, config: Path, root: Path, log
 
 fun isWindows() = System.getProperty("os.name").startsWith("Windows")
 
-class Nodes(private val root: Path, private val tableCapacity: Int) : AutoCloseable {
+class Nodes(
+    private val root: Path,
+    private val tableCapacity: Int,
+    private val foreground: Boolean = false,
+) : AutoCloseable {
     private val runId = UUID.randomUUID().toString()
     val logs: Path = root.resolve(".logs/run-$runId").also { Files.createDirectories(it) }
     private val project = "my-game-$runId"
@@ -132,18 +161,19 @@ class Nodes(private val root: Path, private val tableCapacity: Int) : AutoClosea
     fun start() {
         if (!DockerRuntime.enabled) {
             composeStarted = true
-            compose("up", "-d", "--wait")
+            compose("up", "-d", "--wait", "redis")
         }
         val redis = if (DockerRuntime.enabled) "redis:6379" else compose("port", "redis", "6379")
-        for (id in listOf("tableA", "tableB", "session")) {
+        for (id in listOf(Names.API, "tableA", "tableB", Names.MATCHMAKER, "session")) {
             val config =
                 NodeConfig(
                     id,
                     redis,
                     "my-game:$runId:",
                     "tcp://127.0.0.1:0",
-                    if (id == "session") "tcp://127.0.0.1:0" else null,
+                    if (id == "session") "ws://127.0.0.1:0" else null,
                     tableCapacity,
+                    apiEndpoint = if (id == Names.API) "tcp://127.0.0.1:0" else null,
                 )
             val path = logs.resolve("$id.json")
             Json.mapper.writeValue(path.toFile(), config)
@@ -159,10 +189,16 @@ class Nodes(private val root: Path, private val tableCapacity: Int) : AutoClosea
         val node =
             Node(
                 id,
-                if (id == "session") "session" else "table",
+                when (id) {
+                    "session",
+                    Names.MATCHMAKER,
+                    Names.API -> id
+                    else -> "table"
+                },
                 requireNotNull(configs[id]),
                 root,
                 generationLogs,
+                foreground,
             )
         nodes[id] = node
         return Json.mapper.readTree(node.waitFor(Control.READY).removePrefix(Control.READY))
@@ -177,7 +213,7 @@ class Nodes(private val root: Path, private val tableCapacity: Int) : AutoClosea
     }
 
     fun replace(id: String) {
-        requireNotNull(nodes[id]).stop()
+        requireNotNull(nodes.remove(id)).cleanup()
         startNode(id)
     }
 

@@ -17,9 +17,16 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
+
+namespace zlink::framework::runtime
+{
+class stream_host_service_t;
+}
 
 namespace zlink::framework::detail
 {
@@ -37,6 +44,8 @@ namespace detail
 {
 class stream_builder_state_t;
 class stream_state_t;
+class connect_token_authentication_t;
+class stream_reply_submission_t;
 class stream_runtime_t;
 class actor_gateway_runtime_t;
 class session_actor_manager_access_t;
@@ -90,6 +99,14 @@ enum class stream_session_error_t
     transport_error = 1
 };
 
+enum class disconnect_reason_t : std::uint32_t
+{
+    unknown = 0,
+    handshake_failed = 3,
+    transport_error = 4,
+    context_terminated = 5
+};
+
 /* Closed set of session close reasons (graceful-drain-handoff §7.1). The
  * server sends a versioned `session-closing` control with this reason before
  * intentionally closing a STREAM connection. */
@@ -122,8 +139,11 @@ class stream_error_t
 
     stream_session_error_t error () const noexcept;
     std::string_view message () const noexcept;
+    std::optional<disconnect_reason_t> disconnect_reason () const noexcept;
 
   private:
+    friend class runtime::stream_host_service_t;
+    std::optional<disconnect_reason_t> _disconnect_reason;
     stream_session_error_t _error = stream_session_error_t::internal;
     std::string _message;
 };
@@ -206,6 +226,40 @@ struct session_message_context_t
     std::shared_ptr<session_actor_t> actor;
 };
 
+struct connect_token_verification_options_t
+{
+    bool enabled = false;
+    std::vector<std::uint8_t> key;
+    std::optional<std::vector<std::uint8_t>> previous_key;
+    std::optional<std::uint64_t> protocol_id;
+    std::string spot_address;
+};
+
+struct connect_token_claims_t
+{
+    std::uint64_t client_id;
+    std::string spot_address;
+    std::chrono::system_clock::time_point issued_at;
+    std::vector<std::uint8_t> application_data;
+};
+
+class connect_tokens_t
+{
+  public:
+    std::optional<connect_token_claims_t> try_verify (std::span<const std::uint8_t> token,
+                                                      std::uint64_t client_id) const;
+
+  private:
+    friend class stream_t;
+    explicit connect_tokens_t (
+      std::weak_ptr<detail::connect_token_authentication_t> authentication) :
+        _authentication (std::move (authentication))
+    {
+    }
+
+    std::weak_ptr<detail::connect_token_authentication_t> _authentication;
+};
+
 class stream_t
 {
   public:
@@ -222,6 +276,7 @@ class stream_t
     std::optional<std::string> local_address () const;
     std::optional<std::string> remote_address () const;
     session_actor_manager_t &actors ();
+    connect_tokens_t connect_tokens () const;
     task_t<void> close ();
     stream_send_call_t write_packet (const zlink::framework::message_t &payload);
     stream_write_call_t reply_packet (const zlink::framework::message_t &payload);
@@ -233,12 +288,15 @@ class stream_t
     friend class detail::stream_runtime_t;
     friend class session_actor_manager_t;
     explicit stream_t (std::shared_ptr<detail::stream_state_t> state);
-    stream_write_call_t write_packet_with_header (detail::stream_header_t header,
-                                                  zlink::message_t payload);
+    stream_write_call_t write_packet_with_header (
+      detail::stream_header_t header,
+      zlink::message_t payload,
+      std::shared_ptr<detail::stream_reply_submission_t> admission_reply = {});
 
     std::shared_ptr<detail::stream_state_t> _state;
+    std::weak_ptr<detail::connect_token_authentication_t> _connect_token_authentication;
     std::optional<detail::stream_header_t> _reply_header;
-    std::shared_ptr<detail::submit_once_t> _reply_submission;
+    std::shared_ptr<detail::stream_reply_submission_t> _reply_submission;
 };
 
 /* Typed session packet handler contract: the serializer registry decodes the
@@ -316,6 +374,19 @@ struct stream_liveness_options_t
         idle_timeout = timeout;
     }
 };
+
+struct stream_authentication_options_t
+{
+    std::optional<std::string> packet_name;
+    std::optional<std::int64_t> max_concurrent;
+    std::chrono::milliseconds retry_delay{500};
+    bool queue_enabled = false;
+    std::optional<std::string> queue_key;
+    std::optional<std::string> queue_previous_key;
+    std::optional<std::int64_t> global_limit;
+    std::optional<std::string> queue_mesh_name;
+    connect_token_verification_options_t connect_token_verification;
+};
 }
 
 struct stream_snapshot_t
@@ -330,6 +401,7 @@ struct stream_snapshot_t
     // that Framework adds no separate limit.
     std::int64_t max_message_size = 64 * 1024;
     detail::stream_liveness_options_t liveness;
+    detail::stream_authentication_options_t authentication;
 };
 
 class stream_builder_t
@@ -356,6 +428,7 @@ class stream_builder_t
     friend class detail::stream_runtime_t;
     explicit stream_builder_t (std::shared_ptr<detail::stream_builder_state_t> state);
     stream_builder_t &set_liveness (detail::stream_liveness_options_t options);
+    stream_builder_t &set_authentication (detail::stream_authentication_options_t options);
     stream_builder_t &set_max_message_size (std::int64_t value);
     stream_builder_t &configure_tls_server (std::string certificate_file,
                                             std::string private_key_file,

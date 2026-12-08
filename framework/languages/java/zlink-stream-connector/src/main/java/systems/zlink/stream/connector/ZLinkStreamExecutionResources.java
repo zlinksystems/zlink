@@ -7,12 +7,14 @@ import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.Objects;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
@@ -24,6 +26,37 @@ final class ZLinkStreamExecutionResources {
 
     static ScheduledExecutorService timeouts() {
         return TimerHolder.INSTANCE;
+    }
+
+    static <T> CompletableFuture<T> withTimeout(
+            ZLinkStreamConnector connector,
+            CompletableFuture<T> result,
+            long delay,
+            TimeUnit unit) {
+        scheduleTimeout(
+                connector,
+                result,
+                delay,
+                unit,
+                () -> result.completeExceptionally(new TimeoutException()));
+        return result;
+    }
+
+    static void scheduleTimeout(
+            ZLinkStreamConnector connector,
+            CompletableFuture<?> result,
+            long delay,
+            TimeUnit unit,
+            Runnable expire) {
+        if (result.isDone()) {
+            return;
+        }
+        var scheduler =
+                connector instanceof DefaultZLinkStreamConnector concrete
+                        ? concrete.timeouts
+                        : timeouts();
+        var deadline = scheduler.schedule(expire, delay, unit);
+        result.whenComplete((value, error) -> deadline.cancel(false));
     }
 
     static HttpClient webSocketClient(boolean skipServerCertificateValidation) {

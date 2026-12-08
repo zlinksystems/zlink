@@ -5,6 +5,7 @@ import systems.zlink.framework.locationprovider.ZLinkBlobFound;
 import systems.zlink.framework.locationprovider.ZLinkBlobReference;
 import systems.zlink.framework.locationprovider.ZLinkBlobRenewed;
 import systems.zlink.framework.locationprovider.ZLinkBlobStored;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics.LocationOperation;
 
 import java.time.Duration;
@@ -88,7 +89,8 @@ public final class ZLinkProviderRelocationRepository implements ZLinkRelocationS
                                                             bytes,
                                                             checksum,
                                                             retention,
-                                                            cancellation));
+                                                            cancellation),
+                                            ZLinkExecutionSubmission.infrastructureExecutor());
                         })
                 .thenCompose(stage -> stage);
     }
@@ -116,7 +118,8 @@ public final class ZLinkProviderRelocationRepository implements ZLinkRelocationS
                                 return put(null, expected, checksum, retention, cancellation);
                             }
                             return put(reference, expected, checksum, retention, cancellation);
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     @Override
@@ -131,7 +134,8 @@ public final class ZLinkProviderRelocationRepository implements ZLinkRelocationS
                 .thenApply(
                         result ->
                                 result instanceof ZLinkBlobFound found
-                                        ? new ZLinkRelocationFound(found.bytes())
+                                        ? new ZLinkRelocationFound(
+                                                found.bytes(), found.expiresAt(), found.storeNow())
                                         : new ZLinkRelocationMissing());
     }
 

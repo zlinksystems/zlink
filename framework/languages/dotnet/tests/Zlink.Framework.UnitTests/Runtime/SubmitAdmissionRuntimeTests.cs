@@ -231,7 +231,7 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
         var failure = await Assert.ThrowsAsync<ZlinkSubmitException>(() => request.AsTask());
         Assert.Same(expected, failure);
         Assert.Equal(1, socket.Submissions);
-        Assert.Throws<ObjectDisposedException>(() => _ = socket.Payload!.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(socket.Payload!));
     }
 
     private sealed class RefusedRequestSocket(ZlinkSubmitException failure)
@@ -587,18 +587,7 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
         var lateReply = Assert.Single(await operation.LastSubmission.Reply);
         Assert.True(
             SpinWait.SpinUntil(
-                () =>
-                {
-                    try
-                    {
-                        _ = lateReply.Size;
-                        return false;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return true;
-                    }
-                },
+                () => MessageTestAssertions.IsDisposed(lateReply),
                 TimeSpan.FromSeconds(2)
             ),
             "The late reply must be disposed by the existing request completion owner."
@@ -771,10 +760,7 @@ public sealed class SubmitAdmissionRuntimeTests : IAsyncLifetime
         }
 
         Assert.Equal(200, disposed.Count);
-        Assert.All(
-            disposed,
-            message => Assert.Throws<ObjectDisposedException>(() => _ = message.Size)
-        );
+        Assert.All(disposed, message => Assert.True(MessageTestAssertions.IsDisposed(message)));
     }
 
     [Fact]

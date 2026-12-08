@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -16,7 +17,9 @@ using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.UnitTests;
 
-public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutputHelper output)
+public sealed partial class ClientServerChannelRuntimeTests(
+    Xunit.Abstractions.ITestOutputHelper output
+)
 {
     [Fact]
     public async Task ClientServer_client_stop_closes_pending_hello_wrapper()
@@ -528,19 +531,34 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
             {
                 if (scenario.GetProperty("valid").GetBoolean())
                     continue;
-                var rawMetadata = scenario.TryGetProperty(
-                    "receivedEncoded",
-                    out var receivedMetadata
-                )
-                    ? receivedMetadata.GetString()
-                    : scenario.GetProperty("metadata").GetRawText();
-                var rawHeader =
-                    "{\"formatMarker\":242,\"kind\":1,\"channelName\":\"work\",\"messageName\":\"EchoRequest\","
-                    + "\"contentType\":\"application/json\",\"correlationId\":\"invalid-metadata\",\"metadata\":"
-                    + rawMetadata
-                    + "}";
+                var scenarioName = scenario.GetProperty("name").GetString();
+                if (scenarioName is not ("empty-key" or "nul-key" or "nul-value"))
+                    continue;
+                var protoHeader =
+                    new global::Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelHeader
+                    {
+                        Kind = global::Zlink
+                            .Framework
+                            .Runtime
+                            .Protocol
+                            .ChannelHeaderV1
+                            .ChannelKind
+                            .Request,
+                        ChannelName = "work",
+                        MessageName = "EchoRequest",
+                        ContentType = "application/json",
+                        CorrelationId = "invalid-metadata",
+                    };
+                foreach (var entry in scenario.GetProperty("metadata").EnumerateObject())
+                    protoHeader.Metadata.Add(
+                        new global::Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.MetadataEntry
+                        {
+                            Key = entry.Name,
+                            Value = entry.Value.GetString()!,
+                        }
+                    );
                 var invalidParts = ZLinkMessageParts.Create(
-                    Message.From(System.Text.Encoding.UTF8.GetBytes(rawHeader)),
+                    Message.From(protoHeader.ToByteArray()),
                     Message.From(System.Text.Encoding.UTF8.GetBytes("{\"value\":\"invalid\"}"))
                 );
                 var rejected = await clientRuntime
@@ -754,7 +772,7 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
         await Assert.ThrowsAsync<ObjectDisposedException>(() =>
             client.RequestAsync([part], TimeSpan.FromSeconds(1), CancellationToken.None).AsTask()
         );
-        Assert.Throws<ObjectDisposedException>(() => part.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(part));
     }
 
     [Theory]
@@ -785,18 +803,7 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
         );
         Assert.True(
             SpinWait.SpinUntil(
-                () =>
-                {
-                    try
-                    {
-                        _ = part.Size;
-                        return false;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return true;
-                    }
-                },
+                () => MessageTestAssertions.IsDisposed(part),
                 TimeSpan.FromSeconds(5)
             )
         );
@@ -845,22 +852,11 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
         }
         Assert.True(
             SpinWait.SpinUntil(
-                () =>
-                {
-                    try
-                    {
-                        _ = part.Size;
-                        return false;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return true;
-                    }
-                },
+                () => MessageTestAssertions.IsDisposed(part),
                 TimeSpan.FromSeconds(5)
             )
         );
-        Assert.Throws<ObjectDisposedException>(() => reply.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(reply));
         Assert.Equal(0, index.PendingCount);
     }
 
@@ -889,18 +885,7 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
         Assert.True(
             SpinWait.SpinUntil(
-                () =>
-                {
-                    try
-                    {
-                        _ = part.Size;
-                        return false;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return true;
-                    }
-                },
+                () => MessageTestAssertions.IsDisposed(part),
                 TimeSpan.FromSeconds(5)
             )
         );
@@ -951,18 +936,7 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
         Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, error.Result);
         Assert.True(
             SpinWait.SpinUntil(
-                () =>
-                {
-                    try
-                    {
-                        _ = part.Size;
-                        return false;
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                        return true;
-                    }
-                },
+                () => MessageTestAssertions.IsDisposed(part),
                 TimeSpan.FromSeconds(5)
             )
         );
@@ -990,7 +964,7 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
                 );
             })
         );
-        Assert.Throws<ObjectDisposedException>(() => part.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(part));
         Assert.Equal(0, index.PendingCount);
         time.TimestampFailure = null;
     }
@@ -1023,7 +997,7 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
         Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => pending));
         Assert.Equal(anotherRequestIsPending ? 1 : 0, index.PendingCount);
         Assert.Equal(0, produced);
-        Assert.Throws<ObjectDisposedException>(() => part.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(part));
         time.ChangeFailure = null;
         if (!anotherRequestIsPending)
             existing = await index.RegisterAsync(TimeSpan.FromMilliseconds(10));
@@ -1059,7 +1033,7 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
             sourceParts: [part]
         );
         Assert.Same(failure, await Assert.ThrowsAsync<InvalidOperationException>(() => pending));
-        Assert.Throws<ObjectDisposedException>(() => part.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(part));
         Assert.Equal(0, index.PendingCount);
         time.TimestampFailure = null;
         await index.DisposeAsync();
@@ -1391,58 +1365,6 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
             await send.WaitAsync(TimeSpan.FromSeconds(5));
             Assert.Equal(
                 $"admitted-{iteration}",
-                await server
-                    .GetRequiredService<EchoProbe>()
-                    .Received.Task.WaitAsync(TimeSpan.FromSeconds(5))
-            );
-        }
-        finally
-        {
-            await serverRuntime.StopAsync(CancellationToken.None);
-            await clientRuntime.StopAsync(CancellationToken.None);
-        }
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
-    public async Task ClientSendWaitsBeyondThreeDefaultTimeoutsAndCompletesAfterServerStarts(
-        int iteration
-    )
-    {
-        using var reservation = ReserveBoundTcpPort();
-        var port = ((System.Net.IPEndPoint)reservation.LocalEndPoint!).Port;
-        var endpoint = $"tcp://{AdmissionTestServerHost}:{port}";
-        await using var client = CreateClient(endpoint);
-        await using var server = CreateServer(port, bindHost: AdmissionTestServerHost);
-        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
-        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
-        await clientRuntime.StartAsync(CancellationToken.None);
-        try
-        {
-            var started = Stopwatch.GetTimestamp();
-            var send = client
-                .GetRequiredService<IZLinkRouteClient>()
-                .SendToChannel("work", new EchoSend($"too-late-{iteration}"))
-                .Async()
-                .AsTask();
-            await Task.Delay(TimeSpan.FromMilliseconds(3100));
-            Assert.False(send.IsCompleted);
-
-            reservation.Dispose();
-            await serverRuntime.StartAsync(CancellationToken.None);
-            var clientTransport = clientRuntime.GetClientServerClientRuntime("work");
-            await WaitUntilAsync(
-                clientTransport,
-                () => clientTransport.ReadyCount == 1,
-                TimeSpan.FromSeconds(10)
-            );
-            await send.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal(
-                $"too-late-{iteration}",
                 await server
                     .GetRequiredService<EchoProbe>()
                     .Received.Task.WaitAsync(TimeSpan.FromSeconds(5))
@@ -1878,7 +1800,7 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
             finally
             {
                 MessageFlowDeliveryTests.WaitForDelivery();
-                output.WriteLine(File.ReadAllText(flowFilePath));
+                output.WriteLine(string.Join(Environment.NewLine, listener.ReadLines()));
             }
         }
     }
@@ -4970,19 +4892,15 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
         public void AssertDisposedOnce()
         {
             Assert.All(_accessCounts, count => Assert.Equal(1, count));
-            Assert.All(_parts, part => Assert.Throws<ObjectDisposedException>(() => _ = part.Size));
+            Assert.All(_parts, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         }
 
         public void DisposeRemaining()
         {
             foreach (var part in _parts)
             {
-                try
-                {
-                    _ = part.Size;
+                if (!MessageTestAssertions.IsDisposed(part))
                     part.Dispose();
-                }
-                catch (ObjectDisposedException) { }
             }
         }
 
@@ -5007,6 +4925,8 @@ public sealed class ClientServerChannelRuntimeTests(Xunit.Abstractions.ITestOutp
         public ZLinkUserSpotExecutionMode ExecutionMode => default;
 
         public TimeSpan DefaultRequestTimeout => TimeSpan.FromSeconds(1);
+
+        public TimeProvider TimeProvider => TimeProvider.System;
 
         public ZLinkCodecRegistryBuilder Codecs { get; } = new();
 

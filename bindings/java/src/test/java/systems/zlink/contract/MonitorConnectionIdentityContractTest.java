@@ -30,7 +30,7 @@ public class MonitorConnectionIdentityContractTest {
 
     @Test
     public void tcpReadyAndDisconnectedKeepIdentityAcrossReconnect() {
-        verifyReadyAndDisconnectedIdentity(TestSupport.tcpEndpoint());
+        verifyReadyAndDisconnectedIdentity("tcp://127.0.0.1:0");
     }
 
     @Test
@@ -41,7 +41,7 @@ public class MonitorConnectionIdentityContractTest {
 
     @Test
     public void tcpClosedKeepsReconnectAttemptIdentity() {
-        verifyClosedReconnectAttemptIdentity(TestSupport.tcpEndpoint());
+        verifyClosedReconnectAttemptIdentity("tcp://127.0.0.1:0");
     }
 
     @Disabled("spec gap: inproc peer close emits no CLOSED — D-B102")
@@ -65,6 +65,7 @@ public class MonitorConnectionIdentityContractTest {
             client.options().reconnectInterval(Duration.ofMillis(20));
 
             RouterSocket firstServer = openServer(context, endpoint);
+            endpoint = TestSupport.boundEndpoint(firstServer);
             client.connect(endpoint);
             MonitorEvent firstReady = awaitReadyEdge(monitor);
             assertReadyIdentity(firstReady);
@@ -100,6 +101,7 @@ public class MonitorConnectionIdentityContractTest {
             client.options().reconnectInterval(Duration.ofMillis(20));
 
             RouterSocket server = openServer(context, endpoint);
+            endpoint = TestSupport.boundEndpoint(server);
             client.connect(endpoint);
             MonitorEvent ready = awaitReadyEdge(monitor);
             server.close();

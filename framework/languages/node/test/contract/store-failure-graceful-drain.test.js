@@ -2,6 +2,9 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const {
+  ZLinkFormalRemoteActorAdmissionRegistry
+} = require('../../packages/framework/dist/runtime/spots/formal-remote-actor-admission-registry');
 
 const framework = require('../../packages/framework/dist/internal');
 const { ZLinkFrameworkExecutionState } = require('../../packages/framework/dist/runtime/execution');
@@ -24,7 +27,12 @@ test('Shutdown awaits Draining publication then runs callbacks and cleanup witho
     async cleanupOwner() { events.push('owner-cleanup'); },
     async stop() {}
   };
-  host.setSpotManager({ async drainForShutdown() { events.push('spot-callbacks-and-cleanup'); } });
+  host.setSpotManager({
+    formalRemoteActorAdmissions: new ZLinkFormalRemoteActorAdmissionRegistry(),
+    async drainForShutdown() {
+      events.push('spot-callbacks-and-cleanup');
+    }
+  });
   host.executionState = new ZLinkFrameworkExecutionState({
     getCoreHwmBudgetSnapshot() { return undefined; },
     async dispose() { events.push('stop'); }
@@ -66,7 +74,10 @@ for (const failure of ['publication-false', 'publication-throw', 'owner-cleanup'
       },
       async stop() {}
     };
-    host.setSpotManager({ async drainForShutdown() {} });
+    host.setSpotManager({
+      formalRemoteActorAdmissions: new ZLinkFormalRemoteActorAdmissionRegistry(),
+      async drainForShutdown() {}
+    });
     host.executionState = new ZLinkFrameworkExecutionState({
       getCoreHwmBudgetSnapshot() { return undefined; },
       async dispose() { stops++; }

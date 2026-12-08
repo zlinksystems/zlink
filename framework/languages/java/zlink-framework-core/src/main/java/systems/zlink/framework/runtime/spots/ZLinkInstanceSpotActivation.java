@@ -1,12 +1,16 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.RelocatedOwnerException;
+import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRecvMode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchInfo;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
 import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkSpotCloseReason;
@@ -17,12 +21,13 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
-final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstanceSpotContext> {
+final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstanceSpotContext>
+        implements ZLinkSpotRelocationUnit.Source {
     private final ZLinkInstanceSpot spot;
     private final ZLinkStateLane stateLane = new ZLinkStateLane();
     private boolean resourcesClosed;
@@ -42,19 +47,39 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         this.spot = spot;
     }
 
+    @Override
+    public ZLinkInstanceSpotActivation activation() {
+        return this;
+    }
+
+    @Override
+    public ZLinkUserSpotRelocationBarrier relocationBarrier(ZLinkActorSessionCoordinator actors) {
+        return context.relocationBarrier();
+    }
+
+    @Override
+    public boolean matchesAuthorityFence(ZLinkAuthoritySnapshot snapshot) {
+        return authorityFenceMatches(
+                snapshot.ownerId(),
+                snapshot.ownerLeaseGeneration(),
+                snapshot.authorityOwnerGeneration());
+    }
+
+    @Override
+    public CompletionStage<Void> cleanupRelocationSource(
+            ZLinkSpotLifecycle spots,
+            ZLinkUserSpotRelocationBarrier barrier,
+            long generation,
+            Instant deadline) {
+        return host.discardInstanceSpotActivation(this);
+    }
+
+    ZLinkInstanceSpot spot() {
+        return spot;
+    }
+
     private <T> T inStateLane(Supplier<T> work) {
-        try {
-            return stateLane.runAsync(work).toCompletableFuture().join();
-        } catch (CompletionException failure) {
-            Throwable cause = failure.getCause();
-            if (cause instanceof RuntimeException runtimeFailure) {
-                throw runtimeFailure;
-            }
-            if (cause instanceof Error error) {
-                throw error;
-            }
-            throw failure;
-        }
+        return stateLane.awaitResult(work);
     }
 
     private <T> CompletionStage<T> onStateLane(Supplier<T> work) {
@@ -214,7 +239,7 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         onStateLane(
                         () -> {
                             idleCheck = null;
-                            return isIdleCandidateOnLane();
+                            return !closeStarted() && isIdleCandidateOnLane();
                         })
                 .thenAccept(
                         idleCandidate -> {
@@ -228,8 +253,9 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                                                 boolean stillIdle =
                                                         failure == null
                                                                 && inStateLane(
-                                                                        this
-                                                                                ::isIdleCandidateOnLane);
+                                                                        () ->
+                                                                                !closeStarted()
+                                                                                        && isIdleCandidateOnLane());
                                                 if (!stillIdle) {
                                                     rescheduleIdleCheck();
                                                     return;
@@ -246,7 +272,6 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         return timeout > 0
                 && !host.isClosing()
                 && !host.isRelocating()
-                && !closeStarted()
                 && System.nanoTime() - lastActivityNanos >= timeout
                 && !context.hasActiveTimers();
     }
@@ -294,18 +319,16 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         accepted.whenComplete(
                 (ignored, failure) -> {
                     if (failure != null) received.close();
+                    else received.requestProgress().peerAdmitted();
                 });
         CompletionStage<Void> admitted;
         try {
             ParsedPacket observed = null;
-            systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext.State flow = null;
+            ZLinkFlowContext.State flow = null;
             if (host.flowCaptureEnabled()) {
                 try {
-                    observed = ZLinkSpotRuntime.parsePacket(received.parts());
-                    flow =
-                            observed.header() == null
-                                    ? ZLinkSpotFlowFrame.decode(received.parts())
-                                    : ZLinkSpotFlowFrame.fromEnvelopeHeader(observed.header());
+                    observed = ZLinkSpotRuntime.parsePacket(received.parts(), true);
+                    flow = ZLinkSpotFlowFrame.fromEnvelopeHeader(observed.header());
                 } catch (systems.zlink.framework.errors.ZLinkFrameworkException invalidEnvelope) {
                     failRouteInvalidFlow(received, invalidEnvelope);
                     accepted.complete(null);
@@ -313,18 +336,17 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                     return CompletableFuture.completedFuture(null);
                 }
             }
+            var inboundFlow =
+                    observed != null && flow == null
+                            ? ZLinkFlowContext.create(ZLinkFlowOrigin.INBOUND)
+                            : flow;
             admitted =
-                    context.enqueueMessage(
+                    enqueueRoute(
                             received,
-                            () -> host.dispatchQueuedInstanceMessage(this, received),
+                            () -> host.dispatchQueuedInstanceMessage(this, received, inboundFlow),
                             accepted);
             if (observed != null) {
-                try (var ignored =
-                        systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext
-                                .enterOrCreate(
-                                        flow,
-                                        systems.zlink.framework.monitoring.ZLinkFlowOrigin
-                                                .INBOUND)) {
+                try (var ignored = ZLinkFlowContext.enter(inboundFlow)) {
                     host.traceSpotRouteFlow(
                             systems.zlink.framework.runtime.internal.diagnostics
                                     .ZLinkMessageFlowOutcome.RECEIVED,
@@ -347,9 +369,40 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
                 (done, failure) -> {
                     if (failure != null) {
                         accepted.completeExceptionally(failure);
-                        closeRouteReceived(received);
                     }
                 });
+    }
+
+    private CompletionStage<Void> enqueueRoute(
+            ZLinkBackendReceived received,
+            Supplier<CompletionStage<Void>> operation,
+            CompletableFuture<Void> admission) {
+        if (received.acceptedJournalRecordSize() == 0) {
+            return context.enqueueMessage(received, null, operation, admission);
+        }
+        if (!received.hasDirectReplyPath()) {
+            return context.enqueueMessage(
+                    received, received::acceptedJournalRecord, operation, admission);
+        }
+        var replyRoute =
+                host.registerRelocationReplyLazy(
+                        received::acceptedJournalRecord,
+                        received,
+                        context.spotId(),
+                        backendSpot.lifecycleGeneration());
+        return context.enqueueMessage(
+                        received,
+                        replyRoute::record,
+                        () ->
+                                operation
+                                        .get()
+                                        .whenComplete(
+                                                (ignored, failure) -> replyRoute.completeLocal()),
+                        admission)
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure != null) replyRoute.completeLocal();
+                        });
     }
 
     @Override
@@ -395,27 +448,58 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
 
     private CompletionStage<Boolean> closeWithReason(
             ZLinkSpotCloseReason reason, Supplier<Instant> deadline) {
-        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        var attempt = reserveClose(() -> createCloseCoordinator(reason, deadline));
+        return attempt.execute(run -> enqueueClose(attempt.coordinator(), run, reason)).copy();
+    }
+
+    private CompletionStage<Boolean> enqueueClose(
+            ZLinkSpotCloseCoordinator coordinator,
+            Supplier<CompletionStage<Boolean>> run,
+            ZLinkSpotCloseReason reason) {
+        long ownerGeneration = expectedAuthorityOwnerGeneration();
+        if (ownerGeneration != -1) context.retainClose(ownerGeneration, coordinator);
+        var result = new CompletableFuture<Boolean>();
         return context.enqueueClose(
-                        () -> closeOnLifecycle(reason, deadline).thenAccept(result::complete),
+                        () ->
+                                closeOnLifecycle(coordinator, run, reason, ownerGeneration)
+                                        .thenAccept(result::complete),
                         message ->
                                 host.dispatchQueuedInstanceMessage(
-                                        this, (ZLinkBackendReceived) message),
+                                        this, (ZLinkBackendReceived) message, null),
                         this::hasCommittedClose)
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure != null) result.completeExceptionally(failure);
+                .thenCompose(ignored -> result)
+                .exceptionallyCompose(
+                        failure -> {
+                            Throwable cause = unwrapCompletion(failure);
+                            return cause instanceof RelocatedOwnerException
+                                    ? CompletableFuture.completedFuture(false)
+                                    : CompletableFuture.failedFuture(cause);
                         })
-                .thenCompose(ignored -> result);
+                .whenComplete(
+                        (closed, failure) -> {
+                            boolean uncommitted =
+                                    !coordinator.committed()
+                                            && !ZLinkSpotCloseCoordinator.isUncertainCommit(
+                                                    failure);
+                            if (coordinator.finished() || uncommitted) {
+                                context.releaseClose(
+                                        expectedAuthorityOwnerGeneration(), coordinator);
+                            }
+                            if (uncommitted) {
+                                clearUncommittedClose(coordinator);
+                                if (reason == ZLinkSpotCloseReason.IDLE_EVICTED) {
+                                    rescheduleIdleCheck();
+                                }
+                            }
+                        });
     }
 
     private CompletionStage<Boolean> closeOnLifecycle(
-            ZLinkSpotCloseReason reason, Supplier<Instant> deadline) {
+            ZLinkSpotCloseCoordinator coordinator,
+            Supplier<CompletionStage<Boolean>> run,
+            ZLinkSpotCloseReason reason,
+            long registeredOwnerGeneration) {
         if (!hasExpectedNodeGeneration()) return CompletableFuture.completedFuture(false);
-        ZLinkSpotCloseCoordinator existing = existingCloseCoordinator();
-        if (existing != null) {
-            return existing.close();
-        }
         CloseStart start =
                 inStateLane(
                         () -> {
@@ -432,137 +516,97 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
         if (start.cancelledIdleCheck() != null) {
             start.cancelledIdleCheck().cancel(false);
         }
-        if (start.retryIdle()) {
-            rescheduleIdleCheck();
-            return CompletableFuture.completedFuture(false);
+        if (start.retryIdle()) return CompletableFuture.completedFuture(false);
+        // A Close requested during preparation acquires its authority fence before this turn.
+        if (registeredOwnerGeneration == -1) {
+            context.retainClose(expectedAuthorityOwnerGeneration(), coordinator);
         }
-        long ownerGeneration = expectedAuthorityOwnerGeneration();
-        var coordinatorOwner =
-                new java.util.concurrent.atomic.AtomicReference<ZLinkSpotCloseCoordinator>();
-        ZLinkSpotCloseCoordinator coordinator =
-                closeCoordinator(
-                        () ->
-                                new ZLinkSpotCloseCoordinator(
-                                        () ->
-                                                host.sealInstanceSpotAuthority(
-                                                        this,
-                                                        () ->
-                                                                coordinatorOwner
-                                                                        .get()
-                                                                        .markCommitted()),
-                                        List.of(
-                                                ZLinkSpotCloseCoordinator.Step.operation(
-                                                        () -> {
-                                                            return context.ownerQueue()
-                                                                    .commitLifecycleTransition();
-                                                        }),
-                                                ZLinkSpotCloseCoordinator.Step.operation(
-                                                        () -> {
-                                                            context.sealTimerAdmission();
-                                                            return CompletableFuture
-                                                                    .completedFuture(null);
-                                                        }),
-                                                ZLinkSpotCloseCoordinator.Step.operation(
-                                                        () -> {
-                                                            drainRoutes();
-                                                            return CompletableFuture
-                                                                    .completedFuture(null);
-                                                        }),
-                                                ZLinkSpotCloseCoordinator.Step.onClosing(
-                                                        () -> closingStage(reason, deadline.get())),
-                                                ZLinkSpotCloseCoordinator.Step.operation(
-                                                        () -> {
-                                                            backendSpot.closeInstanceSpot();
-                                                            return CompletableFuture
-                                                                    .completedFuture(null);
-                                                        }),
-                                                ZLinkSpotCloseCoordinator.Step.operation(
-                                                        context::closeTimersAsync),
-                                                ZLinkSpotCloseCoordinator.Step.operation(
-                                                        () -> {
-                                                            context.closeHandlerInstances();
-                                                            return CompletableFuture
-                                                                    .completedFuture(null);
-                                                        }),
-                                                ZLinkSpotCloseCoordinator.Step.operation(
-                                                        () -> {
-                                                            context.closeBackendSpot();
-                                                            return CompletableFuture
-                                                                    .completedFuture(null);
-                                                        }),
-                                                ZLinkSpotCloseCoordinator.Step.operation(
-                                                        () -> {
-                                                            host.retireInstanceSpotActivation(this);
-                                                            return CompletableFuture
-                                                                    .completedFuture(null);
-                                                        }),
-                                                ZLinkSpotCloseCoordinator.Step.operation(
-                                                        () ->
-                                                                host.completeInstanceSpotClose(this)
-                                                                        .thenApply(
-                                                                                released -> {
-                                                                                    if (!released) {
-                                                                                        throw new IllegalStateException(
-                                                                                                "Instance"
-                                                                                                        + " Spot"
-                                                                                                        + " authority"
-                                                                                                        + " changed"
-                                                                                                        + " during"
-                                                                                                        + " Close");
-                                                                                    }
-                                                                                    host
-                                                                                            .releaseClosingCoordinator(
-                                                                                                    context
-                                                                                                            .spotId(),
-                                                                                                    context
-                                                                                                            .objectGeneration(),
-                                                                                                    ownerGeneration,
-                                                                                                    coordinatorOwner
-                                                                                                            .get());
-                                                                                    return null;
-                                                                                }))),
-                                        failure ->
-                                                host.reportSpotLifecycleFailure(
-                                                        context.spotId(), failure)));
-        coordinatorOwner.set(coordinator);
-        host.retainClosingCoordinator(
-                context.spotId(), context.objectGeneration(), ownerGeneration, coordinator);
-        return coordinator
-                .close()
+        return run.get()
                 .thenCompose(
                         closed ->
                                 !closed && !coordinator.committed()
                                         ? host.discardStaleInstanceSpotActivation(this)
-                                        : CompletableFuture.completedFuture(closed))
-                .whenComplete(
-                        (closed, failure) -> {
-                            if (coordinator.finished()
-                                    || (!coordinator.committed()
-                                            && !ZLinkSpotCloseCoordinator.isUncertainCommit(
-                                                    failure))) {
-                                host.releaseClosingCoordinator(
-                                        context.spotId(),
-                                        context.objectGeneration(),
-                                        ownerGeneration,
-                                        coordinator);
-                            }
-                            if (!coordinator.committed()
-                                    && !ZLinkSpotCloseCoordinator.isUncertainCommit(failure)) {
-                                clearUncommittedClose(coordinator);
-                                if (reason == ZLinkSpotCloseReason.IDLE_EVICTED) {
-                                    rescheduleIdleCheck();
-                                }
-                            }
-                        });
+                                        : CompletableFuture.completedFuture(closed));
     }
 
-    CompletionStage<Void> replayMessage(ZLinkBackendReceived received) {
+    private ZLinkSpotCloseCoordinator createCloseCoordinator(
+            ZLinkSpotCloseReason reason, Supplier<Instant> deadline) {
+        var coordinatorOwner = new AtomicReference<ZLinkSpotCloseCoordinator>();
+        var coordinator =
+                new ZLinkSpotCloseCoordinator(
+                        () ->
+                                host.sealInstanceSpotAuthority(
+                                        this, () -> coordinatorOwner.get().markCommitted()),
+                        List.of(
+                                ZLinkSpotCloseCoordinator.Step.operation(
+                                        () -> {
+                                            return context.ownerQueue().commitLifecycleTransition();
+                                        }),
+                                ZLinkSpotCloseCoordinator.Step.operation(
+                                        () -> {
+                                            context.sealTimerAdmission();
+                                            return CompletableFuture.completedFuture(null);
+                                        }),
+                                ZLinkSpotCloseCoordinator.Step.operation(
+                                        () -> {
+                                            drainRoutes();
+                                            return CompletableFuture.completedFuture(null);
+                                        }),
+                                ZLinkSpotCloseCoordinator.Step.onClosing(
+                                        () -> closingStage(reason, deadline.get())),
+                                ZLinkSpotCloseCoordinator.Step.operation(
+                                        () -> {
+                                            backendSpot.closeInstanceSpot();
+                                            return CompletableFuture.completedFuture(null);
+                                        }),
+                                ZLinkSpotCloseCoordinator.Step.operation(context::closeTimersAsync),
+                                ZLinkSpotCloseCoordinator.Step.operation(
+                                        () -> {
+                                            context.closeHandlerInstances();
+                                            return CompletableFuture.completedFuture(null);
+                                        }),
+                                ZLinkSpotCloseCoordinator.Step.operation(
+                                        () -> {
+                                            context.closeBackendSpot();
+                                            return CompletableFuture.completedFuture(null);
+                                        }),
+                                ZLinkSpotCloseCoordinator.Step.operation(
+                                        () -> {
+                                            host.retireInstanceSpotActivation(this);
+                                            return CompletableFuture.completedFuture(null);
+                                        }),
+                                ZLinkSpotCloseCoordinator.Step.operation(
+                                        () ->
+                                                host.completeInstanceSpotClose(this)
+                                                        .thenApply(
+                                                                released -> {
+                                                                    if (!released) {
+                                                                        throw new IllegalStateException(
+                                                                                "Instance"
+                                                                                        + " Spot"
+                                                                                        + " authority"
+                                                                                        + " changed"
+                                                                                        + " during"
+                                                                                        + " Close");
+                                                                    }
+                                                                    return null;
+                                                                }))),
+                        failure -> host.reportSpotLifecycleFailure(context.spotId(), failure));
+        coordinatorOwner.set(coordinator);
+        return coordinator;
+    }
+
+    CompletionStage<Void> replayMessage(
+            ZLinkBackendReceived received, ZLinkFlowContext.State inboundFlow) {
         // Pending frames belong to the accepted queue record. Only the executing handler
         // is registered for terminal dispatch cleanup, on the current incarnation.
         trackRouteReceived(received);
+        boolean captureFlow = host.flowCaptureEnabled();
         ParsedPacket packet;
         try {
-            packet = ZLinkSpotRuntime.parsePacket(received.parts());
+            packet =
+                    ZLinkSpotRuntime.parsePacket(
+                            received.parts(), inboundFlow == null && captureFlow);
         } catch (systems.zlink.framework.errors.ZLinkFrameworkException invalidEnvelope) {
             failRouteInvalidFlow(received, invalidEnvelope);
             return CompletableFuture.completedFuture(null);
@@ -570,7 +614,18 @@ final class ZLinkInstanceSpotActivation extends SpotActivationBase<DefaultInstan
             closeRouteReceived(received);
             return CompletableFuture.failedFuture(failure);
         }
-        return context.runLifecycleExecution(() -> dispatchSpotRouteHandler(received, packet));
+        ZLinkFlowContext.State flow = captureFlow ? inboundFlow : null;
+        if (captureFlow && flow == null) {
+            flow = ZLinkSpotFlowFrame.fromEnvelopeHeader(packet.header());
+        }
+        ZLinkFlowContext.State dispatchFlow = flow;
+        return context.runLifecycleExecution(
+                () -> {
+                    try (var flowScope =
+                            dispatchFlow == null ? null : ZLinkFlowContext.enter(dispatchFlow)) {
+                        return dispatchSpotRouteHandler(received, packet);
+                    }
+                });
     }
 
     CompletionStage<Void> closeResourcesAsync() {

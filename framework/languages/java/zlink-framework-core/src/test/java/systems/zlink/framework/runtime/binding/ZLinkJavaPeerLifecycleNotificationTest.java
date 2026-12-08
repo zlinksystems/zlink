@@ -9,6 +9,7 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.testsupport.CommonPoolOccupation;
 
 import java.time.Duration;
 import java.util.List;
@@ -17,6 +18,25 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
 
 final class ZLinkJavaPeerLifecycleNotificationTest {
+    @Test
+    void routeEndNotificationProgressesWhileCommonPoolIsOccupied() throws Exception {
+        try (var context = Zlink.createContext();
+                var source = new ZLinkJavaRawMeshNode(context, "end-notification")) {
+            start(source);
+            var target = RoutingId.from("removed-target");
+            var ended = new CompletableFuture<Void>();
+            try (var observer =
+                            source.onPeerStateChanged(
+                                    target, () -> {}, () -> ended.complete(null));
+                    var ignored = new CommonPoolOccupation()) {
+                source.signalLifecycleEnded(target)
+                        .toCompletableFuture()
+                        .get(250, TimeUnit.MILLISECONDS);
+                assertTrue(ended.isDone());
+            }
+        }
+    }
+
     @Test
     void lastLogicalRemovalEndsOnlyItsOwnPendingOperation() throws Exception {
         try (var context = Zlink.createContext();

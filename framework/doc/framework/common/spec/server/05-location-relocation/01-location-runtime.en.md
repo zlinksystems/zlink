@@ -26,8 +26,7 @@ check it together is called the [Location Store](../00-foundation/02-glossary.en
 Creating and initializing a new Instance Spot from its first message when no instance is
 running is called
 [cold activation](../00-foundation/02-glossary.en.md#cold-activation). The store holding this
-cold activation's creation record and the completion records of requests that finish after
-relocation is called the [Relocation Store](../00-foundation/02-glossary.en.md#relocation-store).
+cold activation's creation record is called the [Relocation Store](../00-foundation/02-glossary.en.md#relocation-store).
 The Actor/Spot relocation handoff payload — application state, queue, and timers — doesn't
 pass through either Store; the source sends it to the target directly.
 
@@ -43,8 +42,8 @@ The Framework guarantees the following results.
 
 - It finds the service and connection address that can handle the current request.
 - It recognizes only one current owner per Actor/Spot.
-- It secures the needed capacity in advance on the node that will create or move an
-  Actor/Spot.
+- It secures the needed capacity in advance on the node that will create an Actor/Spot.
+  Capacity for a move follows §8.1 and §8.2.
 - It doesn't create the same Actor/Spot twice at once.
 - It prevents a previous owner from belatedly changing the location.
 - It restores application state and not-yet-executed work on another node during a host
@@ -68,7 +67,7 @@ Stores.
 | Store | Information stored | How the Framework uses it |
 |---|---|---|
 | Location Store | Current owner and location, generation number, Spot membership, secured capacity, and relocation progress state | Makes the final decision on which node to recognize as the current owner. |
-| Relocation Store | The Instance Spot cold activation's creation info and first message, and the reply payload and completion result of pending requests that finish after relocation | Provides the data needed for cold-activation recovery and reply delivery through the previous owner. |
+| Relocation Store | The Instance Spot cold activation's creation info and first message | Provides the data needed for cold-activation recovery. Results of requests that finish after relocation are Location Store rows (§9.3). |
 
 The application state, unexecuted queue, and timers a new owner restores during
 Actor/Spot relocation aren't stored in either Store. The source keeps them in memory and
@@ -172,7 +171,10 @@ restates, in §8–§9, the records and conditions the Location Store records am
 
 1. The Framework confirms the currently running node's information, the owner's expiry,
    and the location record.
-2. It secures the capacity the target node will use in the Location Store.
+2. When a `SpotWide` User Spot moves as a whole, it secures the capacity the target node will use in
+   the Location Store ([§8.1](#81-values-distinguishing-the-same-move-and-target-request)). When one
+   object moves, nothing is secured in advance; the CAS in step 6 checks and deducts the target's
+   remaining capacity.
 3. After finishing the current application turn, the source captures application state
    and not-yet-executed work and keeps them in memory. It records capture completion in
    the Location Store as `Captured`.
@@ -211,7 +213,7 @@ payload doesn't pass through this Store.
 | `DisableRelocation` cross-node move | Rejected before Capture. |
 | `RecreateOnRelocation` cross-node Actor/Spot move | Captures the not-yet-executed queue/timers without application state and sends them to the target directly. Nothing is stored in the Relocation Store. |
 | `PreserveStateWith` cross-node Actor/Spot move | Captures application state and the not-yet-executed queue/timers and sends them to the target directly. Nothing is stored in the Relocation Store. |
-| Actor/User Spot move for host maintenance | Sends per-target state and incomplete work to the target directly. Only the completion records of pending requests that finish after relocation are stored in the Relocation Store (§9.3). |
+| Actor/User Spot move for host maintenance | Sends per-target state and incomplete work to the target directly. Only the results of requests that finish after relocation are stored, as Location Store rows (§9.3). |
 | Cross-node Actor `JoinSpot`/`JoinEntrySpot` | Sends a payload matching the moving Actor's policy to the target directly. |
 | Processing a message while first creating an Instance Spot | Stores creation info and the first message together in the Relocation Store. Used even when policy is `DisableRelocation`. |
 
@@ -429,7 +431,7 @@ naming the object kind — the same string Id is a different key for an actor th
 spot (e.g. `authority\0actor\0user:42` and `authority\0spot\0user:42` are different
 keys), and the Spot kinds (`Entry | User | Instance`) share this segment, so one Id has
 exactly one authority row (§3.3). The
-[store record golden fixture](../../../../../../runtime/protocol/golden/store-record-v1.json)
+[store record golden fixture](https://github.com/zlink-systems/zlink-wire/blob/v0.1.0/golden/store-record-v1.json)
 pins the key-derivation vectors for this preimage shape.
 
 The provider stores and compares each record's value only as bytes, without interpreting
@@ -534,12 +536,16 @@ number precision).
 | Field | Meaning |
 |---|---|
 | `recordVersion` | Same as above. The current value is `1`. |
-| `payload` | Application-defined opaque bytes whose meaning the Framework doesn't interpret. Encoded in JSON as base64 in all four languages. |
+| `payload` | Framework authority payload bytes that hold the Actor or Spot authority state. The format is the `ZLAU` envelope, and its byte layout matches the shared golden (`*AuthorityPayloadHex` in `framework/runtime/wire/golden/aggregate-storage-v1.json`). The owner ID, owner lease generation, mesh name, node RID, and node generation inside it (the **owner location values**) are written in the same change as this record's owner. The Location Store doesn't interpret these bytes. Encoded in JSON as base64 in all four languages. |
 | `objectGeneration` | The object's (§3.2) current generation. Issued from the Store-wide monotonic sequence defined above. |
 | `authorityOwnerGeneration` | The value distinguishing owner changes (§3.2). |
 | `ownerId`, `ownerLeaseGeneration` | The current owner's `(OwnerId, LeaseGeneration)` (§3.1). |
 | `allocation` | Placement information (§3.3), derived from dotnet's internal `ZLinkPlacementAllocation`. Includes `state` (`reserved \| active`), `objectKind` (`actor \| userSpot \| instanceSpot` — no Entry Spot; an Entry Spot's Actor is counted as `actor`, §4), `stableType`, `descriptor` (`{meshName, routingIdHex}`, the same shape as a MeshNode descriptor key), `descriptorLifecycleGeneration` (the target MeshNode's `lifecycleGeneration`, CAS-checked against it), and `capacity`. `capacity` is `{actors, spots, spotType}`: `actors`/`spots` are the integer slot counts this allocation secured, and `spotType` is `null` unless the object is a Spot, in which case it's `{objectKind, stableType, count}` (§3.3's "1 Spot slot plus 1 slot of that Spot kind/stable type" — a single flat counter can't express which `(spotKind, stableType)` pair was secured). |
 | `pendingCreation` | Creation-in-progress state (§7). `null` when absent; when present, includes `reservationId`, `requestContentReference`, `requestSha256` (hex, 64 characters), and `requestEncodedSize` (integer). `requestContentReference` has the form `inline-v1:{base64url}`, where `{base64url}` encodes the creation request bytes over the alphabet `A-Z a-z 0-9 - _` with no `=` padding. No other form is recognized. |
+| `aggregate` | Progress of the aggregate change this record takes part in (§8.1). The field is omitted when absent. When present, it includes `aggregateId` (lowercase canonical UUID), `aggregateGeneration` (integer as a string), `index` (JSON number, position in the participant list), `expectedStoreVersion`, `ownerTransition` (`preserve \| newOwner`), `targetAuthorityOwnerGeneration` (integer as a string), and `authorityPayloadSha256`·`membershipMutationSha256` (64 hex characters). |
+| `visibleStoreVersion` | The public `StoreVersion` from before aggregate preparation. The change that materializes the aggregate marker writes it, and preparation does not change it when it rewrites this record. The value the framework exposes as the public `StoreVersion` is decided by the `state` of the aggregate record the marker points to ([§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory)). In `preparing` and `prepared` the framework exposes this value; in `committed` and `aborted` it exposes this record's physical `StoreVersion`. In `aborted` it ignores the marker and reads the record as an authority without a marker. Which stage this record's relocation is read as is decided by [§8.2](#82-which-node-is-owner-at-each-stage). The field is omitted when `aggregate` is absent. |
+| `aggregate.relocation` | Relocation progress of this authority record (§9.1). Includes `relocationId` (lowercase canonical UUID), `phase` (`preparing \| captured \| prepared \| committed \| activating \| activated \| cleaning \| completed \| aborted`), `source`, `target`, `coordinator`, `sourceInventorySha256` (64 hex characters), and `applicationVersion` (integer as a string). `source` and `target` hold `nodeRid`, `nodeGeneration`, `ownerId`, and `ownerLeaseGeneration`; `target` also holds `attemptGeneration`. `target` is `null` in `preparing` and `captured` and complete from `prepared` on. `aborted` keeps the `target` of the phase it aborted from, so it is `null` after an abort from `preparing` or `captured` and complete after an abort from `prepared` or later. 64-bit integers are strings. This list is the complete set of fields; a record with a field outside it (including the earlier `completion`) isn't read and is treated as `DataLost`. |
+| `aggregate.relocation.coordinator.expectedStoreVersion` | The original authority StoreVersion the coordinator that started the move read. An opaque string compared only for equality. Distinct from the current expected StoreVersion of a phase CAS. |
 
 The node that runs the creation decodes `requestContentReference` and verifies that the
 decoded bytes have the length `requestEncodedSize` and the SHA-256 `requestSha256`. If
@@ -553,9 +559,15 @@ and `pendingCreation.reservationId` identifies it. No logical key is reserved fo
 completing or aborting a reservation another node created is decided from this record and
 §7's final-result record alone. Reservation state isn't held outside the fields in the
 table above — reservation information placed in a field only one language reads doesn't
-survive another language's update of that record.
+survive another language's update of that record. Aggregate and relocation progress is also state of this record, not a
+separate lock record; whether one is in progress and the pre-commit values are decided from the `aggregate` and
+`visibleStoreVersion` fields alone. The keys and body formats of the aggregate record, the participant inventory, and participant change bytes are defined in [§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory).
 
-Payloads the Relocation Store holds (the cold-activation envelope, completion records)
+The `aggregate` field holds the aggregate marker fields and an optional `relocation` field. In a relocation whose aggregate marker has not been materialized yet, `aggregate` may hold only `relocation`; that shape does not mean an aggregate transaction marker is prepared. When `aggregate` is present, the marker fields are either all present or all absent, and an empty object is invalid. An authority change that materializes or updates the aggregate marker preserves the existing `aggregate.relocation`, and meanwhile `visibleStoreVersion` keeps the public StoreVersion from before aggregate preparation. Relocation progress is removed by the existing terminal cleanup's conditional authority change; if no marker remains after removal, the `aggregate` field is omitted.
+
+`aggregate.relocation` owns this record's durable relocation phase and the source, target, and coordinator fences. The same facts are not also recorded in `payload` or `visibleStoreVersion`; `payload` stays the §3.4 authority record `payload` (the `ZLAU` envelope). The aggregate generation is owned only by the same record's aggregate marker (`aggregate.aggregateGeneration`), with no copy in `aggregate.relocation`. A Direct Join whose marker doesn't exist yet receives the aggregate generation from the fence of the move request its caller holds. Source cleanup progress is represented by the single phase `cleaning`, with no separate cleanup-state field. Earlier language-specific relocation encodings are read only as compatibility input, and new writers write this one representation. The field is an optional extension of `recordVersion` 1. Existing records without it are read as is, but its absence is not taken to mean there is no relocation. Finish in-flight relocations before upgrading to a runtime that writes this field, and do not roll back to an earlier version while records still carry it.
+
+Payloads the Relocation Store holds (the cold-activation envelope)
 don't use this opaque record. A separately versioned key space and raw-bytes storage
 format is defined by the
 [Relocation Store's official Redis implementation](03-relocation-store-redis.en.md#8-the-official-redis-provider).
@@ -863,6 +875,11 @@ Other claim results `Conflict` and `GenerationExhausted` are startup errors. If 
 cancels startup, startup ends as cancelled; this rule does not turn it into a success.
 A claim that already started is confirmed by re-reading the same key as in §10; a
 confirmed lease is released normally and no heartbeat starts.
+This confirmation and release are not bounded by the startup renew timeout. The host Stop
+deadline is the only bound: within it, the runtime waits for the started claim request's result,
+re-reads as in §10 when no result arrives, and releases the lease once it is confirmed as its own.
+If the Stop deadline ends first, the runtime makes no further Store calls, leaves the lease to TTL
+expiry and emits one diagnostic record (`location.startup_claim_cleanup_abandoned`).
 
 ### 5.1 Retention and Rejoining After a Short Outage
 
@@ -944,7 +961,7 @@ retention does not shorten §6.1's release wait.
   token-replacement CAS. Only normal expiry requires a new claim issuing a new `LeaseGeneration`
   and per-object token-replacement CAS. After a successful new claim, recompute the admission
   deadline as for the first renewal under §5, then republish the descriptor with the new
-  `LeaseGeneration` under §5's publication rules (`Renew` intent) before submitting per-object
+  `LeaseGeneration` under §4's Revision increment and §5's publication rules (`Renew` intent) before submitting per-object
   replacement CAS. Receive confirmation that publication has taken effect in the Store through
   the existing asynchronous continuation. Recheck an uncertain publication result under §10.
   Replacement CAS does not wait for publication confirmation, but gate reopening requires it.
@@ -1026,6 +1043,26 @@ retention does not shorten §6.1's release wait.
   or release, or a confirmed change to another owner or incarnation. Never reopen the discarded
   incarnation's gate or delete another owner's or incarnation's record.
 
+**Owner lease reclaim by the same process.** When the host confirms that its owner lease expired
+normally, the same process may request a new claim with the same `OwnerId`. This holds even when the host
+is not recovering from a Store outage. After the new claim succeeds, descriptor republication, the
+per-object token replacement CAS, gate reopening and discard follow the single recovery rule above.
+Retained objects are those that were steady `Ready` before the host first observed a Store communication
+failure, so after an expiry without an outage there is no replacement CAS target and the pre-expiry objects
+are cleaned up under the existing discard and cleanup rule. If the reclaim path existed only for outage
+recovery, the host would have no way to regain the owner role.
+
+- **Ordinary new work is accepted only after the republication is confirmed.** After the new claim the
+  host republishes the descriptor that records the new `LeaseGeneration` and does not accept the rest of
+  the work in the §5 blocking table until it confirms that the publication is reflected in the Store.
+  Opening admission on claim success alone would start work under the new token while other hosts still
+  read the old descriptor.
+- **Reclaim does not wait for old handlers and timers to finish.** On confirming normal expiry the host
+  first closes the existing gates and fences and then requests the new claim. A callback that already
+  started can run to completion within the limit below; the Store changes it makes carry the old token,
+  so a CAS that validates the new token rejects them. Making completion a precondition of the claim would
+  let one long-running callback block the whole host from rejoining.
+
 A resumed process performs the same checks at the next turn gate. However, a monotonic clock that
 stops during host suspend cannot reveal actual elapsed time. Nor can the gate prevent a process
 paused for a long time inside a callback from resuming at the next instruction of that callback.
@@ -1061,7 +1098,7 @@ CAS to confirm the first-read `StoreVersion` is unchanged.
 | `Commit` | That reservation's `Reserved → Active`. |
 | `Abort` | That reservation's `Reserved → Missing`. |
 | `Preserve` | Keeps the Active owner, ObjectGeneration, AuthorityOwnerGeneration, and capacity in use; changes only `StoreVersion` and Framework-internal data. During §5.1 retention recovery, only the lease token of the same owner and incarnation may change to the new token. Ordinary use requires no target information; relocation settlement may clear target information for the same `RelocationId`. |
-| `NewOwner` | Changes an Active record to the target owner. Keeps ObjectGeneration and increments AuthorityOwnerGeneration. Uses the pre-secured target capacity. |
+| `NewOwner` | Changes an Active record to the target owner. Keeps ObjectGeneration and increments AuthorityOwnerGeneration. Moves the capacity the record uses from the source usage to the target usage in the same request. A single-object move has no relocation-specific capacity reservation ([§8.2](#82-which-node-is-owner-at-each-stage)). |
 | `Delete` | Removes the Active record and lookup index, and decreases capacity in use in the same request. |
 | `Reincarnate` | Changes an Active record under explicit Close into a new incarnation of the same owner. Issues a new ObjectGeneration and the first AuthorityOwnerGeneration, and keeps the owner, lease, and capacity in use. Used only in step 3 of [Spot address messaging §7](../03-spot-actor/06-spot-address-messaging.en.md#7-close-and-the-generation-boundary). |
 
@@ -1072,7 +1109,9 @@ a whole User Spot move. There's no separate create operation name.
 The Framework puts the expected version, counter, record, and lookup-index changes into
 one Store request. `Preserve`, `Reincarnate`, and `Delete` verify the current owner lease.
 For §5.1 token replacement, verify the validity of the new owner lease being installed. `NewOwner`
-verifies the target lease and the capacity that relocation pre-secured. The creation transitions
+verifies the first-read `StoreVersion`, the target lease, and the target's remaining capacity. On
+success it keeps the record's object kind, stable type, and capacity bundle and updates source and
+target usage in the same request. The creation transitions
 (`Reserve`, `Commit`, `Abort`) verify both the target owner lease (owner ID and lease generation)
 and the `StoreVersion` of the target MeshNode descriptor record as first read. The descriptor
 condition carries the `descriptorLifecycleGeneration` CAS — the owner lease may stay the same when
@@ -1087,7 +1126,10 @@ ended, described below, does not use this wait; check only its existing conditio
 records `t0` on its own local monotonic clock at the first Store exact-read observation that the
 owner token recorded in authority is invalid: that token's owner lease record is `Missing`, has
 a different `LeaseGeneration`, or is expired with `ExpiresAt ≤ StoreNow`. Apply the same rule to
-each owner token when releasing User Spot members. Do not reuse an observation for a different
+each owner token when releasing User Spot members. Keep one `t0` per owner token (owner id and
+`LeaseGeneration`). When releasing another authority record that names the same token, use the
+`t0` already recorded for that token. The wait derives from the old owner lease becoming invalid
+and does not depend on the record address. Do not reuse an observation for a different
 authority token. If the authority record itself is `Missing`, there is no record to release;
 apply §7's ordinary creation procedure without this wait.
 
@@ -1124,7 +1166,9 @@ reservation's target lifecycle has ended. The Framework then changes `Reserved �
 returns the pending capacity without the eligibility that created the reservation. The request
 checks, as conditions together, the authority `StoreVersion` as first read, the state of the owner
 lease record as read (version or absent), the state of the descriptor record as read, and the
-capacity record. If the capacity record is absent, only the authority changes. There's one capacity record per
+capacity record. Capacity is the counter
+keys of [Location Store §4.1](02-location-store-redis.en.md), which a reservation always creates, so a release whose
+key is absent means Store data corruption (once the v11 capacity records have been moved to counter keys). There's one capacity record per
 Mesh name and RID, and it carries over when the MeshNode lifecycle changes — it counts every
 unreleased allocation and isn't reset when the descriptor is published again. Releasing a previous
 lifecycle's reservation therefore returns capacity to the same record. If the return would
@@ -1137,12 +1181,28 @@ lease is valid and the descriptor is the same lifecycle, the reservation isn't r
 operation that creates a new incarnation of the same ID is an Actor `Create` or `GetOrCreate`, a User
 Spot `GetOrCreate`, or a new message with [Instance intent](../00-foundation/02-glossary.en.md#instance-intent). When such an operation reads a
 steady `Ready` record whose owner lease is missing, has a different `LeaseGeneration`, or has
-expired, and the relocation policy registered for that type on the node that `Reserve`s the new
-incarnation is `Disabled`, the Location repository releases that record. `Closing` and an incomplete
-initial activation aren't eligible merely because their allocation is `Active`; they follow their
-own lifecycle or recovery procedures. The node that `Reserve`s is the node that requested
-creation for an Actor or User Spot, and the target that received the activation envelope for an
-Instance Spot. If the type isn't registered on that node, the policy isn't treated as `Disabled`. A
+expired, and the relocation policy registered for that type on the node that will run the new
+incarnation's factory is `Disabled`, the Location repository releases that record. A User Spot's `Closing` and
+an incomplete initial activation aren't eligible merely because their allocation is `Active`; they
+follow their own lifecycle or recovery procedures. An Actor's `Closing` is a state in which the destroy
+has already closed admission, so if its owner lease is missing, has a different `LeaseGeneration`, or
+has expired, it's released by the same conditional batch. In that case the relocation policy condition
+doesn't apply, and both a creating operation and a call that destroys the same generation start this
+release. The node that runs the factory is the target the create operation selected for this attempt for an
+Actor or User Spot, and the target that received the activation envelope for an Instance Spot. When
+an Actor or User Spot create operation reads a steady `Ready` record whose owner lease is invalid, it
+first selects this attempt's target by the existing placement rules ([Actor model §6.3](../03-spot-actor/04-actor-model.en.md#63-selecting-mesh-and-placement-target),
+User Spot creation target selection) before deciding the release. If `Reserve` fails after the
+release commits and another target is chosen, the record is already `Missing`, so the ordinary
+creation procedure applies. The node
+that requested creation doesn't need to register the type — in a deployment that splits session
+nodes from play nodes, the requesting node has no factory. The policy is read from the `policy` of
+the `objectCapabilities` element ([§3.4](#34-how-different-languages-read-and-write-the-same-redis-record)) with the same `objectKind` and `stableType` in the MeshNode
+descriptor that target published; when the requesting node is the target, this equals its own
+registration. Only `disabled` counts as `Disabled`; a missing element or any other value doesn't.
+Only in a release that checks the policy, the same batch also conditions on the `StoreVersion` of
+the target descriptor record the policy was read from, in addition to the batch conditions below.
+The Actor `Closing` release and the §5.1 cleanup, which don't check the policy, don't add this condition. A
 User Spot is released only when every Actor membership remaining for that SpotId and
 `ObjectGeneration` belongs to an **ended-owner member**; no membership at all satisfies this. An
 ended-owner member is an Actor whose authority is a steady `Ready` record pointing at the same
@@ -1172,7 +1232,7 @@ the release decision (a different type keeps the existing `TypeMismatch`). If th
 valid, the existing result for the type and operation is returned. If the owner lease is invalid
 and the release conditions aren't met, `Unavailable` is returned. Ordinary messages and `Find`
 don't start this release. This release is a conditional repository batch, distinct from `Delete`,
-which requires a valid owner lease. Besides create operations, only the post-discard cleanup of
+which requires a valid owner lease. Besides create operations and a call that destroys an Actor in `Closing`, only the post-discard cleanup of
 §5.1 starts this release, when the owner's own same-incarnation record points at its own old
 invalid token. The conditions are the same, but no new incarnation is created, so the type's
 relocation policy condition does not apply.
@@ -1188,12 +1248,10 @@ repetition happens within the operation's deadline with no separate retry cap, e
 [§10](#10-when-a-store-response-isnt-received) decides when the repetition of a relocation target's
 `NewOwner` and a `SpotWide` whole-unit batch ends.
 
-A regular `Preserve` has no relocation reservation information. Only for a standalone
-relocation, when updating the completion-record payload location or recording target
-readiness, can pre-secured reservation information be passed along. The Framework checks
-the authority key, first-read `StoreVersion`, source/target owner, and current capacity,
-all together. On success, the `StoreVersion` the reservation expects is also updated in
-the same request. Owner, capacity, and reservation state are kept. Relocation settlement uses this same `Preserve` operation. For a `SpotWide` unit, source `Preserve` and the target's whole-unit conditional batch both compare the `StoreVersion` of the Spot aggregate authority record and a successful request changes that version, so both cannot commit. For a single-row unit: if the source first commits it against the `StoreVersion` expected
+`Preserve` carries no relocation capacity reservation information. A standalone relocation's
+`Preserve` updates target readiness data on the
+first-read `StoreVersion` and keeps the owner and usage. Target readiness follows
+[§8.2](#82-which-node-is-owner-at-each-stage). Relocation settlement uses this same `Preserve` operation. For a `SpotWide` unit, source `Preserve` and the target's whole-unit conditional batch both compare the `StoreVersion` of the Spot aggregate authority record and a successful request changes that version, so both cannot commit. For a single-row unit: if the source first commits it against the `StoreVersion` expected
 by target `NewOwner`, owner and generation stay put while that version changes, so a late
 target CAS fails. The source verifies its current owner lease and clears target data for
 the same `RelocationId`. If target `NewOwner` committed first, source `Preserve` cannot
@@ -1294,7 +1352,7 @@ in the table below apply only to a record whose owner lease is valid.
 |---|---|---|
 | `Ready` of the same type | `AlreadyExists` | existing ref |
 | `Creating` of the same type | `AlreadyExists` | waits for the in-progress creation result. |
-| `Closing` of the same type | `AlreadyExists` | For User Spots, follows the authority-change wait and subsequent steps in [Spot address messaging §3.2](../03-spot-actor/06-spot-address-messaging.en.md#32-convergence-of-concurrent-requests). |
+| `Closing` of the same type | `AlreadyExists` | For Actors and User Spots, follows the authority-change wait and subsequent steps in [Spot address messaging §3.2](../03-spot-actor/06-spot-address-messaging.en.md#32-convergence-of-concurrent-requests). |
 | A different Actor type | `TypeMismatch` | `TypeMismatch` |
 | A different Spot kind or type | `TypeMismatch` | `TypeMismatch` |
 
@@ -1449,6 +1507,26 @@ preserved. An absent or expired route or a loop is `Unavailable`; a generation m
 restricting a regular message's target. A runtime change to `MessageFollowDuration` applies to
 new relocations.
 
+**A Ready Instance Spot one-way (command 39, operation ID 0) is forwarded as command 55
+`instanceSpotFollow`.** The Spot forwarding commands 21 and 22 require a non-zero operation ID and a
+source Spot ID, so converting the message to them would change the operation ID or drop the original
+sender. Command 55 keeps the operation ID at 0 and carries the original source node RID and lifecycle
+generation, the source Spot ID when present, the metadata, and the payload unchanged. It has no reply
+route. The previous owner applies the route, hop, and fence checks above unchanged. Command 55 is used
+only for a forwarded message, so its hop is `1..8`. The receiver rejects a command 55 with hop 0 as a
+protocol error.
+
+- **A forward with operation ID 0 creates no deduplication key.** This keeps different sends from the
+  same sender from merging under one key. No new operation ID is issued during forwarding.
+- **The previous owner doesn't send the location-cache invalidation notice (command 50) after forwarding
+  command 55.** Command 50 identifies a notice by the non-zero original operation ID. The sender's cache
+  expires within `RouteCacheMaxAge`, and sends in the meantime are forwarded on the same route.
+- **When the route is absent, expired, or forms a loop, or forwarding would exceed eight hops, the
+  previous owner discards the message and records one diagnostic.** A one-way completes at outbound
+  admission, so no result can be returned to the sender. A generation mismatch has the same result.
+- The target processes command 55 on the same Instance Spot path as a Ready one-way command 39 and treats
+  the original source node RID and lifecycle generation as the sender (not the forwarding previous owner).
+
 ### 7.4 Querying the Current Location from Operational Tools
 
 Operational tools can query the current location by ActorId or SpotId. A list per object
@@ -1553,25 +1631,27 @@ sequenceDiagram
 |---|---|
 | `RelocationId` | A non-zero 128-bit random number identifying one move. Used only by the runtime. |
 | `TargetAttemptGeneration` | A non-zero value distinguishing a duplicate or previous Restore request sent to the same target. Not used to select a different target. Always compared only for equality, never ordered numerically ([51 §9](../02-channel-transport/06-wire-protocol.en.md#9-maintenance-capture-and-relocation-envelope)). Must not be derived from the target node's lifecycle generation — that value cannot distinguish a second attempt sent to the same target node from the first. |
-| [Reservation ID](../00-foundation/02-glossary.en.md#reservation-id) | A non-zero 128-bit value identifying the request that secured target capacity. Separate from the creation ID. |
+| [Reservation ID](../00-foundation/02-glossary.en.md#reservation-id) | A non-zero 128-bit value identifying the request that secured target capacity for a whole `SpotWide` User Spot move. Separate from the creation ID. A one-object move doesn't secure capacity in advance and doesn't use this value. |
 
 The Location Store's per-object location record is at most 1 MiB. Large lists are split
-into multiple records, and completion-record payloads are stored in the Relocation Store.
+into multiple records, and the results of requests that finish after relocation are per-request rows (§9.3).
 
 | Storage location | Content stored |
 |---|---|
-| Per-object location record | Source and target, current stage, application version, completion-record payload location and checksum, completion count |
+| Per-object location record | Source and target, current stage, application version |
 | Location Store's relocation target list | Sorted object ID, generation, membership, and the change to apply during the move |
 | `SpotWide` User Spot whole-move record | Owner, whole-change generation, total entry count, list start position, and content checksum |
 | `PerActor` User Spot move record | Spot authority source/target, relocation operation ID, total Actor count, and source/target Actor counts |
-| Relocation Store | The reply payload and per-object completion result of pending requests that finish after relocation |
+| Per-request result row | The reply bytes and delivery state of a request that finishes after relocation (§9.3) |
 
 The application state, queue, and timers to restore exist only in source memory and
 aren't stored in either Store. Which Actor belongs to which User Spot is judged by the
 Location Store's total entry count and list content checksum.
 
-Securing target space fixes together the object ID, `StoreVersion`, kind and stable type,
-source's and target's host run generation, owner information, and needed capacity.
+A whole `SpotWide` User Spot move secures target space first. That step fixes together the object ID,
+`StoreVersion`, kind and stable type, source's and target's host run generation, owner information,
+and needed capacity. A one-object move skips this step; the §6.1 `NewOwner` CAS checks and deducts
+the target's remaining capacity.
 
 | Check result | Handling |
 |---|---|
@@ -1604,9 +1684,10 @@ the new owner. On cancellation, only the space secured for the whole User Spot i
 returned.
 
 A `PerActor` User Spot changes Spot authority and Actor owner separately. It prepares a
-runtime-private Spot shell and capacity on the target, then finishes the Spot queue's
+runtime-private Spot shell on the target, then finishes the Spot queue's
 current turn and any in-progress Create/Join. Then, keeping the same public SpotId and
-ObjectGeneration, it CASes only the Spot authority to the target. After this CAS, new
+ObjectGeneration, it CASes only the Spot authority to the target. This CAS checks and
+deducts the target's remaining capacity. After this CAS, new
 `ToSpot`, Create, and Join are handled by the target.
 
 Member Actors each keep their current owner. The Framework prepares Actors left on the
@@ -1623,13 +1704,26 @@ selection or a timeout.
 | Stage | Recognized owner and target condition |
 |---|---|
 | `Preparing`, `Captured` | Source is owner. The first `Captured` has no target information. After capture finishes, target information that passed normal host admission can be linked to the same move. |
-| `Prepared` | Source is owner. Target attempt number, target owner lease, and target node must all be present. No relocation-specific capacity reservation is recorded. |
+| `Prepared` | Source is owner. Target attempt number, target owner lease, and target node must all be present. A one-object move records no capacity; the owner-change CAS checks and deducts it. For a whole `SpotWide` User Spot move, the `capacity` of the §8.3 prepare record is the secured space. |
 | `Committed` through `Completed` | The exactly recorded target is owner. Keeps the same target attempt number. |
+
+A record that participates in an aggregate is read as the `Committed` row when the aggregate record ([§8.3](#83-storage-format-of-aggregate-records-and-the-participant-inventory)) is `committed`, even if its `aggregate.relocation.phase` is still `prepared`. When an authority read ([§6.1](#61-read-and-cas)) returns this record as `Found(currentRecord)`, its `aggregate.relocation` carries phase `committed` and keeps every other recorded value, including `target`. The field is not omitted.
 
 An Actor move that doesn't change User Spot membership changes owner with a single
 `NewOwner` CAS. Re-preparing on the same target process only replaces the target attempt
 number and prep info — it doesn't swap in a different target. A previous attempt can't
 change the owner.
+
+- **The first target attempt number of a relocation is `1`, and each replacement adds 1.** Comparison is
+  by equality only.
+- **The representative authority alone owns the target attempt number.** After `Prepared`, a new
+  attempt on the same target changes the representative authority's `target.attemptGeneration` with one
+  CAS conditioned on its `StoreVersion`. The aggregate record isn't changed because the prepare request
+  content is the same (`AlreadyPrepared`), and the participant records and inventory aren't changed either.
+  The commit CAS is conditioned on the representative's current attempt number, so a previous attempt
+  can't commit.
+- A target's Restore accepts a representative that is `Captured`, or `Prepared` with itself recorded as
+  the target. `Prepared` with a different recorded target is `Conflict`.
 
 | Move kind | Values changed together in the Location Store |
 |---|---|
@@ -1655,6 +1749,166 @@ Target factory and `Restore` finish before recording `Prepared`. The order of qu
 merge, regular-route switch, callback, and dispatch opening is defined by
 [04 "4. Normal Processing Order"](04-relocation-flow.en.md).
 
+### 8.3 Storage Format of Aggregate Records and the Participant Inventory
+
+This section defines the keys and body formats of the aggregate record, the participant list
+(inventory), and the participant change bytes that an aggregate change (such as the whole
+`SpotWide` User Spot move of §8.1) leaves in the Location Store. All four runtimes write the
+same bytes under the same keys and read records the others wrote. The Location Store provider
+treats these records as opaque bytes and doesn't interpret them
+([02 §4](02-location-store-redis.en.md#4-conditional-atomic-batch)).
+
+**Keys.** `{prefix}` is the same provider storage namespace prefix as for the authority record.
+`aggregateId` is a lowercase canonical UUID (8-4-4-4-12), and `aggregateGeneration`, `index`,
+and `level` are decimal integers without leading zeros.
+
+| Record | Key |
+|---|---|
+| Aggregate record | `{prefix}aggregate:{aggregateId}:{aggregateGeneration}` |
+| Inventory root | `{prefix}aggregate-inventory:{aggregateId}:{aggregateGeneration}:root` |
+| Inventory page | `{prefix}aggregate-inventory:{aggregateId}:{aggregateGeneration}:page:{level}:{index}` |
+| A participant's new authority payload | `{prefix}aggregate-inventory:{aggregateId}:{aggregateGeneration}:participant:{index}:authorityPayload` |
+| A participant's membership change | `{prefix}aggregate-inventory:{aggregateId}:{aggregateGeneration}:participant:{index}:membershipMutation` |
+
+**Relocation key values.** When a relocation (`aggregate.relocation` of §9.1) writes the records of
+this section, `aggregateId` is its `relocationId` and `aggregateGeneration` is `1`. A move of a single Actor with no aggregate record doesn't write the inventory (the `sourceInventorySha256` paragraph above). For any other relocation, the source writes
+this inventory once at seal, before it chooses a target, and keeps using the same inventory when the
+target attempt (`target.attemptGeneration`) changes.
+
+**Participant change bytes.** A participant's new authority payload record and membership change
+record store bytes as they are, not JSON. The new authority payload record is the
+bytes that become the participant authority's `payload` at commit, with only the owner location values
+(§3.4 authority record `payload`) left at the source authority's values, and
+the membership change record is the body bytes of the normative schema's
+`aggregate-participant-mutation-bytes`. The type's u32 length prefix is used only on the wire and isn't
+stored in the record. The size limits and SHA-256 apply to the body bytes. The common body rules below
+don't apply to these two records.
+
+**Participant change bytes don't contain values that depend on the target.** These records are written at
+seal before a target is chosen and are reused when the target attempt changes. Values that the target choice
+decides, such as the target node, route, and target-side membership, are owned by the aggregate record's
+target fields (`targetDescriptor`, `targetDescriptorLifecycleGeneration`, `targetOwner`) and the Restore
+request (command 40), and commit builds the target-side change from those values.
+The participant authority `payload` that commit writes is the new authority payload record's bytes with only
+the owner location values replaced by `targetOwner` (owner ID, owner lease generation), `targetDescriptor`
+(mesh name, node RID), and `targetDescriptorLifecycleGeneration` (node generation). `authorityPayloadSha256`
+is the SHA-256 of the record's stored bytes before that replacement. For a single Actor's move, which stores no
+inventory, commit writes the read source authority `payload` with the owner location values and the current
+Spot values (Spot ID, kind, generation) replaced by the target attempt's values, and keeps every other value
+from the source. The current Spot is the User Spot the target approved for a Cross-node Actor Join, and the
+target node's Entry Spot for an Entry Spot Actor host relocation
+([Relocation flow §8](04-relocation-flow.en.md#8-differences-by-actor-and-spot-kind)).
+
+**A participant whose `ownerTransition` is `preserve` does not change its owner position values.** This aggregate does not change that participant's owner, so commit compares the owner position values of the new authority payload record bytes (owner ID, owner lease generation, mesh name, node RID, node generation) with the target values of the aggregate record (`targetOwner`, `targetDescriptor`, `targetDescriptorLifecycleGeneration`). If they are all equal, commit writes those bytes unchanged as the payload. If any differs, it does not commit the aggregate and treats it as `DataLost`. A `newOwner` participant replaces its owner position values with the target values as above. All four languages make the same comparison.
+
+**Membership change bytes are opaque; other runtimes don't interpret the content and compare only the
+SHA-256.** A participant with no membership change has the UTF-8 body `[]` (2 bytes). An empty body is
+never written. In a `SpotWide` host move that keeps the logical Spot ID and generation, the membership of an
+Actor already in that Spot doesn't change, so its body is `[]`; the existing membership isn't serialized again.
+
+**Common body rules.** The bodies of the aggregate record and the inventory root and pages are UTF-8
+JSON objects, stored exactly as the bytes produced by
+[RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) (JSON Canonicalization Scheme, JCS). 64-bit
+integers (generations) are decimal strings, counts and positions (32-bit range) are JSON numbers,
+and SHA-256 values are 64 lowercase hex characters. A record that has a field not in the tables
+below, or lacks a field in them, is treated as corrupt. There's no format version field — runtimes
+using this format are upgraded in all four languages at once, after in-progress aggregates finish.
+
+**Aggregate record.** It holds the preparation request and the progress state of one aggregate
+change. Whether two requests are the same is decided by whether all fields except `state` are
+equal (`AlreadyPrepared` and `Conflict` of §8.1).
+
+| Field | Format | Meaning |
+|---|---|---|
+| `aggregateId`, `aggregateGeneration` | UUID string, decimal string | Must equal the values in the key. |
+| `state` | `preparing \| prepared \| committed \| aborted` | Progress state. It changes only from `preparing` to `prepared` or `aborted`, and from `prepared` to `committed` or `aborted`. It's a different value from the relocation phase (`aggregate.relocation.phase`). |
+| `participantCount` | number | Total number of inventory entries. |
+| `inventoryDigestSha256` | 64 hex | Equals the inventory root's `digestSha256`. |
+| `targetDescriptor` | `{meshName, routingIdHex}` | Target MeshNode fixed by the preparation request. Same shape as the authority's `allocation.descriptor` (§3.3). |
+| `targetDescriptorLifecycleGeneration` | decimal string | Target execution generation fixed by the preparation request. |
+| `targetOwner` | `{ownerId, ownerLeaseGeneration}` | Target owner fixed by the preparation request. `ownerLeaseGeneration` is a decimal string. |
+| `capacity` | `{actors, spots, spotType}` | Total capacity reserved. Same shape as the authority's `allocation.capacity` (§3.3). |
+
+**Inventory root and pages.** The inventory sorts participants by the UTF-8 bytes of their
+canonical authority key in ascending order and numbers them (`index`) from 0. A saved-work
+participant ID is `index + 1` (the normative schema's `saved-work-vector`). A level-0 page (leaf)
+holds entries, and a page at level 1 or above holds references to pages one level below. One page
+holds at most 1,024 entries or references and at most 1 MiB encoded
+([02 §4](02-location-store-redis.en.md#4-conditional-atomic-batch)).
+
+Pages are split from the stored bytes alone, so the same inventory gives the same pages and check
+values whichever language wrote it. The size of one entry varies with its authority key (at most 776
+bytes) and `expectedStoreVersion` (at most 4,096 bytes), so a count alone can't keep the 1 MiB bound.
+
+1. A level-0 page is filled with entries in `index` order. If adding the next entry would make the
+   page's stored bytes exceed 1 MiB or make it hold 1,025 entries, the next page starts from that
+   entry. Page `index` starts at 0 and increases by 1.
+2. When a level has two or more pages, the level above is built. Pages of level `L + 1` are filled
+   with the references to level-`L` pages in page `index` order, the same way (1 MiB and 1,024).
+3. The level with exactly one page is the top level. The root's `topLevel` is that level, and
+   `topPages` is the reference to that one page.
+4. With zero entries no page is created. The root has `totalCount` 0, `topLevel` 0, and an empty
+   `topPages`.
+
+The stored bytes of one entry are far below 1 MiB, so every page holds at least one entry or
+reference.
+
+| Record and field | Format | Meaning |
+|---|---|---|
+| root `totalCount` | number | Total number of entries. Equals the aggregate record's `participantCount`. |
+| root `topLevel` | number | Level of the topmost pages. |
+| root `topPages` | array of references | References to the pages at the top level. |
+| root `digestSha256` | 64 hex | Check value of the whole inventory (digest rules below). |
+| page `level`, `index` | number | Must equal the values in the key. |
+| page `startIndex`, `entryCount` | number | First `index` and number of the entries under this page. |
+| page `entries` | array of entries | Holds entries only at level 0; an empty array at level 1 or above. |
+| page `children` | array of references | Holds references only at level 1 or above; an empty array at level 0. |
+| reference `level`, `index`, `startIndex`, `entryCount` | number | Equal to the same fields of the referenced page. |
+| reference `sha256` | 64 hex | SHA-256 of the entire stored bytes (JCS bytes) of the referenced page. |
+| entry `index` | number | Position in the inventory. |
+| entry `authorityKey` | string | The participant's canonical authority key. |
+| entry `expectedStoreVersion` | string | The participant authority's `StoreVersion` read at preparation. It's opaque and only compared for equality. |
+| entry `ownerTransition` | `preserve \| newOwner` | Equals the participant authority's `aggregate.ownerTransition`. |
+| entry `authorityPayloadSha256`, `membershipMutationSha256` | 64 hex | SHA-256 of the stored bytes of the participant change records with the same `index` (key table above). Equal to the values of the same names in the participant authority's `aggregate`. |
+
+**Digest rules.** Every check value is the SHA-256 of stored bytes. Because the stored bytes are
+JCS bytes, the same content gives the same check value whichever language wrote it.
+
+- A page reference's `sha256` takes as input the entire stored bytes of one page record (with all
+  of that page's fields). A single entry or the `entries` array alone isn't hashed separately.
+- The root's `digestSha256` takes as input the JCS bytes of the root object without its
+  `digestSha256` field (`totalCount`, `topLevel`, `topPages`). Because references carry the check
+  values of the pages below, this value fixes the whole inventory.
+- The aggregate record's `inventoryDigestSha256` is the same value as the root's `digestSha256`.
+  It isn't computed separately or recorded twice.
+- The authority's `aggregate.relocation.sourceInventorySha256` is also the same value as the
+  `digestSha256` of the participant inventory root fixed at the seal. Because an entry's
+  `expectedStoreVersion` is the value read at preparation, this value doesn't change after
+  `preparing`. A move of a single Actor with no aggregate record uses the root `digestSha256` of an
+  inventory whose only entry is that Actor. That move doesn't store inventory root, page, or participant
+  records, because a one-entry inventory can be rebuilt from the authority record alone (the exception noted in "Relocation key values" below). The target builds the one-entry inventory from
+  the authority record it read, computes its root `digestSha256`, and compares it with
+  `sourceInventorySha256`; it doesn't read an inventory record from the Store.
+
+The inventory root, pages, and participant change records aren't modified once written. Records
+of the same `(aggregateId, aggregateGeneration)` aren't rewritten with different content; different
+content uses a new `aggregateGeneration`. Cleaning up these records after commit or abort is done
+by the progress-information removal change of §8.1.
+
+**Cleanup deletes the pages and participant change records first, the inventory root next, and the aggregate
+record last.** It can be split across batches because of the batch key limit. A reader that finds the
+aggregate record `committed` or `aborted` without an inventory root treats cleanup as finished, and one that
+finds the aggregate record `preparing` or `prepared` without its root or a page treats the records as
+corrupt.
+
+**Whoever removes the progress info also deletes an inventory left without an aggregate record.** After the §8.1
+progress-info removal change succeeds, if the relocation has no aggregate record (it was cancelled after the inventory
+was written at seal and before the aggregate record was written), the remover deletes the page and participant change
+records of the same `(aggregateId, aggregateGeneration)` first and then the inventory root. If that runtime is still
+writing these records, it deletes them after the writes finish. Records left because the process ended first or a delete
+failed are kept as they are. No runtime uses the inventory of a relocation that has no progress info, and there is no
+scan, timer, or expiry that finds and deletes the leftover records.
+
 ## 9. Restore, Completion Records, and Their Relationship to the Store
 
 Queue stopping, the number of concurrent moves, payload composition, and timer/Session
@@ -1679,8 +1933,8 @@ Location Store doesn't point at the payload's location or checksum.
 | `Preparing` | Source owner information and the relocation target list's content checksum | Must match the current source exactly. |
 | `Captured` | Capture completion and the list content checksum. No payload location is recorded. | The source must be keeping the whole payload in memory. |
 | `Prepared` | Target attempt number and target owner information | Target's payload assembly and checksum verification, Restore, and relocation temporary queue registration must finish. |
-| Owner change | Target owner and membership | Restore must finish and the CAS for one object or the whole User Spot must succeed. The same authority CAS owns normal host-capacity accounting, but there is no relocation-specific reservation handshake. |
-| `Completed` | Target dispatch and required lifecycle are open, and required Session route updates were sent | There is no separate target completion reply, and it doesn't wait for all relay through the previous address to end. Message Follow handles late relay (§7.3). The recording condition also includes [§9.3](#93-handling-a-request-that-finished-after-the-source-changed): stored completion results for accepted requests and zero pending deliveries. |
+| Owner change | Target owner and membership | Restore must finish and the CAS for one object or the whole User Spot must succeed. For one object, the same authority CAS checks target capacity and moves usage from source to target. For a whole `SpotWide` User Spot, the same CAS turns the space secured in §8.1 into space in use. |
+| `Completed` | Target dispatch and required lifecycle are open, and required Session route updates were sent | There is no separate target completion reply, and it doesn't wait for all relay through the previous address to end. Message Follow handles late relay (§7.3). It doesn't wait for the [§9.3](#93-handling-a-request-that-finished-after-the-source-changed) result row states. |
 
 The target puts into assembly only chunks whose binding values match the Restore
 request. If the assembled payload's checksum differs from the declared value, or the
@@ -1693,10 +1947,12 @@ and checksum equal the first values. If a different length or checksum arrives f
 same binding values, the existing assembly state is neither reused nor overwritten — it
 ends as an explicit conflict failure.
 
-**The authority commit (the CAS in the "Owner change" row above) only fences the
-authority row's own identity — the reservation id and the generations
+**The authority commit (the CAS in the "Owner change" row above) only validates the
+authority row's own identity — the reservation id for a whole `SpotWide` User Spot move, and the generations
 (`AuthorityOwnerGeneration`, target attempt) that identify which move this CAS belongs
-to.** It doesn't validate target-node liveness or the target's lifecycle generation; that
+to — and the `NewOwner` condition in §6.1 (`StoreVersion`, target owner lease, remaining
+capacity).** It doesn't validate target-node liveness or the descriptor
+lifecycle generation; that
 validation belongs to the admission/join path (§7) that ran before Restore, not to the
 Store commit itself. A Store commit that succeeds under matching identity fences is
 authoritative regardless of whether the target node it points to is still live at that
@@ -1746,10 +2002,12 @@ and applying the Session Actor command 44 route update don't block target applic
 message processing. The running source and target runtime each continue this follow-up
 work independently.
 
-The resolver doesn't return a moving object as `Ready` until all the `Ready` conditions
-above are met. Keeping the completion-record payload location — for reply delivery
-through the previous owner and the `Completed` record after target dispatch switchover —
-doesn't block `Ready`.
+Once the owner change commits, the resolver returns the target as the object's route. A target that
+hasn't yet met all the `Ready` conditions above doesn't reject a message arriving on that route
+(with `NotFound` or otherwise); it accepts it into the temporary queue from this section's first
+paragraph and runs it in order when it opens application dispatch. A caller's first request sent
+between the commit and the dispatch opening is therefore handled without failing. Reply delivery through the
+previous owner after target dispatch switchover (the §9.3 rows) doesn't block `Ready` or `Completed`. (#5576)
 
 A `PerActor` User Spot's target shell becomes Ready for `ToSpot`, Create, and Join once
 the Spot authority CAS, source Spot queue relay, and target Spot admission preparation
@@ -1777,25 +2035,70 @@ The owner that first accepts the request reads these values once at acceptance a
 them. A request handed over by relay or relocation keeps the recorded values and does not read
 the Store again. Peer admission does not wait to read this descriptor from the Store.
 
-The Framework stores each object's completion result in object order. It doesn't insert
-the same source request information and `OperationId` twice. **It stores the new
-completion result and payload in the Relocation Store first, then changes the Location
-Store's payload location, checksum, completion count, and delivery-pending count in a
-single CAS.**
+**Each request's completion result is stored as one Location Store row.** The Relocation Store blob and the aggregate
+fields on the authority (completion count, delivery-pending count, payload reference and checksum) aren't used.
 
-`Completed` is only recorded when the accepted request count equals the completion
-result count and the delivery-pending count is 0. Otherwise it's a recovery error.
+**Row key and value.** The row's logical key is `$zlink/relocation-reply/<relocationId>/<ownerId>.<leaseGeneration>.<nodeRid>.<nodeGeneration>/<operationId>`.
+Everything up to `<relocationId>/` is one relocation's prefix, and the prefix snapshot scan uses it including the trailing `/`.
+Integers are decimal with no sign and no leading zeros, `nodeRid` is the RoutingId raw bytes in lowercase hex, and `operationId`
+is the 32-character lowercase hex used by the §3.4 creation terminal key. The value is an [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785)
+canonical JSON object and follows the Location Store value limit (1 MiB, [Location Store Redis](02-location-store-redis.en.md)). Integers in the value (`formatVersion`, `replyRouteId`, `leaseGeneration`, `nodeGeneration`) are JSON strings in the same decimal form as the key; an integer value not in this form is `DataLost`.
 
-| State | Basis for confirming completion |
+| Field | Meaning |
 |---|---|
-| `TerminalReceived` | The source that sent the original request responded that it received the first completion result. |
-| `AlreadyTerminal` | The source responded that it already received the same completion result. |
-| `SourceLeaseExpired` | The Location Store confirmed the source owner lease has ended. |
+| `formatVersion` | The current value is the string `"1"`. Any other value isn't read and is treated as `DataLost`. |
+| `relocationId`, `objectKey`, `source`, `operationId`, `replyRouteId` | The key's values and the values in the table above. A mismatch with the key is `DataLost`. |
+| `writer` | The target owner lease (`ownerId`, `leaseGeneration`) that may change this row. |
+| `state` | One of `accepted`, `pending`, `terminalReceived`, `alreadyTerminal`, `sourceLeaseExpired`. |
+| `reply` | The final reply bytes from `pending` on (the existing reply serialization, [RFC 4648 §4](https://www.rfc-editor.org/rfc/rfc4648#section-4) base64). Absent in `accepted`. Never changed once written. |
 
-Connection closure or reconnection alone isn't judged as having received the completion
-result. The target keeps delivering on the current route. If the `Relocate` deadline
-passes while the source owner lease is still valid, it's `ForceStopped`. In this case
-the relocation root, payload, and reply bytes are retained for 24 hours.
+**The accepted set is fixed at target commit.** In the same batch as the authority and membership changes, the target
+commit CAS creates one `accepted` row, with a `Missing` condition, for each captured request and each relay request before
+the boundary. Ordinary requests, sends, events, and timers after the boundary aren't in the set. This batch shares the
+Location Store batch limit (2,048 keys, 4 MiB encoded) with the authority and membership keys. Past the limit, the target
+doesn't commit and aborts that relocation with `InternalFailure`. This limit is a limit outside relocation, which
+[Relocation flow §5.3](04-relocation-flow.en.md#53-no-relocation-specific-capacity-limit) keeps.
+
+**A result is accepted by one row CAS.** When a request finishes, the writer changes its row from `accepted` to `pending`
+and writes `reply` (with a `Version` condition). If the row is already past `pending`, the result is discarded, so a
+request's result is accepted once. If the row with the reply bytes would exceed the value limit, it stores an
+`InternalFailure` (failure code `requestFailed`, [Framework error model §2](../00-foundation/07-framework-error-model.en.md))
+failure reply instead. The request already ran and only its result bytes couldn't be kept, so there's no new error kind
+and the relocation doesn't become a failure. The reply is sent to the original requester only after the `pending` CAS.
+
+**Delivery confirmation is also a row CAS.** On the evidence in the table below, the writer changes the row once from
+`pending` to that state. If it's already in the same state, that's an idempotent success; if it's in a different terminal
+state, the row isn't changed.
+
+| State | Evidence that the result was received |
+|---|---|
+| `terminalReceived` | The source that sent the original request answered that it received the first completion result. |
+| `alreadyTerminal` | The source answered that it had already received the same completion result. |
+| `sourceLeaseExpired` | The Location Store shows that the row's source owner lease ended. |
+
+A connection close or reconnect, or a submit success on an intermediate node, alone isn't evidence that the result was
+received. The target keeps sending `pending` rows on the current route. The `Relocate` deadline ends only the `Relocate`
+call and doesn't stop delivery.
+
+**Writer.** A CAS that changes a row runs only while the owner lease in the row's `writer` is valid. The writer is that
+relocation's target owner lease, and it keeps recording results and confirmations with the same lease after dispatch opens
+and the relocation publication is released. A new relocation that changes the object owner doesn't change the writer of an
+earlier relocation's rows. A row whose writer lease ended goes away when the retention below runs out, and no other runtime
+takes it over.
+
+**Retention.** Rows are kept by Location Store expiry. `accepted` and `pending` rows keep 24 hours, and the writer extends
+them by rewriting the same value before they expire. A terminal-state row is shortened to 5 minutes by that CAS (as for the
+creation terminal). The Store removes expired rows, so there's no separate deleter.
+
+**Relocation end and the next relocation.** When dispatch opens, the relocation publication is released and `Completed` is
+recorded. `Completed` doesn't wait for row states. Remaining `pending` rows don't block the object's next `Relocate`; the
+next relocation waits only for a handoff in progress.
+
+**After the target execution ends.** Per [failure policy §5](06-failure-failover-policy.en.md#5-host-relocation-failure), no other
+runtime takes over this relocation. Only when that policy reactivates the object, that runtime finds the rows with the
+relocation prefix snapshot before activation and resends only the reply bytes of `pending` rows. It doesn't rerun handlers,
+Restore, unfinished queues, or target selection. A row left in `accepted` because the target ended before the result CAS
+isn't sent and expires; that request's caller ends on its own deadline.
 
 ### 9.4 Cancellation Before Relay-Ready Is Accepted
 
@@ -1815,6 +2118,8 @@ Explicit cancellation before the relay-ready reply is accepted follows this orde
 6. The source starts accepting new work again.
 
 The source must not accept new work before the cleanup above finishes.
+The §8.1 change that removes the progress info from the Location Store, and the inventory cleanup that follows it
+(§8.3), are not part of the order above and are not conditions for the source to accept new work.
 
 After relay-ready, source resumption follows a successful `Preserve` fence under
 [common relocation §4.4](04-relocation-flow.en.md#44-ordered-relay-and-one-way-cutover).
@@ -1832,6 +2137,8 @@ and input limits of provider functions are defined by
 [Relocation Store](03-relocation-store-redis.en.md).
 
 On a transient error or indeterminate response, the target resubmits its original `NewOwner` CAS (the §8.1 whole-unit batch for `SpotWide`) with the same expected source fence, `RelocationId`, and expected `StoreVersion`. The target sets no deadline or separate timeout on this resubmission. Resubmission ends on confirmed target commit with that `RelocationId`, a definitive `Conflict` that excludes this target commit, a confirmed source `Preserve`, or target lease expiry before commit confirmation. Confirmed target commit opens target dispatch; every other end discards staging. Dispatch stays closed until target commit is confirmed.
+
+A standalone Actor target that discards its staging without a commit also resubmits, under this rule, the CAS that sets the relocation `phase` to `aborted` (§9.1); besides the ending conditions above, this resubmission also ends when that CAS is applied. A `Conflict` that leaves the expected `StoreVersion` unchanged doesn't exclude the target commit, so it is handled as an indeterminate response.
 
 The source decides Restore validity (the deadline of the operation that started the relocation). At that time the source conditions §6.1's `Preserve` on the `StoreVersion` expected
 by the target's `NewOwner` CAS. A confirmed source `Preserve` success proves the target's
@@ -1867,7 +2174,7 @@ route depends on the reread owner.
   received by the current owner holding that value.
 - **If the owner is neither the first target nor the source** (a further move followed from the first
   target), the reread authority no longer holds the first target's commit value, and the Store issues
-  generations from a global counter, so the source cannot know it. The source installs no §7.3 route.
+  a new generation from that ID's counter on each later move, so the source cannot know it. The source installs no §7.3 route.
   Under this **chained-move exception**, a message that later reaches the source ends with §7.3's
   no-route result (`Unavailable`). The source neither creates a route straight to the reread current
   owner nor guesses the first target's generation. Bound Session routes are moved by each target's command 44
@@ -1912,8 +2219,7 @@ the Framework fixed in advance. That recheck has no separate time limit and runs
 after retention ends. If a provider keeps input bytes even after an async request finishes,
 it must make a copy. Bytes returned as a success result must not change afterward.
 
-**Payloads stored in the Relocation Store — the Instance Spot cold-activation record and
-pending-request completion records — are stored first and re-verified. Only afterward
+**Payloads stored in the Relocation Store — the Instance Spot cold-activation record — are stored first and re-verified. Only afterward
 does the Location Store CAS to point at that reference.** When replacing a payload,
 the new payload is stored and verified first, then reference, checksum, and entry count
 are changed together. On deletion, the Location Store first records the end of reference
@@ -1949,6 +2255,14 @@ the Store. Section 4.1 defines the rule that prevents targeting it. Fixed RID li
 defined by [MeshNode §3.3](../03-spot-actor/03-mesh-node.en.md#33-fixed-rid). The two
 cleanup paths are independent and operate with different lifetimes.
 
+**A discard confirmed after host shutdown has waited for in-flight discard cleanup does local cleanup
+only and ends normally.** Shutdown waits for the discard cleanup it has accepted so far before it closes
+the transport. When a decision such as owner-lease loss or an outage deadline confirms a new discard after
+that, its cleanup doesn't report a closed transport or completion table as an error and treats it as an
+"already shutting down" terminal. It still completes local object removal and registry cleanup. Peers of
+the stopping host observe the result through that host's connection close, so nothing remains to send.
+No separate state or ordering exists for this case.
+
 The owner lease is released with the same token held by the terminating lifecycle.
 Cleanup does not reread and release another lifecycle's lease. The time boundary for Store
 cleanup and the return boundary of `ForceStopped` follow
@@ -1981,6 +2295,12 @@ store record golden fixture. Each item maps to one test.
   `StoreOutageRetention` defaults to `false`; `T` is not an independent setting. Domain-wide
   margin equality is an operational prerequisite, not a Framework validation item. With the same
   margin, different host TTLs must not permit release before the old owner's `T`.
+- A host whose owner lease expired normally without an outage claims again with the same `OwnerId` and
+  republishes a descriptor with the new `LeaseGeneration`. Until that publication is reflected in the
+  Store, new Actor and Spot creation and message admission are rejected, and the pre-expiry objects are
+  cleaned up without reopening.
+- A Store change that a callback running at reclaim time submits with the old token after it finishes is
+  rejected, and the reclaim proceeds without waiting for that callback to finish.
 - Recovery before expiry reopens the gate with the same token after validation and renewal;
   replacement CAS is only for normal expiry. Its request start plus renew timeout must not
   exceed the original `T`. A new claim recomputes the admission deadline. Gate reopening requires
@@ -2051,6 +2371,9 @@ store record golden fixture. Each item maps to one test.
   [MeshNode §3.3](../03-spot-actor/03-mesh-node.en.md#33-fixed-rid).
 - Cancelling startup ends it as cancelled; an already committed claim is released and
   no heartbeat starts.
+- A claim that commits after the startup renew timeout, following cancellation, is still read
+  and released within the Stop deadline. After the Stop deadline, no Store call is made, the lease
+  is left to TTL and one diagnostic record is emitted.
 
 **Descriptor And Location Lookup**
 
@@ -2074,10 +2397,12 @@ store record golden fixture. Each item maps to one test.
   ended-owner members, a new Instance intent for a steady `Ready` Instance Spot) verify a new `ObjectGeneration`,
   return of the old allocation's capacity, and one factory execution. Inputs that break one release
   condition each (a valid lease, a type that isn't `Disabled` or isn't registered, a User Spot with a
-  member whose owner lease is valid or that is moving, members exceeding the provider's single-batch bound, a recovery pointer, `Closing`, aggregate or relocation progress, an ordinary
+  member whose owner lease is valid or that is moving, members exceeding the provider's single-batch bound, a recovery pointer, a User Spot's `Closing`, an Actor `Closing` with a valid owner lease, aggregate or relocation progress, an ordinary
   message or `Find`) verify that authority, membership, capacity, and factory execution count don't
   change. Inputs whose registered policies differ between the requesting node and the factory
-  target (for an Instance, the source and the receiving target) verify the policy source. Releasing a User
+  target (for an Instance, the source and the receiving target) verify that the policy comes from the
+  factory target, including a split deployment where the requesting node doesn't register the type
+  and the target's `disabled` policy releases the record. Releasing a User
   Spot with only ended-owner members verifies that those member Actor authorities and capacity are released in the same
   batch and that a later creation of the same ActorId starts a new incarnation.
 - A scan with a member after the first page, snapshot expiry, and Store failure aren't treated as
@@ -2130,9 +2455,10 @@ store record golden fixture. Each item maps to one test.
 - `Missing`, `Creating`, and Store errors aren't left in the location cache. The cache
   doesn't exceed the owner's new-work-acceptance deadline. Delivery through the previous
   owner is at most 8 hops, with no cap on the retained amount (§7.3).
-- Completion results are distinguished by `OperationId` and `ReplyRouteId`; the stored
-  entry count must equal the Location Store's entry count, and payload use doesn't end
-  before reply delivery through the previous owner or owner-lease termination (§9.3).
+- The target commit batch creates one result row per accepted request, the result CAS succeeds once per request, and
+  delivery confirmation changes only on the original requester's answer or the end of the source lease. A second
+  transition to a different terminal state and a CAS after the writer lease ended are rejected (§9.3).
+- A reply over 1 MiB is stored as an `InternalFailure` failure reply, and a relocation whose accepted rows exceed the batch limit is aborted before target commit. When dispatch opens, `Completed` is recorded and the next `Relocate` isn't blocked even with `pending` rows left (§9.3).
 - For a payload stored in the Relocation Store, its storage and verification are
   observed before the Location Store CAS, and the Location Store's ending of reference
   use is observed before payload deletion (§10).

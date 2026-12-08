@@ -3,6 +3,76 @@ namespace Zlink.Framework.Runtime.Configuration.Builders;
 internal sealed class ZLinkStreamNodeBuilder(ZLinkStreamNodeRegistration registration)
     : IZLinkStreamNodeBuilder
 {
+    public ZLinkConnectTokenVerificationOptions ConnectTokenVerification
+    {
+        get => registration.ConnectTokenVerification;
+        set =>
+            registration.ConnectTokenVerification =
+                value ?? throw new ArgumentNullException(nameof(value));
+    }
+
+    public string? AuthenticationPacketName
+    {
+        get => registration.AuthenticationAdmission.PacketName;
+        set =>
+            registration.AuthenticationAdmission = registration.AuthenticationAdmission with
+            {
+                PacketName = value,
+            };
+    }
+
+    public int MaxConcurrentAuthentications
+    {
+        get => registration.AuthenticationAdmission.Limit;
+        set =>
+            registration.AuthenticationAdmission = registration.AuthenticationAdmission with
+            {
+                Limit = value,
+            };
+    }
+
+    public TimeSpan AuthenticationRetryDelay
+    {
+        get => registration.AuthenticationAdmission.RetryDelay;
+        set =>
+            registration.AuthenticationAdmission = registration.AuthenticationAdmission with
+            {
+                RetryDelay = value,
+            };
+    }
+
+    public bool AdmissionQueueEnabled
+    {
+        get => registration.AdmissionQueue.Enabled;
+        set => registration.AdmissionQueue = registration.AdmissionQueue with { Enabled = value };
+    }
+
+    public string? AdmissionQueueKey
+    {
+        get => registration.AdmissionQueue.Key;
+        set => registration.AdmissionQueue = registration.AdmissionQueue with { Key = value };
+    }
+
+    public string? AdmissionQueuePreviousKey
+    {
+        get => registration.AdmissionQueue.PreviousKey;
+        set =>
+            registration.AdmissionQueue = registration.AdmissionQueue with { PreviousKey = value };
+    }
+
+    public int? AdmissionGlobalLimit
+    {
+        get => registration.AdmissionQueue.GlobalLimit;
+        set =>
+            registration.AdmissionQueue = registration.AdmissionQueue with { GlobalLimit = value };
+    }
+
+    public string? AdmissionQueueMeshName
+    {
+        get => registration.AdmissionQueue.MeshName;
+        set => registration.AdmissionQueue = registration.AdmissionQueue with { MeshName = value };
+    }
+
     public IZLinkStreamNodeBuilder Bind(string endpoint)
     {
         if (string.IsNullOrWhiteSpace(endpoint))

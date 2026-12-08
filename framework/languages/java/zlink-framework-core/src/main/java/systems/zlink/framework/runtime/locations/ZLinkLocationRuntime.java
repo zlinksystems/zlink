@@ -1,10 +1,14 @@
 package systems.zlink.framework.runtime.locations;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
+import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailability;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
@@ -16,7 +20,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationStoreFailure;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
-import systems.zlink.framework.runtime.internal.locations.ZLinkObjectServerDescriptorPublisher;
 import systems.zlink.framework.runtime.internal.locations.ZLinkObjectServerDescriptorPublisher.UnconfirmedPublicationException;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseClaimed;
@@ -53,8 +56,12 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 public final class ZLinkLocationRuntime implements AutoCloseable {
+    private static final Logger LOGGER = Logger.getLogger(ZLinkLocationRuntime.class.getName());
+
     static final LongSupplier SYSTEM_MONOTONIC_NANOS = System::nanoTime;
     private final ZLinkRegisteredLocationStores stores;
     private final String ownerId;
@@ -106,21 +113,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private volatile ZLinkLocationOwnerToken recoveryPreviousOwnerToken;
     private long ownerLeaseOperationStartedNanos;
     private Function<Boolean, CompletionStage<Void>> ownerLeaseRecoveryListener;
-    private CompletableFuture<Void> ownerLeaseRecoveryOperation;
+    private RecoveryPublication ownerLeaseRecoveryOperation;
 
     private <T> T inStateLane(Supplier<T> work) {
-        try {
-            return stateLane.runAsync(work).toCompletableFuture().join();
-        } catch (CompletionException failure) {
-            Throwable cause = failure.getCause();
-            if (cause instanceof RuntimeException runtimeFailure) {
-                throw runtimeFailure;
-            }
-            if (cause instanceof Error error) {
-                throw error;
-            }
-            throw failure;
-        }
+        return stateLane.awaitResult(work);
     }
 
     ZLinkLocationRuntime(
@@ -359,7 +355,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     /** Incarnation execution policy; only this owner interprets the outage and lease deadlines. */
     public final class Execution
             implements AutoCloseable,
-                    systems.zlink.framework.execution.ZLinkSerialExecutionQueue.ExecutionPolicy,
+                    ZLinkSpotCloseCallAccess.ExecutionPolicy,
                     ZLinkExecutionAvailability {
         private final BooleanSupplier steady;
         private final AtomicReference<Supplier<CompletionStage<Void>>> cleanup;
@@ -368,7 +364,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         private volatile String key;
         private final Function<ZLinkAuthoritySnapshot, CompletionStage<Void>> apply;
         private Supplier<String> parent;
-        private ZLinkAuthoritySnapshot confirmed;
+        private volatile ZLinkAuthoritySnapshot confirmed;
         private CompletionStage<Void> operation;
         private volatile Runnable resume;
 
@@ -421,7 +417,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             StoreOutage episode = outage;
             if (!started || cleanup.get() == null) return false;
             if (episode == null || !episode.records.containsKey(this))
-                return !executionOpen && !isOwnerAdmissionOpenCore();
+                return !canStartOnOpenLease() && !isOwnerAdmissionOpenCore();
             return recoveringCore(episode);
         }
 
@@ -439,7 +435,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         public void check(boolean application) {
             StoreOutage episode = outage;
             boolean retained = episode != null && episode.records.containsKey(this);
-            if (executionOpen && !retained && cleanup.get() != null) return;
+            if (!retained && cleanup.get() != null && canStartOnOpenLease()) return;
             if (!started)
                 throw systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin.framework(
                         ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Location runtime is stopped.");
@@ -451,11 +447,24 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         "The resolved owner no longer owns this incarnation.");
             }
             if (!application) return;
-            if (paused()) throw new OwnerLeaseAdmissionClosedException();
+            if (paused()) throw ownerLeaseAdmissionClosed();
             if (isOwnerAdmissionOpenCore()) return;
             if (episode != null && episode.records.containsKey(this) && storeOutageRetention)
                 return;
-            throw new OwnerLeaseAdmissionClosedException();
+            throw ownerLeaseAdmissionClosed();
+        }
+
+        private boolean canStartOnOpenLease() {
+            if (!executionOpen) return false;
+            if (!ownerAdmissionRevoked) return true;
+            var snapshot = confirmed;
+            var active = ownerToken;
+            return recoveryPreviousOwnerToken != null
+                    && snapshot != null
+                    && active != null
+                    && snapshot.ownerLeaseGeneration() == active.leaseGeneration()
+                    && snapshot.ownerId().equals(active.ownerId())
+                    && active == ownerToken;
         }
 
         /** Definitive stale/fence results and the outage latch share this terminal path. */
@@ -673,7 +682,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         StoreOutage episode = outage;
         if (episode != null) latchOutageCore(episode);
         // The deadline only closes admission; reopening belongs to a successful lease.
-        else if (!isOwnerAdmissionOpenCore()) executionOpen = false;
+        if (!ownerLeaseWithinDeadlineCore()) executionOpen = false;
         scheduleOwnerDeadlinesCore();
     }
 
@@ -686,7 +695,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             discardOutageCore(episode);
         }
         if (episode.discarded) {
-            executionOpen = isOwnerAdmissionOpenCore();
+            executionOpen = ownerLeaseWithinDeadlineCore();
             scheduleOwnerDeadlinesCore();
         }
         return episode.discarded;
@@ -733,7 +742,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             if (!outage.records.isEmpty()) return;
             outage = null;
         }
-        executionOpen = isOwnerAdmissionOpenCore();
+        executionOpen = ownerLeaseWithinDeadlineCore();
         scheduleOwnerDeadlinesCore();
     }
 
@@ -775,6 +784,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     public ZLinkLocationOwnerToken currentOwnerToken() {
         return ownerTokenSnapshot();
+    }
+
+    public ZLinkLocationOwnerToken descriptorPublicationOwnerToken() {
+        return inStateLane(
+                () -> {
+                    if (!ownerLeaseWithinDeadlineCore()) throw ownerLeaseAdmissionClosed();
+                    return ownerToken;
+                });
     }
 
     /**
@@ -838,7 +855,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     public void ensureOwnerAdmissionOpen() {
         ensureOwnerAdmissionOpenCore();
-        if (recoveringCore(outage)) throw new OwnerLeaseAdmissionClosedException();
+        if (recoveringCore(outage)) throw ownerLeaseAdmissionClosed();
     }
 
     private boolean recoveringCore(StoreOutage episode) {
@@ -856,12 +873,25 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     public CompletionStage<Void> start(RoutingId nodeRid) {
-        Instant cleanupDeadline = Instant.now().plus(ownerLeaseRenewTimeout);
-        return start(nodeRid, () -> cleanupDeadline);
+        return startWithStopDeadline(nodeRid, null, null);
     }
 
     public CompletionStage<Void> start(RoutingId nodeRid, Supplier<Instant> cleanupDeadline) {
-        Objects.requireNonNull(cleanupDeadline, "cleanupDeadline");
+        return start(nodeRid, cleanupDeadline, null);
+    }
+
+    public CompletionStage<Void> start(
+            RoutingId nodeRid,
+            Supplier<Instant> cleanupDeadline,
+            ZLinkTelemetryOwner.Host telemetryHost) {
+        return startWithStopDeadline(
+                nodeRid, Objects.requireNonNull(cleanupDeadline, "cleanupDeadline"), telemetryHost);
+    }
+
+    private CompletionStage<Void> startWithStopDeadline(
+            RoutingId nodeRid,
+            Supplier<Instant> hostStopDeadline,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         Objects.requireNonNull(nodeRid, "nodeRid");
         StartState state =
                 inStateLane(
@@ -876,11 +906,31 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                     new StartupLifecycle(
                                             new CompletableFuture<>(),
                                             new CompletableFuture<>(),
-                                            cleanupDeadline);
+                                            hostStopDeadline,
+                                            new CompletableFuture<>());
                             return new StartState(startupLifecycle, true);
                         });
         if (state.claim()) {
-            attemptInitialOwnerLeaseClaim(state.lifecycle());
+            StartupLifecycle lifecycle = state.lifecycle();
+            stores.unifiedStore()
+                    .convertStoreFormat(lifecycle.completion()::isCancelled)
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure == null) {
+                                    attemptInitialOwnerLeaseClaim(lifecycle, telemetryHost);
+                                } else {
+                                    lifecycle.cleanup().complete(null);
+                                    stateLane
+                                            .runAsync(
+                                                    () ->
+                                                            installStartupClaimCore(
+                                                                    lifecycle.completion(),
+                                                                    null,
+                                                                    failure,
+                                                                    monotonicNow.getAsLong()))
+                                            .thenCompose(Supplier::get);
+                                }
+                            });
         }
         return state.lifecycle().completion();
     }
@@ -890,7 +940,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     public CompletionStage<Void> stop() {
-        return stop(Instant.now().plus(ownerLeaseRenewTimeout));
+        return stop(Instant.now().plus(ZLinkFrameworkRuntime.DEFAULT_TERMINATION_DEADLINE));
     }
 
     public CompletionStage<Void> stop(Instant deadline) {
@@ -907,7 +957,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                             CompletableFuture<Void> completion =
                                     lifecycle == null ? null : lifecycle.cleanup();
                             ZLinkLocationOwnerToken token =
-                                    shouldStop && startupCompletion().isDone()
+                                    shouldStop
+                                                    && startupCompletion().isDone()
+                                                    && !startupCompletion()
+                                                            .isCompletedExceptionally()
                                             ? admittedOwnerTokenCore().orElse(null)
                                             : null;
                             if (shouldStop) {
@@ -916,12 +969,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                         new StartupLifecycle(
                                                 lifecycle.completion(),
                                                 completion,
-                                                lifecycle.completion().isDone()
-                                                                && !lifecycle
-                                                                        .completion()
-                                                                        .isCompletedExceptionally()
-                                                        ? () -> deadline
-                                                        : lifecycle.cleanupDeadline());
+                                                lifecycle.hostStopDeadline(),
+                                                lifecycle.stopDeadline());
                             }
                             return new StopState(
                                     shouldStop,
@@ -932,8 +981,9 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                     ownerLeaseRecoveryOperation);
                         });
         cancel(state.heartbeat());
-        cancel(state.recovery());
+        cancel(state.recovery() == null ? null : state.recovery().completion());
         if (state.lifecycle() == null) return CompletableFuture.completedFuture(null);
+        if (state.shouldStop()) state.lifecycle().stopDeadline().complete(deadline);
         cancel(state.lifecycle().completion());
         if (!state.shouldStop()) return state.completion();
         long deadlineNanos = deadlineNanos(deadline);
@@ -941,8 +991,12 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         ZLinkStoreCancellation cleanupCancellation =
                 () -> deadlineNanos - monotonicNow.getAsLong() <= 0L;
         CompletionStage<Void> cleanup =
-                state.lifecycle()
-                        .cleanup()
+                CompletableFuture.allOf(
+                                state.lifecycle().cleanup(),
+                                state.recovery() == null
+                                        ? CompletableFuture.completedFuture(null)
+                                        : withinDeadline(state.recovery().drained(), deadlineNanos)
+                                                .toCompletableFuture())
                         .handle((ignored, failure) -> failure)
                         .thenCompose(
                                 pendingFailure ->
@@ -1012,16 +1066,6 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         return startupLifecycle == null ? null : startupLifecycle.completion();
     }
 
-    private long cleanupDeadlineNanos(StartupLifecycle lifecycle) {
-        Supplier<Instant> cleanupDeadline =
-                inStateLane(
-                        () ->
-                                ownsStartupCore(lifecycle.completion())
-                                        ? startupLifecycle.cleanupDeadline()
-                                        : lifecycle.cleanupDeadline());
-        return deadlineNanos(cleanupDeadline.get());
-    }
-
     private long deadlineNanos(Instant deadline) {
         Duration remaining = Duration.between(Instant.now(), deadline);
         return saturatingAdd(monotonicNow.getAsLong(), Math.max(0L, remaining.toNanos()));
@@ -1030,37 +1074,57 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     public CompletionStage<Boolean> renewOwnerLeaseOnce() {
         return stateLane
                 .runAsync(() -> ownerLeaseRenewalCore(startupCompletion()))
+                .thenCompose(Supplier::get)
                 .thenCompose(Supplier::get);
     }
 
-    private Supplier<CompletionStage<Boolean>> ownerLeaseRenewalCore(
+    private Supplier<CompletionStage<Supplier<CompletionStage<Boolean>>>> ownerLeaseRenewalCore(
             CompletableFuture<Void> lifecycle) {
         RenewState state = new RenewState(nodeRid, ownerToken, outage);
-        return () -> renewOwnerLease(state, lifecycle);
+        return () -> {
+            if (state.nodeRid() == null) {
+                return CompletableFuture.failedFuture(
+                        new IllegalStateException(
+                                "Location runtime must be started before renewing its owner lease."));
+            }
+            return reportRenewalFailure(
+                            renewOwnerLease(state, lifecycle),
+                            lifecycle,
+                            () -> CompletableFuture.completedFuture(false))
+                    .thenApply(
+                            continuation ->
+                                    () ->
+                                            reportRenewalFailure(
+                                                    continuation.get(), lifecycle, false));
+        };
     }
 
-    private CompletionStage<Boolean> renewOwnerLease(
+    /** Completes after renewal adjudication; the continuation owns recovery and cleanup. */
+    private CompletionStage<Supplier<CompletionStage<Boolean>>> renewOwnerLease(
             RenewState state, CompletableFuture<Void> lifecycle) {
-        if (state.nodeRid() == null) {
-            return CompletableFuture.failedFuture(
-                    new IllegalStateException(
-                            "Location runtime must be started before renewing its owner lease."));
-        }
         ZLinkLocationOwnerToken token = state.token();
         if (token == null) {
-            return reportRenewalFailure(
-                    claimOwnerLease(lifecycle)
-                            .thenCompose(
-                                    ignored -> republishAfterOwnerLeaseRecovery(lifecycle, false))
-                            .thenApply(ignored -> true),
-                    lifecycle);
+            return stores.unifiedStore()
+                    .convertStoreFormat(lifecycle::isCancelled)
+                    .thenCompose(ignored -> claimOwnerLease(lifecycle))
+                    .thenApply(
+                            ignored ->
+                                    () ->
+                                            republishAfterOwnerLeaseRecovery(() -> lifecycle, false)
+                                                    .thenApply(recovered -> true));
         }
         long operationStartedNanos = monotonicNow.getAsLong();
-        CompletionStage<Boolean> renewal =
+        CompletionStage<Supplier<CompletionStage<Boolean>>> renewal =
                 observeLeaseOperation(
                                 () ->
-                                        stores.ownerLeaseStore()
-                                                .renewOwnerLease(token, ownerLeaseTtl))
+                                        withinDeadline(
+                                                () ->
+                                                        stores.ownerLeaseStore()
+                                                                .renewOwnerLease(
+                                                                        token, ownerLeaseTtl),
+                                                saturatingAdd(
+                                                        operationStartedNanos,
+                                                        ownerLeaseRenewTimeout.toNanos())))
                         .handle(
                                 (result, failure) ->
                                         stateLane.<Supplier<CompletionStage<Boolean>>>runAsync(
@@ -1148,9 +1212,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                                             false))
                                                                     .thenApply(ignored -> true);
                                                 }))
-                        .thenCompose(stage -> stage)
-                        .thenCompose(Supplier::get);
-        return reportRenewalFailure(renewal, lifecycle);
+                        .thenCompose(stage -> stage);
+        return renewal;
     }
 
     private long ownerLeaseReclaimAfterCore() {
@@ -1251,7 +1314,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             CompletableFuture<Void> lifecycle, boolean admissionWasOpen) {
         StoreOutage episode = outage;
         if (episode == null)
-            return () -> republishAfterOwnerLeaseRecovery(lifecycle, admissionWasOpen);
+            return () -> republishAfterOwnerLeaseRecovery(() -> lifecycle, admissionWasOpen);
         if (episode.recovery != null) {
             var running = episode.recovery;
             return () -> running;
@@ -1267,7 +1330,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             var publication = new CompletableFuture<Void>();
             episode.publication = publication;
             republishAfterOwnerLeaseRecovery(
-                            lifecycle,
+                            () -> lifecycle,
                             sameToken && admissionWasOpen,
                             () ->
                                     launchRecovery(
@@ -1572,6 +1635,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                 if (snapshot != null)
                                                     record.execution.confirmed = snapshot;
                                                 episode.records.remove(record.execution, record);
+                                                if (!executionOpen && ownerAdmissionRevoked) {
+                                                    executionOpen = ownerLeaseWithinDeadlineCore();
+                                                    if (executionOpen
+                                                            && ownerAdmissionDeadlineNanos
+                                                                    < episode.cutoffNanos)
+                                                        scheduleOwnerDeadlinesCore();
+                                                }
                                                 record.resumed.complete(null);
                                                 finishRecoveryCore(episode);
                                                 return (Runnable) record.execution::resumeCore;
@@ -1589,7 +1659,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 || !episode.records.isEmpty()
                 || cutoffReached(episode)) return;
         outage = null;
-        executionOpen = isOwnerAdmissionOpenCore();
+        executionOpen = ownerLeaseWithinDeadlineCore();
         scheduleOwnerDeadlinesCore();
     }
 
@@ -1851,10 +1921,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             return frameworkFailure.kind() == ZLinkFrameworkErrorKind.UNAVAILABLE;
         return error instanceof TimeoutException
                 || error instanceof CancellationException
-                || error instanceof RecoveryUnconfirmedException
-                || error
-                        instanceof
-                        ZLinkObjectServerDescriptorPublisher.UnconfirmedPublicationException;
+                || error instanceof RecoveryUnconfirmedException;
     }
 
     private static ZLinkAuthoritySnapshot snapshot(ZLinkAuthorityStored stored) {
@@ -1882,8 +1949,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     /** Records renewal failures only for the lifecycle that requested them. */
-    private CompletionStage<Boolean> reportRenewalFailure(
-            CompletionStage<Boolean> renewal, CompletableFuture<Void> lifecycle) {
+    private <T> CompletionStage<T> reportRenewalFailure(
+            CompletionStage<T> renewal, CompletableFuture<Void> lifecycle, T failedResult) {
         return renewal.exceptionallyCompose(
                 failure ->
                         stateLane.runAsync(
@@ -1891,7 +1958,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                     if (started && ownsStartupCore(lifecycle)) {
                                         recordRenewalFailureCore(failureMessage(failure));
                                     }
-                                    return false;
+                                    return failedResult;
                                 }));
     }
 
@@ -1922,7 +1989,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                         deadlineNanos,
                         stores.ownerLeaseStore().claimOwnerLease(ownerId, ownerLeaseTtl),
                         episode,
-                        previousToken)
+                        previousToken,
+                        () -> false)
                 .handle(
                         (claimed, failure) ->
                                 installOwnerLease(
@@ -1931,22 +1999,27 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     private CompletionStage<ZLinkOwnerLeaseClaimed> resolveOwnerLeaseClaim(
-            long deadlineNanos, CompletionStage<ZLinkOwnerLeaseClaimResult> claimOperation) {
-        return resolveOwnerLeaseClaim(deadlineNanos, claimOperation, null, null);
-    }
-
-    private CompletionStage<ZLinkOwnerLeaseClaimed> resolveOwnerLeaseClaim(
             long deadlineNanos,
             CompletionStage<ZLinkOwnerLeaseClaimResult> claimOperation,
             StoreOutage episode,
-            ZLinkLocationOwnerToken previousToken) {
+            ZLinkLocationOwnerToken previousToken,
+            BooleanSupplier cancelled) {
+        Supplier<CompletionStage<ZLinkOwnerLeaseReadResult>> confirm =
+                () ->
+                        withinDeadline(
+                                () ->
+                                        cancelled.getAsBoolean()
+                                                ? CompletableFuture.failedFuture(
+                                                        new CancellationException())
+                                                : stores.ownerLeaseStore().readOwnerLease(ownerId),
+                                deadlineNanos);
         return withinDeadline(claimOperation, deadlineNanos)
                 .<CompletionStage<ZLinkOwnerLeaseClaimResult>>handle(
                         (result, failure) -> {
                             if (failure == null) {
                                 return CompletableFuture.completedFuture(result);
                             }
-                            return confirmClaimAfterFailure(failure, deadlineNanos);
+                            return confirmClaimAfterFailure(failure, confirm);
                         })
                 .thenCompose(result -> result)
                 .thenCompose(
@@ -1956,7 +2029,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                 systems.zlink.framework.runtime.internal.locations
                                                         .ZLinkOwnerLeaseClaimConflict
                                         ? confirmClaimAfterConflict(
-                                                result, deadlineNanos, episode, previousToken)
+                                                result, confirm, episode, previousToken)
                                         : CompletableFuture.completedFuture(result))
                 .thenCompose(
                         result -> {
@@ -1991,6 +2064,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private void installOwnerLeaseCore(ZLinkOwnerLeaseClaimed claimed, long operationStartedNanos) {
         recoveryPreviousOwnerToken = ownerToken;
         ownerToken = claimed.token();
+        ownerAdmissionRevoked =
+                recoveryPreviousOwnerToken != null && ownerLeaseRecoveryListener != null;
         recordSuccessfulRenewalCore(
                 claimed.leaseExpiresAt(), claimed.storeNow(), operationStartedNanos);
         observeSuccessfulLeaseCore(operationStartedNanos, false, null);
@@ -1998,14 +2073,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     private CompletionStage<ZLinkOwnerLeaseClaimResult> confirmClaimAfterConflict(
             ZLinkOwnerLeaseClaimResult conflict,
-            long deadlineNanos,
+            Supplier<CompletionStage<ZLinkOwnerLeaseReadResult>> confirm,
             StoreOutage episode,
             ZLinkLocationOwnerToken previousToken) {
-        return observeLeaseOperation(
-                        () ->
-                                withinDeadline(
-                                        () -> stores.ownerLeaseStore().readOwnerLease(ownerId),
-                                        deadlineNanos))
+        return observeLeaseOperation(confirm)
                 .thenCompose(
                         exact ->
                                 stateLane.runAsync(
@@ -2032,12 +2103,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     private CompletionStage<ZLinkOwnerLeaseClaimResult> confirmClaimAfterFailure(
-            Throwable failure, long deadlineNanos) {
-        return observeLeaseOperation(
-                        () ->
-                                withinDeadline(
-                                        () -> stores.ownerLeaseStore().readOwnerLease(ownerId),
-                                        deadlineNanos))
+            Throwable failure, Supplier<CompletionStage<ZLinkOwnerLeaseReadResult>> confirm) {
+        return observeLeaseOperation(confirm)
                 .thenCompose(
                         result ->
                                 result instanceof ZLinkOwnerLeaseFound found
@@ -2091,7 +2158,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         long deadlineNanos =
                 saturatingAdd(monotonicNow.getAsLong(), ownerLeaseRenewTimeout.toNanos());
         return stateLane
-                .runAsync(() -> ownerLeaseRecoveryOperation)
+                .runAsync(
+                        () ->
+                                ownerLeaseRecoveryOperation == null
+                                        ? null
+                                        : ownerLeaseRecoveryOperation.completion())
                 .thenCompose(
                         recovery -> {
                             if (recovery != null && recovery.isCompletedExceptionally()) {
@@ -2121,15 +2192,12 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         if (completion.isDone()) return completion;
         long remainingNanos = deadlineNanos - monotonicNow.getAsLong();
         if (remainingNanos <= 0L) {
-            completion.completeExceptionally(
-                    new TimeoutException("owner lease operation timed out"));
+            completion.completeExceptionally(new OwnerLeaseDeadlineExceeded());
             return completion;
         }
         ScheduledFuture<?> timeout =
                 heartbeatExecutor.schedule(
-                        () ->
-                                completion.completeExceptionally(
-                                        new TimeoutException("owner lease operation timed out")),
+                        () -> completion.completeExceptionally(new OwnerLeaseDeadlineExceeded()),
                         remainingNanos,
                         TimeUnit.NANOSECONDS);
         completion.whenComplete((result, failure) -> timeout.cancel(false));
@@ -2139,8 +2207,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private <T> CompletionStage<T> withinDeadline(
             Supplier<CompletionStage<T>> operation, long deadlineNanos) {
         if (deadlineNanos - monotonicNow.getAsLong() <= 0L) {
-            return CompletableFuture.failedFuture(
-                    new TimeoutException("owner lease operation timed out"));
+            return CompletableFuture.failedFuture(new OwnerLeaseDeadlineExceeded());
         }
         return withinDeadline(operation.get(), deadlineNanos);
     }
@@ -2149,120 +2216,175 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
      * Runs the same owner-scoped work at startup and after renewal, with one in-flight operation.
      */
     public CompletionStage<Void> publishWithStartupOwnerLease() {
-        return stateLane
-                .runAsync(() -> startupCompletion())
-                .thenCompose(lifecycle -> republishAfterOwnerLeaseRecovery(lifecycle, false));
+        return republishAfterOwnerLeaseRecovery(this::startupCompletion, false, () -> {});
     }
 
     private CompletionStage<Void> republishAfterOwnerLeaseRecovery(
-            CompletableFuture<Void> lifecycle, boolean admissionWasOpen) {
-        return republishAfterOwnerLeaseRecovery(lifecycle, admissionWasOpen, () -> {});
+            Supplier<CompletableFuture<Void>> lifecycleSource, boolean admissionWasOpen) {
+        return republishAfterOwnerLeaseRecovery(lifecycleSource, admissionWasOpen, () -> {});
     }
 
     private CompletionStage<Void> republishAfterOwnerLeaseRecovery(
-            CompletableFuture<Void> lifecycle, boolean admissionWasOpen, Runnable submitted) {
-        return stateLane
-                .<Supplier<CompletionStage<Void>>>runAsync(
-                        () -> {
-                            if (!started
-                                    || !ownsStartupCore(lifecycle)
-                                    || ownerLeaseRecoveryListener == null) {
-                                return () -> {
-                                    submitted.run();
-                                    return CompletableFuture.completedFuture(null);
-                                };
-                            }
-                            if (ownerLeaseRecoveryOperation != null) {
-                                var running = ownerLeaseRecoveryOperation;
-                                return () -> {
-                                    running.whenComplete((ignored, failure) -> submitted.run());
-                                    return running;
-                                };
-                            }
-                            var completion = new CompletableFuture<Void>();
-                            ownerLeaseRecoveryOperation = completion;
-                            var listener = ownerLeaseRecoveryListener;
-                            StoreOutage recoveryEpisode = outage;
-                            return () -> {
-                                if (completion.isDone()) return completion;
-                                var publication =
-                                        CompletableFuture.<Void>completedFuture(null)
+            Supplier<CompletableFuture<Void>> lifecycleSource,
+            boolean admissionWasOpen,
+            Runnable submitted) {
+        var drained = new CompletableFuture<Void>();
+        var publicationWait =
+                stateLane
+                        .<Supplier<CompletionStage<Void>>>runAsync(
+                                () -> {
+                                    var lifecycle = lifecycleSource.get();
+                                    if (!started
+                                            || !ownsStartupCore(lifecycle)
+                                            || ownerLeaseRecoveryListener == null) {
+                                        return () -> {
+                                            submitted.run();
+                                            return CompletableFuture.completedFuture(null);
+                                        };
+                                    }
+                                    if (ownerLeaseRecoveryOperation != null
+                                            && !ownerLeaseRecoveryOperation.completion().isDone()) {
+                                        var running = ownerLeaseRecoveryOperation.completion();
+                                        return () -> {
+                                            running.whenComplete(
+                                                    (ignored, failure) -> submitted.run());
+                                            return running;
+                                        };
+                                    }
+                                    var completion = new CompletableFuture<Void>();
+                                    var previousDrain =
+                                            ownerLeaseRecoveryOperation == null
+                                                    ? CompletableFuture.<Void>completedFuture(null)
+                                                    : ownerLeaseRecoveryOperation.drained();
+                                    var operation =
+                                            new RecoveryPublication(
+                                                    completion, new CompletableFuture<>());
+                                    ownerLeaseRecoveryOperation = operation;
+                                    var listener = ownerLeaseRecoveryListener;
+                                    StoreOutage recoveryEpisode = outage;
+                                    var publishingOwner = ownerToken;
+                                    return () -> {
+                                        CompletableFuture.allOf(previousDrain, drained)
                                                 .thenCompose(
-                                                        ignored -> {
-                                                            try {
-                                                                return listener.apply(
-                                                                        admissionWasOpen);
-                                                            } finally {
-                                                                submitted.run();
-                                                            }
+                                                        ignored ->
+                                                                stateLane.runAsync(
+                                                                        () -> {
+                                                                            if (ownerLeaseRecoveryOperation
+                                                                                    == operation)
+                                                                                ownerLeaseRecoveryOperation =
+                                                                                        null;
+                                                                        }))
+                                                .whenComplete(
+                                                        (ignored, failure) -> {
+                                                            if (failure == null)
+                                                                operation.drained().complete(null);
+                                                            else
+                                                                operation
+                                                                        .drained()
+                                                                        .completeExceptionally(
+                                                                                unwrap(failure));
                                                         });
-                                completion.whenComplete(
-                                        (ignored, failure) -> {
-                                            if (completion.isCancelled()) publication.cancel(false);
-                                        });
-                                publication
-                                        .handle(
-                                                (ignored, failure) ->
-                                                        stateLane.runAsync(
-                                                                () -> {
-                                                                    if (failure != null
-                                                                            && started
-                                                                            && ownsStartupCore(
-                                                                                    lifecycle)) {
-                                                                        if (recoveryEpisode
-                                                                                == null) {
-                                                                            executionOpen = false;
-                                                                            ownerAdmissionRevoked =
-                                                                                    true;
-                                                                        } else {
-                                                                            executionOpen =
-                                                                                    outage == null
-                                                                                            && isOwnerAdmissionOpenCore();
-                                                                            scheduleOwnerDeadlinesCore();
-                                                                        }
+                                        if (completion.isDone()) return completion;
+                                        var publication =
+                                                CompletableFuture.<Void>completedFuture(null)
+                                                        .thenCompose(
+                                                                ignored -> {
+                                                                    try {
+                                                                        return listener.apply(
+                                                                                admissionWasOpen);
+                                                                    } finally {
+                                                                        submitted.run();
                                                                     }
-                                                                    if (ownerLeaseRecoveryOperation
-                                                                            == completion) {
-                                                                        ownerLeaseRecoveryOperation =
-                                                                                null;
-                                                                    }
-                                                                    return failure;
-                                                                }))
-                                        .thenCompose(stage -> stage)
-                                        .whenComplete(
-                                                (failure, laneFailure) -> {
-                                                    Throwable terminalFailure =
-                                                            laneFailure == null
-                                                                    ? failure
-                                                                    : laneFailure;
-                                                    if (terminalFailure == null)
-                                                        completion.complete(null);
-                                                    else {
-                                                        Throwable cause = unwrap(terminalFailure);
-                                                        if (!(cause
-                                                                instanceof
-                                                                UnconfirmedPublicationException)) {
-                                                            Supplier<Instant> cleanup =
-                                                                    inStateLane(
-                                                                            () ->
-                                                                                    started
-                                                                                                    && ownsStartupCore(
-                                                                                                            lifecycle)
-                                                                                            ? startupLifecycle
-                                                                                                    .cleanupDeadline()
-                                                                                            : null);
-                                                            if (cleanup != null) cleanup.get();
-                                                        }
-                                                        completion.completeExceptionally(cause);
-                                                    }
+                                                                });
+                                        completion.whenComplete(
+                                                (ignored, failure) -> {
+                                                    if (completion.isCancelled())
+                                                        publication.cancel(false);
                                                 });
-                                return completion;
-                            };
-                        })
-                .thenCompose(Supplier::get);
+                                        return publication
+                                                .handle(
+                                                        (ignored, failure) ->
+                                                                stateLane.runAsync(
+                                                                        () -> {
+                                                                            if (started
+                                                                                    && ownsStartupCore(
+                                                                                            lifecycle)
+                                                                                    && Objects
+                                                                                            .equals(
+                                                                                                    publishingOwner,
+                                                                                                    ownerToken)) {
+                                                                                if (failure
+                                                                                        == null) {
+                                                                                    if (ownerAdmissionRevoked) {
+                                                                                        ownerAdmissionRevoked =
+                                                                                                false;
+                                                                                        if (outage
+                                                                                                        == null
+                                                                                                || outage.discarded) {
+                                                                                            executionOpen =
+                                                                                                    isOwnerAdmissionOpenCore();
+                                                                                            scheduleOwnerDeadlinesCore();
+                                                                                        }
+                                                                                    }
+                                                                                } else if (recoveryEpisode
+                                                                                        == null) {
+                                                                                    executionOpen =
+                                                                                            false;
+                                                                                    ownerAdmissionRevoked =
+                                                                                            true;
+                                                                                } else {
+                                                                                    executionOpen =
+                                                                                            executionOpen
+                                                                                                    && ownerLeaseWithinDeadlineCore();
+                                                                                    scheduleOwnerDeadlinesCore();
+                                                                                }
+                                                                            }
+                                                                            return failure;
+                                                                        }))
+                                                .thenCompose(stage -> stage)
+                                                .handle(
+                                                        (failure, laneFailure) -> {
+                                                            Throwable terminalFailure =
+                                                                    laneFailure == null
+                                                                            ? failure
+                                                                            : laneFailure;
+                                                            if (terminalFailure == null)
+                                                                completion.complete(null);
+                                                            else {
+                                                                Throwable cause =
+                                                                        unwrap(terminalFailure);
+                                                                if (!(cause
+                                                                        instanceof
+                                                                        UnconfirmedPublicationException)) {
+                                                                    Supplier<Instant> cleanup =
+                                                                            inStateLane(
+                                                                                    () ->
+                                                                                            started
+                                                                                                            && ownsStartupCore(
+                                                                                                                    lifecycle)
+                                                                                                    ? startupLifecycle
+                                                                                                            .hostStopDeadline()
+                                                                                                    : null);
+                                                                    if (cleanup != null)
+                                                                        cleanup.get();
+                                                                }
+                                                                completion.completeExceptionally(
+                                                                        cause);
+                                                            }
+                                                            return null;
+                                                        })
+                                                .thenCompose(ignored -> completion);
+                                    };
+                                })
+                        .thenCompose(Supplier::get);
+        // Each replacement retains preceding listener and cancellation drains.
+        // Completion permits a fresh publication; drain remains the shutdown barrier.
+        publicationWait.whenComplete((ignored, failure) -> drained.complete(null));
+        return publicationWait;
     }
 
-    private void attemptInitialOwnerLeaseClaim(StartupLifecycle lifecycle) {
+    private void attemptInitialOwnerLeaseClaim(
+            StartupLifecycle lifecycle, ZLinkTelemetryOwner.Host telemetryHost) {
         CompletableFuture<Void> completion = lifecycle.completion();
         boolean shouldClaim =
                 inStateLane(() -> started && ownsStartupCore(completion) && !completion.isDone());
@@ -2283,32 +2405,52 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         completion
                 .handle(
                         (ignored, failure) -> {
-                            if (failure != null
-                                    && unwrap(failure) instanceof CancellationException) {
-                                cancelStartupClaim(completion);
-                                return cleanupDeadlineNanos(lifecycle);
+                            if (failure == null
+                                    || !(unwrap(failure) instanceof CancellationException)) {
+                                return terminalClaim.thenApply(token -> (Void) null);
                             }
-                            return null;
+                            if (!lifecycle.stopDeadline().isDone()) {
+                                Supplier<Instant> hostStopDeadline = lifecycle.hostStopDeadline();
+                                if (hostStopDeadline == null) {
+                                    stop();
+                                } else {
+                                    Instant deadline = hostStopDeadline.get();
+                                    if (deadline != null)
+                                        lifecycle.stopDeadline().complete(deadline);
+                                }
+                            }
+                            return lifecycle
+                                    .stopDeadline()
+                                    .thenCompose(
+                                            deadline -> {
+                                                cancelStartupClaim(completion);
+                                                long cleanupDeadlineNanos = deadlineNanos(deadline);
+                                                return withinDeadline(
+                                                                terminalClaim, cleanupDeadlineNanos)
+                                                        .thenCompose(
+                                                                token ->
+                                                                        startupCancellationCleanup(
+                                                                                cleanupDeadlineNanos,
+                                                                                token,
+                                                                                completion));
+                                            });
                         })
-                .thenCompose(
-                        cleanupDeadline ->
-                                (cleanupDeadline == null
-                                                ? terminalClaim
-                                                : withinDeadline(terminalClaim, cleanupDeadline))
-                                        .thenCompose(
-                                                claimedToken ->
-                                                        cleanupDeadline != null
-                                                                ? startupCancellationCleanup(
-                                                                        cleanupDeadline,
-                                                                        claimedToken,
-                                                                        completion)
-                                                                : CompletableFuture.completedFuture(
-                                                                        null)))
+                .thenCompose(stage -> stage)
                 .whenComplete(
                         (ignored, failure) -> {
                             if (failure == null) {
                                 lifecycle.cleanup().complete(null);
                             } else {
+                                if (unwrap(failure) instanceof OwnerLeaseDeadlineExceeded) {
+                                    ZLinkTelemetryOwner.log(
+                                            telemetryHost,
+                                            LOGGER,
+                                            Level.WARNING,
+                                            () ->
+                                                    "location.startup_claim_cleanup_abandoned owner="
+                                                            + ownerId,
+                                            null);
+                                }
                                 stateLane
                                         .runAsync(
                                                 () -> {
@@ -2324,7 +2466,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                         unwrap(failure)));
                             }
                         });
-        resolveOwnerLeaseClaim(deadlineNanos, claimOperation)
+        resolveOwnerLeaseClaim(deadlineNanos, claimOperation, null, null, completion::isCancelled)
                 .handle(
                         (claimed, failure) ->
                                 stateLane
@@ -2360,10 +2502,14 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             installOwnerLeaseCore(claimed, operationStartedNanos);
         } else {
             recordFailureCore(failureMessage(failure));
-            if (unwrap(failure) instanceof OwnerLeaseClaimRejectedException) {
+            Throwable cause = unwrap(failure);
+            if (cause instanceof OwnerLeaseClaimRejectedException
+                    || cause instanceof ZLinkConfigurationException
+                    || cause instanceof ZLinkFrameworkException error
+                            && error.kind() == ZLinkFrameworkErrorKind.DATA_LOST) {
                 started = false;
                 return () -> {
-                    completion.completeExceptionally(unwrap(failure));
+                    completion.completeExceptionally(cause);
                     return CompletableFuture.completedFuture(null);
                 };
             }
@@ -2469,7 +2615,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                     ownerLeaseRecoveryOperation);
                         });
         cancel(state.heartbeat());
-        cancel(state.recovery());
+        cancel(state.recovery() == null ? null : state.recovery().completion());
         heartbeatExecutor.shutdownNow();
         heartbeatExecutor.close();
     }
@@ -2477,14 +2623,15 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     private void renewOwnerLeaseOnHeartbeat(CompletableFuture<Void> lifecycle, long scheduledAt) {
         long firedNanos = monotonicNow.getAsLong();
         stateLane
-                .<Supplier<CompletionStage<Boolean>>>runAsync(
+                .<Supplier<CompletionStage<Supplier<CompletionStage<Boolean>>>>>runAsync(
                         () -> {
                             if (!started || !ownsStartupCore(lifecycle)) {
-                                return () -> CompletableFuture.completedFuture(false);
+                                return () ->
+                                        CompletableFuture.completedFuture(
+                                                () -> CompletableFuture.completedFuture(false));
                             }
                             heartbeatTask = null;
-                            Supplier<CompletionStage<Boolean>> renewal =
-                                    ownerLeaseRenewalCore(lifecycle);
+                            var renewal = ownerLeaseRenewalCore(lifecycle);
                             return () -> {
                                 recordLeaseLateness(
                                         Duration.ofNanos(Math.max(0L, firedNanos - scheduledAt)));
@@ -2500,7 +2647,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                 startHeartbeatCore();
                                             }
                                             return null;
-                                        }));
+                                        }))
+                .thenCompose(Supplier::get);
     }
 
     private void recordSuccessfulRenewalCore(
@@ -2517,7 +2665,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
         }
         ownerAdmissionDeadlineNanos =
                 saturatingAdd(operationStartedNanos, admissionLifetime.toNanos());
-        ownerAdmissionRevoked = false;
+        if (ownerLeaseRecoveryListener == null) ownerAdmissionRevoked = false;
         ownerLeaseRenewedAt = storeNow;
         lastError = null;
     }
@@ -2549,12 +2697,22 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
             ZLinkLocationOwnerToken token,
             StartupLifecycle lifecycle,
             CompletableFuture<Void> completion,
-            CompletableFuture<Void> recovery) {}
+            RecoveryPublication recovery) {}
+
+    private record RecoveryPublication(
+            CompletableFuture<Void> completion, CompletableFuture<Void> drained) {}
 
     private record StartupLifecycle(
             CompletableFuture<Void> completion,
             CompletableFuture<Void> cleanup,
-            Supplier<Instant> cleanupDeadline) {}
+            Supplier<Instant> hostStopDeadline,
+            CompletableFuture<Instant> stopDeadline) {}
+
+    private static final class OwnerLeaseDeadlineExceeded extends TimeoutException {
+        OwnerLeaseDeadlineExceeded() {
+            super("owner lease operation timed out");
+        }
+    }
 
     private static final class OwnerLeaseClaimRejectedException extends IllegalStateException {
         OwnerLeaseClaimRejectedException(String message) {
@@ -2602,8 +2760,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
     }
 
     private boolean isOwnerAdmissionOpenCore() {
+        return !ownerAdmissionRevoked && ownerLeaseWithinDeadlineCore();
+    }
+
+    private boolean ownerLeaseWithinDeadlineCore() {
         return ownerToken != null
-                && !ownerAdmissionRevoked
                 && ownerAdmissionDeadlineNanos != 0L
                 && monotonicNow.getAsLong() - ownerAdmissionDeadlineNanos < 0L;
     }
@@ -2614,17 +2775,34 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
 
     private void ensureOwnerAdmissionOpenCore() {
         if (!isOwnerAdmissionOpenCore()) {
-            throw new OwnerLeaseAdmissionClosedException();
+            throw ownerLeaseAdmissionClosed();
         }
     }
 
-    /** The runtime takes no new admission once the owner lease deadline passes (ShuttingDown). */
+    /** Identifies failures caused by closed owner lease admission. */
+    public static boolean isExecutionPaused(Throwable failure) {
+        return unwrap(failure) instanceof OwnerLeaseAdmissionClosedException;
+    }
+
+    private OwnerLeaseAdmissionClosedException ownerLeaseAdmissionClosed() {
+        long deadline = ownerAdmissionDeadlineNanos;
+        String message;
+        if (!started) {
+            message = "The location runtime is stopping or stopped.";
+        } else if (deadline == 0L) {
+            message = "The owner lease admission is not open yet.";
+        } else if (monotonicNow.getAsLong() - deadline >= 0L) {
+            message = "The owner lease admission deadline has expired.";
+        } else {
+            message = "The owner lease admission is closed.";
+        }
+        return new OwnerLeaseAdmissionClosedException(message);
+    }
+
     private static final class OwnerLeaseAdmissionClosedException extends ZLinkFrameworkException
             implements ZLinkLocationStoreFailure {
-        private OwnerLeaseAdmissionClosedException() {
-            super(
-                    ZLinkFrameworkErrorKind.SHUTTING_DOWN,
-                    "The owner lease admission deadline has expired.");
+        private OwnerLeaseAdmissionClosedException(String message) {
+            super(ZLinkFrameworkErrorKind.SHUTTING_DOWN, message);
         }
     }
 

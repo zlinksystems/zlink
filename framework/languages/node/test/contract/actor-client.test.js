@@ -1,3 +1,4 @@
+const { observeDiagnosticSubmissions, debugArguments } = require('./helpers/diagnostic-submissions.cjs');
 const { prepareZLinkRequestReply, identityRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -75,7 +76,7 @@ function createStoreResolver(authority, remainingLeaseMs, onRead = () => {}) {
       routeStore: unusedStore
     },
     leaseTracker: {
-      async remainingOwnerTokenLeaseMs() { return remainingLeaseMs; }
+      async ownerTokenLeaseDeadlineMs() { return remainingLeaseMs <= 0 ? -Infinity : performance.now() + remainingLeaseMs; }
     }
   });
 }
@@ -811,6 +812,30 @@ test('actor client preserves ActorRouteNotFound for a missing actor route', asyn
   );
 });
 
+test('public Find reads the current authority and leaves the request route cache untouched', async () => {
+  const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
+  const snapshot = (rid, version) => ({
+    kind: 'snapshot', allocation: {
+      objectKind: 'actor', state: 'active', stableType: 'Player',
+      descriptor: { meshName: 'play-mesh', rid }, descriptorLifecycleGeneration: 7n
+    }, payload: Buffer.alloc(0), objectGeneration: 1n, ownerId: 'owner-a',
+    ownerLeaseGeneration: 3n, authorityOwnerGeneration: 4n, storeVersion: { value: version }
+  });
+  let authority = snapshot('node-a', 'v1');
+  const resolver = createStoreResolver(() => authority, 10000);
+
+  assert.equal(String((await resolver.resolveActorRef('actor-1')).nodeRid), 'node-a');
+  assert.deepEqual(resolver[inspectRuntime]().directActorRouteKeys, [], 'Find must not store a route');
+
+  authority = snapshot('node-b', 'v2');
+  assert.equal(String((await resolver.resolveDirectActorRoute('actor-1')).route.actorRef.nodeRid), 'node-b',
+    'a request after the owner change must resolve the new owner');
+
+  authority = snapshot('node-c', 'v3');
+  assert.equal(String((await resolver.resolveActorRef('actor-1')).nodeRid), 'node-c',
+    'Find must read the Store, not the cached request route');
+});
+
 test('direct actor resolver maps an active authority with an expired owner lease to Unavailable', async () => {
   const resolver = createStoreResolver({
     kind: 'snapshot',
@@ -823,15 +848,15 @@ test('direct actor resolver maps an active authority with an expired owner lease
   }, 0);
 
   const previousDebug = process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION;
-  const originalError = console.error;
+
   const observations = [];
   process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION = '1';
-  console.error = (...args) => observations.push(args);
+  const stopObserving = observeDiagnosticSubmissions(record => observations.push(debugArguments(record)));
   let resolution;
   try {
     resolution = await resolver.resolveDirectActorRoute('actor-1');
   } finally {
-    console.error = originalError;
+    stopObserving();
     if (previousDebug === undefined) {
       delete process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION;
     } else {
@@ -1302,7 +1327,7 @@ test('Actor route infrastructure admission cannot complete the user request admi
       actorStore: unusedStore,
       routeStore: unusedStore
     },
-    leaseTracker: { async remainingOwnerTokenLeaseMs() { return 10000; } }
+    leaseTracker: { async ownerTokenLeaseDeadlineMs() { return performance.now() + 10000; } }
   });
   const client = createActorClient({
     locationResolver: () => resolver,

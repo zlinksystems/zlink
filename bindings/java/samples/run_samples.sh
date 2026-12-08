@@ -37,6 +37,21 @@ TASKS=(
 
 failures=0
 timeout_seconds=30
+prebuild_timeout_seconds=600
+
+printf '[BUILD] :samples:classes\n'
+if command -v timeout >/dev/null 2>&1; then
+  if ! timeout "${prebuild_timeout_seconds}s" "$ROOT_DIR/gradlew" -p "$ROOT_DIR" \
+    :samples:classes --no-daemon; then
+    printf '[FAIL] Gradle sample prebuild (:samples:classes) failed; samples were not run\n' >&2
+    exit 1
+  fi
+else
+  if ! "$ROOT_DIR/gradlew" -p "$ROOT_DIR" :samples:classes --no-daemon; then
+    printf '[FAIL] Gradle sample prebuild (:samples:classes) failed; samples were not run\n' >&2
+    exit 1
+  fi
+fi
 
 run_task() {
   if command -v timeout >/dev/null 2>&1; then

@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+#include "stream_connect_token_fixture.hpp"
+
+#include "loopback_tcp_endpoint.hpp"
+#include "runtime_failure_fixture.hpp"
+#include "runtime/diagnostics/listener_status_registry.hpp"
+#include "runtime/streams/stream_host_service.hpp"
+#include <zlink/framework.hpp>
+#include <zlink/stream_connector.hpp>
+
+namespace zlink::framework::test::stream_connect_tokens
+{
+namespace
+{
+
+class host_fixture_t
+{
+  public:
+    explicit host_fixture_t (connect_token_verification_options_t verification,
+                             bool authentication_name = true,
+                             bool tls = false) :
+        runtime (make_runtime (std::move (verification), authentication_name, tls)),
+        host (std::make_shared<runtime::runtime_failure_collector_t> (),
+              runtime,
+              runtime.snapshots (),
+              {{"token-session",
+                [this] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
+              1s,
+              nullptr,
+              {},
+              listeners)
+    {
+        _services.add_singleton<detail::actor_gateway_runtime_t> ();
+        _services.add_factory<session_actor_manager_t> (
+          [] (service_provider_t &provider) {
+              return std::make_unique<session_actor_manager_t> (
+                provider.get_required<detail::actor_gateway_runtime_t> ().manager ());
+          },
+          service_lifetime_t::scoped);
+        _provider = _services.build_provider ();
+    }
+
+    void start () { host.start (_provider).result ().value (); }
+
+  private:
+    detail::stream_runtime_t make_runtime (connect_token_verification_options_t verification,
+                                           bool authentication_name,
+                                           bool tls)
+    {
+        auto builder = runtime_failure_builder ();
+        handler_registry_t handlers;
+        zlink_framework_options_t framework (_services, handlers, _serializers, builder);
+        auto node = framework.add_stream_node (node_name);
+        node.bind (tls ? "tls://127.0.0.1:0" : "ws://127.0.0.1:0")
+          .set_connect_token_verification (std::move (verification))
+          .register_session ("token-session");
+        if (authentication_name)
+            node.set_authentication_packet_name (auth_packet);
+        if (tls)
+            node.set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY,
+                                 false);
+        framework.apply ();
+        detail::bind_stream_serializers (builder, _serializers);
+        return detail::stream_runtime_t::from (builder);
+    }
+
+    service_collection_t _services;
+    service_provider_t _provider;
+    serializer_registry_t _serializers;
+
+  public:
+    session_t session;
+    detail::stream_runtime_t runtime;
+    std::shared_ptr<runtime::listener_status_registry_t> listeners =
+      std::make_shared<runtime::listener_status_registry_t> ();
+    runtime::stream_host_service_t host;
+};
+
+void reject (connect_token_verification_options_t verification,
+             std::string_view description,
+             bool authentication_name = true)
+{
+    host_fixture_t fixture (std::move (verification), authentication_name);
+    try {
+        fixture.start ();
+    }
+    catch (const framework_exception_t &error) {
+        require (error.kind () == framework_error_kind_t::protocol_error, description);
+        return;
+    }
+    require (false, description);
+}
+
+} // namespace
+
+void wire (bool tls)
+{
+    detail::configure_stream_dispatch_executor ();
+    struct executor_guard_t
+    {
+        ~executor_guard_t () { detail::shutdown_stream_dispatch_executor (); }
+    } guard;
+    namespace connector = zlink::stream_connector;
+    host_fixture_t fixture (options (), true, tls);
+    fixture.session.handle = [] (stream_t &active, const message_t &message) -> task_t<void> {
+        const auto token = message.decode<std::vector<std::uint8_t>> ();
+        if (!active.connect_tokens ().try_verify (token, client_id))
+            throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                         "Authentication failed.");
+        co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
+    };
+    fixture.start ();
+    connector::connector_options_t client_options;
+    client_options.endpoint =
+      tests::listener_endpoint (*fixture.listeners, listener_kind_t::stream, node_name);
+    client_options.reconnect.enabled = false;
+    client_options.skip_server_certificate_validation = tls;
+    auto client = connector::connector_factory_t::create (client_options);
+    require (static_cast<bool> (client.connect ()),
+             tls ? "TLS test client connected" : "WebSocket test client connected");
+    const auto dispatch = [&] (const char *name, const token_t &token) {
+        const auto json = nlohmann::json (token).dump ();
+        connector::packet_t packet;
+        packet.name = name;
+        packet.codec = connector::codec_t::json;
+        packet.payload.assign (json.begin (), json.end ());
+        return client.request (std::move (packet)).timeout (3s).submit<std::string> ();
+    };
+    const auto current = issue ();
+    const auto successful = dispatch (auth_packet, current);
+    require (successful && successful.value () == "ok",
+             "STREAM ingress accepted the configured authentication request");
+    const auto error = dispatch (auth_packet, issue (3));
+    const auto outside = dispatch (other_packet, current);
+    require (!error && error.error ()->code == connector::error_code_t::remote_error && !outside
+               && outside.error ()->code == connector::error_code_t::remote_error
+               && error.error ()->message == outside.error ()->message
+               && error.error ()->message.find ("Authentication failed.") != std::string::npos
+               && error.error ()->message.find ("invalid_or_expired") == std::string::npos,
+             "STREAM ingress returned the same authentication error for both failures");
+    client.close ();
+    fixture.host.stop ();
+}
+
+void configuration ()
+{
+    auto invalid = options ();
+    invalid.key.clear ();
+    reject (std::move (invalid), "startup rejected a missing current key");
+    invalid = options ();
+    invalid.previous_key.emplace ();
+    reject (std::move (invalid), "startup rejected an explicitly empty previous key");
+    invalid = options ();
+    invalid.protocol_id.reset ();
+    reject (std::move (invalid), "startup rejected a missing protocol ID");
+    invalid = options ();
+    invalid.spot_address = "localhost:4321";
+    reject (std::move (invalid), "startup rejected a hostname");
+    invalid = options ();
+    invalid.spot_address = "[0:0:0:0:0:0:0:1]:4321";
+    reject (std::move (invalid), "startup rejected a noncanonical IPv6 address");
+    reject (options (), "startup rejected a missing authentication packet name", false);
+    invalid = options ();
+    invalid.previous_key.reset ();
+    invalid.spot_address = "[::1]:4321";
+    host_fixture_t valid (std::move (invalid));
+    require (detail::connect_token_verification_t::start (valid.runtime.snapshots ().front (),
+                                                          valid.runtime.dispatch_options_ref (), {})
+               != nullptr,
+             "startup validation accepted canonical IPv6 and omitted previous key");
+}
+
+} // namespace zlink::framework::test::stream_connect_tokens

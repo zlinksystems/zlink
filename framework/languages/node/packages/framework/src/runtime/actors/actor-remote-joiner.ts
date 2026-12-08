@@ -1,6 +1,11 @@
 import type { ActorRef, RoutingId, ZLinkActor, ZLinkMessageSerializer } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
+import type { ZLinkMeshNodeDescriptor } from '../../contracts/Locations/Rows';
 import type { ZLinkBackendMeshNode, ZLinkMeshCompletionTable } from '../backend';
+import {
+  createInternalFrameworkException,
+  ZLinkFrameworkInternalErrorKind
+} from '../framework-errors-internal';
 import type { ZLinkLocationLifecycle } from '../locations';
 import { throwIfAborted } from '../abort';
 import type { ZLinkSpotRouteResolver } from '../spots/spot-routing-internal';
@@ -31,25 +36,35 @@ export interface ZLinkActorNativeJoinCoordinatorOptions extends Pick<
     force?: boolean
   ) => Promise<void>;
   readonly postCommitErrorReporter?: (error: unknown) => void;
+  readonly onAcceptedJoinCompletionFailure?: (actor: ZLinkActor, error: unknown) => void;
   readonly sourceTransfer?: ZLinkActorSourceTransfer;
   readonly actorJoinRelocation?: ZLinkActorJoinRelocation;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly shutdownSignal?: AbortSignal;
   readonly actorTransferTimeoutMs?: number;
+  readonly selectEntrySpot?: (
+    meshName: string,
+    actorType: string,
+    signal?: AbortSignal
+  ) => Promise<ZLinkMeshNodeDescriptor | undefined>;
   readonly entrySpotIdProvider?: (meshName: string | undefined) => string | undefined;
 }
 
 /** Selects local native join or remote two-phase transfer for each destination. */
 export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinator {
   private readonly localJoin: ZLinkLocalNativeActorJoin;
+  readonly onAcceptedJoinCompletionFailure: ZLinkActorJoinCoordinator['onAcceptedJoinCompletionFailure'];
 
   messageFlow(): import('../diagnostics/message-flow').ZLinkMessageFlowTracer | undefined {
     return this.options.messageFlow?.();
   }
 
   constructor(private readonly options: ZLinkActorNativeJoinCoordinatorOptions) {
+    this.onAcceptedJoinCompletionFailure = options.onAcceptedJoinCompletionFailure;
     this.localJoin = new ZLinkLocalNativeActorJoin({
       locationLifecycle: options.locationLifecycle,
+      invalidateSpotRouteIfMatches: (used) =>
+        options.spotRouteResolver?.invalidateIfMatches?.(used),
       localSpotJoin: options.localSpotJoin,
       localEntryJoin: options.localEntryJoin,
       localSourceLeave: options.localSourceLeave,
@@ -130,21 +145,35 @@ export class ZLinkActorNativeJoinCoordinator implements ZLinkActorJoinCoordinato
       node.createActor(actor.context.actorId);
     state.setNativeActorRef(actorRef as never);
     const meshName = state.meshName ?? actor.context.meshName;
-    const entrySpotId = this.options.entrySpotIdProvider?.(meshName);
-    let resolvedTarget: Awaited<ReturnType<ZLinkSpotRouteResolver['resolve']>> | undefined;
-    resolvedTarget =
+    let entrySpotId: string | undefined;
+    if (
+      nodeRid === undefined &&
+      state.spotId !== undefined &&
+      this.options.selectEntrySpot !== undefined
+    ) {
+      const selected =
+        state.actorType === undefined
+          ? undefined
+          : await this.options.selectEntrySpot(meshName, state.actorType, signal);
+      entrySpotId = selected?.entrySpotId;
+      if (entrySpotId === undefined) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+          'No compatible Entry Spot target is available.'
+        );
+      }
+    } else {
+      entrySpotId = this.options.entrySpotIdProvider?.(meshName);
+    }
+    const target =
       entrySpotId === undefined
         ? undefined
         : await this.options.spotRouteResolver?.resolve(entrySpotId, signal);
-    // The caller may carry the Entry node from the previous membership.
-    // Entry placement can change while the Actor is in a User Spot, so the
-    // current authority route is the source of truth whenever it is available.
     const selectedNodeRid =
-      resolvedTarget?.targetNodeRid ??
+      target?.targetNodeRid ??
       nodeRid ??
       state.entryNodeRid ??
       toFrameworkRoutingId(node.status().routingId);
-    const target = resolvedTarget;
     const result = await this.localJoin.joinEntrySpot(
       node,
       actor,

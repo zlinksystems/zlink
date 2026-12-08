@@ -59,6 +59,11 @@ final class WebSocketStreamConnectorTestServer implements Closeable {
                 executor);
     }
 
+    CompletableFuture<TcpStreamConnectorTestServer.ReceivedFrame> readApplicationFrameAsync() {
+        return TcpStreamConnectorTestServer.readApplicationFrameAsync(
+                this::readFrameAsync, this::sendAsync);
+    }
+
     CompletableFuture<Void> sendAsync(ZLinkStreamWireProtocol.Header header, byte[] payload) {
         return CompletableFuture.runAsync(
                 () -> {
@@ -66,7 +71,7 @@ final class WebSocketStreamConnectorTestServer implements Closeable {
                         byte[] encodedHeader = ZLinkStreamWireProtocol.encodeHeader(header);
                         byte[] frame =
                                 ZLinkStreamWireProtocol.encodeFrame(
-                                        encodedHeader, payload, 64 * 1024);
+                                        encodedHeader, payload);
                         writeBinaryMessage(socket().getOutputStream(), frame);
                     } catch (Exception ex) {
                         throw new RuntimeException(ex);
@@ -94,7 +99,6 @@ final class WebSocketStreamConnectorTestServer implements Closeable {
                 Duration.ofSeconds(1),
                 1,
                 Duration.ofSeconds(1),
-                64 * 1024,
                 false,
                 Duration.ofMillis(25),
                 Duration.ofMillis(500),

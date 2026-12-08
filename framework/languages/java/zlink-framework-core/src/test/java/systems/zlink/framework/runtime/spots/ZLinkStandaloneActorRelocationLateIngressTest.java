@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageContext;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
@@ -14,11 +15,16 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
+import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
+import systems.zlink.framework.streams.ZLinkStreamCodec;
+import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -74,7 +80,7 @@ final class ZLinkStandaloneActorRelocationLateIngressTest {
                             root,
                             (lane, record) -> CompletableFuture.completedFuture(null));
             var failure = new CompletableFuture<Throwable>();
-            var reply = new CompletableFuture<String>();
+            var reply = new CompletableFuture<List<byte[]>>();
             assertTrue(
                     owner.acceptIngress(
                             staged,
@@ -85,12 +91,11 @@ final class ZLinkStandaloneActorRelocationLateIngressTest {
                                     Map.of(),
                                     "{\"value\":\"late\"}".getBytes(StandardCharsets.UTF_8)),
                             parts -> {
-                                assertEquals(1, parts.size());
-                                try (var message = parts.getFirst()) {
+                                try {
                                     reply.complete(
-                                            new ZLinkJsonMessageSerializer()
-                                                    .deserializeBorrowed(
-                                                            message.dataBuffer(), String.class));
+                                            parts.stream().map(Message::toByteArray).toList());
+                                } finally {
+                                    parts.forEach(Message::close);
                                 }
                             },
                             failure::complete));
@@ -108,7 +113,24 @@ final class ZLinkStandaloneActorRelocationLateIngressTest {
                 terminal.toCompletableFuture()
                         .get(WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
             }
-            assertEquals("late", reply.join());
+            var parts = reply.get(WAIT_SECONDS, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(1, parts.size());
+            var frame = ZLinkStreamFrameCodec.tryDecode(parts.getFirst());
+            assertTrue(
+                    frame.isPresent(),
+                    () ->
+                            "staged Actor reply must contain a STREAM frame, bytes="
+                                    + HexFormat.of().formatHex(parts.getFirst()));
+            var header = ZLinkStreamHeaderCodec.decodeOrPlain(frame.orElseThrow().header());
+            assertEquals(ZLinkStreamMessageKind.RESPONSE, header.kind());
+            assertEquals(ZLinkStreamCodec.JSON, header.codec());
+            assertEquals("", header.packetName());
+            try (Message payload = Message.from(frame.orElseThrow().body())) {
+                assertEquals(
+                        "late",
+                        new ZLinkJsonMessageSerializer()
+                                .deserializeBorrowed(payload.dataBuffer(), String.class));
+            }
             assertFalse(failure.isDone());
         }
     }

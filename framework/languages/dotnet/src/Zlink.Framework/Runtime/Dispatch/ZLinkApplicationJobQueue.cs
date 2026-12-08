@@ -161,7 +161,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
 {
     private readonly ZLinkStateLane _lane = new();
     private readonly ILogger<ZLinkApplicationJobQueue>? _logger;
-    private readonly Action<Exception>? _loggerFailureReporter;
+    private readonly ZLinkTelemetrySubmission _telemetrySubmission;
+    private readonly ZLinkRuntimeErrorSink? _loggerFailureSink;
     private readonly TimeProvider _timeProvider;
     private readonly LinkedList<Waiter> _waiters = new();
     private readonly ZLinkApplicationJobQueueCapacity _capacity;
@@ -189,7 +190,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         TimeProvider? timeProvider = null,
         Action<Exception>? receiveFlowFailureReporter = null,
         ILogger<ZLinkApplicationJobQueue>? logger = null,
-        Action<Exception>? loggerFailureReporter = null
+        ZLinkTelemetrySubmission? telemetrySubmission = null,
+        ZLinkRuntimeErrorSink? loggerFailureSink = null
     )
     {
         if (capacity.EffectiveMaxQueuedApplicationJobs is 0 or > int.MaxValue)
@@ -201,7 +203,8 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         _capacity = capacity;
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger;
-        _loggerFailureReporter = loggerFailureReporter;
+        _loggerFailureSink = loggerFailureSink;
+        _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _receiveFlowController = new ZLinkReceiveFlowController(receiveFlowFailureReporter);
     }
 
@@ -210,7 +213,7 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
         ZLinkApplicationJobOrigin origin
     )
     {
-        // Queue-turn and failure-reporter exceptions keep their synchronous delivery.
+        // Queue-turn exceptions keep their synchronous delivery.
         return ClaimAsync(AcquireBatchAsync(1, cancellationToken, origin));
 
         static async ValueTask<ZLinkApplicationJobQueueLease> ClaimAsync(
@@ -681,20 +684,23 @@ internal sealed class ZLinkApplicationJobQueue : IDisposable
 
     private void LogLocalBacklog(ulong localWaiters)
     {
-        try
-        {
-            _logger?.LogWarning(
-                "zlink.runtime.host.local_job_backlog_exceeded source_kind={source_kind} source_name={source_name} local_waiters={local_waiters} effective_maximum={effective_maximum}",
+        if (_logger is null)
+            return;
+
+        _telemetrySubmission.LogDiagnostic(
+            _logger,
+            LogLevel.Warning,
+            default,
+            null,
+            "zlink.runtime.host.local_job_backlog_exceeded source_kind={source_kind} source_name={source_name} local_waiters={local_waiters} effective_maximum={effective_maximum}",
+            [
                 "host",
                 "zlink.runtime.host",
                 localWaiters,
-                _capacity.EffectiveMaxQueuedApplicationJobs
-            );
-        }
-        catch (Exception error)
-        {
-            _loggerFailureReporter?.Invoke(error);
-        }
+                _capacity.EffectiveMaxQueuedApplicationJobs,
+            ],
+            _loggerFailureSink?.CaptureUnhandledCallbackReporter()
+        );
     }
 
     private void RecordCompletedWaitUnderLock(Waiter waiter)

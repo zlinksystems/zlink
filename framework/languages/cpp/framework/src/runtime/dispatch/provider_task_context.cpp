@@ -129,7 +129,7 @@ void close_completion_owner (std::shared_ptr<void> &state)
     state.reset ();
 }
 
-completion_dispatcher_borrow_t borrow_completion_dispatcher ()
+completion_dispatcher_borrow_t try_borrow_completion_dispatcher ()
 {
     if (completion_owner)
         return completion_owner->dispatcher;
@@ -140,10 +140,15 @@ completion_dispatcher_borrow_t borrow_completion_dispatcher ()
     }
     const std::lock_guard lock (completion_creation_mutex);
     const auto dispatcher = active_completion_dispatcher.lock ();
-    if (!dispatcher)
-        throw framework_exception_t (framework_error_kind_t::invalid_operation,
-                                     "asynchronous completion requires a live completion owner");
-    return dispatcher->shared_from_this ();
+    return dispatcher ? dispatcher->shared_from_this () : completion_dispatcher_borrow_t{};
+}
+
+completion_dispatcher_borrow_t borrow_completion_dispatcher ()
+{
+    if (auto dispatcher = try_borrow_completion_dispatcher ())
+        return dispatcher;
+    throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                 "asynchronous completion requires a live completion owner");
 }
 
 std::weak_ptr<completion_dispatcher_t> observe_completion_dispatcher ()
@@ -169,13 +174,14 @@ bool can_reuse_completion_turn (bool known_runtime_worker,
            && !current_wait_owner_token.stop_possible ();
 }
 
-void dispatch_completion (std::function<void ()> work,
-                          bool inline_allowed,
-                          const void *owner,
-                          completion_dispatcher_borrow_t dispatcher)
+namespace
 {
-    if (!work)
-        return;
+template <typename Work>
+void dispatch_completion_work (Work work,
+                               bool inline_allowed,
+                               const void *owner,
+                               completion_dispatcher_borrow_t dispatcher)
+{
     if (inline_allowed || (owner == nullptr && can_reuse_completion_turn ())) {
         work ();
         return;
@@ -187,6 +193,45 @@ void dispatch_completion (std::function<void ()> work,
                                             dispatcher};
         work ();
     });
+}
+} // namespace
+
+void dispatch_completion (std::function<void ()> work,
+                          bool inline_allowed,
+                          const void *owner,
+                          completion_dispatcher_borrow_t dispatcher)
+{
+    if (work)
+        dispatch_completion_work (std::move (work), inline_allowed, owner, std::move (dispatcher));
+}
+
+void dispatch_completion (const std::shared_ptr<task_wait_registration_t> &waiter,
+                          std::shared_ptr<void> lifetime,
+                          bool inline_allowed,
+                          completion_dispatcher_borrow_t dispatcher)
+{
+    dispatch_completion_work (
+      [waiter, lifetime = std::move (lifetime)] {
+          (void) lifetime; // Keep the terminal result alive through delivery.
+          waiter->resume (false);
+      },
+      inline_allowed, nullptr, std::move (dispatcher));
+}
+
+task_t<void> lane_completion_waiter_t::task () const
+{
+    // The task registration owns delivery, including cancellation when a
+    // dispatcher rejects a continuation after shutdown.
+    return with_task_resume_scheduler (
+      _completion.task (),
+      [owner = this, dispatcher = _dispatcher] (std::function<void ()> continuation) {
+          dispatch_completion (std::move (continuation), false, owner, dispatcher);
+      });
+}
+
+void lane_completion_waiter_t::complete (result_t<void> result)
+{
+    _completion.complete (std::move (result));
 }
 
 std::size_t completion_dispatcher_worker_count () noexcept

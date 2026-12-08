@@ -104,10 +104,10 @@ jobs:
         node-version:
           - 20
           - 22
-        # PR-stage queue checks (queue_checks_only) run linux-x64 only. main queue
-        # batches add linux-arm64. Hosted macOS arm64 capacity runs out often enough
+        # PR-stage queue checks and main queue batches run linux-x64 only: batches share
+        # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
         # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || startsWith(github.ref_name, 'mergify/merge-queue/') && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","core_platform":"linux-arm64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","core_platform":"linux-arm64"},{"name":"darwin-arm64","runner":"macos-15","core_platform":"macos-arm64"}]') }}
+        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || startsWith(github.ref_name, 'mergify/merge-queue/') && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","core_platform":"linux-arm64"},{"name":"darwin-arm64","runner":"macos-15","core_platform":"macos-arm64"}]') }}
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
         include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only || startsWith(github.ref_name, 'mergify/merge-queue/')) && '[]' || '[{"node-version":20,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}},{"node-version":22,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}}]') }}
 
@@ -168,32 +168,14 @@ jobs:
       # build-essential meta package only added a dependency on the apt mirrors.
       - name: Check the Linux native toolchain
         if: startsWith(matrix.target.name, 'linux-')
-        run: gcc --version && g++ --version && make --version
+        run: bash scripts/ci/check-native-toolchain.sh
 
       - name: Prepare the Core release runtime for this platform
         id: core
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          binding_version=$(node -p "require('./framework/languages/node/packages/framework/package.json').dependencies['@zlink-systems/zlink']")
-          # The binding package version and the Core release it embeds differ
-          # (binding 0.17.6 ships Core 0.17.5); the Core version is owned by VERSION.
-          core_version=$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)
-          core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
-            --version "${core_version}" \
-            --platform "${{ matrix.target.core_platform }}" \
-            --cache-dir .artifacts/core-release)
-          if [ "${RUNNER_OS}" = "Windows" ]; then
-            core_prefix=$(cygpath -w "${core_prefix}")
-            # The binding's Windows loader searches ZLINK_CORE_PREFIX\bin.
-            echo "ZLINK_CORE_PREFIX=${core_prefix}" >> "${GITHUB_ENV}"
-            echo "${core_prefix}\\bin" >> "${GITHUB_PATH}"
-          fi
-          echo "ZLINK_CORE_SOURCE=release" >> "${GITHUB_ENV}"
-          echo "ZLINK_CORE_PACKAGE_PREFIX=${core_prefix}" >> "${GITHUB_ENV}"
-          echo "prefix=${core_prefix}" >> "${GITHUB_OUTPUT}"
-          echo "binding_version=${binding_version}" >> "${GITHUB_OUTPUT}"
+        run: bash scripts/ci/framework-node-core-runtime.sh "${{ matrix.target.core_platform }}"
 
       - name: Build the checkout Node binding package
         uses: ./.github/actions/node-binding-package
@@ -205,34 +187,16 @@ jobs:
         env:
           # Git Bash: make ln -s create a real symlink for the compiler bootstrap.
           MSYS: winsymlinks:nativestrict
-        run: |
-          # The workspace manifest pins http-client to a local tarball; build its
-          # dist with the same bootstrap the local-package flow uses, fed by the
-          # checkout-built local binding tarball.
-          version="${{ steps.core.outputs.binding_version }}"
-          mkdir -p .artifacts/wsl/npm
-          bash scripts/local-package/http-client/build-wsl.sh node
-          tar tzf .artifacts/wsl/npm/zlink-systems-http-client-*.tgz > "${RUNNER_TEMP}/http-client-files.txt"
-          grep -q 'package/dist/index.js' "${RUNNER_TEMP}/http-client-files.txt"
+        run: bash scripts/ci/framework-node-http-client.sh .artifacts/wsl
 
       - name: Pin framework install to the checkout Node binding package
         working-directory: framework/languages/node
         shell: bash
-        run: |
-          version="${{ steps.core.outputs.binding_version }}"
-          export BINDING_VERSION="${version}"
-          node - <<'NODE'
-          const fs = require('node:fs');
-          const file = 'package.json';
-          const packageJson = JSON.parse(fs.readFileSync(file, 'utf8'));
-          packageJson.dependencies['@zlink-systems/zlink'] = `file:../../../.artifacts/wsl/npm/zlink-systems-zlink-${process.env.BINDING_VERSION}.tgz`;
-          fs.writeFileSync(file, `${JSON.stringify(packageJson, null, 2)}\n`);
-          NODE
-          BINDING_VERSION="${version}" npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+        run: bash ../../../scripts/ci/framework-node-pin-binding.sh "${{ steps.core.outputs.binding_version }}"
 
       - name: Install framework dependencies
         working-directory: framework/languages/node
-        run: npm ci
+        run: bash ../../../scripts/ci/framework-node-install.sh
 
       - name: Cache Chromium for browser connector E2E
         if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')
@@ -285,29 +249,128 @@ jobs:
         if: startsWith(matrix.target.name, 'linux-')
         uses: ./.github/actions/test-redis
 
+      # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
+      # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
+      # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
+      # gate at them. linux-arm64 keeps skipping.
+      - name: Build the Core UDP issuer and the connect token addons
+        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
+        shell: bash
+        run: |
+          temp="${RUNNER_TEMP}"
+          if [ "${RUNNER_OS}" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install --yes libssl-dev
+          elif [ "${RUNNER_OS}" = Windows ]; then
+            temp="$(cygpath -m "${RUNNER_TEMP}")"
+          fi
+          native="${temp}/zlink-udp-native"
+          bash scripts/ci/framework-node-udp-native.sh "${temp}/zlink-udp-build" "${native}"
+          echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
+
+      # Samples stay out of CI on purpose (CONTRIBUTING.md, doc/building/release-pipeline.md):
+      # `npm run test:samples` (scripts/gate/framework-gate.sh) and
+      # `npm --prefix samples/ZoneWorld test` run them locally, after the ZoneWorld sample build.
+      # The C++ nightly job owns the live etcd conformance matrix.
       - name: Run Node framework release gate
         working-directory: framework/languages/node
         run: npm run verify:ci
+
+      # The release gate reports a skipped suite as a pass, so run the connect token tests,
+      # including the bundled-folder load and missing-addon error tests, again and fail on any skip.
+      - name: Require the connect token tests to run without skips
+        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
+        working-directory: framework/languages/node
+        shell: bash
+        run: |
+          test -n "${ZLINK_UDP_NATIVE_DIR}"
+          node --test --test-reporter=tap test/contract/stream-connect-token-*.test.js | tee "${RUNNER_TEMP}/connect-token-tap.txt"
+          if grep -E "# SKIP|# TODO" "${RUNNER_TEMP}/connect-token-tap.txt"; then
+            echo "::error::connect token tests were skipped"
+            exit 1
+          fi
+          grep -qx "# fail 0" "${RUNNER_TEMP}/connect-token-tap.txt"
+          grep -qE "^# pass [1-9]" "${RUNNER_TEMP}/connect-token-tap.txt"
+          # The real TLS and WSS end-to-end test (stream-connect-token-tls-wss.test.js) must have run.
+          for scheme in tls wss; do
+            grep -qE "^ *ok [0-9]+ - ${scheme}: a token is accepted once" "${RUNNER_TEMP}/connect-token-tap.txt" \
+              || { echo "::error::the ${scheme} connect token test did not pass"; exit 1; }
+          done
+
+      - name: Run Node M6B runtime gate
+        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+        working-directory: framework/languages/node
+        run: npm run verify:m6b-runtime
 
       - name: Run Node M6C runtime gate
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
         working-directory: framework/languages/node
         run: npm run verify:m6c-runtime
 
+      # Contract sets that ran in no CI step before #5865.
+      - name: Run Node M6A runtime gate
+        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+        working-directory: framework/languages/node
+        run: npm run verify:m6a-runtime
+
+      - name: Run Node M5 foundation gate
+        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+        working-directory: framework/languages/node
+        run: npm run verify:m5-foundation
+
+      - name: Run Node context type contract
+        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+        working-directory: framework/languages/node
+        run: npm run verify:context-contract
+
+      - name: Run the tutorial StreamClient receiving check
+        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+        working-directory: framework/languages/node/tutorial/StreamClient
+        # The tutorial pins the release version, which is not on npm until the
+        # release is published. Install the checkout packages instead.
+        run: |
+          pack_dir="$(mktemp -d)"
+          for package_dir in stream-wire stream-connector framework-codec-protobuf; do
+            npm pack --silent "../../packages/${package_dir}" --pack-destination "${pack_dir}" >/dev/null
+          done
+          npm install --no-save --no-audit --no-fund "${pack_dir}"/*.tgz
+          npm run receiving:check
+
+      # Packs every published workspace package and installs the tarballs into
+      # empty consumer projects (no workspace, no NODE_PATH, no checkout proto).
+      - name: Verify packed Node packages in clean consumers
+        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+        working-directory: framework/languages/node
+        run: bash scripts/verify_packaged_contract.sh
+
+      - name: Build and test Node framework perf
+        if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
+        working-directory: framework/languages/node/perf
+        # Local mode links the checkout packages and resolves the rest from the
+        # workspace node_modules, so the release pins are never fetched from npm.
+        run: |
+          npm --prefix .. run use:bindings-source
+          export ZLINK_PERF_FRAMEWORK_VERSION="$(node -p 'require("../packages/framework/package.json").version')"
+          export ZLINK_PERF_PACKAGE_SOURCE=local
+          npm run build
+          node --test tests/{local-streams,message-flow-logging,perf}.test.cjs
+
       # The browser build rewrites the committed WebGL bundle, so the bundle
       # check inside the gate always sees a fresh file. A diff here means the
       # source changed without the regenerated bundle being committed.
       - name: Verify the build left the committed WebGL bundle unchanged
-        run: git diff --exit-code -- framework/languages/unity/com.zlink.stream-connector.webgl
+        run: bash scripts/ci/framework-node-webgl-diff.sh
 
       - name: Run actual Chromium Stream Connector E2E
         if: matrix.node-version == 22 && (matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64')
         working-directory: framework/languages/node
         run: npm run test:browser
 
-      - name: Stop Redis for Redis-backed tests
+      - name: Collect diagnostics and stop Redis
         if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        run: docker rm -f "${ZLINK_TEST_REDIS_CONTAINER}"
+        uses: ./.github/actions/test-redis-cleanup
+        with:
+          job-status: ${{ job.status }}
 
   framework-node-cross-language:
     if: ${{ !inputs.skip_tests }}
@@ -336,48 +399,18 @@ jobs:
           dotnet-version: 8.0.x
 
       - name: Check the native toolchain
-        run: gcc --version && g++ --version && make --version
+        run: bash scripts/ci/check-native-toolchain.sh
 
       - name: Prepare the Core release runtime
         id: core
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          binding_version=$(node -p "require('./framework/languages/node/packages/framework/package.json').dependencies['@zlink-systems/zlink']")
-          core_version=$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)
-          core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
-            --version "${core_version}" \
-            --platform linux-x64 \
-            --cache-dir .artifacts/core-release)
-          echo "ZLINK_CORE_SOURCE=release" >> "${GITHUB_ENV}"
-          echo "ZLINK_CORE_PACKAGE_PREFIX=${core_prefix}" >> "${GITHUB_ENV}"
-          echo "ZLINK_LIBRARY_PATH=${core_prefix}/lib/libzlink.so.${core_version}" >> "${GITHUB_ENV}"
-          echo "binding_version=${binding_version}" >> "${GITHUB_OUTPUT}"
-          echo "prefix=${core_prefix}" >> "${GITHUB_OUTPUT}"
-          echo "core_version=${core_version}" >> "${GITHUB_OUTPUT}"
+        run: bash scripts/ci/framework-node-cross-core.sh
 
       - name: Prepare the .NET local packages for the cross-language test host
         shell: bash
-        run: |
-          package_root="${GITHUB_WORKSPACE}/.artifacts/wsl"
-          nuget_source="${package_root}/nuget"
-          mkdir -p "${nuget_source}"
-          binding_version=$(sed -n 's/^ZLINK_BINDING_VERSION=//p' bindings/dotnet/VERSION)
-          core_version="${{ steps.core.outputs.core_version }}"
-          core_prefix="${{ steps.core.outputs.prefix }}"
-          dotnet pack bindings/dotnet/src/Zlink/Zlink.csproj \
-            -c Release \
-            -o "${nuget_source}" \
-            "-p:ZLinkCoreVersion=${core_version}" \
-            "-p:ZLinkCoreSource=local" \
-            "-p:ZLinkLinuxX64NativeRoot=${core_prefix}/lib" \
-            "-p:ZLinkCoreProvenancePath=${core_prefix}/share/zlink/core-package-provenance.json"
-          test -s "${nuget_source}/Zlink.${binding_version}.nupkg" \
-            || { echo "::error::Local Zlink ${binding_version} package was not created" >&2; exit 1; }
-          dotnet pack framework/languages/dotnet/src/Zlink.HttpClient/Zlink.HttpClient.csproj -c Release -o "${nuget_source}"
-          echo "ZLINK_LOCAL_PACKAGE_ROOT=${package_root}" >> "${GITHUB_ENV}"
-          echo "ZLinkLocalPackageRoot=${package_root}" >> "${GITHUB_ENV}"
+        run: bash scripts/ci/framework-node-cross-dotnet.sh "${{ steps.core.outputs.core_version }}" "${{ steps.core.outputs.prefix }}"
 
       - name: Build the checkout Node binding package
         uses: ./.github/actions/node-binding-package
@@ -389,33 +422,11 @@ jobs:
         env:
           # Git Bash: make ln -s create a real symlink for the compiler bootstrap.
           MSYS: winsymlinks:nativestrict
-        run: |
-          # The workspace manifest pins http-client to a local tarball; build its
-          # dist with the same bootstrap the local-package flow uses, fed by the
-          # checkout-built local binding tarball.
-          version="${{ steps.core.outputs.binding_version }}"
-          package_root="${ZLINK_LOCAL_PACKAGE_ROOT}"
-          npm_root="${package_root}/npm"
-          mkdir -p "${npm_root}"
-          ZLINK_LOCAL_PACKAGE_ROOT="${package_root}" bash scripts/local-package/http-client/build-wsl.sh node
-          tar tzf "${npm_root}"/zlink-systems-http-client-*.tgz > "${RUNNER_TEMP}/http-client-files.txt"
-          grep -q 'package/dist/index.js' "${RUNNER_TEMP}/http-client-files.txt"
+        run: bash scripts/ci/framework-node-http-client.sh "${ZLINK_LOCAL_PACKAGE_ROOT}"
 
       - name: Install and build the Node framework workspace
         working-directory: framework/languages/node
-        run: |
-          version="${{ steps.core.outputs.binding_version }}"
-          export BINDING_VERSION="${version}"
-          node - <<'NODE'
-          const fs = require('node:fs');
-          const file = 'package.json';
-          const packageJson = JSON.parse(fs.readFileSync(file, 'utf8'));
-          packageJson.dependencies['@zlink-systems/zlink'] = `file:../../../.artifacts/wsl/npm/zlink-systems-zlink-${process.env.BINDING_VERSION}.tgz`;
-          fs.writeFileSync(file, `${JSON.stringify(packageJson, null, 2)}\n`);
-          NODE
-          BINDING_VERSION="${version}" npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          npm ci
-          npm run build
+        run: bash ../../../scripts/ci/framework-node-cross-install.sh "${{ steps.core.outputs.binding_version }}"
 
       - name: Cache Chromium for browser connector E2E
         uses: ./.github/actions/main-cache

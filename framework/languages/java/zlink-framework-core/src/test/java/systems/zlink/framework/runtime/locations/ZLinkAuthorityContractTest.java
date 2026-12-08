@@ -37,6 +37,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkObjectReserveResu
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
@@ -209,7 +210,12 @@ final class ZLinkAuthorityContractTest {
 
         @Override
         public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
-                ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+                ZLinkAggregateFence fence,
+                java.util.List<ZLinkRelocationReplyRow> acceptedReplies,
+                ZLinkStoreCancellation cancellation,
+                String representativeKey,
+                long targetAttemptGeneration,
+                String representativeStoreVersion) {
             throw new AssertionError();
         }
 

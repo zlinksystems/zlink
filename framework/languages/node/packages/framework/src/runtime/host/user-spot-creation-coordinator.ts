@@ -1,3 +1,4 @@
+import { createObjectOperationDeadline } from './object-operation-deadline';
 import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import { createHash } from 'node:crypto';
 import {
@@ -26,6 +27,7 @@ import {
   wireReplyFailureException
 } from '../framework-errors-internal';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
+import type { ZLinkUserSpotClosingAuthority } from '../locations/spot-location-claims';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
 import type {
   ZLinkAuthoritySnapshot,
@@ -41,16 +43,12 @@ const DEFAULT_USER_SPOT_CLEANUP_TIMEOUT_MS = 1_000;
 const DEFAULT_USER_SPOT_POLL_INTERVAL_MS = 10;
 
 export interface ZLinkUserSpotCreationCoordinatorOptions {
-  readonly relocationPolicy?: (
-    meshName: string | undefined,
-    stableType: string
-  ) => import('../locations/internal-location-contracts').ZLinkObjectReserveRequest['actorRelocationPolicy'];
   readonly store: ZLinkObjectCreationStore & ZLinkAuthorityStore;
   readonly leaseTracker: Pick<ZLinkOwnerLeaseTracker, 'isOwnerTokenLive'>;
   readonly target: (
     request: Pick<ZLinkUserSpotCreationRequest, 'meshName' | 'stableType'>,
     signal?: AbortSignal,
-    excludedNodeRids?: ReadonlySet<string>
+    excludedHostRuns?: ReadonlyMap<string, bigint>
   ) => Promise<
     | {
         readonly meshName: string;
@@ -78,6 +76,10 @@ export interface ZLinkUserSpotCreationCoordinatorOptions {
   ) => void;
   /** Removes the committed Ready fence after the authority is deleted. */
   readonly forgetReadyRoute?: (meshName: string, route: ServiceDirectSpotRouteFence) => void;
+  readonly joinPendingClose?: (
+    record: ServiceUserSpotCloseRecord,
+    signal?: AbortSignal
+  ) => Promise<boolean> | undefined;
 }
 
 export interface ZLinkUserSpotCreationRequest {
@@ -131,37 +133,41 @@ export class ZLinkUserSpotCreationCoordinator {
   ): Promise<ZLinkUserSpotCreationResult> {
     const deadlineUnixMs = Date.now() + request.timeoutMs;
     const remainingMs = Math.max(0, deadlineUnixMs - Date.now());
-    const deadline = createDeadline(remainingMs, request.signal);
+    request.signal?.throwIfAborted();
+    const deadline = createObjectOperationDeadline(
+      remainingMs,
+      'User Spot creation',
+      request.signal
+    );
     const deadlineMs = performance.now() + remainingMs;
     const signal = deadline.signal;
-    signal.throwIfAborted();
     const sha256 = createHash('sha256').update(request.requestPayload).digest();
     const contentReference = encodeLocationCreationContent(request.requestPayload);
-    const excludedNodeRids = new Set<string>();
+    const excludedHostRuns = new Map<string, bigint>();
     let target: Awaited<ReturnType<ZLinkUserSpotCreationCoordinatorOptions['target']>>;
     let reserved: ZLinkObjectReserveResult;
     for (;;) {
+      let placement: ReturnType<ZLinkUserSpotCreationCoordinatorOptions['target']> | undefined;
+      const selectTarget = () =>
+        (placement ??= this.options.target(request, signal, excludedHostRuns).catch((error) => {
+          if (error instanceof ZLinkFrameworkException) throw error;
+          throw createInternalFrameworkException(
+            ZLinkFrameworkInternalErrorKind.RequestFailed,
+            'User Spot placement provider failed.',
+            false,
+            error
+          );
+        }));
       try {
-        const spot = await this.awaitReady(request, signal);
+        const spot = await this.awaitReady(request, signal, excludedHostRuns, selectTarget);
         if (spot !== undefined) {
           deadline.close();
           return { result: { spot, state: ZLinkSpotCreateState.Existing }, spot };
         }
+        target = await selectTarget();
       } catch (error) {
         deadline.close();
         throw error;
-      }
-      try {
-        target = await this.options.target(request, signal, excludedNodeRids);
-      } catch (error) {
-        deadline.close();
-        if (error instanceof ZLinkFrameworkException) throw error;
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RequestFailed,
-          'User Spot placement provider failed.',
-          false,
-          error
-        );
       }
       if (target === undefined) {
         try {
@@ -181,14 +187,6 @@ export class ZLinkUserSpotCreationCoordinator {
           true
         );
       }
-      if (excludedNodeRids.has(encodeRoutingIdStorageHex(target.nodeRid))) {
-        deadline.close();
-        throw createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
-          'No additional User Spot placement target is ready.',
-          true
-        );
-      }
       const owner = target.owner;
       const authorityTarget = {
         meshName: target.meshName,
@@ -200,10 +198,6 @@ export class ZLinkUserSpotCreationCoordinator {
         reserved = await this.options.store.reserve(
           {
             key: { kind: 'user_spot', globalId: String(request.spotId) },
-            actorRelocationPolicy: this.options.relocationPolicy?.(
-              target.meshName,
-              request.stableType
-            ),
             intent: {
               stableType: request.stableType,
               requestContentReference: contentReference,
@@ -249,9 +243,12 @@ export class ZLinkUserSpotCreationCoordinator {
         (reserved.kind === 'conflict' && reserved.current.kind === 'snapshot')
       )
         continue;
-      if (reserved.kind === 'placementCapacityExhausted') continue;
-      if (!(reserved.kind === 'conflict' && reserved.current.kind === 'missing')) break;
-      excludedNodeRids.add(encodeRoutingIdStorageHex(target.nodeRid));
+      if (
+        reserved.kind !== 'placementCapacityExhausted' &&
+        !(reserved.kind === 'conflict' && reserved.current.kind === 'missing')
+      )
+        break;
+      excludedHostRuns.set(encodeRoutingIdStorageHex(target.nodeRid), target.nodeGeneration);
     }
 
     if (reserved.kind === 'typeMismatch') {
@@ -303,7 +300,7 @@ export class ZLinkUserSpotCreationCoordinator {
     spot: SpotRef,
     closeOwner: (
       current: SpotRef,
-      beginAuthority: (onCommitted: () => void) => Promise<{ release(): Promise<void> }>
+      beginAuthority: (onCommitted: () => void) => Promise<ZLinkUserSpotClosingAuthority>
     ) => Promise<boolean>,
     signal?: AbortSignal
   ): Promise<boolean> {
@@ -320,7 +317,7 @@ export class ZLinkUserSpotCreationCoordinator {
   async beginOwnerClose(
     spot: SpotRef,
     onCommitted: () => void
-  ): Promise<{ release(): Promise<void> } | undefined> {
+  ): Promise<ZLinkUserSpotClosingAuthority | undefined> {
     const resolved = await this.resolveCloseTarget(spot);
     if (resolved === undefined) return undefined;
     const spotId = String(spot.spotId);
@@ -569,8 +566,9 @@ export class ZLinkUserSpotCreationCoordinator {
       const publicationCleanup = await Promise.allSettled([
         Promise.resolve().then(() => local?.publication?.abort())
       ]);
-      const cleanupDeadline = createDeadline(
-        this.options.cleanupTimeoutMs ?? DEFAULT_USER_SPOT_CLEANUP_TIMEOUT_MS
+      const cleanupDeadline = createObjectOperationDeadline(
+        this.options.cleanupTimeoutMs ?? DEFAULT_USER_SPOT_CLEANUP_TIMEOUT_MS,
+        'User Spot creation'
       );
       const cleanupSignal = cleanupDeadline.signal;
       const cleanup = await Promise.allSettled([
@@ -614,12 +612,14 @@ export class ZLinkUserSpotCreationCoordinator {
     record: ServiceUserSpotCloseRecord,
     closeOwner: (
       spot: SpotRef,
-      beginAuthority: (onCommitted: () => void) => Promise<{ release(): Promise<void> }>,
+      beginAuthority: (onCommitted: () => void) => Promise<ZLinkUserSpotClosingAuthority>,
       signal?: AbortSignal
     ) => Promise<boolean>,
     signal?: AbortSignal,
     canResume?: (spot: SpotRef) => boolean
   ): Promise<boolean> {
+    const joined = this.options.joinPendingClose?.(record, signal);
+    if (joined !== undefined) return await joined;
     const key = encodeAuthorityKey('user_spot', record.target.spotId);
     const current = await this.options.store.readAuthority(key, signal);
     if (current.kind === 'missing') return false;
@@ -654,9 +654,12 @@ export class ZLinkUserSpotCreationCoordinator {
     current: ZLinkAuthoritySnapshot,
     spotId: string,
     onCommitted: () => void
-  ): Promise<{ release(): Promise<void> }> {
+  ): Promise<ZLinkUserSpotClosingAuthority> {
     const closing = await this.beginClosing(key, current, spotId);
     const authority = {
+      authorityOwnerGeneration: current.authorityOwnerGeneration,
+      readyStoreVersion: current.storeVersion.value,
+      closingStoreVersion: closing.storeVersion.value,
       release: async () => {
         this.forgetReadyRoute(spotId as RoutingId, current);
         const deleted = await this.options.store.compareExchangeAuthority(
@@ -726,13 +729,17 @@ export class ZLinkUserSpotCreationCoordinator {
 
   private async awaitReady(
     request: ZLinkUserSpotCreationRequest,
-    signal: AbortSignal
+    signal: AbortSignal,
+    excludedHostRuns: Map<string, bigint>,
+    selectTarget: () => ReturnType<ZLinkUserSpotCreationCoordinatorOptions['target']>
   ): Promise<SpotRef | undefined> {
     const key = encodeAuthorityKey('user_spot', String(request.spotId));
     for (;;) {
       signal.throwIfAborted();
       const current = await this.options.store.readAuthority(key, signal);
       if (current.kind === 'missing') return undefined;
+      // This authority may release its reservation before the next placement attempt.
+      excludedHostRuns.clear();
       if (request.generatedIdentity === true) throw spotIdConflict(request.spotId);
       if (
         current.allocation.objectKind !== 'user_spot' ||
@@ -758,15 +765,25 @@ export class ZLinkUserSpotCreationCoordinator {
             'User Spot creation requires repository ended-owner release support.'
           );
         }
+        const target = current.allocation.state === 'active' ? await selectTarget() : undefined;
         if (
-          await release.call(this.options.store, key, current.storeVersion.value, signal, {
-            key: { kind: 'user_spot', globalId: String(request.spotId) },
-            intent: { stableType: request.stableType },
-            actorRelocationPolicy: this.options.relocationPolicy?.(
-              request.meshName,
-              request.stableType
-            )
-          })
+          await release.call(
+            this.options.store,
+            key,
+            current.storeVersion.value,
+            signal,
+            target === undefined
+              ? undefined
+              : {
+                  key: { kind: 'user_spot', globalId: String(request.spotId) },
+                  intent: { stableType: request.stableType },
+                  target: {
+                    meshName: target.meshName,
+                    nodeRid: target.nodeRid,
+                    nodeLifecycleGeneration: target.nodeGeneration
+                  }
+                }
+          )
         )
           continue;
         const confirmed = await this.options.store.readAuthority(key, signal);
@@ -1108,36 +1125,6 @@ function remoteUserSpotFailure(
     failureCode,
     `${message} terminalResult=${terminalResult}, failureCode=${failureCode}.`
   );
-}
-
-function createDeadline(
-  timeoutMs: number,
-  parent?: AbortSignal
-): {
-  readonly signal: AbortSignal;
-  close(): void;
-} {
-  const controller = new AbortController();
-  const timeout = setTimeout(
-    () =>
-      controller.abort(
-        createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
-          'User Spot creation exceeded its end-to-end deadline.',
-          true
-        )
-      ),
-    timeoutMs
-  );
-  const abort = () => controller.abort(parent?.reason);
-  parent?.addEventListener('abort', abort, { once: true });
-  return {
-    signal: controller.signal,
-    close: () => {
-      clearTimeout(timeout);
-      parent?.removeEventListener('abort', abort);
-    }
-  };
 }
 
 function wait(delayMs: number, signal?: AbortSignal): Promise<void> {

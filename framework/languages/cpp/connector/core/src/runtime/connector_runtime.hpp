@@ -20,6 +20,7 @@
 #include <set>
 #include <string>
 #include <typeindex>
+#include <variant>
 #include <vector>
 
 namespace zlink::stream_connector::detail
@@ -38,12 +39,50 @@ class shared_runtime_t;
 bool stream_trace_enabled ();
 bool configure_shared_runtime_worker_count (std::size_t worker_count);
 
+using request_clock_t = std::chrono::steady_clock;
+
+// The request scheduler uses an absolute monotonic deadline.
+struct request_timing_t
+{
+    virtual ~request_timing_t () = default;
+    virtual request_clock_t::time_point now () const = 0;
+    virtual std::chrono::milliseconds admission_jitter () = 0;
+    // Scheduling returns a cancellation action without executing the operation inline.
+    virtual std::function<void ()> schedule (request_clock_t::time_point when,
+                                             std::function<void ()> operation) = 0;
+};
+
+using request_alarm_t =
+  std::variant<std::monostate, std::shared_ptr<boost::asio::steady_timer>, std::function<void ()>>;
+struct queued_admission_t
+{
+};
+using admission_wait_t =
+  std::variant<std::monostate, request_clock_t::time_point, queued_admission_t>;
+
+struct connection_admission_queue_t
+{
+    std::uint64_t registration_seq = 0;
+    std::uint64_t initiator = 0;
+    request_clock_t::time_point silence_at;
+    request_alarm_t silence_alarm;
+};
+
+enum class read_state_t
+{
+    idle,
+    receiving,
+    ending
+};
+
 struct pending_write_t
 {
     std::vector<std::uint8_t> frame;
     std::function<void (result_t<void>)> callback;
     std::uint64_t write_id = 0;
     bool ready = true;
+    std::uint64_t retry_request_id = 0;
+    std::uint64_t admission_enqueue_seq = 0;
 };
 
 struct pending_request_t
@@ -51,12 +90,20 @@ struct pending_request_t
     std::uint64_t write_id = 0;
     packet_t packet;
     std::function<void (result_t<request_reply_t>)> callback;
-    std::shared_ptr<boost::asio::steady_timer> timeout_timer;
     // Internal sync-over-async bridges set this: their callback only resolves
     // a promise, so it must run directly instead of riding the user delivery
     // queue (which the blocked caller can never dispatch in queued mode).
     bool deliver_direct = false;
     std::shared_ptr<std::vector<std::uint64_t>> reply_hook_ids;
+    std::optional<actor_binding_ref_t> actor_binding;
+    std::weak_ptr<stream_connection_t> connection;
+    std::string correlation_id;
+    std::uint64_t attempt_seq = 0;
+    request_clock_t::time_point deadline;
+    std::chrono::milliseconds max_admission_wait{0};
+    std::optional<request_clock_t::time_point> first_rejection;
+    admission_wait_t admission_wait;
+    request_alarm_t timeout_alarm;
 };
 
 /* Lock order for connector_state_t (see the mutex members below).
@@ -155,7 +202,11 @@ class connector_state_t : public std::enable_shared_from_this<connector_state_t>
     connection_state_t state = connection_state_t::created;
     std::uint64_t next_request_seq = 1;
     std::uint64_t next_wait_id = 1;
+    // The first sequence identifies the logical request. Only active retries need an index.
     std::map<std::uint64_t, pending_request_t> pending_requests;
+    std::map<std::uint64_t, std::uint64_t> request_attempts;
+    std::unique_ptr<request_timing_t> request_timing;
+    std::optional<connection_admission_queue_t> admission_queue;
     std::map<std::uint64_t, pending_wait_t> pending_waits;
     /* Bumped on every insertion into and removal from pending_waits. A matcher
      * that evaluates user predicates outside transport_mutex re-reads this
@@ -189,6 +240,11 @@ class connector_state_t : public std::enable_shared_from_this<connector_state_t>
       request_sending_handlers;
     std::vector<handler_entry_t<std::function<void (const reply_received_context_t &)>>>
       reply_received_handlers;
+    std::vector<handler_entry_t<std::function<void (const admission_waiting_context_t &)>>>
+      admission_waiting_handlers;
+    std::vector<handler_entry_t<std::function<void ()>>> admission_queued_handlers;
+    std::vector<handler_entry_t<std::function<void (std::int32_t, std::chrono::milliseconds)>>>
+      admission_position_handlers;
     std::vector<handler_entry_t<std::function<void (std::optional<close_reason_t>)>>>
       disconnected_handlers;
     std::vector<std::pair<std::uint16_t, std::shared_ptr<actor_t>>> actors_by_slot;
@@ -209,7 +265,7 @@ class connector_state_t : public std::enable_shared_from_this<connector_state_t>
      * outside a callback waits on lifecycle_changed for it. */
     bool close_completed = false;
     std::uint64_t next_write_id = 1;
-    bool read_in_progress = false;
+    read_state_t read_state = read_state_t::idle;
     // Last error that drove a disconnect/close transition. Synchronous waiters
     // that observe the transport already down report this instead of a generic
     // "not connected" when the pump consumed the inbound error first.
@@ -395,6 +451,39 @@ class callback_scope_t
   private:
     const connector_state_t *_previous;
 };
+/* While the scope is current on this thread, schedule_delivery keeps the
+ * Immediate callbacks of `state` instead of running them, and deliver() runs
+ * them in the order they were scheduled. The close work and connection_ended
+ * record their transition first and deliver after it, with no connector lock
+ * held. Neither waits for the callbacks to complete (stream-connector §7). */
+class deferred_delivery_scope_t
+{
+  public:
+    explicit deferred_delivery_scope_t (connector_state_t &state) :
+        state (state), previous (current)
+    {
+        current = this;
+    }
+    ~deferred_delivery_scope_t () { current = previous; }
+    deferred_delivery_scope_t (const deferred_delivery_scope_t &) = delete;
+    deferred_delivery_scope_t &operator= (const deferred_delivery_scope_t &) = delete;
+
+    void deliver ()
+    {
+        current = previous;
+        callback_scope_t scope (state);
+        for (auto &callback : callbacks) {
+            invoke_user_callback (state, "connector callback failed", callback);
+        }
+    }
+
+    connector_state_t &state;
+    std::vector<std::function<void ()>> callbacks;
+    inline static thread_local deferred_delivery_scope_t *current = nullptr;
+
+  private:
+    deferred_delivery_scope_t *previous;
+};
 void close_bound_actors (const std::shared_ptr<connector_state_t> &state);
 /* Queues the bound or unbound callbacks (`registry`) of one Actor event for the
  * handlers `handler_ids` registered when it happened (stream-connector §5.6). */
@@ -433,6 +522,10 @@ std::shared_ptr<boost::asio::steady_timer>
 post_runtime_operation_after (const std::shared_ptr<connector_state_t> &state,
                               std::chrono::milliseconds delay,
                               std::function<void ()> operation);
+std::shared_ptr<boost::asio::steady_timer>
+post_runtime_operation_at (const std::shared_ptr<connector_state_t> &state,
+                           request_clock_t::time_point when,
+                           std::function<void ()> operation);
 bool change_state (std::shared_ptr<connector_state_t> state,
                    connection_state_t next,
                    std::optional<error_t> error = std::nullopt,
@@ -448,13 +541,14 @@ std::vector<pending_wait_t> take_pending_waits_locked (connector_state_t &state)
 struct connection_operations_t
 {
     std::vector<std::function<void (result_t<void>)>> writes;
-    std::vector<std::uint64_t> requests;
+    std::vector<std::pair<std::uint64_t, error_code_t>> requests;
     std::vector<pending_wait_t> waits;
 };
 /* Caller holds transport_mutex. */
-connection_operations_t take_connection_operations_locked (connector_state_t &state);
-/* Fails every taken operation as Disconnected with `message`, delivered like
- * any other completion. Called with no connector lock held. */
+connection_operations_t take_connection_operations_locked (connector_state_t &state,
+                                                           bool malformed_admission_push = false);
+/* Delivers terminal results for the operations taken from the connection.
+ * Called with no connector lock held. */
 void fail_connection_operations (const std::shared_ptr<connector_state_t> &state,
                                  connection_operations_t operations,
                                  const std::string &message);
@@ -469,6 +563,7 @@ void fail_connection_operations (const std::shared_ptr<connector_state_t> &state
  * with no connector lock held. */
 bool connection_ended (const std::shared_ptr<connector_state_t> &state,
                        const error_t &error,
-                       const std::shared_ptr<stream_connection_t> &observed_connection);
+                       const std::shared_ptr<stream_connection_t> &observed_connection,
+                       bool malformed_admission_push = false);
 
 } // namespace zlink::stream_connector::detail

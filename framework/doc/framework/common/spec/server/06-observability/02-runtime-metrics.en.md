@@ -77,6 +77,14 @@ instrument and let the provider collect or discard the measurement. The common f
 count subscribers or add a metric-only on/off switch. How often values are read, and how they are
 aggregated and exported, belong to the provider under §1 and §11.
 
+**Records produced by closing happen before close completes.** Instrument records that a runtime, host, or
+connection close or shutdown produces (for example `zlink.stream.connections.closed`, `zlink.host.shutdown.*`,
+and the `shutdown` outcome of requests ended by the shutdown) are handed to the instrument before that close or
+shutdown completes (the completion signal the caller waits on). A caller that has received completion does not
+wait again for that close's records, and records of an earlier runtime do not mix into observations of another
+runtime started afterwards in the same process. This is the same rule as the diagnostic-record order of host
+stop ([Host relocation and shutdown](../05-location-relocation/05-host-relocation-flow.en.md)).
+
 ### 2.2 Which Instruments Must Exist
 
 **Each language provides every instrument whose conditions in this document apply.** While collection
@@ -139,6 +147,8 @@ don't walk queues or handlers to collect metrics.
 | `zlink.host.application_job_queue.pressure_transitions` | counter | `{transition}` | `state` | Transitions into the labeled `running` or `paused` state in the current epoch. |
 | `zlink.host.application_job_queue.pause_duration` | observable | `s` | `state` | Pause time selected by `current` or `cumulative`. |
 | `zlink.host.application_job_queue.flow_state_config_failures` | counter | `{failure}` | none | Failures to apply an absolute Core flow state in the current epoch. |
+| `zlink.host.authentication_admission.in_flight` | observable | `{request}` | none | Authentication requests accepted by [authentication admission](../04-session/03-authentication-admission.en.md) and still in flight. |
+| `zlink.host.authentication_admission.rejections` | counter | `{request}` | none | Requests rejected by authentication admission in the current epoch. |
 
 **Reset preserves current gauges, including pressure state and current
 pause duration, rebases peak to current, and clears epoch counters and
@@ -286,6 +296,8 @@ using its ID is called an
 | `zlink.stream.connections.active` | updown | `{connection}` | `transport` | Provides the current STREAM session count. |
 | `zlink.stream.connections.opened` | counter | `{connection}` | `transport` | Accumulates the count of STREAM sessions opened. |
 | `zlink.stream.connections.closed` | counter | `{connection}` | `transport`, `close_reason` | Accumulates the count of STREAM sessions closed. |
+| `zlink.stream.unreliable.dropped` | counter | `{packet}` | `reason` | Accumulates unreliable packets received over UDP and dropped before a handler. `reason` is `stale_binding` (the Actor slot generation differs from the current one or the slot is missing) or `invalid_kind` (not a Send, or a reserved name such as authentication or admission). Packets replaced before sending are not counted. |
+| `zlink.stream.connect_token.validations` | counter | `{validation}` | `result` | Accumulates connect token verification results. `result` is `accepted`, `invalid_or_expired`, `wrong_client`, `wrong_server`, or `spent`. |
 
 | Label | Value and limit |
 |---|---|

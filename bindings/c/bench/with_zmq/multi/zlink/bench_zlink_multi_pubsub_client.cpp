@@ -1,7 +1,4 @@
-#include "perf_common.hpp"
-#include "perf_common_multi.hpp"
-#include "perf_multi_client_helpers.hpp"
-#include "bench_multi_resource.hpp"
+#include "bench_zlink_multi.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -31,36 +28,36 @@ int recv_one_pubsub_message (void *socket,
                              size_t expected_msg_size,
                              uint32_t expected_run_id,
                              perf_multi_metric::header_t *header_out,
-                             double *sample_us_out,
+                             double *sample_ns_out,
                              bool *have_sample_out)
 {
     size_t topic_len = 0;
-    zlink_msg_t *parts = NULL;
+    zlink_msg_t part;
     size_t part_count = 0;
-    const int rc =
-      zlink_std_compat_subscribe (socket, &parts, &part_count, ZLINK_DONTWAIT, NULL, &topic_len);
-    if (rc != 0) {
+    char topic_id[256];
+    const zlink_recv_result_t rc = zlink_subscribe (socket, NULL, topic_id, sizeof (topic_id), &topic_len,
+                                    &part, 1, &part_count, ZLINK_RECV_FLAGS_DONTWAIT);
+    if (rc != ZLINK_RECV_OK) {
         const int err = zlink_errno ();
         if (err == EAGAIN || err == EINTR)
             return 0;
         return -1;
     }
 
-    if (topic_len != std::strlen (k_pubsub_topic) || !parts || part_count == 0) {
+    if (topic_len != std::strlen (k_pubsub_topic)
+        || std::memcmp (topic_id, k_pubsub_topic, topic_len) != 0) {
         if (bench_debug_enabled ()) {
             std::cerr << "[multi-pubsub-client] recv shape mismatch topic_len=" << topic_len
                       << " part_count=" << part_count << std::endl;
         }
-        if (parts) {
-            zlink_multipart_close (parts, part_count);
-        }
+        zlink_msg_close (&part);
         return 1;
     }
 
-    perf_multi_metric::header_t header;
+    perf_multi_metric::header_t header = {};
     const bool decoded = perf_multi_metric::decode_payload_header (
-      zlink_msg_data (&parts[0]), zlink_msg_size (&parts[0]), &header);
-    zlink_multipart_close (parts, part_count);
+      zlink_msg_data (&part), zlink_msg_size (&part), &header);
+    zlink_msg_close (&part);
 
     if (!decoded || header.magic != perf_multi_metric::k_magic || header.run_id != expected_run_id
         || header.msg_size != static_cast<uint32_t> (expected_msg_size)) {
@@ -77,12 +74,12 @@ int recv_one_pubsub_message (void *socket,
         *header_out = header;
     if (have_sample_out)
         *have_sample_out = false;
-    if (sample_us_out)
-        *sample_us_out = 0.0;
-    const uint64_t now_us = perf_multi_metric::now_us ();
-    if (header.sent_ts_us > 0 && now_us >= header.sent_ts_us) {
-        if (sample_us_out)
-            *sample_us_out = static_cast<double> (now_us - header.sent_ts_us);
+    if (sample_ns_out)
+        *sample_ns_out = 0.0;
+    const uint64_t now_ns = perf_multi_metric::now_ns ();
+    if (header.sent_ts_ns > 0 && now_ns >= header.sent_ts_ns) {
+        if (sample_ns_out)
+            *sample_ns_out = static_cast<double> (now_ns - header.sent_ts_ns);
         if (have_sample_out)
             *have_sample_out = true;
     }
@@ -129,7 +126,7 @@ bool run_recv_duration (const std::vector<void *> &sockets,
     double lat_sum = 0.0;
     long lat_count = 0;
     bench_latency_sampler_t lat_samples;
-    const double prelude_seconds = static_cast<double> (std::max (0, settings.warmup_seconds));
+    const double prelude_seconds = static_cast<double> (resolve_comparison_warmup_seconds ());
     const auto start_wait_deadline =
       std::chrono::steady_clock::now ()
       + std::chrono::duration_cast<std::chrono::steady_clock::duration> (
@@ -153,7 +150,7 @@ bool run_recv_duration (const std::vector<void *> &sockets,
           std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now).count ());
         const int poll_rc = zlink_poller_wait (poller, events.empty () ? NULL : &events[0],
                                                static_cast<int> (events.size ()),
-                                               timeout_ms > 5 ? 5 : std::max (1, timeout_ms));
+                                               timeout_ms > 5 ? 5 : std::max (1, timeout_ms), NULL);
         if (poll_rc < 0) {
             const int err = zlink_errno ();
             if (err == EINTR || err == EAGAIN)
@@ -170,10 +167,10 @@ bool run_recv_duration (const std::vector<void *> &sockets,
             while (socket) {
                 perf_multi_metric::header_t header;
                 std::memset (&header, 0, sizeof (header));
-                double sample_us = 0.0;
+                double sample_ns = 0.0;
                 bool have_sample = false;
                 const int recv_rc = recv_one_pubsub_message (socket, msg_size, run_id, &header,
-                                                             &sample_us, &have_sample);
+                                                             &sample_ns, &have_sample);
                 if (recv_rc < 0)
                     return false;
                 if (recv_rc == 0)
@@ -199,9 +196,9 @@ bool run_recv_duration (const std::vector<void *> &sockets,
 
                 ++recv_count;
                 if (have_sample) {
-                    lat_sum += sample_us;
+                    lat_sum += sample_ns;
                     ++lat_count;
-                    lat_samples.add (sample_us);
+                    lat_samples.add (sample_ns);
                 }
             }
         }
@@ -235,59 +232,9 @@ bool run_recv_duration (const std::vector<void *> &sockets,
     return true;
 }
 
-inline bool create_client_sockets (ctx_guard_t &ctx,
-                                   const std::string &transport,
-                                   const std::string &endpoint,
-                                   const multi_bench_settings_t &settings,
-                                   std::vector<void *> *sockets_out)
-{
-    if (!sockets_out)
-        return false;
-
-    sockets_out->assign (settings.clients, NULL);
-
-    for (size_t i = 0; i < sockets_out->size (); ++i) {
-        void *sock =
-          zlink_socket (ctx.get (), static_cast<zlink_socket_type_t> (k_client_socket_type));
-        if (!sock) {
-            if (bench_debug_enabled ()) {
-                std::cerr << "[multi-pubsub-client] socket create failed slot=" << i
-                          << " errno=" << zlink_errno () << std::endl;
-            }
-            return false;
-        }
-
-        apply_benchmark_socket_options (sock, settings.hwm, transport);
-        static const char k_subscribe_all[] = "";
-        if (!zlink_set_subscription (sock, k_subscribe_all)
-            || !setup_tls_client (sock, transport)) {
-            if (bench_debug_enabled ()) {
-                std::cerr << "[multi-pubsub-client] subscribe/tls failed slot=" << i
-                          << " errno=" << zlink_errno () << std::endl;
-            }
-            zlink_close (sock);
-            return false;
-        }
-
-        if (zlink_connect (sock, endpoint.c_str ()) != ZLINK_CONNECT_OK) {
-            if (bench_debug_enabled ()) {
-                std::cerr << "[multi-pubsub-client] connect failed slot=" << i
-                          << " endpoint=" << endpoint << " errno=" << zlink_errno () << std::endl;
-            }
-            zlink_close (sock);
-            return false;
-        }
-
-        (*sockets_out)[i] = sock;
-    }
-
-    return true;
-}
-
 inline bool run_single_size_case (const std::vector<void *> &sockets,
                                   void *poller,
                                   const multi_bench_settings_t &base_settings,
-                                  size_t scratch_capacity,
                                   const std::string &lib_name,
                                   const std::string &transport,
                                   size_t msg_size)
@@ -301,8 +248,8 @@ inline bool run_single_size_case (const std::vector<void *> &sockets,
         return false;
     }
 
-    print_client_result_lines (k_pattern, lib_name, transport, msg_size, throughput, latency,
-                               metrics);
+    print_client_result_lines (k_pattern, lib_name, transport, msg_size, throughput, latency);
+    print_comparison_client_resources (lib_name, k_pattern, transport, msg_size, metrics);
 
     return true;
 }
@@ -334,7 +281,9 @@ inline int run_client_benchmark (const std::string &lib_name,
 
     std::vector<void *> sockets;
     void *poller = NULL;
-    if (!create_client_sockets (ctx, transport, endpoint, base_settings, &sockets)) {
+    if (!perf_multi_client::create_client_sockets (
+          ctx, transport, endpoint, base_settings, k_client_socket_type, fallback_size, &sockets,
+          NULL)) {
         close_client_sockets (&sockets);
         return 1;
     }
@@ -347,12 +296,10 @@ inline int run_client_benchmark (const std::string &lib_name,
         return 1;
     }
 
-    const size_t scratch_capacity = static_cast<size_t> (64);
-
     for (size_t si = 0; si < msg_sizes.size (); ++si) {
         const size_t msg_size = msg_sizes[si];
         std::cout << "CLIENT_READY," << msg_size << std::endl;
-        if (!run_single_size_case (sockets, poller, base_settings, scratch_capacity, lib_name,
+        if (!run_single_size_case (sockets, poller, base_settings, lib_name,
                                    transport, msg_size)) {
             if (bench_debug_enabled ()) {
                 std::cerr << "[multi-pubsub-client] size case failed size=" << msg_size

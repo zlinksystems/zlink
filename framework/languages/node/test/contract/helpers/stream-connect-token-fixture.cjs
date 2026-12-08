@@ -1,0 +1,132 @@
+const assert = require('node:assert/strict');
+const { resolve } = require('node:path');
+const { Message } = require('@zlink-systems/zlink');
+const deferred = require('./deferred.cjs');
+const framework = require('../../../packages/framework/dist/internal');
+const {
+  ZLinkAuthenticationAdmission
+} = require('../../../packages/framework/dist/runtime/streams/authentication-admission');
+const {
+  normalizeStreamAuthenticationAdmission
+} = require('../../../packages/framework/dist/contracts/Configuration/RegistrationNormalizers');
+const {
+  ConnectTokenRecord,
+  ConnectTokenVerification
+} = require('../../../packages/framework/dist/runtime/streams/connect-token-verification');
+
+const nativeDirectory = process.env.ZLINK_UDP_NATIVE_DIR;
+const nativeSkip = nativeDirectory
+  ? false
+  : 'ZLINK_UDP_NATIVE_DIR must contain the issuer and verifier addon';
+const clientId = 0xffff_ffff_ffff_fffen;
+const settings = {
+  enabled: true,
+  key: Buffer.alloc(32, 11),
+  previousKey: Buffer.alloc(32, 19),
+  protocolId: 0xffff_ffff_ffff_ffffn,
+  spotAddress: '127.0.0.1:34600'
+};
+const applicationData = Buffer.from([1, 0, 2]);
+
+function issue({
+  id = clientId,
+  protocol = settings.protocolId,
+  address = settings.spotAddress,
+  key = settings.key,
+  lifetime = 30,
+  issuedAt = BigInt(Math.floor(Date.now() / 1000)),
+  application = applicationData
+} = {}) {
+  assert.ok(nativeDirectory, nativeSkip);
+  const issuer = require(resolve(nativeDirectory, 'zlink_connect_token_test_issuer.node'));
+  const userData = Buffer.alloc(10 + application.length);
+  userData.writeBigUInt64LE(issuedAt);
+  userData.writeUInt16LE(application.length, 8);
+  application.copy(userData, 10);
+  return issuer.issue(protocol, id, address, userData, lifetime, key);
+}
+
+function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
+  const results = [];
+  const metrics = {
+    count(name, value, attributes) {
+      if (name === 'zlink.stream.connect_token.validations') {
+        assert.equal(value, 1);
+        assert.deepEqual(Object.keys(attributes), ['result']);
+        results.push(attributes.result);
+      }
+    },
+    change() {}
+  };
+  const tokenVerification = enabled
+    ? new ConnectTokenVerification(settings, new ConnectTokenRecord(startedAt), 'spot', metrics)
+    : undefined;
+  const authenticationAdmission = new ZLinkAuthenticationAdmission(
+    normalizeStreamAuthenticationAdmission({ authenticationPacketName: 'Join' })
+  );
+  const bindingRuntime = new framework.ZLinkStreamBindingRuntime();
+
+  function connect(handler, { bindActor = async () => {} } = {}) {
+    const errors = [];
+    const replies = [];
+    const runtime = new framework.ZLinkStreamSessionRuntime(
+      {
+        socket: {
+          bindActor,
+          async unbindActor() {},
+          disconnectPeer() {},
+          async submit(_routingId, payload) {
+            const frame = framework.decodeStreamFrame(payload.toBytes());
+            const header = framework.decodeStreamHeader(frame.header);
+            if (header.requestSeq !== undefined)
+              replies.push({ header, payload: Buffer.from(frame.payload) });
+          }
+        },
+        bindingRuntime,
+        tokenVerification,
+        authenticationAdmission,
+        sessionFactory: (context) => ({
+          context,
+          onDispatch: (dispatch) => handler(context, dispatch)
+        }),
+        onError: (error) => errors.push(error)
+      },
+      `token-session-${nextSessionId++}`
+    );
+    t.after(() => runtime.dispose());
+    return {
+      runtime,
+      context: runtime.context,
+      replies,
+      errors,
+      dispatch({ name = 'Join', request = true, release } = {}) {
+        const done = deferred();
+        runtime.enqueuePacket(
+          Message.from(Buffer.from('{}')),
+          {
+            kind: request
+              ? framework.ZLinkStreamMessageKind.Request
+              : framework.ZLinkStreamMessageKind.Send,
+            codec: framework.ZLinkStreamCodec.Json,
+            flags: request ? framework.ZLinkStreamHeaderFlags.HasRequestSeq : 0,
+            requestSeq: request ? 1n : undefined,
+            name,
+            metadata: new Map()
+          },
+          { close: done.resolve },
+          undefined,
+          release
+        );
+        return done.promise;
+      }
+    };
+  }
+  return { connect, results };
+}
+let nextSessionId = 0;
+
+function actor(actorId) {
+  return { actorId, nodeRid: 'node-a', meshName: 'session-test', objectGeneration: 1n };
+}
+
+module.exports = { actor, applicationData, clientId, fixture, issue, nativeSkip, settings };

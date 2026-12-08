@@ -2,8 +2,8 @@
 //  Spec 33-core-hwm-application-job-flow §8 contract tests for the shared
 //  Application Job Queue: limit-1 head-of-line, a permit outliving its parent
 //  call, the 1:N materialization cap, and stop/exactly-once release. These are
-//  the named, filterable counterparts of the anonymous queue block in
-//  test_cpp_framework_execution.cpp.
+//  the named, filterable counterparts of the queue checks in
+//  test_cpp_framework_execution_dispatch_observation.cpp.
 
 #include "../support/telemetry_observation.hpp"
 #include "../support/exception_payload.hpp"
@@ -45,6 +45,18 @@ namespace zlink::framework::runtime::host
 {
 struct public_host_runtime_test_access_t
 {
+    static void close_completion_lane (public_host_runtime_t &host)
+    {
+        host._local_dispatch_completion_lane.close ();
+    }
+
+    static void admit_local (public_host_runtime_t &host,
+                             local_application_dispatch_t dispatch,
+                             std::shared_ptr<task_completion_source_t<void>> admitted = {})
+    {
+        host.admit_local_application (std::move (dispatch), {}, std::move (admitted));
+    }
+
     static task_t<std::size_t> dispatch_claim (public_host_runtime_t &host,
                                                std::shared_ptr<mesh::service_mailbox_claim_t> claim)
     {
@@ -692,6 +704,81 @@ TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestsDoNotPublishWithoutSharedP
     queue->stop ();
     native->close ();
     EXPECT_EQ (0u, queue->snapshot ().permits_in_use);
+}
+
+TEST (ZLinkFrameworkApplicationJobQueue, FailedLocalAdmissionIsReportedOnce)
+{
+    namespace framework = zlink::framework;
+    namespace host = framework::runtime::host;
+    namespace detail = framework::detail;
+    for (const unsigned mode : {0u, 1u, 2u, 3u, 4u, 5u}) {
+        SCOPED_TRACE (mode);
+        auto observations = std::make_shared<
+          framework::test::telemetry_observations_t<framework::message_dispatch_error_event_t>> ();
+        auto queue = std::make_shared<queue_t> (limit_one_configuration ());
+        host::host_options_t options{
+          .mesh = {.descriptor = {.mesh_name = "local-admission-errors",
+                                  .node_routing_id =
+                                    zlink::routing_id_t::from ("local-node").to_bytes (),
+                                  .lifecycle_generation = 1,
+                                  .descriptor_revision = 1,
+                                  .advertised_endpoint = "tcp://127.0.0.1:0"},
+                   .application_jobs = queue,
+                   .runtime_failures =
+                     std::make_shared<framework::runtime::runtime_failure_collector_t> ()},
+          .object_stable_types = {"player"}};
+        options.mesh.dispatch.message_flow (framework::message_flow_log_mode_t::normal);
+        detail::dispatch_options_access_t::set_dispatch_error_observer_for_tests (
+          options.mesh.dispatch,
+          [observations] (const auto &event) { observations->record (event); });
+        auto native = std::make_shared<host::public_host_runtime_t> (std::move (options));
+        native->configure_spot_route_fence_resolver (
+          [] (auto, auto, auto) -> framework::task_t<std::optional<host::route_fence_t>> {
+              co_return host::route_fence_t{1, 1, 1};
+          });
+        native->start ();
+        std::optional<queue_t::permit_t> held;
+        if (mode != 3) {
+            held = queue->try_reserve_supply ();
+            ASSERT_TRUE (held);
+        }
+        framework::runtime::host::local_application_dispatch_t dispatch;
+        dispatch.record.kind = mode == 4   ? framework::runtime::host::record_kind_t::spot_request
+                               : mode == 5 ? framework::runtime::host::record_kind_t::actor_send
+                                           : framework::runtime::host::record_kind_t::spot_send;
+        auto admitted = mode == 5 ? std::make_shared<framework::task_completion_source_t<void>> ()
+                                  : std::shared_ptr<framework::task_completion_source_t<void>>{};
+        if (mode == 1) {
+            host::public_host_runtime_test_access_t::admit_local (*native, std::move (dispatch),
+                                                                  admitted);
+            native.reset ();
+            held.reset ();
+        } else if (mode == 2) {
+            native->close ();
+            host::public_host_runtime_test_access_t::close_completion_lane (*native);
+            host::public_host_runtime_test_access_t::admit_local (*native, std::move (dispatch),
+                                                                  admitted);
+            held.reset ();
+        } else {
+            host::public_host_runtime_test_access_t::admit_local (*native, std::move (dispatch),
+                                                                  admitted);
+            if (mode == 0 || mode == 4 || mode == 5)
+                queue->stop ();
+        }
+        framework::test::acknowledge_delivery (std::chrono::steady_clock::now ()
+                                               + std::chrono::seconds (2));
+        const auto events = observations->snapshot ();
+        EXPECT_EQ (mode <= 2 ? 1u : 0u, events.size ());
+        if (admitted)
+            EXPECT_FALSE (admitted->task ().result ());
+        if (!events.empty ()) {
+            EXPECT_EQ (framework::dispatch_error_reason_t::shutdown, events.front ().reason);
+            EXPECT_EQ (framework::dispatch_error_action_t::drop, events.front ().action);
+            EXPECT_EQ ("unavailable", events.front ().error_type);
+        }
+        if (native)
+            native->close ();
+    }
 }
 
 TEST (ZLinkFrameworkApplicationJobQueue, LocalRequestsPreserveSubmissionOrderAcrossPermitWait)

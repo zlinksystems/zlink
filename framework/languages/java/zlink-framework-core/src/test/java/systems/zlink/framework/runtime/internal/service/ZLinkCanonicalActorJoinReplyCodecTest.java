@@ -14,10 +14,11 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HexFormat;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 /**
  * Golden-vector conformance for {@link ZLinkCanonicalActorJoinReplyCodec} against the shared
- * actor-join-reply-tail fixture (framework/runtime/protocol/golden/actor-join-reply-v1.json), which
+ * actor-join-reply-tail fixture (framework/runtime/wire/golden/actor-join-reply-v1.json), which
  * is consumed identically by node's decodeStatefulReply.
  */
 final class ZLinkCanonicalActorJoinReplyCodecTest {
@@ -94,12 +95,6 @@ final class ZLinkCanonicalActorJoinReplyCodecTest {
     }
 
     private static Path fixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/protocol/golden/actor-join-reply-v1.json");
-            if (Files.isRegularFile(candidate)) return candidate;
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared actor join reply fixture was not found");
+        return ZLinkWireFiles.golden("actor-join-reply-v1.json");
     }
 }

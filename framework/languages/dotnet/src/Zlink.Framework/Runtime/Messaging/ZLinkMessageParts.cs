@@ -13,6 +13,13 @@ internal static class ZLinkMessageParts
     internal static readonly AsyncLocal<Action<Message>?> DisposingObserver = new();
 #endif
 
+    public static void ThrowIfClosedApplicationMessage(Message message, string parameterName)
+    {
+        ArgumentNullException.ThrowIfNull(message, parameterName);
+        if (message.RefCount == 0)
+            throw new ObjectDisposedException(parameterName);
+    }
+
     public static void Dispose(Message part)
     {
 #if DEBUG

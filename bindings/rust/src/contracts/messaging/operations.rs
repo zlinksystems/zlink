@@ -5,9 +5,10 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::error::{SubmitError, SubmitResult, ZlinkError};
-use crate::flags::SendFlags;
-use crate::message::{Message, RoutingId};
+use crate::contracts::errors::errors::{SubmitError, SubmitResult, ZlinkError};
+use crate::contracts::messaging::message::{Message, RoutingId};
+use crate::contracts::sockets::socket_options::SendFlags;
+use crate::internal::MessageParts;
 
 /// Typestate marker: no message has been set yet.
 pub struct Empty;
@@ -15,116 +16,107 @@ pub struct Empty;
 /// Typestate marker: at least one message part has been set.
 pub struct Ready;
 
-pub(crate) struct MessageParts {
-    inline: [crate::ffi::zlink_msg_t; 2],
-    inline_len: usize,
-    heap: Option<Vec<crate::ffi::zlink_msg_t>>,
+/// Target marker for PAIR and DEALER sends.
+pub struct Untargeted {
+    _private: (),
 }
 
-impl Default for MessageParts {
-    fn default() -> Self {
-        Self {
-            inline: [
-                crate::ffi::zlink_msg_t::recv_slot(),
-                crate::ffi::zlink_msg_t::recv_slot(),
-            ],
-            inline_len: 0,
-            heap: None,
-        }
-    }
+/// Target marker for sends addressed to a routing ID.
+pub struct Targeted {
+    _private: (),
 }
 
-impl MessageParts {
-    pub(crate) fn push(&mut self, message: Message) {
-        if let Some(parts) = self.heap.as_mut() {
-            parts.push(message.into_raw());
-            return;
-        }
+pub(crate) mod sealed {
+    use crate::runtime::native::ffi;
 
-        if self.inline_len < self.inline.len() {
-            self.inline[self.inline_len] = message.into_raw();
-            self.inline_len += 1;
-            return;
-        }
+    /// Crate-private target storage. Only this trait decides whether a send
+    /// builder carries a routing ID.
+    pub trait Sealed: 'static {
+        type Storage: Send + Unpin;
 
-        let mut parts = Vec::with_capacity(self.inline_len + 1);
-        for slot in self.inline.iter_mut().take(self.inline_len) {
-            parts.push(std::mem::replace(
-                slot,
-                crate::ffi::zlink_msg_t::recv_slot(),
-            ));
-        }
-        self.inline_len = 0;
-        parts.push(message.into_raw());
-        self.heap = Some(parts);
+        fn raw_target(target: &Self::Storage) -> *const ffi::zlink_routing_id_t;
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
+    impl Sealed for super::Untargeted {
+        type Storage = ();
 
-    pub(crate) fn len(&self) -> usize {
-        self.heap
-            .as_ref()
-            .map_or(self.inline_len, |parts| parts.len())
-    }
-
-    pub(crate) fn iter_mut(&mut self) -> std::slice::IterMut<'_, crate::ffi::zlink_msg_t> {
-        self.as_mut_slice().iter_mut()
-    }
-
-    pub(crate) fn as_mut_ptr(&mut self) -> *mut crate::ffi::zlink_msg_t {
-        self.as_mut_slice().as_mut_ptr()
-    }
-
-    pub(crate) fn close_parts(&mut self) {
-        {
-            let parts = self.as_mut_slice();
-            if !parts.is_empty() {
-                unsafe {
-                    crate::ffi::zlink_multipart_close(parts.as_mut_ptr(), parts.len());
-                }
-            }
-        }
-
-        if let Some(parts) = self.heap.as_mut() {
-            parts.clear();
-        } else {
-            self.inline_len = 0;
+        #[inline]
+        fn raw_target(_: &()) -> *const ffi::zlink_routing_id_t {
+            std::ptr::null()
         }
     }
 
-    fn as_mut_slice(&mut self) -> &mut [crate::ffi::zlink_msg_t] {
-        match self.heap.as_mut() {
-            Some(parts) => parts.as_mut_slice(),
-            None => &mut self.inline[..self.inline_len],
+    impl Sealed for super::Targeted {
+        type Storage = crate::RoutingId;
+
+        #[inline]
+        fn raw_target(target: &crate::RoutingId) -> *const ffi::zlink_routing_id_t {
+            target.as_raw()
         }
     }
 }
 
-impl Drop for MessageParts {
-    fn drop(&mut self) {
-        self.close_parts();
-    }
-}
+/// A sealed marker trait for send builder targets: [`Untargeted`] or [`Targeted`].
+pub trait SendTarget: sealed::Sealed {}
+
+impl SendTarget for Untargeted {}
+impl SendTarget for Targeted {}
 
 /// A multipart HWM-managed send builder.
-pub struct SendOp<State> {
-    pub(crate) inner: SendOpStorage,
+///
+/// The submit outcome is represented by [`SubmitResult`], [`SendSubmission`],
+/// and [`SubmitError`].
+///
+/// # Payload ownership
+///
+/// All raw operation builders take ownership of each `Message` passed to
+/// `message(...)`. A submit error does not return the moved parts. Keep a copy
+/// before moving each part into a builder if you need the payload after a failure.
+/// Use [`Message::try_clone`] to make the copy explicitly.
+///
+/// ```
+/// use zlink::{Context, Message, POLLCOMPLETION, Poller, RoutingId, SubmitResult};
+///
+/// let context = Context::new()?;
+/// let router = context.create_router_socket()?;
+/// router.bind("inproc://retained-payload")?;
+/// router.router_options().set_mandatory(true)?;
+/// let poller = Poller::new()?;
+/// poller.add_socket(&router, POLLCOMPLETION, 1)?;
+/// let target = RoutingId::from(b"missing-peer");
+/// let message = Message::try_from(b"payload")?;
+/// let retained = message.try_clone()?;
+/// let result = router.send(&target).message(message).submit();
+/// assert!(matches!(result, Err(error) if error.code() == SubmitResult::NotConnected));
+/// assert_eq!(retained.as_bytes(), b"payload");
+/// # Ok::<(), zlink::ZlinkError>(())
+/// ```
+///
+/// ```compile_fail
+/// use zlink::SendResult;
+/// ```
+///
+/// ```compile_fail
+/// use zlink::CompletionKind;
+/// ```
+pub struct SendOp<State, Target: SendTarget = Untargeted> {
+    pub(crate) inner: Result<SendOpStorage<Target>, SubmitError>,
     pub(crate) _state: PhantomData<State>,
 }
 
-pub(crate) struct SendOpStorage {
+pub(crate) struct SendOpStorage<Target: SendTarget> {
     pub(crate) handle: *mut c_void,
     pub(crate) routed: Option<Arc<crate::internal::RoutedHandle>>,
     pub(crate) completion_owner: Arc<crate::internal::CompletionOwner>,
-    pub(crate) target: Option<RoutingId>,
+    pub(crate) target: Target::Storage,
     pub(crate) parts: MessageParts,
 }
 
-unsafe impl Send for SendOpStorage {}
+unsafe impl<Target: SendTarget> Send for SendOpStorage<Target> {}
 
 /// A PUB/XPUB publish builder. Publish has a synchronous terminal.
+///
+/// See [payload ownership](SendOp#payload-ownership) for retaining a copy.
 pub struct PublishOp<State> {
     pub(crate) inner: PublishOpStorage,
     pub(crate) _state: PhantomData<State>,
@@ -140,6 +132,8 @@ pub(crate) struct PublishOpStorage {
 unsafe impl Send for PublishOpStorage {}
 
 /// A completion-backed request builder.
+///
+/// See [payload ownership](SendOp#payload-ownership) for retaining a copy.
 pub struct RequestOp<State> {
     pub(crate) inner: RequestOpStorage,
     pub(crate) _state: PhantomData<State>,
@@ -174,8 +168,10 @@ pub struct RequestSubmission {
 }
 
 /// A ROUTER reply builder.
+///
+/// See [payload ownership](SendOp#payload-ownership) for retaining a copy.
 pub struct ReplyOp<State> {
-    pub(crate) inner: ReplyOpStorage,
+    pub(crate) inner: Result<ReplyOpStorage, SubmitError>,
     pub(crate) _state: PhantomData<State>,
 }
 
@@ -217,31 +213,57 @@ macro_rules! more_parts {
     };
 }
 
-first_part!(SendOp);
-more_parts!(SendOp);
 first_part!(PublishOp);
 more_parts!(PublishOp);
 first_part!(RequestOp);
 more_parts!(RequestOp);
-first_part!(ReplyOp);
-more_parts!(ReplyOp);
+macro_rules! fallible_target_parts {
+    ($name:ident $(<$target:ident>)?) => {
+        impl $(<$target: SendTarget>)? $name<Empty $(, $target)?> {
+            #[inline]
+            pub fn message(self, message: Message) -> $name<Ready $(, $target)?> {
+                $name::<Ready $(, $target)?> {
+                    inner: self.inner,
+                    _state: PhantomData,
+                }
+                .message(message)
+            }
+        }
 
-impl SendOp<Ready> {
+        impl $(<$target: SendTarget>)? $name<Ready $(, $target)?> {
+            #[inline]
+            pub fn message(mut self, message: Message) -> Self {
+                if let Ok(inner) = &mut self.inner {
+                    inner.parts.push(message);
+                }
+                self
+            }
+        }
+    };
+}
+
+fallible_target_parts!(SendOp<Target>);
+fallible_target_parts!(ReplyOp);
+
+impl<Target: SendTarget> SendOp<Ready, Target> {
     /// Starts a nonblocking admission attempt and returns its result.
     ///
     /// An immediately admitted SEND has completion ID zero and resolves on the
     /// first poll. Under backpressure the future retains the packet, waits for
     /// its exact WRITABLE token through the socket poller, and retries the same
-    /// packet. No ordinary SEND completion is produced. If backpressure needs
-    /// a completion and no public `POLLCOMPLETION` poller owns the socket, this
-    /// returns `SubmitResult::InvalidState`.
+    /// packet. No ordinary SEND completion is produced. A public `POLLCOMPLETION`
+    /// poller must own the socket before submission. Without one, this returns
+    /// `SubmitResult::InvalidState` before calling Core.
     pub fn submit(self) -> Result<SendSubmission, SubmitError> {
-        crate::operations::submit_send(self.inner)
+        self.inner?.submit_send()
     }
 
     /// Uses Core blocking admission (`NONE`).
-    pub fn submit_sync(self) -> Result<(), SubmitError> {
-        crate::operations::submit_send_blocking(self.inner)
+    pub fn submit_sync(mut self) -> Result<(), SubmitError> {
+        match self.inner {
+            Ok(ref mut op) => op.submit_send_blocking(),
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -251,7 +273,7 @@ impl PublishOp<Ready> {
         self
     }
     pub fn submit(self) -> Result<(), SubmitError> {
-        crate::operations::submit_publish(self.inner)
+        self.inner.submit_publish()
     }
 }
 
@@ -270,18 +292,18 @@ impl RequestOp<Ready> {
     /// `POLLCOMPLETION` poller must own the socket before submission; otherwise
     /// this returns `SubmitResult::InvalidState`.
     pub fn submit(self) -> Result<RequestSubmission, ZlinkError> {
-        crate::operations::submit_routed_request(self.inner)
+        self.inner.submit_routed_request()
     }
 
     /// Uses Core blocking admission and waits for the reply. Without a public
     /// completion owner, the calling thread drains this request in-line.
     pub fn submit_sync(self) -> Result<Vec<Message>, ZlinkError> {
-        crate::operations::submit_routed_request_sync(self.inner)
+        self.inner.submit_routed_request_sync()
     }
 }
 
 impl ReplyOp<Ready> {
     pub fn submit(self) -> Result<(), SubmitError> {
-        crate::operations::submit_reply(self.inner)
+        self.inner?.submit_reply()
     }
 }

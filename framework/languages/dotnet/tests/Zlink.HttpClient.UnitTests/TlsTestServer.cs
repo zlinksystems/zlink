@@ -12,7 +12,10 @@ namespace Zlink.HttpClient.UnitTests;
 /// <summary>Generates self-signed certificates for TLS tests.</summary>
 internal static class TestCertificates
 {
-    public static X509Certificate2 CreateSelfSigned(string commonName)
+    public static X509Certificate2 CreateSelfSigned(
+        string commonName,
+        TestCertificatePurpose purpose
+    )
     {
         using var rsa = RSA.Create(2048);
         var request = new CertificateRequest(
@@ -22,6 +25,15 @@ internal static class TestCertificates
             RSASignaturePadding.Pkcs1
         );
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        var enhancedKeyUsages = new OidCollection
+        {
+            new(
+                purpose == TestCertificatePurpose.Server ? "1.3.6.1.5.5.7.3.1" : "1.3.6.1.5.5.7.3.2"
+            ),
+        };
+        request.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension(enhancedKeyUsages, false)
+        );
         var san = new SubjectAlternativeNameBuilder();
         san.AddIpAddress(IPAddress.Loopback);
         san.AddDnsName("localhost");
@@ -37,16 +49,44 @@ internal static class TestCertificates
         );
     }
 
+    /// <summary>Writes only the certificate (PEM) to a temp file, for peers that need trust but no key.</summary>
+    public static string WriteCertificatePem(X509Certificate2 certificate)
+    {
+        var certPath = Path.GetTempFileName();
+        File.WriteAllText(certPath, certificate.ExportCertificatePem());
+        return certPath;
+    }
+
     /// <summary>Writes the certificate (PEM) and its private key (PKCS#8 PEM) to two temp files.</summary>
     public static (string CertPath, string KeyPath) WritePem(X509Certificate2 certificate)
     {
-        var certPath = Path.GetTempFileName();
-        var keyPath = Path.GetTempFileName();
-        File.WriteAllText(certPath, certificate.ExportCertificatePem());
         using var rsa = certificate.GetRSAPrivateKey()!;
-        File.WriteAllText(keyPath, rsa.ExportPkcs8PrivateKeyPem());
+        // CNG can allow encrypted PKCS#8 export while denying plaintext export from the
+        // certificate key. Importing the encrypted transfer into a fresh RSA lets this
+        // fixture write the plaintext PEM consumed by the HttpClient test API.
+        var transferPassword = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        var encryptedKey = rsa.ExportEncryptedPkcs8PrivateKeyPem(
+            transferPassword,
+            new PbeParameters(
+                PbeEncryptionAlgorithm.Aes256Cbc,
+                HashAlgorithmName.SHA256,
+                iterationCount: 100_000
+            )
+        );
+        using var portableRsa = RSA.Create();
+        portableRsa.ImportFromEncryptedPem(encryptedKey, transferPassword);
+        var privateKeyPem = portableRsa.ExportPkcs8PrivateKeyPem();
+        var certPath = WriteCertificatePem(certificate);
+        var keyPath = Path.GetTempFileName();
+        File.WriteAllText(keyPath, privateKeyPem);
         return (certPath, keyPath);
     }
+}
+
+internal enum TestCertificatePurpose
+{
+    Server,
+    Client,
 }
 
 /// <summary>
@@ -71,7 +111,7 @@ internal sealed class TlsTestServer : IDisposable
         _requireClientCertificate = requireClientCertificate;
         _listener.Start();
         var port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-        BaseUrl = $"https://127.0.0.1:{port}";
+        BaseUrl = $"https://localhost:{port}";
         _ = ServeAsync();
     }
 

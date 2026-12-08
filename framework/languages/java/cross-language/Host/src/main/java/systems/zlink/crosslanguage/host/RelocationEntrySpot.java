@@ -8,14 +8,17 @@ import systems.zlink.framework.spots.ZLinkActorCreateResponse;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
 
-/** Entry spot for the cross-language relocation scenario. onCreateActor is
- * the JoinEntrySpot admission-free placement (spec 15:489): no OnActorJoin
- * roundtrip, so this is the only join shape usable cross-language today. */
+/** Entry Spot for the cross-language Actor relocation and membership scenarios. */
 public final class RelocationEntrySpot implements ZLinkEntrySpot<RelocationActor> {
     private final ZLinkEntrySpotContext context;
+    private final EventSink sink;
+    private final UserSpotJoinObserver observer;
 
-    public RelocationEntrySpot(ZLinkEntrySpotContext context) {
+    public RelocationEntrySpot(
+        ZLinkEntrySpotContext context, EventSink sink, UserSpotJoinObserver observer) {
         this.context = context;
+        this.sink = sink;
+        this.observer = observer;
     }
 
     @Override
@@ -50,6 +53,9 @@ public final class RelocationEntrySpot implements ZLinkEntrySpot<RelocationActor
 
     @Override
     public CompletionStage<Void> onJoinedActor(RelocationActor actor) {
+        sink.append("entry-spot-joined|actor=" + actor.actorId()
+            + "|nodeRid=" + context.nodeRid());
+        observer.complete();
         return CompletableFuture.completedFuture(null);
     }
 

@@ -1,11 +1,42 @@
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.Contracts.Configuration;
+using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class LocalJobBacklogTests
 {
+    [Fact]
+    public async Task FrameworkDiagnosticLogTests_Backlog_does_not_block_admission()
+    {
+        var logger = new BlockingDiagnosticLogger<ZLinkApplicationJobQueue>(
+            "zlink.runtime.host.local_job_backlog_exceeded"
+        );
+        using var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
+            logger: logger
+        );
+        using var held = await queue.AcquireAsync(default, ZLinkApplicationJobOrigin.Remote);
+        var first = queue.AcquireAsync(default, ZLinkApplicationJobOrigin.Local);
+        var acquired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = Task.Run(async () =>
+        {
+            var pending = queue.AcquireAsync(default, ZLinkApplicationJobOrigin.Local);
+            acquired.SetResult();
+            using var permit = await pending;
+        });
+        await logger.AssertDeliveredWhileCompletingAsync(
+            Task.Run(async () =>
+            {
+                await acquired.Task;
+                held.Dispose();
+                using (await first) { }
+                await second;
+            })
+        );
+    }
+
     [Fact]
     public async Task Local_backlog_warns_once_until_local_waiters_reach_zero()
     {
@@ -29,6 +60,7 @@ public sealed class LocalJobBacklogTests
                 held.Add(await queue.AcquireAsync(default, ZLinkApplicationJobOrigin.Remote));
             for (var i = 0; i < 4; i++)
                 Add(ZLinkApplicationJobOrigin.Remote);
+            MessageFlowDeliveryTests.WaitForDelivery();
             Assert.Empty(logger.Records);
             for (var episode = 1; episode <= 2; episode++)
             {
@@ -36,8 +68,10 @@ public sealed class LocalJobBacklogTests
                     .Range(0, 3)
                     .Select(_ => Add(ZLinkApplicationJobOrigin.Local))
                     .ToArray();
+                MessageFlowDeliveryTests.WaitForDelivery();
                 Assert.Equal(episode - 1, logger.Records.Count);
                 var excess = Add(ZLinkApplicationJobOrigin.Local);
+                MessageFlowDeliveryTests.WaitForDelivery();
                 Assert.Equal(episode, logger.Records.Count);
                 queue.ResetMetrics();
                 var record = logger.Records[^1];
@@ -46,6 +80,7 @@ public sealed class LocalJobBacklogTests
                 Assert.Equal(3UL, record.Fields["effective_maximum"]);
                 excess.Cancel();
                 var repeated = Add(ZLinkApplicationJobOrigin.Local);
+                MessageFlowDeliveryTests.WaitForDelivery();
                 Assert.Equal(episode, logger.Records.Count);
                 repeated.Cancel();
                 foreach (var stop in local)
@@ -63,26 +98,6 @@ public sealed class LocalJobBacklogTests
             foreach (var permit in held)
                 permit.Dispose();
         }
-    }
-
-    [Fact]
-    public async Task Logger_failure_reporter_exception_is_visible_to_the_caller()
-    {
-        var failure = new InvalidOperationException("reporter failure");
-        using var queue = new ZLinkApplicationJobQueue(
-            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
-            logger: new CaptureLogger { Throw = true },
-            loggerFailureReporter: _ => throw failure
-        );
-        using var held = await queue.AcquireAsync(default, ZLinkApplicationJobOrigin.Remote);
-        using var stop = new CancellationTokenSource();
-        var first = queue.AcquireAsync(stop.Token, ZLinkApplicationJobOrigin.Local).AsTask();
-        var observed = Assert.Throws<InvalidOperationException>(() =>
-            queue.AcquireAsync(stop.Token, ZLinkApplicationJobOrigin.Local)
-        );
-        Assert.Same(failure, observed);
-        stop.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
     }
 
     private sealed class CaptureLogger : ILogger<ZLinkApplicationJobQueue>
@@ -124,17 +139,38 @@ public sealed class LocalJobBacklogTests
     [Fact]
     public async Task Logger_failure_preserves_waiting_and_granted_acquisitions()
     {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(LocalJobBacklogTests),
+                nameof(Logger_failure_preserves_waiting_and_granted_acquisitions)
+            )
+        )
+            return;
+
+        MessageFlowDeliveryTests.WaitForDelivery();
+        var delivery = ZLinkMessageFlowDelivery.Shared;
+        var failures = delivery.FailureCount(ZLinkTelemetryProviderRole.Logger);
         var logger = new CaptureLogger { Throw = true };
+        using var errorSink = new ZLinkRuntimeErrorSink();
+        var reported = new List<(Exception Error, string? Thread)>();
+        errorSink.UnhandledCallbackException += error =>
+            reported.Add((error, Thread.CurrentThread.Name));
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1),
-            logger: logger
+            logger: logger,
+            loggerFailureSink: errorSink
         );
         using var held = await queue.AcquireAsync(default, ZLinkApplicationJobOrigin.Remote);
         var pending = Enumerable
             .Range(0, 3)
             .Select(_ => queue.AcquireAsync(default, ZLinkApplicationJobOrigin.Local).AsTask())
             .ToArray();
+        MessageFlowDeliveryTests.WaitForDelivery();
+        Assert.Equal(failures + 1, delivery.FailureCount(ZLinkTelemetryProviderRole.Logger));
         Assert.Equal(1, logger.Attempts);
+        var report = Assert.Single(reported);
+        Assert.Equal("logger failure", report.Error.Message);
+        Assert.Equal("ZLink message-flow delivery", report.Thread);
         Assert.Equal(3UL, queue.GetStatus().CapacityWaiters);
         held.Dispose();
         foreach (var task in pending)
@@ -172,6 +208,7 @@ public sealed class LocalJobBacklogTests
             await ZLinkApplicationJobQueueInvocation.ReleaseForHandlerStartAsync();
         }
         var pending = originals.Select(Reacquire).ToArray();
+        MessageFlowDeliveryTests.WaitForDelivery();
         Assert.Single(logger.Records);
         held.Dispose();
         await Task.WhenAll(pending);

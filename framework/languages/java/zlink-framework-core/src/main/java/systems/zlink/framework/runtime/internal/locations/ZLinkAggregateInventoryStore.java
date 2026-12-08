@@ -1,5 +1,14 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.StreamReadFeature;
+import com.fasterxml.jackson.core.json.JsonWriteFeature;
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreCondition;
@@ -17,41 +26,37 @@ import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Objects;
-import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
-/**
- * Stores an aggregate participant inventory as immutable pages.
- *
- * <p>The aggregate authority record contains only the inventory metadata. The participant payload
- * and membership mutation are stored under immutable participant keys, so the provider batch used
- * for the authority CAS remains bounded even when an aggregate contains many participants.
- */
+/** Stores and validates immutable Location inventory records. */
 final class ZLinkAggregateInventoryStore {
     static final int MAX_PAGE_ENTRIES = 1_024;
-    static final int MAX_PAGE_BYTES = 1 * 1024 * 1024;
-    static final int MAX_TREE_LEVELS = 32;
+    static final int MAX_PAGE_BYTES = 1 << 20;
+    private static final int MAX_TREE_LEVELS = 32;
     private static final String PREFIX = "zlink:v11:aggregate-inventory:";
-    private static final byte[] PAGE_MAGIC = {'Z', 'L', 'A', 'P'};
-    private static final byte[] ROOT_MAGIC = {'Z', 'L', 'A', 'R'};
-    private static final int HASH_BYTES = 32;
+    private static final HexFormat HEX = HexFormat.of();
+    private static final ObjectMapper JSON =
+            new ObjectMapper(
+                            JsonFactory.builder()
+                                    .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+                                    .disable(JsonWriteFeature.WRITE_HEX_UPPER_CASE)
+                                    .build())
+                    .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final java.util.regex.Pattern SHA256 =
+            java.util.regex.Pattern.compile("[0-9a-f]{64}");
+    private static final java.util.regex.Pattern AUTHORITY_KEY_PREFIX =
+            java.util.regex.Pattern.compile("zla1:[as]:[1-9][0-9]{0,2}:");
     private final ZLinkLocationStore provider;
 
     ZLinkAggregateInventoryStore(ZLinkLocationStore provider) {
@@ -60,111 +65,401 @@ final class ZLinkAggregateInventoryStore {
 
     CompletionStage<Void> store(
             ZLinkAggregatePrepareRequest request, ZLinkStoreCancellation cancellation) {
-        Objects.requireNonNull(request, "request");
-        Objects.requireNonNull(cancellation, "cancellation");
-        Tree tree = buildTree(request);
-        ZLinkAggregateFence fence = fence(request);
-        CompletionStage<Void> writes = CompletableFuture.completedFuture(null);
+        return store(request, cancellation, false).thenApply(ignored -> null);
+    }
+
+    CompletionStage<Boolean> storeForPrepare(
+            ZLinkAggregatePrepareRequest request, ZLinkStoreCancellation cancellation) {
+        return store(request, cancellation, true);
+    }
+
+    private CompletionStage<Boolean> store(
+            ZLinkAggregatePrepareRequest request,
+            ZLinkStoreCancellation cancellation,
+            boolean reportConflict) {
+        Tree tree = tree(entries(request.participants()));
+        if (!Arrays.equals(tree.digest(), request.inventoryDigest())) {
+            return failed(dataLost("aggregate inventory differs from the prepare request"));
+        }
+        var fence = new ZLinkAggregateFence(request.aggregateId(), request.aggregateGeneration());
+        return provider.read(rootKey(fence), cancellation)
+                .thenCompose(
+                        read -> {
+                            if (read instanceof ZLinkStoreReadFound found) {
+                                return Arrays.equals(found.value().bytes(), canonical(tree.root()))
+                                        ? completed(false)
+                                        : reportConflict
+                                                ? completed(true)
+                                                : failed(
+                                                        dataLost(
+                                                                "immutable inventory root changed"));
+                            }
+                            return store(fence, request.participants(), tree, cancellation)
+                                    .thenApply(ignored -> false)
+                                    .exceptionallyCompose(
+                                            failure -> {
+                                                Throwable cause = failure;
+                                                while (cause
+                                                                instanceof
+                                                                java.util.concurrent
+                                                                        .CompletionException
+                                                        && cause.getCause() != null) {
+                                                    cause = cause.getCause();
+                                                }
+                                                return reportConflict
+                                                                && cause
+                                                                        instanceof
+                                                                        InventoryConflictException
+                                                        ? completed(true)
+                                                        : failed(failure);
+                                            });
+                        });
+    }
+
+    CompletionStage<byte[]> store(
+            ZLinkAggregateFence fence,
+            List<ZLinkAggregateParticipant> participants,
+            ZLinkStoreCancellation cancellation) {
+        return store(fence, participants, tree(entries(participants)), cancellation);
+    }
+
+    private CompletionStage<byte[]> store(
+            ZLinkAggregateFence fence,
+            List<ZLinkAggregateParticipant> participants,
+            Tree tree,
+            ZLinkStoreCancellation cancellation) {
+        CompletionStage<Void> writes = completed(null);
         for (Page page : tree.pages()) {
-            byte[] bytes = encodePage(page);
-            if (bytes.length > MAX_PAGE_BYTES) {
-                return failed(new IllegalStateException("aggregate inventory page exceeds 1 MiB"));
-            }
             writes =
                     writes.thenCompose(
                             ignored ->
                                     putImmutable(
-                                            pageKey(fence, page.level(), page.index()),
-                                            bytes,
+                                            pageKey(
+                                                    fence,
+                                                    page.reference().level(),
+                                                    page.reference().index()),
+                                            page.bytes(),
                                             cancellation));
         }
-        for (int index = 0; index < request.participants().size(); index++) {
-            int participantIndex = index;
-            ZLinkAggregateParticipant participant = request.participants().get(index);
+        for (int index = 0; index < participants.size(); index++) {
+            var participant = participants.get(index);
+            var payloadKey = participantPayloadKey(fence, index);
+            var membershipKey = participantMembershipKey(fence, index);
             writes =
                     writes.thenCompose(
                                     ignored ->
                                             putImmutable(
-                                                    participantPayloadKey(fence, participantIndex),
+                                                    payloadKey,
                                                     participant.authorityPayload(),
                                                     cancellation))
                             .thenCompose(
                                     ignored ->
                                             putImmutable(
-                                                    participantMembershipKey(
-                                                            fence, participantIndex),
+                                                    membershipKey,
                                                     participant.membershipMutation(),
                                                     cancellation));
         }
         return writes.thenCompose(
                         ignored ->
-                                putImmutable(rootKey(fence), encodeRoot(tree.root()), cancellation))
-                .thenCompose(
-                        ignored ->
-                                load(
-                                        fence,
-                                        request.participants().size(),
-                                        request.inventoryDigest(),
-                                        cancellation))
-                .thenApply(ignored -> null);
+                                putImmutable(rootKey(fence), canonical(tree.root()), cancellation))
+                .thenApply(ignored -> tree.digest());
     }
 
-    CompletionStage<List<ZLinkAggregateParticipant>> load(
+    static byte[] digest(List<ZLinkAggregateParticipant> participants) {
+        return tree(entries(participants)).digest();
+    }
+
+    private static List<ObjectNode> entries(List<ZLinkAggregateParticipant> participants) {
+        List<ObjectNode> entries = new ArrayList<>(participants.size());
+        for (var participant : participants) {
+            byte[] payload = participant.authorityPayload();
+            byte[] membership = participant.membershipMutation();
+            if (!validBodies(payload, membership)) {
+                throw new IllegalArgumentException("aggregate participant body size is invalid");
+            }
+            ObjectNode entry =
+                    JSON.createObjectNode()
+                            .put("index", entries.size())
+                            .put("authorityKey", participant.authorityKey())
+                            .put("expectedStoreVersion", participant.expectedStoreVersion())
+                            .put("ownerTransition", transition(participant.ownerTransition()))
+                            .put("authorityPayloadSha256", hash(payload))
+                            .put("membershipMutationSha256", hash(membership));
+            validateEntry(entry, entries);
+            entries.add(entry);
+        }
+        return entries;
+    }
+
+    CompletionStage<List<StoredParticipant>> load(
             ZLinkAggregateFence fence,
             int expectedCount,
-            byte[] declaredDigest,
+            byte[] digest,
             ZLinkStoreCancellation cancellation) {
-        Objects.requireNonNull(fence, "fence");
-        Objects.requireNonNull(declaredDigest, "declaredDigest");
-        Objects.requireNonNull(cancellation, "cancellation");
-        if (expectedCount < 1 || declaredDigest.length != HASH_BYTES) {
-            return failed(new IllegalArgumentException("aggregate inventory metadata is invalid"));
-        }
+        return loadEntries(fence, expectedCount, digest, cancellation)
+                .thenCompose(entries -> readParticipants(fence, entries, cancellation));
+    }
+
+    CompletionStage<Integer> representativeIndex(
+            ZLinkAggregateFence fence,
+            int expectedCount,
+            byte[] digest,
+            ZLinkStoreCancellation cancellation) {
+        return loadEntries(fence, expectedCount, digest, cancellation)
+                .thenApply(
+                        entries ->
+                                ZLinkAggregatePrepareRequest.representativeIndex(
+                                        entries, entry -> text(entry, "authorityKey")));
+    }
+
+    private CompletionStage<List<ObjectNode>> loadEntries(
+            ZLinkAggregateFence fence,
+            int expectedCount,
+            byte[] digest,
+            ZLinkStoreCancellation cancellation) {
         return readValue(rootKey(fence), cancellation)
                 .thenCompose(
                         bytes -> {
-                            Root root = decodeRoot(bytes);
-                            validateRoot(root, fence, expectedCount, declaredDigest);
-                            List<Entry> entries = new ArrayList<>(root.totalCount());
-                            Set<String> visited = new HashSet<>();
-                            int[] observedPageCounts = new int[root.topLevel() + 1];
-                            CompletionStage<Void> pages = CompletableFuture.completedFuture(null);
-                            int expectedStart = 0;
-                            for (Reference reference : root.topPages()) {
-                                if (reference.level() != root.topLevel()
-                                        || reference.startIndex() != expectedStart) {
-                                    return failed(
-                                            dataLost(
+                            ObjectNode root =
+                                    object(
+                                            bytes,
+                                            "digestSha256",
+                                            "totalCount",
+                                            "topLevel",
+                                            "topPages");
+                            int count = number(root, "totalCount");
+                            int level = number(root, "topLevel");
+                            ArrayNode pages = array(root, "topPages");
+                            if ((expectedCount >= 0 && count != expectedCount)
+                                    || level >= MAX_TREE_LEVELS
+                                    || pages.size() != (count == 0 ? 0 : 1)
+                                    || (count == 0 && level != 0)
+                                    || !text(root, "digestSha256").equals(HEX.formatHex(digest))) {
+                                throw dataLost("aggregate inventory root does not match source");
+                            }
+                            List<ObjectNode> entries = new ArrayList<>();
+                            int[] pageIndices = new int[level + 1];
+                            CompletionStage<Void> reads =
+                                    pages.isEmpty()
+                                            ? completed(null)
+                                            : readPage(
                                                     fence,
-                                                    "aggregate inventory top pages are reordered"));
+                                                    reference(pages.get(0)),
+                                                    level,
+                                                    count,
+                                                    pageIndices,
+                                                    entries,
+                                                    cancellation);
+                            return reads.thenApply(
+                                    ignored -> {
+                                        if (entries.size() != count
+                                                || !Arrays.equals(tree(entries).digest(), digest)) {
+                                            throw dataLost(
+                                                    "aggregate inventory root checksum or partition is invalid");
+                                        }
+                                        return entries;
+                                    });
+                        });
+    }
+
+    private CompletionStage<Void> readPage(
+            ZLinkAggregateFence fence,
+            Reference reference,
+            int level,
+            int count,
+            int[] pageIndices,
+            List<ObjectNode> entries,
+            ZLinkStoreCancellation cancellation) {
+        if (reference.level() != level
+                || reference.index() != pageIndices[level]++
+                || reference.startIndex() != entries.size()
+                || reference.entryCount() != count
+                || count < 1) {
+            throw dataLost("aggregate inventory pages are out of order");
+        }
+        var key = pageKey(fence, level, reference.index());
+        return readValue(key, cancellation)
+                .thenCompose(
+                        bytes -> {
+                            if (bytes.length > MAX_PAGE_BYTES
+                                    || !reference.sha256().equals(hash(bytes))) {
+                                throw dataLost(
+                                        "aggregate inventory page checksum is invalid: "
+                                                + key.value());
+                            }
+                            ObjectNode page =
+                                    object(
+                                            bytes,
+                                            "level",
+                                            "index",
+                                            "startIndex",
+                                            "entryCount",
+                                            "entries",
+                                            "children");
+                            if (number(page, "level") != level
+                                    || number(page, "index") != reference.index()
+                                    || number(page, "startIndex") != reference.startIndex()
+                                    || number(page, "entryCount") != count) {
+                                throw dataLost(
+                                        "aggregate inventory page metadata differs from reference");
+                            }
+                            ArrayNode leaf = array(page, "entries");
+                            ArrayNode children = array(page, "children");
+                            if (level == 0) {
+                                if (!children.isEmpty() || leaf.size() != count) {
+                                    throw dataLost("aggregate inventory leaf count is invalid");
                                 }
-                                expectedStart =
-                                        Math.addExact(expectedStart, reference.entryCount());
-                                pages =
-                                        pages.thenCompose(
+                                for (var node : leaf) {
+                                    ObjectNode entry =
+                                            object(
+                                                    node,
+                                                    "index",
+                                                    "authorityKey",
+                                                    "expectedStoreVersion",
+                                                    "ownerTransition",
+                                                    "authorityPayloadSha256",
+                                                    "membershipMutationSha256");
+                                    validateEntry(entry, entries);
+                                    entries.add(entry);
+                                }
+                                return completed(null);
+                            }
+                            if (!leaf.isEmpty() || children.isEmpty()) {
+                                throw dataLost("aggregate inventory index page is invalid");
+                            }
+                            CompletionStage<Void> childrenRead = completed(null);
+                            int remaining = count;
+                            for (var node : children) {
+                                Reference child = reference(node);
+                                if (child.entryCount() > remaining) {
+                                    throw dataLost("aggregate inventory child count is invalid");
+                                }
+                                remaining -= child.entryCount();
+                                childrenRead =
+                                        childrenRead.thenCompose(
                                                 ignored ->
                                                         readPage(
                                                                 fence,
-                                                                root,
-                                                                reference,
+                                                                child,
+                                                                level - 1,
+                                                                child.entryCount(),
+                                                                pageIndices,
                                                                 entries,
-                                                                visited,
-                                                                observedPageCounts,
                                                                 cancellation));
                             }
-                            if (expectedStart != root.totalCount()) {
-                                return failed(
-                                        dataLost(
-                                                fence,
-                                                "aggregate inventory root count is invalid"));
+                            if (remaining != 0) {
+                                throw dataLost("aggregate inventory index count is invalid");
                             }
-                            return pages.thenCompose(
-                                    ignored -> {
-                                        validateObservedPages(
-                                                root, entries, visited, observedPageCounts, fence);
-                                        return loadParticipantValues(fence, entries, cancellation);
-                                    });
+                            return childrenRead;
                         });
+    }
+
+    private static void validateEntry(ObjectNode entry, List<ObjectNode> entries) {
+        String key = text(entry, "authorityKey");
+        String version = text(entry, "expectedStoreVersion");
+        if (number(entry, "index") != entries.size()
+                || !canonicalAuthorityKey(key)
+                || version.isEmpty()
+                || utf8(version).length > 4096
+                || (!entries.isEmpty()
+                        && compareKeys(text(entries.getLast(), "authorityKey"), key) >= 0)) {
+            throw dataLost("aggregate inventory entries are invalid or out of order");
+        }
+        transition(text(entry, "ownerTransition"));
+        checksum(entry, "authorityPayloadSha256");
+        checksum(entry, "membershipMutationSha256");
+    }
+
+    private static boolean canonicalAuthorityKey(String key) {
+        if (utf8(key).length > 776 || !AUTHORITY_KEY_PREFIX.matcher(key).lookingAt()) {
+            return false;
+        }
+        try {
+            var identity =
+                    systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.decode(key);
+            return key.equals(
+                    identity.kind().equals("actor")
+                            ? systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec
+                                    .actor(identity.id())
+                            : systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.spot(
+                                    identity.id()));
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    private CompletionStage<List<StoredParticipant>> readParticipants(
+            ZLinkAggregateFence fence,
+            List<ObjectNode> entries,
+            ZLinkStoreCancellation cancellation) {
+        List<StoredParticipant> participants = new ArrayList<>(entries.size());
+        CompletionStage<Void> reads = completed(null);
+        for (var entry : entries) {
+            reads =
+                    reads.thenCompose(
+                            ignored -> appendParticipant(fence, entry, cancellation, participants));
+        }
+        return reads.thenApply(ignored -> List.copyOf(participants));
+    }
+
+    private CompletionStage<Void> appendParticipant(
+            ZLinkAggregateFence fence,
+            ObjectNode entry,
+            ZLinkStoreCancellation cancellation,
+            List<StoredParticipant> participants) {
+        int index = number(entry, "index");
+        var payloadKey = participantPayloadKey(fence, index);
+        var membershipKey = participantMembershipKey(fence, index);
+        return readValue(payloadKey, cancellation)
+                .thenCompose(
+                        payload ->
+                                readValue(membershipKey, cancellation)
+                                        .thenAccept(
+                                                membership -> {
+                                                    if (!validBodies(payload, membership)) {
+                                                        throw dataLost(
+                                                                "aggregate participant body is"
+                                                                        + " invalid");
+                                                    }
+                                                    if (!hash(payload)
+                                                            .equals(
+                                                                    text(
+                                                                            entry,
+                                                                            "authorityPayloadSha256"))) {
+                                                        throw dataLost(
+                                                                "aggregate participant checksum is"
+                                                                        + " invalid: "
+                                                                        + payloadKey.value());
+                                                    }
+                                                    if (!hash(membership)
+                                                            .equals(
+                                                                    text(
+                                                                            entry,
+                                                                            "membershipMutationSha256"))) {
+                                                        throw dataLost(
+                                                                "aggregate participant checksum is"
+                                                                        + " invalid: "
+                                                                        + membershipKey.value());
+                                                    }
+                                                    participants.add(
+                                                            new StoredParticipant(
+                                                                    text(entry, "authorityKey"),
+                                                                    text(
+                                                                            entry,
+                                                                            "expectedStoreVersion"),
+                                                                    transition(
+                                                                            text(
+                                                                                    entry,
+                                                                                    "ownerTransition")),
+                                                                    payload,
+                                                                    membership));
+                                                }));
+    }
+
+    private static boolean validBodies(byte[] payload, byte[] membership) {
+        return payload.length <= MAX_PAGE_BYTES
+                && membership.length > 0
+                && membership.length <= MAX_PAGE_BYTES;
     }
 
     /**
@@ -248,214 +543,19 @@ final class ZLinkAggregateInventoryStore {
     }
 
     CompletionStage<byte[]> readParticipantPayload(
-            ZLinkAggregateFence fence, int index, ZLinkStoreCancellation cancellation) {
-        if (index < 0) {
-            return failed(
-                    new IllegalArgumentException(
-                            "aggregate participant index must not be negative"));
-        }
-        return readValue(participantPayloadKey(fence, index), cancellation);
-    }
-
-    static byte[] fingerprint(ZLinkAggregatePrepareRequest request) {
-        Objects.requireNonNull(request, "request");
-        try {
-            var bytes = new ByteArrayOutputStream();
-            var out = new DataOutputStream(bytes);
-            out.writeLong(request.aggregateId().getMostSignificantBits());
-            out.writeLong(request.aggregateId().getLeastSignificantBits());
-            out.writeLong(request.aggregateGeneration());
-            writeString(out, request.targetDescriptor().meshName());
-            writeString(out, request.targetDescriptor().rid().toHex());
-            out.writeLong(request.targetDescriptorLifecycleGeneration());
-            writeString(out, request.targetOwner().ownerId());
-            out.writeLong(request.targetOwner().leaseGeneration());
-            writeBytes(out, request.inventoryDigest());
-            out.writeInt(request.capacityBundle().actorSlots());
-            out.writeInt(request.capacityBundle().spotSlots());
-            out.writeBoolean(request.capacityBundle().spotType().isPresent());
-            if (request.capacityBundle().spotType().isPresent()) {
-                var delta = request.capacityBundle().spotType().orElseThrow();
-                out.writeInt(delta.objectKind().ordinal());
-                writeString(out, delta.stableType());
-                out.writeInt(delta.slots());
-            }
-            out.writeInt(request.participants().size());
-            for (ZLinkAggregateParticipant participant : request.participants()) {
-                writeString(out, participant.authorityKey());
-                out.writeLong(participant.objectGeneration());
-                out.writeLong(participant.sourceAuthorityOwnerGeneration());
-                writeString(out, participant.expectedStoreVersion());
-                out.writeInt(participant.ownerTransition().ordinal());
-                writeBytes(out, participant.authorityPayload());
-                writeBytes(out, participant.membershipMutation());
-            }
-            out.flush();
-            return sha256(bytes.toByteArray());
-        } catch (IOException failure) {
-            throw new IllegalStateException(
-                    "aggregate request fingerprint could not be encoded", failure);
-        }
-    }
-
-    static ZLinkStoreKey rootKey(ZLinkAggregateFence fence) {
-        return new ZLinkStoreKey(
-                PREFIX + fence.aggregateId() + ":" + fence.aggregateGeneration() + ":root");
-    }
-
-    private CompletionStage<Void> readPage(
             ZLinkAggregateFence fence,
-            Root root,
-            Reference reference,
-            List<Entry> entries,
-            Set<String> visited,
-            int[] observedPageCounts,
+            int index,
+            byte[] expectedHash,
             ZLinkStoreCancellation cancellation) {
-        validateReference(reference, root, fence);
-        String identity = reference.level() + ":" + reference.index();
-        if (!visited.add(identity)) {
-            return failed(dataLost(fence, "aggregate inventory page is referenced more than once"));
-        }
-        return readValue(pageKey(fence, reference.level(), reference.index()), cancellation)
-                .thenCompose(
-                        bytes -> {
-                            if (bytes.length > MAX_PAGE_BYTES
-                                    || !Arrays.equals(reference.sha256(), sha256(bytes))) {
-                                return failed(
-                                        dataLost(
-                                                fence,
-                                                "aggregate inventory page checksum is invalid"));
+        return readValue(participantPayloadKey(fence, index), cancellation)
+                .thenApply(
+                        payload -> {
+                            if (payload.length > MAX_PAGE_BYTES
+                                    || !Arrays.equals(expectedHash, sha256(payload))) {
+                                throw dataLost("aggregate participant payload is invalid");
                             }
-                            Page page = decodePage(bytes);
-                            if (page.level() != reference.level()
-                                    || page.index() != reference.index()
-                                    || page.startIndex() != reference.startIndex()
-                                    || page.entryCount() != reference.entryCount()) {
-                                return failed(
-                                        dataLost(
-                                                fence,
-                                                "aggregate inventory page metadata changed"));
-                            }
-                            observedPageCounts[page.level()]++;
-                            if (page.level() == 0) {
-                                if (page.entries().isEmpty()
-                                        || !page.children().isEmpty()
-                                        || page.entries().size() != page.entryCount()) {
-                                    return failed(
-                                            dataLost(
-                                                    fence,
-                                                    "aggregate inventory leaf bounds are invalid"));
-                                }
-                                for (Entry entry : page.entries()) {
-                                    if (entry.index() != entries.size()) {
-                                        return failed(
-                                                dataLost(
-                                                        fence,
-                                                        "aggregate inventory entries are"
-                                                                + " reordered"));
-                                    }
-                                    entries.add(entry);
-                                }
-                                return completed(null);
-                            }
-                            if (!page.entries().isEmpty() || page.children().isEmpty()) {
-                                return failed(
-                                        dataLost(
-                                                fence,
-                                                "aggregate inventory index bounds are invalid"));
-                            }
-                            CompletionStage<Void> children =
-                                    CompletableFuture.completedFuture(null);
-                            int childStart = page.startIndex();
-                            for (Reference child : page.children()) {
-                                if (child.level() != page.level() - 1
-                                        || child.startIndex() != childStart) {
-                                    return failed(
-                                            dataLost(
-                                                    fence,
-                                                    "aggregate inventory index children are"
-                                                            + " reordered"));
-                                }
-                                childStart = Math.addExact(childStart, child.entryCount());
-                                children =
-                                        children.thenCompose(
-                                                ignored ->
-                                                        readPage(
-                                                                fence,
-                                                                root,
-                                                                child,
-                                                                entries,
-                                                                visited,
-                                                                observedPageCounts,
-                                                                cancellation));
-                            }
-                            if (childStart != Math.addExact(page.startIndex(), page.entryCount())) {
-                                return failed(
-                                        dataLost(
-                                                fence,
-                                                "aggregate inventory index count is invalid"));
-                            }
-                            return children;
+                            return payload;
                         });
-    }
-
-    private CompletionStage<List<ZLinkAggregateParticipant>> loadParticipantValues(
-            ZLinkAggregateFence fence, List<Entry> entries, ZLinkStoreCancellation cancellation) {
-        List<ZLinkAggregateParticipant> participants = new ArrayList<>(entries.size());
-        CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
-        for (int index = 0; index < entries.size(); index++) {
-            int participantIndex = index;
-            Entry entry = entries.get(index);
-            chain =
-                    chain.thenCompose(
-                            ignored ->
-                                    readValue(
-                                                    participantPayloadKey(fence, participantIndex),
-                                                    cancellation)
-                                            .thenCompose(
-                                                    payload ->
-                                                            readValue(
-                                                                            participantMembershipKey(
-                                                                                    fence,
-                                                                                    participantIndex),
-                                                                            cancellation)
-                                                                    .thenAccept(
-                                                                            membership -> {
-                                                                                if (!Arrays.equals(
-                                                                                                entry
-                                                                                                        .authorityPayloadSha256(),
-                                                                                                sha256(
-                                                                                                        payload))
-                                                                                        || !Arrays
-                                                                                                .equals(
-                                                                                                        entry
-                                                                                                                .membershipMutationSha256(),
-                                                                                                        sha256(
-                                                                                                                membership))) {
-                                                                                    throw dataLost(
-                                                                                            fence,
-                                                                                            "aggregate"
-                                                                                                    + " participant"
-                                                                                                    + " checksum"
-                                                                                                    + " is invalid");
-                                                                                }
-                                                                                participants.add(
-                                                                                        new ZLinkAggregateParticipant(
-                                                                                                entry
-                                                                                                        .authorityKey(),
-                                                                                                entry
-                                                                                                        .objectGeneration(),
-                                                                                                entry
-                                                                                                        .sourceAuthorityOwnerGeneration(),
-                                                                                                entry
-                                                                                                        .expectedStoreVersion(),
-                                                                                                entry
-                                                                                                        .ownerTransition(),
-                                                                                                payload,
-                                                                                                membership));
-                                                                            })));
-        }
-        return chain.thenApply(ignored -> List.copyOf(participants));
     }
 
     private CompletionStage<byte[]> readValue(
@@ -466,7 +566,8 @@ final class ZLinkAggregateInventoryStore {
                                 result instanceof ZLinkStoreReadFound found
                                         ? completed(found.value().bytes())
                                         : failed(
-                                                new IllegalStateException(
+                                                new ZLinkAggregateRelocationCoordinator
+                                                        .RelocationDataLostException(
                                                         "aggregate inventory value is missing: "
                                                                 + key.value())));
     }
@@ -491,7 +592,7 @@ final class ZLinkAggregateInventoryStore {
                                                     Arrays.equals(existing, bytes)
                                                             ? completed(null)
                                                             : failed(
-                                                                    new IllegalStateException(
+                                                                    new InventoryConflictException(
                                                                             "immutable aggregate"
                                                                                     + " inventory value"
                                                                                     + " changed: "
@@ -500,513 +601,211 @@ final class ZLinkAggregateInventoryStore {
                         });
     }
 
-    private static Tree buildTree(ZLinkAggregatePrepareRequest request) {
-        List<Entry> entries = new ArrayList<>(request.participants().size());
-        for (int index = 0; index < request.participants().size(); index++) {
-            ZLinkAggregateParticipant participant = request.participants().get(index);
-            entries.add(
-                    new Entry(
-                            index,
-                            participant.authorityKey(),
-                            participant.objectGeneration(),
-                            participant.sourceAuthorityOwnerGeneration(),
-                            participant.expectedStoreVersion(),
-                            participant.ownerTransition(),
-                            sha256(participant.authorityPayload()),
-                            sha256(participant.membershipMutation())));
+    static final class InventoryConflictException extends IllegalStateException {
+        InventoryConflictException(String message) {
+            super(message);
         }
-        byte[] digest = digestEntries(entries);
+    }
+
+    private static Tree tree(List<ObjectNode> entries) {
         List<Page> pages = new ArrayList<>();
-        List<Reference> references = packLeafPages(entries, pages);
         int level = 0;
-        while (references.size() > MAX_PAGE_ENTRIES
-                || encodeRoot(
-                                        rootCandidate(
-                                                entries.size(),
-                                                level,
-                                                references,
-                                                pages,
-                                                digest,
-                                                request.inventoryDigest()))
-                                .length
-                        > MAX_PAGE_BYTES) {
-            level++;
-            if (level >= MAX_TREE_LEVELS) {
-                throw new IllegalArgumentException("aggregate inventory tree exceeds 32 levels");
-            }
-            references = packIndexPages(level, references, pages);
+        List<ObjectNode> top = pack(entries, level, pages);
+        while (top.size() > 1) {
+            top = pack(top, ++level, pages);
         }
-        Root root =
-                rootCandidate(
-                        entries.size(),
-                        level,
-                        references,
-                        pages,
-                        digest,
-                        request.inventoryDigest());
-        if (encodeRoot(root).length > MAX_PAGE_BYTES) {
-            throw new IllegalArgumentException("aggregate inventory root exceeds 1 MiB");
-        }
-        return new Tree(root, List.copyOf(pages));
+        ObjectNode root =
+                JSON.createObjectNode().put("totalCount", entries.size()).put("topLevel", level);
+        root.putArray("topPages").addAll(top);
+        byte[] digest = sha256(canonical(root));
+        root.put("digestSha256", HEX.formatHex(digest));
+        return new Tree(root, digest, pages);
     }
 
-    private static List<Reference> packLeafPages(List<Entry> entries, List<Page> pages) {
-        List<Reference> references = new ArrayList<>();
-        for (int offset = 0; offset < entries.size(); ) {
-            int count = Math.min(MAX_PAGE_ENTRIES, entries.size() - offset);
-            Page page;
-            byte[] encoded;
-            do {
-                page =
-                        new Page(
-                                0,
-                                references.size(),
-                                offset,
-                                count,
-                                List.copyOf(entries.subList(offset, offset + count)),
-                                List.of());
-                encoded = encodePage(page);
-                if (encoded.length <= MAX_PAGE_BYTES) {
+    private static List<ObjectNode> pack(List<ObjectNode> items, int level, List<Page> pages) {
+        List<ObjectNode> references = new ArrayList<>();
+        int startIndex = 0;
+        int offset = 0;
+        while (offset < items.size()) {
+            int index = references.size();
+            ObjectNode page =
+                    JSON.createObjectNode()
+                            .put("level", level)
+                            .put("index", index)
+                            .put("startIndex", startIndex)
+                            .put("entryCount", 0);
+            ArrayNode entries = page.putArray("entries");
+            ArrayNode children = page.putArray("children");
+            ArrayNode values = level == 0 ? entries : children;
+            int overhead = canonical(page).length - 1;
+            int elementBytes = 0;
+            int count = 0;
+            while (offset < items.size() && values.size() < MAX_PAGE_ENTRIES) {
+                ObjectNode item = items.get(offset);
+                int nextCount = count + (level == 0 ? 1 : number(item, "entryCount"));
+                int nextBytes = elementBytes + canonical(item).length + (values.isEmpty() ? 0 : 1);
+                if (overhead + Integer.toString(nextCount).length() + nextBytes > MAX_PAGE_BYTES) {
+                    if (values.isEmpty()) {
+                        throw new IllegalArgumentException(
+                                "aggregate inventory item exceeds 1 MiB");
+                    }
                     break;
                 }
-                count /= 2;
-            } while (count > 0);
-            if (count < 1 || encoded.length > MAX_PAGE_BYTES) {
-                throw new IllegalArgumentException("aggregate inventory entry exceeds 1 MiB");
+                values.add(item);
+                elementBytes = nextBytes;
+                count = nextCount;
+                offset++;
             }
-            pages.add(page);
-            references.add(referenceFor(page, encoded));
-            offset += count;
+            page.put("entryCount", count);
+            byte[] bytes = canonical(page);
+            var ref = new Reference(level, index, startIndex, count, hash(bytes));
+            pages.add(new Page(ref, bytes));
+            references.add(
+                    JSON.createObjectNode()
+                            .put("level", level)
+                            .put("index", index)
+                            .put("startIndex", startIndex)
+                            .put("entryCount", count)
+                            .put("sha256", ref.sha256()));
+            startIndex += count;
         }
         return references;
     }
 
-    private static List<Reference> packIndexPages(
-            int level, List<Reference> children, List<Page> pages) {
-        List<Reference> references = new ArrayList<>();
-        for (int offset = 0; offset < children.size(); ) {
-            int count = Math.min(MAX_PAGE_ENTRIES, children.size() - offset);
-            Page page;
-            byte[] encoded;
-            do {
-                List<Reference> selected = List.copyOf(children.subList(offset, offset + count));
-                int entryCount = selected.stream().mapToInt(Reference::entryCount).sum();
-                page =
-                        new Page(
-                                level,
-                                references.size(),
-                                selected.getFirst().startIndex(),
-                                entryCount,
-                                List.of(),
-                                selected);
-                encoded = encodePage(page);
-                if (encoded.length <= MAX_PAGE_BYTES) {
-                    break;
-                }
-                count /= 2;
-            } while (count > 0);
-            if (count < 1 || encoded.length > MAX_PAGE_BYTES) {
-                throw new IllegalArgumentException(
-                        "aggregate inventory page references exceed 1 MiB");
+    static byte[] canonical(JsonNode value) {
+        try {
+            return utf8(JSON.writeValueAsString(sorted(value)));
+        } catch (IOException failure) {
+            throw dataLost("cannot encode canonical aggregate JSON");
+        }
+    }
+
+    // The storage schema uses only nonnegative signed 32-bit JSON numbers.
+    private static JsonNode sorted(JsonNode value) {
+        if (value.isObject()) {
+            var fields = new TreeMap<String, JsonNode>();
+            value.fields()
+                    .forEachRemaining(
+                            field -> fields.put(field.getKey(), sorted(field.getValue())));
+            return JSON.createObjectNode().setAll(fields);
+        }
+        if (value.isArray()) {
+            ArrayNode result = JSON.createArrayNode();
+            value.forEach(item -> result.add(sorted(item)));
+            return result;
+        }
+        if (value.isTextual()
+                && !StandardCharsets.UTF_8.newEncoder().canEncode(value.textValue())) {
+            throw dataLost("invalid Unicode in aggregate JSON string");
+        }
+        return value;
+    }
+
+    static ObjectNode object(byte[] bytes, String... fields) {
+        try {
+            if (bytes.length > MAX_PAGE_BYTES) {
+                throw dataLost("aggregate JSON exceeds 1 MiB");
             }
-            pages.add(page);
-            references.add(referenceFor(page, encoded));
-            offset += count;
+            ObjectNode value = object(JSON.readTree(bytes), fields);
+            if (!Arrays.equals(bytes, canonical(value))) {
+                throw dataLost("noncanonical aggregate JSON");
+            }
+            return value;
+        } catch (IOException failure) {
+            throw dataLost("invalid aggregate JSON");
         }
-        return references;
     }
 
-    private static Root rootCandidate(
-            int totalCount,
-            int topLevel,
-            List<Reference> topPages,
-            List<Page> pages,
-            byte[] digest,
-            byte[] declaredDigest) {
-        int[] pageCounts = new int[topLevel + 1];
-        for (Page page : pages) {
-            pageCounts[page.level()]++;
+    static ObjectNode object(JsonNode value, String... fields) {
+        if (!(value instanceof ObjectNode record) || record.size() != fields.length) {
+            throw dataLost("invalid aggregate record fields");
         }
-        return new Root(
-                totalCount, digest, declaredDigest, topLevel, List.copyOf(topPages), pageCounts);
+        for (String field : fields) {
+            if (!record.has(field)) {
+                throw dataLost("missing aggregate record field " + field);
+            }
+        }
+        return record;
     }
 
-    private static Reference referenceFor(Page page, byte[] encoded) {
+    private static Reference reference(JsonNode node) {
+        ObjectNode value = object(node, "level", "index", "startIndex", "entryCount", "sha256");
         return new Reference(
-                page.level(), page.index(), page.startIndex(), page.entryCount(), sha256(encoded));
+                number(value, "level"),
+                number(value, "index"),
+                number(value, "startIndex"),
+                number(value, "entryCount"),
+                checksum(value, "sha256"));
     }
 
-    private static void validateRoot(
-            Root root, ZLinkAggregateFence fence, int expectedCount, byte[] declaredDigest) {
-        if (root.totalCount() != expectedCount
-                || root.totalCount() < 1
-                || !Arrays.equals(root.declaredDigest(), declaredDigest)
-                || root.topLevel() < 0
-                || root.topLevel() >= MAX_TREE_LEVELS
-                || root.topPages().isEmpty()
-                || root.topPages().size() > MAX_PAGE_ENTRIES
-                || root.pageCounts().length != root.topLevel() + 1) {
-            throw dataLost(fence, "aggregate inventory root metadata is invalid");
+    static String checksum(JsonNode value, String field) {
+        String result = text(value, field);
+        if (!SHA256.matcher(result).matches()) {
+            throw dataLost("invalid aggregate checksum");
         }
-        int leafPages = root.pageCounts()[0];
-        if (leafPages < 1
-                || leafPages > root.totalCount()
-                || (long) root.totalCount() > (long) leafPages * MAX_PAGE_ENTRIES
-                || root.topPages().size() != root.pageCounts()[root.topLevel()]) {
-            throw dataLost(fence, "aggregate inventory root page counts are invalid");
-        }
-        for (int level = 0; level < root.pageCounts().length; level++) {
-            if (root.pageCounts()[level] < 1 || root.pageCounts()[level] > root.totalCount()) {
-                throw dataLost(fence, "aggregate inventory page count is invalid");
-            }
-            if (level > 0) {
-                int lower = root.pageCounts()[level - 1];
-                int current = root.pageCounts()[level];
-                if (current < (int) (((long) lower + MAX_PAGE_ENTRIES - 1) / MAX_PAGE_ENTRIES)
-                        || current > lower) {
-                    throw dataLost(fence, "aggregate inventory tree level is invalid");
-                }
-            }
-        }
+        return result;
     }
 
-    private static void validateReference(
-            Reference reference, Root root, ZLinkAggregateFence fence) {
-        if (reference.level() < 0
-                || reference.level() > root.topLevel()
-                || reference.index() < 0
-                || reference.startIndex() < 0
-                || reference.entryCount() < 1
-                || reference.index() >= root.pageCounts()[reference.level()]
-                || (long) reference.startIndex() + reference.entryCount() > root.totalCount()
-                || reference.sha256().length != HASH_BYTES) {
-            throw dataLost(fence, "aggregate inventory page reference is invalid");
+    static String text(JsonNode value, String field) {
+        if (!value.path(field).isTextual()) {
+            throw dataLost("invalid aggregate field " + field);
         }
+        return value.get(field).textValue();
     }
 
-    private static void validateObservedPages(
-            Root root,
-            List<Entry> entries,
-            Set<String> visited,
-            int[] observedPageCounts,
-            ZLinkAggregateFence fence) {
-        validateEntries(entries, fence);
-        if (entries.size() != root.totalCount()
-                || !Arrays.equals(digestEntries(entries), root.digest())) {
-            throw dataLost(fence, "aggregate inventory digest does not match");
+    static int number(JsonNode value, String field) {
+        var number = value.path(field);
+        if (!number.isIntegralNumber() || !number.canConvertToInt() || number.intValue() < 0) {
+            throw dataLost("invalid aggregate field " + field);
         }
-        for (int level = 0; level < observedPageCounts.length; level++) {
-            if (observedPageCounts[level] != root.pageCounts()[level]) {
-                throw dataLost(fence, "aggregate inventory page counts changed");
-            }
-            for (int index = 0; index < observedPageCounts[level]; index++) {
-                if (!visited.contains(level + ":" + index)) {
-                    throw dataLost(fence, "aggregate inventory page indexes are not contiguous");
-                }
-            }
-        }
+        return number.intValue();
     }
 
-    private static void validateEntries(List<Entry> entries, ZLinkAggregateFence fence) {
-        byte[] previousKey = null;
-        for (int index = 0; index < entries.size(); index++) {
-            Entry entry = entries.get(index);
-            byte[] currentKey = entry.authorityKey().getBytes(StandardCharsets.UTF_8);
-            if (entry.index() != index
-                    || currentKey.length == 0
-                    || entry.expectedStoreVersion().isBlank()
-                    || entry.objectGeneration() <= 0
-                    || entry.sourceAuthorityOwnerGeneration() <= 0
-                    || entry.authorityPayloadSha256().length != HASH_BYTES
-                    || entry.membershipMutationSha256().length != HASH_BYTES
-                    || previousKey != null
-                            && Arrays.compareUnsigned(previousKey, currentKey) >= 0) {
-                throw dataLost(fence, "aggregate inventory entries are invalid or reordered");
-            }
-            previousKey = currentKey;
+    private static ArrayNode array(JsonNode value, String field) {
+        if (!(value.path(field) instanceof ArrayNode array) || array.size() > MAX_PAGE_ENTRIES) {
+            throw dataLost("invalid aggregate field " + field);
         }
+        return array;
     }
 
-    private static Page decodePage(byte[] bytes) {
-        try {
-            var in = input(bytes, PAGE_MAGIC);
-            int level = in.readInt();
-            int index = in.readInt();
-            int start = in.readInt();
-            int entryCount = in.readInt();
-            int entrySize = in.readInt();
-            int childSize = in.readInt();
-            if (level < 0
-                    || level >= MAX_TREE_LEVELS
-                    || index < 0
-                    || start < 0
-                    || entryCount < 1
-                    || entrySize < 0
-                    || entrySize > MAX_PAGE_ENTRIES
-                    || childSize < 0
-                    || childSize > MAX_PAGE_ENTRIES
-                    || entrySize > 0 && childSize > 0) {
-                throw new IOException("invalid aggregate inventory page bounds");
-            }
-            List<Entry> entries = new ArrayList<>(entrySize);
-            for (int i = 0; i < entrySize; i++) {
-                entries.add(readEntry(in));
-            }
-            List<Reference> children = new ArrayList<>(childSize);
-            for (int i = 0; i < childSize; i++) {
-                children.add(readReference(in));
-            }
-            if (in.available() != 0) {
-                throw new IOException("aggregate inventory page has trailing bytes");
-            }
-            return new Page(level, index, start, entryCount, entries, children);
-        } catch (IOException | RuntimeException failure) {
-            throw new IllegalStateException("aggregate inventory page is invalid", failure);
-        }
+    private static String transition(ZLinkAuthorityGenerationTransition transition) {
+        return transition == ZLinkAuthorityGenerationTransition.PRESERVE ? "preserve" : "newOwner";
     }
 
-    private static Root decodeRoot(byte[] bytes) {
-        try {
-            var in = input(bytes, ROOT_MAGIC);
-            int totalCount = in.readInt();
-            byte[] digest = in.readNBytes(HASH_BYTES);
-            byte[] declaredDigest = in.readNBytes(HASH_BYTES);
-            int topLevel = in.readInt();
-            int topPageCount = in.readInt();
-            if (digest.length != HASH_BYTES
-                    || declaredDigest.length != HASH_BYTES
-                    || totalCount < 1
-                    || topLevel < 0
-                    || topLevel >= MAX_TREE_LEVELS
-                    || topPageCount < 1
-                    || topPageCount > MAX_PAGE_ENTRIES) {
-                throw new IOException("invalid aggregate inventory root bounds");
-            }
-            List<Reference> topPages = new ArrayList<>(topPageCount);
-            for (int i = 0; i < topPageCount; i++) {
-                topPages.add(readReference(in));
-            }
-            int pageCountSize = in.readInt();
-            if (pageCountSize != topLevel + 1) {
-                throw new IOException("invalid aggregate inventory level count");
-            }
-            int[] pageCounts = new int[pageCountSize];
-            for (int i = 0; i < pageCounts.length; i++) {
-                pageCounts[i] = in.readInt();
-            }
-            if (in.available() != 0) {
-                throw new IOException("aggregate inventory root has trailing bytes");
-            }
-            return new Root(totalCount, digest, declaredDigest, topLevel, topPages, pageCounts);
-        } catch (IOException | RuntimeException failure) {
-            throw new IllegalStateException("aggregate inventory root is invalid", failure);
-        }
+    private static ZLinkAuthorityGenerationTransition transition(String transition) {
+        return switch (transition) {
+            case "preserve" -> ZLinkAuthorityGenerationTransition.PRESERVE;
+            case "newOwner" -> ZLinkAuthorityGenerationTransition.NEW_OWNER;
+            default -> throw dataLost("invalid aggregate owner transition");
+        };
     }
 
-    private static byte[] encodePage(Page page) {
-        try {
-            var bytes = new ByteArrayOutputStream();
-            var out = new DataOutputStream(bytes);
-            out.write(PAGE_MAGIC);
-            out.writeByte(1);
-            out.writeInt(page.level());
-            out.writeInt(page.index());
-            out.writeInt(page.startIndex());
-            out.writeInt(page.entryCount());
-            out.writeInt(page.entries().size());
-            out.writeInt(page.children().size());
-            for (Entry entry : page.entries()) {
-                writeEntry(out, entry);
-            }
-            for (Reference reference : page.children()) {
-                writeReference(out, reference);
-            }
-            out.flush();
-            return bytes.toByteArray();
-        } catch (IOException failure) {
-            throw new IllegalStateException(
-                    "aggregate inventory page could not be encoded", failure);
-        }
+    private static byte[] utf8(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
     }
 
-    private static byte[] encodeRoot(Root root) {
-        try {
-            var bytes = new ByteArrayOutputStream();
-            var out = new DataOutputStream(bytes);
-            out.write(ROOT_MAGIC);
-            out.writeByte(1);
-            out.writeInt(root.totalCount());
-            out.write(root.digest());
-            out.write(root.declaredDigest());
-            out.writeInt(root.topLevel());
-            out.writeInt(root.topPages().size());
-            for (Reference reference : root.topPages()) {
-                writeReference(out, reference);
-            }
-            out.writeInt(root.pageCounts().length);
-            for (int count : root.pageCounts()) {
-                out.writeInt(count);
-            }
-            out.flush();
-            return bytes.toByteArray();
-        } catch (IOException failure) {
-            throw new IllegalStateException(
-                    "aggregate inventory root could not be encoded", failure);
-        }
-    }
-
-    private static void writeEntry(DataOutputStream out, Entry entry) throws IOException {
-        out.writeInt(entry.index());
-        writeString(out, entry.authorityKey());
-        out.writeLong(entry.objectGeneration());
-        out.writeLong(entry.sourceAuthorityOwnerGeneration());
-        writeString(out, entry.expectedStoreVersion());
-        out.writeInt(entry.ownerTransition().ordinal());
-        out.write(entry.authorityPayloadSha256());
-        out.write(entry.membershipMutationSha256());
-    }
-
-    private static Entry readEntry(DataInputStream in) throws IOException {
-        int index = in.readInt();
-        String authorityKey = readString(in);
-        long objectGeneration = in.readLong();
-        long sourceAuthorityOwnerGeneration = in.readLong();
-        String expectedStoreVersion = readString(in);
-        int transition = in.readInt();
-        byte[] authorityPayloadSha256 = in.readNBytes(HASH_BYTES);
-        byte[] membershipMutationSha256 = in.readNBytes(HASH_BYTES);
-        if (authorityPayloadSha256.length != HASH_BYTES
-                || membershipMutationSha256.length != HASH_BYTES
-                || transition < 0
-                || transition >= ZLinkAuthorityGenerationTransition.values().length) {
-            throw new IOException("invalid aggregate inventory entry");
-        }
-        return new Entry(
-                index,
-                authorityKey,
-                objectGeneration,
-                sourceAuthorityOwnerGeneration,
-                expectedStoreVersion,
-                ZLinkAuthorityGenerationTransition.values()[transition],
-                authorityPayloadSha256,
-                membershipMutationSha256);
-    }
-
-    private static void writeReference(DataOutputStream out, Reference reference)
-            throws IOException {
-        out.writeInt(reference.level());
-        out.writeInt(reference.index());
-        out.writeInt(reference.startIndex());
-        out.writeInt(reference.entryCount());
-        out.write(reference.sha256());
-    }
-
-    private static Reference readReference(DataInputStream in) throws IOException {
-        int level = in.readInt();
-        int index = in.readInt();
-        int startIndex = in.readInt();
-        int entryCount = in.readInt();
-        byte[] sha256 = in.readNBytes(HASH_BYTES);
-        if (sha256.length != HASH_BYTES) {
-            throw new IOException("truncated aggregate inventory reference");
-        }
-        return new Reference(level, index, startIndex, entryCount, sha256);
-    }
-
-    private static DataInputStream input(byte[] bytes, byte[] magic) throws IOException {
-        if (bytes.length < magic.length + 1) {
-            throw new IOException("aggregate inventory value is truncated");
-        }
-        var in = new DataInputStream(new ByteArrayInputStream(bytes));
-        byte[] actualMagic = in.readNBytes(magic.length);
-        if (!Arrays.equals(actualMagic, magic) || in.readUnsignedByte() != 1) {
-            throw new IOException("aggregate inventory value header is invalid");
-        }
-        return in;
-    }
-
-    private static String readString(DataInputStream in) throws IOException {
-        int length = in.readInt();
-        if (length < 1 || length > 64 * 1024 || length > in.available()) {
-            throw new IOException("aggregate inventory string length is invalid");
-        }
-        byte[] bytes = in.readNBytes(length);
-        if (bytes.length != length) {
-            throw new IOException("aggregate inventory string is truncated");
-        }
-        try {
-            return StandardCharsets.UTF_8
-                    .newDecoder()
-                    .onMalformedInput(CodingErrorAction.REPORT)
-                    .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(ByteBuffer.wrap(bytes))
-                    .toString();
-        } catch (CharacterCodingException failure) {
-            throw new IOException("aggregate inventory string is not UTF-8", failure);
-        }
-    }
-
-    private static void writeString(DataOutputStream out, String value) throws IOException {
-        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length < 1 || bytes.length > 64 * 1024) {
-            throw new IOException("aggregate inventory string is out of bounds");
-        }
-        out.writeInt(bytes.length);
-        out.write(bytes);
-    }
-
-    private static void writeBytes(DataOutputStream out, byte[] value) throws IOException {
-        out.writeInt(value.length);
-        out.write(value);
-    }
-
-    private static byte[] digestEntries(List<Entry> entries) {
-        var digest = newDigest();
-        for (Entry entry : entries) {
-            digest.update(encodeEntry(entry));
-        }
-        return digest.digest();
-    }
-
-    private static byte[] encodeEntry(Entry entry) {
-        try {
-            var bytes = new ByteArrayOutputStream();
-            var out = new DataOutputStream(bytes);
-            writeEntry(out, entry);
-            out.flush();
-            return bytes.toByteArray();
-        } catch (IOException failure) {
-            throw new IllegalStateException(
-                    "aggregate inventory entry could not be encoded", failure);
-        }
+    static int compareKeys(String left, String right) {
+        return Arrays.compareUnsigned(utf8(left), utf8(right));
     }
 
     static byte[] sha256(byte[] bytes) {
-        return newDigest().digest(bytes);
-    }
-
-    private static MessageDigest newDigest() {
         try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException failure) {
-            throw new AssertionError(failure);
+            return MessageDigest.getInstance("SHA-256").digest(bytes);
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
         }
     }
 
-    private static ZLinkAggregateFence fence(ZLinkAggregatePrepareRequest request) {
-        return new ZLinkAggregateFence(request.aggregateId(), request.aggregateGeneration());
+    private static String hash(byte[] bytes) {
+        return HEX.formatHex(sha256(bytes));
+    }
+
+    static ZLinkStoreKey rootKey(ZLinkAggregateFence fence) {
+        return new ZLinkStoreKey(inventoryPrefix(fence) + "root");
     }
 
     private static ZLinkStoreKey pageKey(ZLinkAggregateFence fence, int level, int index) {
-        return new ZLinkStoreKey(
-                PREFIX
-                        + fence.aggregateId()
-                        + ":"
-                        + fence.aggregateGeneration()
-                        + ":page:"
-                        + level
-                        + ":"
-                        + index);
+        return new ZLinkStoreKey(inventoryPrefix(fence) + "page:" + level + ":" + index);
     }
 
     private static String inventoryPrefix(ZLinkAggregateFence fence) {
@@ -1015,29 +814,17 @@ final class ZLinkAggregateInventoryStore {
 
     private static ZLinkStoreKey participantPayloadKey(ZLinkAggregateFence fence, int index) {
         return new ZLinkStoreKey(
-                PREFIX
-                        + fence.aggregateId()
-                        + ":"
-                        + fence.aggregateGeneration()
-                        + ":participant:"
-                        + index
-                        + ":payload");
+                inventoryPrefix(fence) + "participant:" + index + ":authorityPayload");
     }
 
     private static ZLinkStoreKey participantMembershipKey(ZLinkAggregateFence fence, int index) {
         return new ZLinkStoreKey(
-                PREFIX
-                        + fence.aggregateId()
-                        + ":"
-                        + fence.aggregateGeneration()
-                        + ":participant:"
-                        + index
-                        + ":membership");
+                inventoryPrefix(fence) + "participant:" + index + ":membershipMutation");
     }
 
-    private static IllegalStateException dataLost(ZLinkAggregateFence fence, String message) {
-        return new IllegalStateException(
-                "aggregate inventory data lost for " + fence + ": " + message);
+    private static ZLinkAggregateRelocationCoordinator.RelocationDataLostException dataLost(
+            String message) {
+        return new ZLinkAggregateRelocationCoordinator.RelocationDataLostException(message);
     }
 
     private static <T> CompletionStage<T> completed(T value) {
@@ -1048,84 +835,16 @@ final class ZLinkAggregateInventoryStore {
         return CompletableFuture.failedFuture(failure);
     }
 
-    private record Tree(Root root, List<Page> pages) {}
-
-    private record Root(
-            int totalCount,
-            byte[] digest,
-            byte[] declaredDigest,
-            int topLevel,
-            List<Reference> topPages,
-            int[] pageCounts) {
-        Root {
-            digest = digest.clone();
-            declaredDigest = declaredDigest.clone();
-            topPages = List.copyOf(topPages);
-            pageCounts = pageCounts.clone();
-        }
-
-        @Override
-        public byte[] digest() {
-            return digest.clone();
-        }
-
-        @Override
-        public byte[] declaredDigest() {
-            return declaredDigest.clone();
-        }
-
-        @Override
-        public int[] pageCounts() {
-            return pageCounts.clone();
-        }
-    }
-
-    private record Page(
-            int level,
-            int index,
-            int startIndex,
-            int entryCount,
-            List<Entry> entries,
-            List<Reference> children) {
-        Page {
-            entries = List.copyOf(entries);
-            children = List.copyOf(children);
-        }
-    }
-
-    private record Reference(int level, int index, int startIndex, int entryCount, byte[] sha256) {
-        Reference {
-            sha256 = sha256.clone();
-        }
-
-        @Override
-        public byte[] sha256() {
-            return sha256.clone();
-        }
-    }
-
-    private record Entry(
-            int index,
+    record StoredParticipant(
             String authorityKey,
-            long objectGeneration,
-            long sourceAuthorityOwnerGeneration,
             String expectedStoreVersion,
             ZLinkAuthorityGenerationTransition ownerTransition,
-            byte[] authorityPayloadSha256,
-            byte[] membershipMutationSha256) {
-        Entry {
-            authorityPayloadSha256 = authorityPayloadSha256.clone();
-            membershipMutationSha256 = membershipMutationSha256.clone();
-        }
+            byte[] authorityPayload,
+            byte[] membershipMutation) {}
 
-        @Override
-        public byte[] authorityPayloadSha256() {
-            return authorityPayloadSha256.clone();
-        }
+    private record Tree(ObjectNode root, byte[] digest, List<Page> pages) {}
 
-        @Override
-        public byte[] membershipMutationSha256() {
-            return membershipMutationSha256.clone();
-        }
-    }
+    private record Page(Reference reference, byte[] bytes) {}
+
+    private record Reference(int level, int index, int startIndex, int entryCount, String sha256) {}
 }

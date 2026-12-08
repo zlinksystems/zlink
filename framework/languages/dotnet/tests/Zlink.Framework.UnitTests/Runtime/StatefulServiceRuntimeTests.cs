@@ -160,11 +160,7 @@ public sealed partial class StatefulServiceRuntimeTests
     [Fact]
     public void FrameworkMultipartGoldenFixtureMatchesTheManagedCodec()
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
-        var fixturePath = Path.GetFullPath(
-            "../../runtime/protocol/golden/framework-multipart-v1.json",
-            frameworkRoot
-        );
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/framework-multipart-v1.json");
         using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
 
         var valid = document.RootElement.GetProperty("valid")[0];
@@ -1283,7 +1279,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var duplicate = caller.TryCompleteRelocationReply(lateRelay, latePayload);
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, duplicate.State);
         Assert.Equal(requestSource, duplicate.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => latePayload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(latePayload[0]));
         await Task.Delay(50);
         Assert.DoesNotContain(
             DrainRecords(caller),
@@ -1308,7 +1304,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var ownerBackend = new ZLinkBackendSpotNodeWrapper(owner);
         ownerBackend.ObserveRequestSourceFence(requestSource);
         var follower = new CapturingBackendActorMessageFollowHandler(acceptsOwnership: true);
-        ownerBackend.SetActorMessageFollowIngressHandler(follower.TryFollow);
+        ownerBackend.SetActorMessageFollowIngressHandler((_, parts) => follower.TryFollow(parts));
         var suffix = Guid.NewGuid().ToString("N");
         var callerEndpoint = $"inproc://active-follower-caller-{suffix}";
         var ownerEndpoint = $"inproc://active-follower-owner-{suffix}";
@@ -1369,7 +1365,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.True(follower.DisposedByHandler);
         Assert.All(
             follower.LastMessages,
-            message => Assert.Throws<ObjectDisposedException>(() => message.AsReadOnlySpan())
+            message => Assert.True(MessageTestAssertions.IsDisposed(message))
         );
         Assert.Equal(0UL, owner.Status().PendingApplicationMessages);
 
@@ -1397,7 +1393,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var ownerBackend = new ZLinkBackendSpotNodeWrapper(owner);
         ownerBackend.ObserveRequestSourceFence(requestSource);
         var follower = new CapturingBackendActorMessageFollowHandler(acceptsOwnership: false);
-        ownerBackend.SetActorMessageFollowIngressHandler(follower.TryFollow);
+        ownerBackend.SetActorMessageFollowIngressHandler((_, parts) => follower.TryFollow(parts));
         var suffix = Guid.NewGuid().ToString("N");
         var callerEndpoint = $"inproc://rejected-follower-caller-{suffix}";
         var ownerEndpoint = $"inproc://rejected-follower-owner-{suffix}";
@@ -1454,7 +1450,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal([213], follower.LastPayload);
         Assert.All(
             follower.LastMessages,
-            message => Assert.Throws<ObjectDisposedException>(() => message.AsReadOnlySpan())
+            message => Assert.True(MessageTestAssertions.IsDisposed(message))
         );
 
         await Task.Delay(50);
@@ -1482,7 +1478,7 @@ public sealed partial class StatefulServiceRuntimeTests
             acceptsOwnership: true,
             reply: false
         );
-        adapter.SetHandler(follower.TryFollow);
+        adapter.SetHandler((_, parts) => follower.TryFollow(parts));
         var operation = new MeshOperationId(229, 233);
         var actor = new ActorRef(
             "follow-adapter-actor",
@@ -1530,10 +1526,7 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(metadata, follower.LastApplicationMetadata);
         Assert.Equal([2, 3, 5, 7], follower.LastPayload);
         Assert.True(follower.DisposedByHandler);
-        Assert.All(
-            messages,
-            message => Assert.Throws<ObjectDisposedException>(() => message.AsReadOnlySpan())
-        );
+        Assert.All(messages, message => Assert.True(MessageTestAssertions.IsDisposed(message)));
 
         var admissionCalls = 0;
         adapter.SetAdmission(_ =>
@@ -1575,7 +1568,7 @@ public sealed partial class StatefulServiceRuntimeTests
             acceptsOwnership: true,
             reply: false
         );
-        ownershipAdapter.SetHandler(ownershipFollower.TryFollow);
+        ownershipAdapter.SetHandler((_, parts) => ownershipFollower.TryFollow(parts));
         ownershipAdapter.SetAdmission(_ => true);
         using (var metadataSource = Message.From(new byte[] { 19, 23, 29 }))
         {
@@ -1660,15 +1653,8 @@ public sealed partial class StatefulServiceRuntimeTests
             )
         );
         var body = Message.From(new byte[] { 31, 37 });
-        Assert.Equal(
-            2UL,
-            ZLinkEnvelopeCodec.MeasureApplicationPayloadBytes(new[] { header, body })
-        );
-        var queued = new ZLinkMeshQueuedRecord(
-            record,
-            new[] { header, body },
-            applicationPayloadBytes: 2
-        );
+        record.ApplicationPayloadBytes = (ulong)body.Size;
+        var queued = new ZLinkMeshQueuedRecord(record, new[] { header, body });
 
         try
         {
@@ -2341,7 +2327,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var duplicate = caller.TryCompleteRelocationReply(relay, duplicatePayload);
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, duplicate.State);
         Assert.Equal(requestSource, duplicate.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => duplicatePayload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(duplicatePayload[0]));
 
         Assert.Equal(
             SubmitResult.Ok,
@@ -2373,7 +2359,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, timedOutDuplicate.State);
         Assert.Equal(requestSource, timedOutDuplicate.RequestSource);
-        Assert.Throws<ObjectDisposedException>(() => timedOutPayload[0].AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(timedOutPayload[0]));
     }
 
     [Fact]
@@ -2515,9 +2501,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 CancellationToken.None
             );
             Assert.Null(unauthenticatedAck);
-            Assert.Throws<ObjectDisposedException>(() =>
-                unauthenticatedPayload[0].AsReadOnlySpan()
-            );
+            Assert.True(MessageTestAssertions.IsDisposed(unauthenticatedPayload[0]));
 
             var firstAck = await target.RelayRelocationReplyAsync(
                 caller.RoutingId,
@@ -2652,17 +2636,11 @@ public sealed partial class StatefulServiceRuntimeTests
             (uint)RequestResult.Ok,
             ServiceWireConstants.FrameworkErrorCode.None
         );
-        var stalePayload = new[] { Message.From(new byte[] { 113 }) };
-        try
-        {
-            var completion = restartedCaller.TryCompleteRelocationReply(oldRelay, stalePayload);
-            Assert.Equal(ZLinkRelocationReplyCompletionState.NotFound, completion.State);
-            Assert.Equal(default, completion.RequestSource);
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(stalePayload);
-        }
+        using var stalePayload = Message.From(new byte[] { 113 });
+        var completion = restartedCaller.TryCompleteRelocationReply(oldRelay, [stalePayload]);
+        Assert.Equal(ZLinkRelocationReplyCompletionState.AlreadyTerminal, completion.State);
+        Assert.Equal(restartedSource, completion.RequestSource);
+        Assert.True(MessageTestAssertions.IsDisposed(stalePayload));
 
         using var ready = new MeshReadyBatch();
         restartedCaller.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait);
@@ -5326,9 +5304,9 @@ public sealed partial class StatefulServiceRuntimeTests
             CancellationToken cancellationToken
         )
         {
-            cancellationToken.ThrowIfCancellationRequested();
             LastCreate = operation;
             Interlocked.Increment(ref _createCount);
+            cancellationToken.ThrowIfCancellationRequested();
             return ValueTask.FromResult(
                 new UserSpotOperationTerminal(
                     RequestResult.Ok,
@@ -5376,9 +5354,9 @@ public sealed partial class StatefulServiceRuntimeTests
             CancellationToken cancellationToken
         )
         {
-            cancellationToken.ThrowIfCancellationRequested();
             LastOperation = operation;
             Interlocked.Increment(ref _createCount);
+            cancellationToken.ThrowIfCancellationRequested();
             return ValueTask.FromResult(
                 new ActorCreateOperationTerminal(
                     RequestResult.Ok,

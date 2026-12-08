@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceWireFrame;
 
@@ -298,9 +299,30 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                 target,
                 frames,
                 timeout,
-                reply -> reply.stream().map(Message::toByteArray).toList(),
                 requestAdmission,
-                terminal);
+                terminal,
+                ZLinkServiceRequestProgress.NONE);
+    }
+
+    CompletionStage<?> requestTo(
+            RouterSocket router,
+            RoutingId target,
+            List<byte[]> frames,
+            Duration timeout,
+            CompletableFuture<Void> requestAdmission,
+            BiConsumer<List<byte[]>, Throwable> terminal,
+            ZLinkServiceRequestProgress progress) {
+        return requestMessagesTo(
+                router,
+                target,
+                copyMessages(frames, "service request must not be empty"),
+                timeout,
+                reply -> reply.stream().map(Message::toByteArray).toList(),
+                null,
+                terminal,
+                null,
+                requestAdmission,
+                progress);
     }
 
     <T> CompletionStage<?> requestTo(
@@ -311,6 +333,26 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             Function<List<Message>, T> decodeReply,
             CompletableFuture<Void> requestAdmission,
             BiConsumer<T, Throwable> terminal) {
+        return requestTo(
+                router,
+                target,
+                frames,
+                timeout,
+                decodeReply,
+                requestAdmission,
+                terminal,
+                ZLinkServiceRequestProgress.NONE);
+    }
+
+    <T> CompletionStage<?> requestTo(
+            RouterSocket router,
+            RoutingId target,
+            List<byte[]> frames,
+            Duration timeout,
+            Function<List<Message>, T> decodeReply,
+            CompletableFuture<Void> requestAdmission,
+            BiConsumer<T, Throwable> terminal,
+            ZLinkServiceRequestProgress progress) {
         return requestMessagesTo(
                 router,
                 target,
@@ -320,7 +362,8 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                 null,
                 terminal,
                 null,
-                requestAdmission);
+                requestAdmission,
+                progress);
     }
 
     <T> CompletionStage<T> request(
@@ -423,6 +466,31 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry.PeerState
                     receivedAdmission,
             CompletableFuture<Void> requestAdmission) {
+        return requestMessagesTo(
+                router,
+                target,
+                messages,
+                timeout,
+                decodeReply,
+                mapFailure,
+                terminal,
+                receivedAdmission,
+                requestAdmission,
+                ZLinkServiceRequestProgress.NONE);
+    }
+
+    <T> CompletionStage<?> requestMessagesTo(
+            RouterSocket router,
+            RoutingId target,
+            List<Message> messages,
+            Duration timeout,
+            Function<List<Message>, T> decodeReply,
+            Function<Throwable, T> mapFailure,
+            BiConsumer<T, Throwable> terminal,
+            systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry.PeerState
+                    receivedAdmission,
+            CompletableFuture<Void> requestAdmission,
+            ZLinkServiceRequestProgress progress) {
         List<Message> ownedMessages = claimMessages(messages);
         boolean replyOwns = false;
         try {
@@ -449,15 +517,16 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
                                 }
                                 return submit.timeout(timeout).submit();
                             });
+            progress.bindingSubmitted();
+            var decoder = progress.replyDecoder(decodeReply);
             CompletionStage<List<Message>> bindingReply =
                     ZLinkJavaSocketSupport.observeReply(
                             submission,
                             admission,
-                            requestAdmission,
+                            progress.bindingAdmission(requestAdmission),
                             (reply, failure) -> {
                                 try {
-                                    deliverTerminal(
-                                            reply, failure, decodeReply, mapFailure, terminal);
+                                    deliverTerminal(reply, failure, decoder, mapFailure, terminal);
                                 } finally {
                                     if (reply != null) Message.closeAll(reply);
                                     Message.closeAll(ownedMessages);
@@ -774,6 +843,16 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
 
         List<byte[]> frames() {
             return frames;
+        }
+
+        int commandByte() {
+            if (frames.isEmpty()) return -1;
+            if (frames == this) {
+                var head = received.parts().getFirst();
+                return head.size() > 3 ? Byte.toUnsignedInt(head.readByte(3)) : -1;
+            }
+            var head = frames.getFirst();
+            return head != null && head.length > 3 ? Byte.toUnsignedInt(head[3]) : -1;
         }
 
         Received received() {

@@ -13,6 +13,7 @@ import systems.zlink.framework.spots.ZLinkTimer;
 import systems.zlink.framework.spots.ZLinkTimerOptions;
 import systems.zlink.framework.spots.ZLinkTimerOverrunPolicy;
 import systems.zlink.framework.spots.ZLinkTimerTick;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -222,14 +223,8 @@ final class ZLinkRelocatedTimerRebindTest {
     }
 
     private static JsonNode goldenFixture() throws Exception {
-        var current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            var path = current.resolve("runtime/protocol/golden/relocation-envelope-v1.json");
-            if (Files.isRegularFile(path))
-                return new ObjectMapper().readTree(Files.readString(path));
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared relocation envelope golden fixture was not found");
+        var path = ZLinkWireFiles.golden("relocation-envelope-v1.json");
+        return new ObjectMapper().readTree(Files.readString(path));
     }
 
     @Test
@@ -244,7 +239,7 @@ final class ZLinkRelocatedTimerRebindTest {
                 assertSame(first, second);
                 assertFalse(first.isDisposed());
                 assertEquals(snapshot, registry.freeze());
-                assertTrue(scheduler.tasks.isEmpty(), "no scheduling before Ready");
+                assertTrue(scheduler.due.isEmpty(), "no scheduling before Ready");
             }
         }
     }
@@ -372,7 +367,7 @@ final class ZLinkRelocatedTimerRebindTest {
     }
 
     @Test
-    void newKeyRetainsGenerationReplacementAndWaitsForReady() {
+    void newKeyRetainsGenerationReplacementAndWaitsForReady() throws InterruptedException {
         try (var scheduler = new ManualScheduler();
                 var registry = registry(scheduler)) {
             registry.stageRestore(snapshot(false));
@@ -382,14 +377,14 @@ final class ZLinkRelocatedTimerRebindTest {
             assertTrue(registry.hasActiveTimers());
             assertTrue(first.isDisposed());
             assertFalse(second.isDisposed());
-            assertTrue(scheduler.tasks.isEmpty());
+            assertTrue(scheduler.due.isEmpty(), "no scheduling before Ready");
             registry.publishStagedRestore();
-            assertEquals(2, scheduler.tasks.size());
+            scheduler.assertScheduledTasks(2);
         }
     }
 
     @Test
-    void otherCallbackBeforeReadyUsesOrdinaryGenerationRule() {
+    void otherCallbackBeforeReadyUsesOrdinaryGenerationRule() throws InterruptedException {
         try (var scheduler = new ManualScheduler();
                 var registry = registry(scheduler)) {
             registry.stageRestore(snapshot(false));
@@ -401,17 +396,17 @@ final class ZLinkRelocatedTimerRebindTest {
             assertNotSame(restored, replaced);
             assertTrue(registry.hasActiveTimers());
             assertTrue(restored.isDisposed());
-            assertTrue(scheduler.tasks.isEmpty());
+            assertTrue(scheduler.due.isEmpty(), "no scheduling before Ready");
             registry.publishStagedRestore();
-            assertEquals(1, scheduler.tasks.size());
+            scheduler.assertScheduledTasks(1);
         }
     }
 
     @Test
-    void readyEndsReattachmentAndQueuedOldGenerationCannotRun() {
+    void readyEndsReattachmentAndQueuedOldGenerationCannotRun() throws InterruptedException {
         try (var scheduler = new ManualScheduler()) {
             var deliveries = new ArrayList<ZLinkTimerTick>();
-            var queued = new ArrayList<java.util.function.Supplier<CompletionStage<Void>>>();
+            var queued = new LinkedBlockingQueue<Supplier<CompletionStage<Void>>>();
             try (var registry =
                     new ZLinkSpotTimerRegistry(
                             "target",
@@ -425,16 +420,20 @@ final class ZLinkRelocatedTimerRebindTest {
                             })) {
                 registry.stageRestore(snapshot(true));
                 var restored = initializeAdd(registry, RESTORED_KEY, TickHandler.class);
+                assertTrue(queued.isEmpty(), "no dispatch before Ready");
                 registry.publishStagedRestore();
-                assertEquals(1, queued.size());
+                var oldCallback = queued.poll(3, TimeUnit.SECONDS);
+                assertNotNull(oldCallback, "restored pending tick must reach dispatch after Ready");
+                assertTrue(queued.isEmpty(), "only one pending tick may reach dispatch");
                 var replacement =
                         registry.add(RESTORED_KEY, PERIOD, TickHandler.class, OPTIONS)
                                 .toCompletableFuture()
                                 .join();
                 assertNotSame(restored, replacement);
-                assertTrue(restored.isDisposed());
-                queued.getFirst().get().toCompletableFuture().join();
+                // Exercise the queued tick before observing disposal on the old handle.
+                oldCallback.get().toCompletableFuture().join();
                 assertTrue(deliveries.isEmpty(), "old generation must not invoke handler");
+                assertTrue(restored.isDisposed());
                 var replaced = registry.freeze().timers().getFirst();
                 assertEquals(0, replaced.schedule().deliveryIndex());
                 assertEquals(0, replaced.schedule().lastScheduledIndex());
@@ -570,17 +569,26 @@ final class ZLinkRelocatedTimerRebindTest {
     }
 
     static final class ManualScheduler extends ScheduledThreadPoolExecutor {
-        private final List<ScheduledFuture<?>> tasks = new ArrayList<>();
         final LinkedBlockingQueue<Runnable> due = new LinkedBlockingQueue<>();
 
         ManualScheduler() {
             super(1);
         }
 
+        void assertScheduledTasks(int expected) throws InterruptedException {
+            for (int index = 0; index < expected; index++) {
+                assertNotNull(due.poll(3, TimeUnit.SECONDS), "timer must be scheduled after Ready");
+            }
+            assertTrue(due.isEmpty(), "unexpected timer scheduled after Ready");
+        }
+
         @Override
         public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
-            var task = new ManualFuture(command);
-            tasks.add(task);
+            // The tests advance Spot ticks manually and let activation deadlines run normally.
+            if (unit != TimeUnit.NANOSECONDS) {
+                return super.schedule(command, delay, unit);
+            }
+            var task = new ManualFuture(command, delay);
             due.add(task);
             return task;
         }
@@ -588,18 +596,21 @@ final class ZLinkRelocatedTimerRebindTest {
 
     private static final class ManualFuture extends FutureTask<Void>
             implements ScheduledFuture<Void> {
-        ManualFuture(Runnable command) {
+        private final long delayNanos;
+
+        ManualFuture(Runnable command, long delayNanos) {
             super(command, null);
+            this.delayNanos = delayNanos;
         }
 
         @Override
         public long getDelay(TimeUnit unit) {
-            return 0;
+            return unit.convert(delayNanos, TimeUnit.NANOSECONDS);
         }
 
         @Override
         public int compareTo(Delayed other) {
-            return 0;
+            return Long.compare(delayNanos, other.getDelay(TimeUnit.NANOSECONDS));
         }
     }
 }

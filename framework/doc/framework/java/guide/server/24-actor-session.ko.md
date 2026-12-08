@@ -54,7 +54,10 @@ Actor와 session을 묶으면 수명이 다른 연결과 Actor가 서로 이어�
 !!! note "받는 쪽 process"
 
     이 절의 코드는 [STREAM](23-stream.ko.md)에서 stream node를 등록한 process에 들어간다.
-    **등록할 때 actor dispatch를 켜 두어야** 이 장의 relay가 동작한다.
+    **등록할 때 actor dispatch를 켜 두어야** 이 장의 relay가 동작한다. STREAM만 받는 session node는
+    같은 process에 **Object Client 역할의 MeshNode**(play node와 같은 mesh·같은 Location Store)도
+    등록해야 한다. 없으면 시작 검증이 실패한다. 세 node(session·play·api) 등록 예시와 session
+    node로 보낼 지연 응답의 경로는 [개요 §5.1 세션 노드](01-overview.ko.md#51-세션-노드)에 있다.
 
 ### 3.1 묶기
 
@@ -63,6 +66,22 @@ client가 자기 id를 보내면, 그 id의 Actor를 찾거나 만들어 이 연
 ```java
 --8<-- "framework/languages/java/tutorial/java/Server/src/main/java/systems/zlink/tutorial/server/sessions/AuthenticateHandler.java:session-actor-bind"
 ```
+
+Actor는 `onSessionBound`를 재정의해 bind 확정 통지를 받을 수 있다.
+
+```java
+@Override
+public CompletionStage<Void> onSessionBound(
+        ZLinkSessionBindingIdentity incoming,
+        ZLinkActorCallbackCancellation cancellation) {
+    return CompletableFuture.completedFuture(null);
+}
+```
+
+Callback은 Actor의 handler 순서에서 실행된다. 예외나 시간 초과는 이미 성공한 bind를
+바꾸지 않는다. 기본 구현은 아무것도 하지 않으며, 재정의하지 않으면 bind는 Actor gate를
+기다리지 않는다. [API reference](../../../java/reference/05-actor-relocation.ko.md#zlinkactoronsessionbound)에서
+취소와 오류 처리를 확인할 수 있다.
 
 **같은 id로 다시 접속하면 있던 Actor에 묶인다.** 그래서 만들기와 찾기를 한 호출로 처리한다.
 
@@ -94,6 +113,10 @@ Actor는 자기에게 묶인 연결을 알고 있다. 응답이 아니라 **스�
     같은 handler는 mesh 호출로도 불리며, 그때는 묶인 연결이 없다. 이 경우 push는 호출의 terminal에서
     `InvalidOperation`으로 끝나며, 언어별 비동기 완료 수단으로 그 실패를 관찰한다. 위 코드는 rename을
     이미 끝낸 뒤 push하므로 **그 실패만** 받아 버린다.
+
+### 3.4 Bind 통지
+
+Java의 bind 확정 통지 `onSessionBound`는 [§3.1](#31-묶기)의 예에서 설명한다.
 
 ## 4. 접속하는 쪽 — mesh 밖의 client
 

@@ -12,7 +12,6 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Supplier;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.eventing.SocketMonitor;
 import systems.zlink.contracts.sockets.*;
@@ -54,8 +53,7 @@ final class SocketCore {
     private final NativeSocketRuntime socket;
     final Object ownerLock = new Object();
     private volatile boolean closed;
-    // Covers native preparation as well as the call. Increment under ownerLock
-    // after the open check; atomic release needs no second lock entry.
+    // Receive paths retain their borrowed-result reservation until adoption.
     private final AtomicInteger activeNativeCalls = new AtomicInteger();
     private Arena sendScratchArena = Arena.ofShared();
     private MemorySegment sendScratch = MemorySegment.NULL;
@@ -253,7 +251,7 @@ final class SocketCore {
         synchronized (ownerLock) {
             if (closed)
                 return CloseResult.OK.value();
-            // Core cannot see a submit still preparing its native arguments.
+            // Receive adoption still owns a borrowed native result.
             if (activeNativeCalls.get() != 0)
                 throw new ZlinkCloseException(CloseResult.BUSY,
                     NativeErrno.EBUSY);
@@ -265,31 +263,13 @@ final class SocketCore {
         }
     }
 
-    <T> T withNativeCall(Supplier<T> action) {
-        Objects.requireNonNull(action, "action");
-        synchronized (ownerLock) {
-            ensureOpenForSubmitLocked();
-            reserveNativeCall();
-        }
-        try {
-            return action.get();
-        } finally {
-            releaseNativeCall();
-        }
-    }
-
     void ensureOpenForSubmitLocked() {
         if (closed)
             throw new ZlinkSubmitException(SubmitResult.TERMINATED,
                 NativeErrno.ESHUTDOWN);
     }
 
-    // Lock-free so receivers do not contend with submit preparation on ownerLock.
-    // closeNativeHandle checks activeNativeCalls under ownerLock before Native.close:
-    // a reservation taken before that check makes close BUSY; one taken after it
-    // either observes closed here or reaches Core after the accepted close and
-    // receives SHUTDOWN without a borrowed result. Submit callers have already
-    // checked open under ownerLock, so the closed branch only serves receivers.
+    // Receive reservations cover native results through Java adoption.
     void reserveNativeCall() {
         activeNativeCalls.incrementAndGet();
         if (closed) {
@@ -319,9 +299,19 @@ final class SocketCore {
         return sendScratch.asSlice(0, length);
     }
 
-    void ensureOpen() {
-        if (socket.handle() == null || socket.handle().address() == 0)
+    MemorySegment ensureOpen() {
+        MemorySegment handle = socket.handle();
+        if (handle == null || handle.address() == 0)
             throw new IllegalStateException("socket is closed");
+        return handle;
+    }
+
+    MemorySegment submitHandle() {
+        MemorySegment handle = socket.handle();
+        if (handle == null || handle.address() == 0)
+            throw new ZlinkSubmitException(SubmitResult.TERMINATED,
+                NativeErrno.ESHUTDOWN);
+        return handle;
     }
 
     CompletionOwner completionOwner() {

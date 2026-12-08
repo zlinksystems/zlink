@@ -12,18 +12,24 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
 {
     private readonly IContext _context;
     private readonly ILogger<ZLinkManagedMeshNode>? _meshNodeLogger;
+    private readonly ZLinkTelemetrySubmission? _telemetrySubmission;
     private ZLinkApplicationJobQueue? _applicationJobQueue;
     private Task? _disposeTask;
 
-    public ZLinkDotNetBackendRuntimeContext(ILogger<ZLinkManagedMeshNode>? meshNodeLogger = null)
-        : this(Systems.Zlink.Zlink.CreateContext(), meshNodeLogger) { }
+    public ZLinkDotNetBackendRuntimeContext(
+        ILogger<ZLinkManagedMeshNode>? meshNodeLogger = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
+    )
+        : this(Systems.Zlink.Zlink.CreateContext(), meshNodeLogger, telemetrySubmission) { }
 
     internal ZLinkDotNetBackendRuntimeContext(
         IContext context,
-        ILogger<ZLinkManagedMeshNode>? meshNodeLogger = null
+        ILogger<ZLinkManagedMeshNode>? meshNodeLogger = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
     )
     {
         _meshNodeLogger = meshNodeLogger;
+        _telemetrySubmission = telemetrySubmission;
         _context = context;
         try
         {
@@ -101,7 +107,8 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
                 _context,
                 meshName,
                 applicationJobQueue: _applicationJobQueue,
-                logger: _meshNodeLogger
+                logger: _meshNodeLogger,
+                telemetrySubmission: _telemetrySubmission
             ),
             _applicationJobQueue
         );
@@ -131,7 +138,8 @@ internal sealed class ZLinkDotNetBackendRuntimeContext : IZLinkBackendRuntimeCon
             _context,
             standaloneMeshName,
             applicationJobQueue: _applicationJobQueue,
-            logger: _meshNodeLogger
+            logger: _meshNodeLogger,
+            telemetrySubmission: _telemetrySubmission
         );
         var completions = new ZLinkMeshCompletionTable();
         var completionPump = new ZLinkMeshDispatchPump(node, completions, _applicationJobQueue);

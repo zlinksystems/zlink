@@ -1,19 +1,23 @@
 # SPDX-License-Identifier: MPL-2.0
 
+import errno
 import ctypes
 from typing import Optional
 
+from ...contracts.core.routing_id import RoutingId
 from ...contracts.errors.codes import CloseResult, ConfigResult
 from ...contracts.sockets.codes import RecvResult, SubmitResult
 from ...contracts.errors.errors import CloseError, ConfigError, RecvError, SubmitError
 from ..._native.ffi import ZlinkMsg, lib
 from ..._runtime.handles.native_support import (
-    _native_errno,
+    _internal_errno,
     _init_msg_from_buffer,
     _clone_native_msg,
+    _msg_data_ptr,
     _msg_refcnt,
     _msg_size,
     _msg_to_bytes,
+    _read_native_msg_into,
     _raise_result_error,
     _native_extension,
 )
@@ -25,6 +29,11 @@ METADATA_VALUE_MAX = 65535
 
 
 class ReceivedMessage:
+    # Parts created by the owner-backed builders have no standalone native
+    # message and start open. Closing a part sets its own _closed value.
+    _msg = None
+    _closed = False
+
     def __init__(self, msg=None, routing_id=None, *, owner=None, index=None):
         self._msg = msg
         self._owner = owner
@@ -34,11 +43,9 @@ class ReceivedMessage:
 
     @classmethod
     def _from_owner(cls, owner, index, routing_id=None):
-        message = cls.__new__(cls)
-        message._msg = None
+        message = _OwnedReceivedMessage.__new__(_OwnedReceivedMessage)
         message._owner = owner
         message._index = index
-        message._closed = False
         message.routing_id = routing_id
         return message
 
@@ -70,14 +77,12 @@ class ReceivedMessage:
             return None
 
         native = ZlinkMsg()
-        rc, native_errno = copy_native_to(self._index, ctypes.addressof(native))
+        rc, internal_errno = copy_native_to(self._index, ctypes.addressof(native))
         if rc != 0:
-            _raise_result_error(ConfigError, ConfigResult, rc, native_errno)
+            _raise_result_error(ConfigError, ConfigResult, rc, internal_errno)
         return native
 
     def __len__(self):
-        if self._owner is not None:
-            return self._owner.size(self._index)
         return _msg_size(self._native_msg())
 
     @property
@@ -98,6 +103,10 @@ class ReceivedMessage:
             return self._owner.to_bytes(self._index)
         return _msg_to_bytes(self._native_msg())
 
+    def read_into(self, buffer, offset=0):
+        # Defer the lifetime check until after the buffer exporter has run.
+        return _read_native_msg_into(self._native_msg, buffer, offset)
+
     def close(self):
         if self._closed:
             return
@@ -107,7 +116,7 @@ class ReceivedMessage:
             return
         rc = lib().zlink_msg_close(ctypes.byref(self._msg))
         if rc != 0:
-            _raise_result_error(CloseError, CloseResult, rc, _native_errno())
+            _raise_result_error(CloseError, CloseResult, rc, _internal_errno())
         self._closed = True
 
     def __enter__(self):
@@ -121,6 +130,21 @@ class ReceivedMessage:
 
     async def __aexit__(self, exc_type, exc, tb):
         self.close()
+
+
+class _OwnedReceivedMessage(ReceivedMessage):
+    def __len__(self):
+        return self._owner.size(self._index)
+
+    def read_into(self, buffer, offset=0):
+        return self._owner.read_into(self._index, buffer, offset)
+
+if _native_extension is not None:
+    class _NativeReceivedMessage(_native_extension.ReceivedPartBase, ReceivedMessage):
+        routing_id = None
+
+else:
+    _NativeReceivedMessage = ReceivedMessage
 
 
 class _BaseReceived:
@@ -138,7 +162,13 @@ class _BaseReceived:
 
     @staticmethod
     def _build_parts(owner):
-        return _native_extension.build_received_parts(owner, ReceivedMessage)
+        if _native_extension is not None:
+            return _native_extension.build_received_parts(owner, _OwnedReceivedMessage,
+                                                           _NativeReceivedMessage)
+        return tuple(
+            _OwnedReceivedMessage._from_owner(owner, index)
+            for index in range(owner._part_count)
+        )
 
     def _close_current_owner(self):
         if self._owner is not None:
@@ -176,7 +206,7 @@ class _BaseReceived:
 
     def first_part(self):
         if not self.parts:
-            raise RecvError(RecvResult.NO_DATA, 0)
+            raise RecvError(RecvResult.INVALID_STATE, errno.EINVAL)
         return self.parts[0]
 
     def single_part_or_throw(self):
@@ -236,11 +266,7 @@ class ReceivedMultipart(_BaseReceived):
             self._router_socket = None
             self.route_generation = 0
             return
-        self._owner = owner
-        if owner._part_count == 1:
-            self.parts = (ReceivedMessage._from_owner(owner, 0),)
-        else:
-            self.parts = self._build_parts(owner)
+        self._attach_owner(owner)
         self.routing_id = routing_id
         self.reply_token = reply_token
         self._router_socket = router_socket
@@ -275,11 +301,7 @@ class ReceivedMultipart(_BaseReceived):
         route_generation=0,
     ):
         try:
-            next_parts = (
-                (ReceivedMessage._from_owner(owner, 0),)
-                if owner._part_count == 1
-                else self._build_parts(owner)
-            )
+            next_parts = self._build_parts(owner)
         except BaseException:
             owner.close()
             raise
@@ -382,7 +404,11 @@ class Received(ReceivedMultipart):
 
 
 class SubscriptionEvent:
+    routing_id: Optional[RoutingId]
+
     def __init__(self, topic="", subscribed=False, routing_id=None):
+        if routing_id is not None and not isinstance(routing_id, RoutingId):
+            routing_id = RoutingId(routing_id)
         self.routing_id = routing_id
         self.topic = topic
         self.subscribed = subscribed
@@ -399,6 +425,8 @@ class SubscriptionEvent:
 
 
 class Message:
+    _data_view_cache = None
+
     def __init__(self, size: Optional[int] = None):
         self._msg = ZlinkMsg()
         self._valid = False
@@ -410,7 +438,7 @@ class Message:
                 raise ValueError("size must be >= 0")
             rc = lib().zlink_msg_init_size(ctypes.byref(self._msg), size)
         if rc != 0:
-            _raise_result_error(ConfigError, ConfigResult, rc, _native_errno())
+            _raise_result_error(ConfigError, ConfigResult, rc, _internal_errno())
         self._valid = True
 
     @classmethod
@@ -426,7 +454,7 @@ class Message:
         msg = cls.__new__(cls)
         msg._msg = ZlinkMsg()
         msg._valid = False
-        msg._keepalive = _init_msg_from_buffer(msg._msg, data, borrow=False)
+        msg._keepalive = _init_msg_from_buffer(msg._msg, data)
         msg._valid = True
         return msg
 
@@ -443,7 +471,19 @@ class Message:
     def data(self):
         if not self._valid:
             return memoryview(b"")
-        return _native_extension.message_data(self, ctypes.c_ubyte)
+        if _native_extension is not None:
+            return _native_extension.message_data(self, ctypes.c_ubyte)
+        size = _msg_size(self._msg)
+        if not size:
+            return memoryview(b"")
+        address = _msg_data_ptr(self._msg)
+        # Same rule as the native path: reuse the view only for the same storage.
+        cached = self._data_view_cache
+        if cached is None or cached[0] != address or cached[1] != size:
+            storage = (ctypes.c_ubyte * size).from_address(address)
+            cached = (address, size, memoryview(storage).cast("B"))
+            self._data_view_cache = cached
+        return cached[2]
 
     def to_bytes(self):
         return _msg_to_bytes(self._msg) if self._valid else b""
@@ -501,9 +541,13 @@ class Message:
     def close(self):
         if not self._valid:
             return
-        rc, native_errno = _native_extension.msg_close(self._msg)
+        if _native_extension is not None:
+            rc, internal_errno = _native_extension.msg_close(self._msg)
+        else:
+            rc = lib().zlink_msg_close(ctypes.byref(self._msg))
+            internal_errno = _internal_errno() if rc != 0 else 0
         if rc != 0:
-            _raise_result_error(CloseError, CloseResult, rc, native_errno)
+            _raise_result_error(CloseError, CloseResult, rc, internal_errno)
         self._valid = False
         self._keepalive = None
         self._data_view_cache = None
@@ -538,15 +582,6 @@ def message_from(data):
 
 def message_allocate(size):
     return Message.allocate(size)
-
-
-def wrap_message_buffer(data):
-    msg = Message.__new__(Message)
-    msg._msg = ZlinkMsg()
-    msg._valid = False
-    msg._keepalive = _init_msg_from_buffer(msg._msg, data, borrow=True)
-    msg._valid = True
-    return msg
 
 
 def create_received_message(*args, **kwargs):

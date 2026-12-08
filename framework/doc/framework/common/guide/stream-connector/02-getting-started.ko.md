@@ -18,7 +18,7 @@ connector는 서버 framework와 별도로 배포되므로, client project는 co
     ```
 
     ```cmake
-    find_package(zlink-stream-connector CONFIG REQUIRED)
+    find_package(zlink_stream_connector_cpp CONFIG REQUIRED)
 
     target_link_libraries(my_game PRIVATE zlink::stream_connector)
     ```
@@ -33,7 +33,7 @@ connector는 서버 framework와 별도로 배포되므로, client project는 co
 
     ```kotlin
     dependencies {
-        implementation("systems.zlink:zlink-stream-connector:0.32.0")
+        implementation("systems.zlink:zlink-stream-connector:0.36.0")
     }
     ```
 
@@ -41,9 +41,9 @@ connector는 서버 framework와 별도로 배포되므로, client project는 co
 
     ```kotlin
     dependencies {
-        implementation("systems.zlink:zlink-stream-connector:0.32.0")
+        implementation("systems.zlink:zlink-stream-connector:0.36.0")
         // coroutine wrapper. await()로 기다리는 표면이 이 module에 있다.
-        implementation("systems.zlink:zlink-framework-kotlin:0.32.0")
+        implementation("systems.zlink:zlink-framework-kotlin:0.36.0")
     }
     ```
 

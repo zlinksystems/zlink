@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import os
 import shutil
 import stat
 from pathlib import Path
@@ -7,7 +8,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 CPP_PERF_DIR = ROOT / "bindings" / "cpp" / "perf"
 RUNTIME_ROOT = CPP_PERF_DIR / ".runtime"
-C_STREAM_CLIENT = ROOT / "bindings" / "c" / "build" / "perf" / "perf_stream_client"
+C_STREAM_CLIENT = Path(os.environ.get(
+    "PERF_STREAM_CLIENT",
+    str(ROOT / "bindings" / "c" / "build" / "perf" / "perf_stream_client"),
+))
 
 SINGLE_MAP = {
     "cpp_perf_pair": CPP_PERF_DIR / "single" / "build" / "cpp_perf_pair",

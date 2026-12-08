@@ -38,9 +38,9 @@ public final class SocketOptionKey<T> {
         if ((valueType == SocketOptionValueType.STRING
             || valueType == SocketOptionValueType.BYTES)
             && readable
-            && maxReadLength <= 0) {
+            && maxReadLength < 0) {
             throw new IllegalArgumentException(
-                name + " readable string/bytes option requires maxReadLength > 0");
+                name + " readable string/bytes option requires maxReadLength >= 0");
         }
     }
 

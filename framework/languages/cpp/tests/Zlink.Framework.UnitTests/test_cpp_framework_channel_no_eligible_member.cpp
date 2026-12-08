@@ -132,10 +132,10 @@ TEST (CppFrameworkChannelNoEligibleMember, PublicRouteMeshWeightZeroEndsUnavaila
     ASSERT_TRUE (running_client.wait_ready ());
     auto &routes = provider.get_required<fw::route_mesh_runtime_t> ();
     const auto deadline = std::chrono::steady_clock::now () + 5s;
-    while (routes.snapshot ("selection-zero").ready_peer_count == 0
+    while (routes.snapshot ("selection-zero")->ready_peer_count == 0
            && std::chrono::steady_clock::now () < deadline)
         std::this_thread::yield ();
-    ASSERT_GT (routes.snapshot ("selection-zero").ready_peer_count, 0u);
+    ASSERT_GT (routes.snapshot ("selection-zero")->ready_peer_count, 0u);
     auto &channels = provider.get_required<fw::route_client_t> ();
     const auto send =
       channels.send_to_channel ("selection-zero", std::string ("request")).async ().result ();

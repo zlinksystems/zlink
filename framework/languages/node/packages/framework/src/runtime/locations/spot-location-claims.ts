@@ -24,10 +24,7 @@ import {
   decodeServiceInstanceAuthorityPayload,
   encodeServiceInstanceAuthorityPayload
 } from '../foundation/service-authority-payload-codec';
-import {
-  replaceServiceRelocationAuthorityApplicationPayload,
-  serviceRelocationAuthorityApplicationPayload
-} from '../foundation/service-relocation-runtime';
+import { serviceRelocationAuthorityApplicationPayload } from '../foundation/service-relocation-runtime';
 
 export class ZLinkSpotLocationClaims {
   private readonly spots = new Map<string, TrackedSpot>();
@@ -36,7 +33,8 @@ export class ZLinkSpotLocationClaims {
   constructor(
     private readonly runtime: IZLinkLocationLifecycleRuntime,
     private readonly authorityStore?: ZLinkAuthorityStore,
-    private readonly invalidateSpotRoute?: (spotId: RoutingId) => void
+    private readonly invalidateSpotRoute?: (spotId: RoutingId) => void,
+    private readonly observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void
   ) {}
 
   async claim(
@@ -90,6 +88,7 @@ export class ZLinkSpotLocationClaims {
       }),
       { kind: 'authority', ...input }
     );
+    this.observeSpotAuthorityVersion?.(input.spotId, input.storeVersion);
   }
 
   async release(
@@ -150,19 +149,16 @@ export class ZLinkSpotLocationClaims {
     const result = await store.compareExchangeAuthority(key, current.storeVersion, {
       kind: 'put',
       generationTransition: 'preserve',
-      payload: replaceServiceRelocationAuthorityApplicationPayload(
-        current.payload,
-        encodeServiceInstanceAuthorityPayload({
-          state: 'closing',
-          stableType: decoded.stableType,
-          spotId: decoded.spotId,
-          ownerId: decoded.ownerId,
-          ownerLeaseGeneration: decoded.ownerLeaseGeneration,
-          ownerMeshName: decoded.ownerMeshName,
-          ownerNodeRid: decoded.ownerNodeRid,
-          ownerNodeGeneration: decoded.ownerNodeGeneration
-        })
-      )
+      payload: encodeServiceInstanceAuthorityPayload({
+        state: 'closing',
+        stableType: decoded.stableType,
+        spotId: decoded.spotId,
+        ownerId: decoded.ownerId,
+        ownerLeaseGeneration: decoded.ownerLeaseGeneration,
+        ownerMeshName: decoded.ownerMeshName,
+        ownerNodeRid: decoded.ownerNodeRid,
+        ownerNodeGeneration: decoded.ownerNodeGeneration
+      })
     });
     if (result.kind !== 'stored') {
       return undefined;
@@ -175,10 +171,7 @@ export class ZLinkSpotLocationClaims {
         const reincarnated = await store.compareExchangeAuthority(key, result.storeVersion, {
           kind: 'put',
           generationTransition: 'reincarnate',
-          payload: replaceServiceRelocationAuthorityApplicationPayload(
-            result.payload,
-            encodeServiceInstanceAuthorityPayload({ ...decoded, state: 'coldActivating' })
-          )
+          payload: encodeServiceInstanceAuthorityPayload({ ...decoded, state: 'coldActivating' })
         });
         if (reincarnated.kind !== 'stored') {
           throw createInternalFrameworkException(
@@ -200,10 +193,7 @@ export class ZLinkSpotLocationClaims {
           const ready = await store.compareExchangeAuthority(key, reincarnated.storeVersion, {
             kind: 'put',
             generationTransition: 'preserve',
-            payload: replaceServiceRelocationAuthorityApplicationPayload(
-              reincarnated.payload,
-              encodeServiceInstanceAuthorityPayload({ ...decoded, state: 'ready' })
-            )
+            payload: encodeServiceInstanceAuthorityPayload({ ...decoded, state: 'ready' })
           });
           if (ready.kind !== 'stored') {
             throw createInternalFrameworkException(
@@ -235,17 +225,17 @@ export class ZLinkSpotLocationClaims {
     const tracked = this.spots.get(ZLinkLocationKeyCodec.encodeSpotKey({ meshName, spotId }));
     if (tracked?.kind === 'legacy') {
       if (
-        expectedStoreVersion === undefined ||
-        tracked.authority?.storeVersion.value === expectedStoreVersion
+        expectedStoreVersion !== undefined &&
+        tracked.authority?.storeVersion.value !== expectedStoreVersion
       )
-        tracked.authority = authority;
-    } else if (
-      tracked?.kind === 'authority' &&
-      (expectedStoreVersion === undefined || tracked.storeVersion === expectedStoreVersion)
-    ) {
+        return;
+      tracked.authority = authority;
+    } else if (tracked?.kind === 'authority') {
+      if (expectedStoreVersion !== undefined && tracked.storeVersion !== expectedStoreVersion)
+        return;
       tracked.storeVersion = authority.storeVersion.value;
       tracked.ownerLeaseGeneration = authority.ownerLeaseGeneration;
-    } else if (tracked === undefined && expectedStoreVersion === undefined) {
+    } else if (expectedStoreVersion === undefined) {
       const spot = decodeServiceReadySpotAuthority(authority.payload);
       if (spot === undefined || spot.kind !== 'user_spot') return;
       this.spots.set(ZLinkLocationKeyCodec.encodeSpotKey({ meshName, spotId }), {
@@ -265,7 +255,10 @@ export class ZLinkSpotLocationClaims {
           updatedAt: authority.storeNow
         }
       });
+    } else {
+      return;
     }
+    this.observeSpotAuthorityVersion?.(spotId, authority.storeVersion.value);
   }
 
   recoveryAuthority(owner: object):
@@ -407,6 +400,13 @@ export interface ZLinkInstanceClosingAuthority {
       authority: ZLinkAuthoritySnapshot & { readonly stableType: string }
     ) => Promise<void>
   ): Promise<ZLinkAuthoritySnapshot & { readonly stableType: string }>;
+}
+
+export interface ZLinkUserSpotClosingAuthority {
+  readonly authorityOwnerGeneration: bigint;
+  readonly readyStoreVersion: string;
+  readonly closingStoreVersion: string;
+  release(): Promise<void>;
 }
 
 interface TrackedLegacySpot {

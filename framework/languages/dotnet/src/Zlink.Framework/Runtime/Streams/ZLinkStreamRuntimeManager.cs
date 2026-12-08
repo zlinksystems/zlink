@@ -1,3 +1,6 @@
+using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.Runtime.Timers;
+
 namespace Zlink.Framework.Runtime.Streams;
 
 internal sealed class ZLinkStreamRuntimeManager(
@@ -6,8 +9,12 @@ internal sealed class ZLinkStreamRuntimeManager(
     ZLinkFrameworkRegistration registration
 ) : IAsyncDisposable
 {
+    private static readonly TimeSpan ReportPeriod = TimeSpan.FromSeconds(1);
+
     private readonly HashSet<IZLinkBackendStreamSocket> _unattachedSockets = [];
     private Task? _disposeTask;
+    private IDisposable? _authenticationAdmissionMetrics;
+    private ZLinkTimer? _admissionReportTimer;
 
     public ValueTask DisposeAsync() =>
         new(
@@ -16,6 +23,8 @@ internal sealed class ZLinkStreamRuntimeManager(
                 async () =>
                 {
                     var failures = new ZLinkFailureCollector();
+                    if (_admissionReportTimer is { } timer)
+                        await failures.CaptureAsync(timer.DisposeAsync).ConfigureAwait(false);
                     foreach (var socket in _unattachedSockets.ToArray())
                         await failures
                             .CaptureAsync(async () =>
@@ -24,6 +33,7 @@ internal sealed class ZLinkStreamRuntimeManager(
                                 _unattachedSockets.Remove(socket);
                             })
                             .ConfigureAwait(false);
+                    _authenticationAdmissionMetrics?.Dispose();
                     failures.ThrowIfAny();
                 }
             )
@@ -44,8 +54,57 @@ internal sealed class ZLinkStreamRuntimeManager(
         state.StreamRuntimeManager = this;
         var monitoringAdapter = backendAdapterFactory.CreateMonitoringAdapter();
 
+        var authenticationOptions = registration.StreamNodes.Values.First().AuthenticationAdmission;
+        var authenticationAdmission = new ZLinkAuthenticationAdmission(authenticationOptions);
+        _authenticationAdmissionMetrics =
+            Diagnostics.ZLinkRuntimeMetrics.RegisterAuthenticationAdmission(() =>
+                authenticationAdmission.InFlight
+            );
+
+        ZLinkAdmissionQueueNode? queue = null;
+        if (registration.AdmissionQueue is { } config)
+        {
+            queue = new ZLinkAdmissionQueueNode(
+                config,
+                state.SpotNodes[
+                    ZLinkSpotNodeName.FromBoundary(config.MeshName, nameof(config.MeshName))
+                ],
+                services.GetRequiredService<ZLinkLocationLifecycle>(),
+                services.GetRequiredService<IZLinkSpotClient>(),
+                state,
+                authenticationAdmission,
+                authenticationOptions.Limit
+            );
+        }
+
+        // One connect token consumption record per server instance (02-udp-transport.md:87,115):
+        // nodes with the same Spot address, key and protocol share it.
+        var connectTokenRecords =
+            new Dictionary<
+                (string Spot, string Key, ulong Protocol),
+                ZLinkUdpConnectTokenRegistry
+            >();
         foreach (var streamNodeRegistration in registration.StreamNodes.Values)
         {
+            ZLinkConnectTokenVerificationRuntime? connectTokenVerification = null;
+            if (streamNodeRegistration.ConnectTokenVerification is { Enabled: true } tokens)
+            {
+                var recordKey = (
+                    tokens.SpotAddress!,
+                    Convert.ToHexString(tokens.Key!),
+                    tokens.ProtocolId!.Value
+                );
+                if (!connectTokenRecords.TryGetValue(recordKey, out var record))
+                {
+                    record = new ZLinkUdpConnectTokenRegistry(
+                        tokens.SpotAddress!,
+                        registration.TimeProvider.GetUtcNow(),
+                        registration.TimeProvider
+                    );
+                    connectTokenRecords.Add(recordKey, record);
+                }
+                connectTokenVerification = new ZLinkConnectTokenVerificationRuntime(tokens, record);
+            }
             var socket = state.Context.CreateStreamSocket(
                 streamNodeRegistration.StreamNodeName,
                 actorDispatchNode: null
@@ -62,9 +121,13 @@ internal sealed class ZLinkStreamRuntimeManager(
                     streamNodeRegistration.HeaderSessionType,
                     state.TaskRunner,
                     streamNodeRegistration.TlsServer is null ? "tcp" : "tls",
+                    timeProvider: registration.TimeProvider,
                     actorDispatchEnabled: streamNodeRegistration.ActorDispatchEnabled,
                     maxMessageSize: streamNodeRegistration.SocketConfig.MaxMessageSize,
-                    applicationJobQueue: state.ApplicationJobQueue
+                    applicationJobQueue: state.ApplicationJobQueue,
+                    authenticationAdmission: authenticationAdmission,
+                    admissionQueue: queue,
+                    connectTokenVerification: connectTokenVerification
                 );
             }
             catch (Exception error)
@@ -126,5 +189,19 @@ internal sealed class ZLinkStreamRuntimeManager(
                 )
                 .ConfigureAwait(false);
         }
+        if (queue is not null)
+            _admissionReportTimer = new ZLinkTimer(
+                "admission-queue-report",
+                ReportPeriod,
+                new ZLinkTimerOptions(),
+                state.StopTokenSource.Token,
+                queue.ReportAsync,
+                (_, error, _, _) =>
+                {
+                    state.ErrorSink.ReportRuntimeTaskException("admission-queue-report", error);
+                    return ValueTask.CompletedTask;
+                },
+                scheduler: state.TimerScheduler
+            );
     }
 }

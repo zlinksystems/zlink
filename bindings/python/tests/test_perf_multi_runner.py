@@ -2,6 +2,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -21,7 +22,8 @@ from perf_metrics import (
     stamp_payload,
     throughput_unit,
 )
-from perf_report import multi_auto_hwm_lines, single_auto_hwm_detail_lines
+from perf_report import multi_auto_hwm_lines
+from perf_runtime import _require_fresh_native_extension, require_binding_runtime
 from perf_multi_common import (
     PERF_MULTI_AUX_POLL_WAIT_MS,
     PYTHON_MULTI_DEFAULT_IO_THREADS,
@@ -41,6 +43,7 @@ from perf_multi_common import (
 from perf_multi_dealer_dealer_server import (
     dealer_dealer_active_poll_timeout_ms,
 )
+from perf_multi_measurement import PHASE_ACTIVE, metric_header
 from perf_multi_reqrep_client import submit_managed_request
 from perf_multi_reqrep_server import submit_reqrep_reply
 from perf_multi_stream_server import classify_control_line, wait_connection_ready_count
@@ -56,7 +59,6 @@ from run_benchmarks import (
     _options_clients_display,
     _parse_patterns,
     _release_stream_start,
-    _require_binding_runtime,
     _result_pattern,
     _run_pattern_captured,
     _validate_python_build_options,
@@ -68,6 +70,19 @@ import zlink
 
 
 class PerfMultiRunnerTests(unittest.TestCase):
+    def test_metric_header_returns_only_validated_fields(self):
+        payload = stamp_payload(
+            new_payload(64),
+            phase=PHASE_ACTIVE,
+            run_id=7,
+            seq=11,
+            sent_ts_ns=13,
+        )
+
+        self.assertEqual(metric_header(payload, 64, 7), (PHASE_ACTIVE, 11, 13))
+        self.assertIsNone(metric_header(payload, 64, 8))
+        self.assertIsNone(metric_header(payload, 65, 7))
+
     def test_routed_reply_sender_closes_forwarded_received_envelope(self):
         async def scenario():
             with zlink.create_context() as context:
@@ -198,7 +213,7 @@ class PerfMultiRunnerTests(unittest.TestCase):
                 list(POLICY_TRANSPORTS),
                 [],
                 clients,
-                {"PERF_MULTI_MONITOR_HWM": "100000"},
+                {"PERF_MULTI_MONITOR_HWM_BYTES": "100000"},
             )
             self.assertEqual(options["default_clients"], "100")
             self.assertEqual(options["default_stream_clients"], "100")
@@ -217,8 +232,34 @@ class PerfMultiRunnerTests(unittest.TestCase):
         _validate_python_build_options(args)
         self.assertTrue(args.reuse_build)
 
-    def test_python_runner_requires_source_tree_inplace_binding(self):
-        _require_binding_runtime()
+    def test_python_runner_loads_source_tree_binding(self):
+        if "zlink._native._zlink_native" in sys.modules:
+            require_binding_runtime(ROOT / "src")
+        else:
+            with self.assertRaisesRegex(SystemExit, "zlink native extension"):
+                require_binding_runtime(ROOT / "src")
+
+    def test_python_runner_rejects_stale_native_extension(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            native_dir = Path(tmp)
+            built = native_dir / "_zlink_native.cpython-312-x86_64-linux-gnu.so"
+            source = native_dir / "_zlink_native.c"
+            built.write_bytes(b"")
+            source.write_text("")
+            os.utime(built, ns=(1_000_000_000, 1_000_000_000))
+            os.utime(source, ns=(2_000_000_000, 2_000_000_000))
+            with self.assertRaisesRegex(RuntimeError, "older than its source"):
+                _require_fresh_native_extension(native_dir)
+            os.utime(built, ns=(3_000_000_000, 3_000_000_000))
+            _require_fresh_native_extension(native_dir)
+            source.unlink()
+            with self.assertRaisesRegex(RuntimeError, "source is missing"):
+                _require_fresh_native_extension(native_dir)
+
+    def test_python_runner_rejects_binding_outside_source_tree(self):
+        with mock.patch.object(zlink, "__file__", str(ROOT / "zlink" / "__init__.py")):
+            with self.assertRaisesRegex(SystemExit, "outside the source package"):
+                require_binding_runtime(ROOT / "src")
 
     def test_python_runner_reuse_never_builds_missing_stream_client(self):
         with mock.patch("run_benchmarks._is_executable", return_value=False):
@@ -323,8 +364,7 @@ class PerfMultiRunnerTests(unittest.TestCase):
         self.assertEqual(wait_event.call_count, 3)
 
     def test_python_multi_default_io_threads_match_the_c_reference(self):
-        # bindings/c/perf/run_comparison.py:1255 and the C++ runner both default
-        # to 4. Python ran with 1 until the runner alignment in b93b176061.
+        # PERF_POLICY.md multi defaults: every binding, Python included, uses 4.
         self.assertEqual(PYTHON_MULTI_DEFAULT_IO_THREADS, 4)
 
     def test_routed_sendsend_clients_recalculate_hwm_before_active_phase(self):
@@ -627,12 +667,10 @@ class PerfMultiRunnerTests(unittest.TestCase):
                 return RequestOperation(self)
 
         socket = Socket()
-        logical_parts = (b"payload", b"")
+        logical_payload = b"payload"
 
         async def scenario():
-            submission = submit_managed_request(
-                socket, logical_parts, timeout_s=0.2
-            )
+            submission = submit_managed_request(socket, logical_payload, timeout_s=0.2)
             self.assertIs(await submission.reply, reply)
 
         asyncio.run(scenario())
@@ -657,9 +695,7 @@ class PerfMultiRunnerTests(unittest.TestCase):
                 return RequestOperation()
 
         with self.assertRaises(zlink.SubmitError):
-            submit_managed_request(
-                Socket(), (b"payload", b""), timeout_s=0.2
-            )
+            submit_managed_request(Socket(), b"payload", timeout_s=0.2)
 
     def test_routed_send_waits_for_backpressured_admission_without_retry(self):
         class CompletionPoller:
@@ -884,7 +920,7 @@ class PerfMultiRunnerTests(unittest.TestCase):
             throughput_unit("ROUTER_ROUTER", suite="multi"), "Kops/s"
         )
 
-    def test_auto_hwm_tables_omit_msg_unit_column(self):
+    def test_multi_auto_hwm_table_omits_msg_unit_column(self):
         row = {
             "pattern": "ROUTER_ROUTER_SENDSEND",
             "msg_size": "64",
@@ -900,19 +936,11 @@ class PerfMultiRunnerTests(unittest.TestCase):
             "effective_message_bytes": "777",
             "socket_message_slots": "32",
         }
-        single_text = "\n".join(
-            single_auto_hwm_detail_lines(
-                ["ROUTER_ROUTER"], [64], [dict(row, pattern="ROUTER_ROUTER")]
-            )
-        )
         multi_text = "\n".join(
             multi_auto_hwm_lines("ROUTER_ROUTER_SENDSEND", [64], [row])
         )
-        self.assertNotIn("MsgUnit", single_text)
         self.assertNotIn("MsgUnit", multi_text)
-        self.assertNotIn("777", single_text)
         self.assertNotIn("777", multi_text)
-        self.assertIn("Slots", single_text)
 
     def test_all_registers_the_same_seven_canonical_multi_patterns(self):
         self.assertEqual(

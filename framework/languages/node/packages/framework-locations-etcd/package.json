@@ -1,6 +1,6 @@
 {
   "name": "@zlink-systems/framework-locations-etcd",
-  "version": "0.32.0",
+  "version": "0.36.0",
   "engines": { "node": "^22.15.0 || >=23.10.0" },
   "license": "Elastic-2.0",
   "repository": {
@@ -15,11 +15,11 @@
   "bin": {"zlink-location-etcd-admin": "dist/admin.js"},
   "files": ["dist", "LICENSE", "README.ko.md"],
   "scripts": {
-    "build": "node ../../node_modules/typescript/bin/tsc -b && node copy-proto.cjs",
+    "build": "node ../../node_modules/typescript/bin/tsc -b && node ../../scripts/generate-channel-header.mjs --dist && node copy-proto.cjs",
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@zlink-systems/framework": "0.32.0",
+    "@zlink-systems/framework": "0.36.0",
     "@grpc/grpc-js": "1.14.7",
     "@grpc/proto-loader": "0.8.1"
   }

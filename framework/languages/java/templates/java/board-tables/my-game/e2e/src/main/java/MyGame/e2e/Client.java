@@ -34,7 +34,6 @@ public final class Client implements AutoCloseable {
                                 Duration.ofSeconds(MESSAGE_SECONDS),
                                 d.maxReconnectAttempts(),
                                 d.connectTimeout(),
-                                d.maxSendPayloadSize(),
                                 d.heartbeatEnabled(),
                                 d.heartbeatInterval(),
                                 d.heartbeatTimeout(),
@@ -46,6 +45,9 @@ public final class Client implements AutoCloseable {
         register(HandDealt.class);
         register(HandResult.class);
         register(ActionRejected.class);
+        register(MatchQueued.class);
+        register(MatchFound.class);
+        register(MatchCancelled.class);
         registrations.add(
                 connector.onDisconnected(
                         event -> {
@@ -73,11 +75,29 @@ public final class Client implements AutoCloseable {
     }
 
     TableView connect() throws Exception {
-        connector.connect().submit().toCompletableFuture().join();
-        send(new JoinTableRequest(playerId, tableId));
+        return connect(false);
+    }
+
+    TableView connect(boolean reconnect) throws Exception {
+        sendJoin(reconnect);
         return next(
                 TableView.class,
                 v -> v.yourSeat() >= 0 && v.seats().get(v.yourSeat()).playerId().equals(playerId));
+    }
+
+    void sendJoin(boolean reconnect) {
+        open();
+        send(new JoinTableRequest(playerId, tableId, reconnect));
+    }
+
+    MatchQueued findMatch() throws Exception {
+        open();
+        send(new FindMatch());
+        return next(MatchQueued.class);
+    }
+
+    private void open() {
+        connector.connect().submit().toCompletableFuture().join();
     }
 
     SessionInfo sessionInfo() {

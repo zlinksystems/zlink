@@ -20,6 +20,12 @@ if (-not (Test-Path -LiteralPath (Join-Path $LocalPackageRoot "maven") -PathType
 
 $env:ZLINK_LOCAL_PACKAGE_ROOT = $LocalPackageRoot
 
+# Fetch the zlink-wire generated sources, golden files and schema (framework/runtime/wire).
+& bash (Join-Path $RepositoryRoot "scripts/wire/fetch-wire.sh")
+if ($LASTEXITCODE -ne 0) {
+    throw "fetch-wire.sh failed"
+}
+
 function Invoke-GradleBuild {
     param(
         [Parameter(Mandatory = $true)][string]$ProjectDirectory,

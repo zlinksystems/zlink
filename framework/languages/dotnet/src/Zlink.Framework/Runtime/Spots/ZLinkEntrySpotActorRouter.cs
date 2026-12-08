@@ -44,6 +44,24 @@ internal sealed class ZLinkEntrySpotActorRouter(ZLinkFrameworkRuntime runtime)
                         ex.DecodeException
                     );
             }
+            catch (Exception ex)
+                when (header.Kind == ZlinkStreamMessageKind.Send
+                    && (
+                        ex is not OperationCanceledException
+                        || !cancellationToken.IsCancellationRequested
+                    )
+                )
+            {
+                // A SEND reports its handler failure after relay admission or seal hold.
+                if (_dispatchErrors.Enabled)
+                    CreateActorFlow(
+                            actor,
+                            header,
+                            ZLinkDispatchMessageKind.ActorSend,
+                            sourceSessionRid
+                        )
+                        .HandlerException(_dispatchErrors, ZLinkDispatchErrorAction.Drop, ex);
+            }
 
             return true;
         }

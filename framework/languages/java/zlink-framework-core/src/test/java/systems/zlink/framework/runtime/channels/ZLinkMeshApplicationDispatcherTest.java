@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -39,6 +40,7 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -149,6 +151,7 @@ final class ZLinkMeshApplicationDispatcherTest {
         NodeHandler.received = new CompletableFuture<>();
         ChannelHandler.received = new CompletableFuture<>();
         ChannelRouteHandler.received = new CompletableFuture<>();
+        ChannelRouteHandler.metadata = new CompletableFuture<>();
         NodeHandler.metadata = new CompletableFuture<>();
         NodeHandler.contentType = new CompletableFuture<>();
         ChannelHandler.metadata = new CompletableFuture<>();
@@ -249,6 +252,7 @@ final class ZLinkMeshApplicationDispatcherTest {
     }
 
     @RepeatedTest(100)
+    @Timeout(10)
     void inlineExecutorDoesNotBlockMeshReceiveThread() throws Exception {
         var targetStarted = new CountDownLatch(1);
         var targetRelease = new CountDownLatch(1);
@@ -258,43 +262,46 @@ final class ZLinkMeshApplicationDispatcherTest {
         BlockingMeshHandler.targetStarted = targetStarted;
         BlockingMeshHandler.targetRelease = targetRelease;
         BlockingMeshHandler.targetThread = targetThread;
-        assertMeshReceiveReturnsWhileHandlerIsBlocked(
-                Runnable::run, targetStarted, targetRelease, targetThread);
-    }
-
-    private static void assertMeshReceiveReturnsWhileHandlerIsBlocked(
-            Executor executor,
-            CountDownLatch targetStarted,
-            CountDownLatch targetRelease,
-            AtomicReference<String> targetThread)
-            throws Exception {
-        var dispatcher = blockingMeshDispatcher(executor);
-        var receiveReturned = new CountDownLatch(1);
+        var startHandler = new CountDownLatch(1);
+        var receiveReturned = new CompletableFuture<Boolean>();
         var receiveFailure = new AtomicReference<Throwable>();
+        Runnable receive =
+                () -> {
+                    Thread receiver = Thread.currentThread();
+                    Executor inline =
+                            command -> {
+                                // Inline submission on ingress would wait on its own return.
+                                if (Thread.currentThread() == receiver) {
+                                    receiveReturned.complete(false);
+                                }
+                                BlockingMeshHandler.awaitLatch(startHandler);
+                                command.run();
+                            };
+                    try {
+                        blockingMeshDispatcher(inline)
+                                .accept(record(RecordKind.CHANNEL_SEND, "target", "target"));
+                    } catch (Throwable failure) {
+                        receiveFailure.set(failure);
+                    } finally {
+                        receiveReturned.complete(true);
+                    }
+                };
         var ingress =
-                new Thread(
-                        () -> {
-                            try {
-                                dispatcher.accept(
-                                        record(RecordKind.CHANNEL_SEND, "target", "target"));
-                            } catch (Throwable failure) {
-                                receiveFailure.set(failure);
-                            } finally {
-                                receiveReturned.countDown();
-                            }
-                        },
-                        "mesh-ingress-inline-test");
+                Thread.ofPlatform().daemon().name("mesh-ingress-inline-test").unstarted(receive);
         try {
-            ingress.start();
-            assertTrue(targetStarted.await(2, TimeUnit.SECONDS));
-            assertTrue(
-                    receiveReturned.await(2, TimeUnit.SECONDS),
-                    "Mesh receive must return while the handler is blocked");
-            assertNull(receiveFailure.get());
+            try {
+                ingress.start();
+                assertTrue(
+                        receiveReturned.get(),
+                        "Mesh receive must return while the handler is blocked");
+                assertNull(receiveFailure.get());
+            } finally {
+                startHandler.countDown();
+            }
+            targetStarted.await();
             assertNotEquals(ingress.getName(), targetThread.get());
         } finally {
             targetRelease.countDown();
-            if (ingress.isAlive()) ingress.join(TimeUnit.SECONDS.toMillis(2));
         }
     }
 
@@ -357,6 +364,30 @@ final class ZLinkMeshApplicationDispatcherTest {
         assertEquals(
                 "channel-route-value@source-node@play",
                 ChannelRouteHandler.received.get(2, TimeUnit.SECONDS));
+    }
+
+    @Test
+    void channelRouteSendHandlerReadsMetadataFromServiceFrameWhenHeaderIsEmpty() throws Exception {
+        MeshNodeRegistration mesh = new MeshNodeRegistration("game");
+        mesh.listen("inproc://mesh-dispatch-channel-route-frame-metadata");
+        mesh.channelName("play")
+                .server()
+                .addRouteSendHandler(ChannelRouteHandler.class, String.class);
+        ZLinkMeshApplicationDispatcher dispatcher = dispatcher(mesh);
+
+        dispatcher.accept(
+                recordWithFrameMetadata(
+                        RecordKind.CHANNEL_SEND,
+                        "play",
+                        "frame-metadata",
+                        Map.of("trace-id", "from-service-frame")));
+
+        assertEquals(
+                "frame-metadata@source-node@play",
+                ChannelRouteHandler.received.get(2, TimeUnit.SECONDS));
+        assertEquals(
+                Map.of("trace-id", "from-service-frame"),
+                ChannelRouteHandler.metadata.get(2, TimeUnit.SECONDS));
     }
 
     @Test
@@ -600,7 +631,7 @@ final class ZLinkMeshApplicationDispatcherTest {
     }
 
     @Test
-    void malformedReplyRouteMatchesSharedFourLanguageContract() throws Exception {
+    void malformedReplyRouteMatchesSharedProtobufContract() throws Exception {
         var events = new java.util.concurrent.LinkedBlockingQueue<String>();
         Logger logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
         Level previousLevel = logger.getLevel();
@@ -636,19 +667,43 @@ final class ZLinkMeshApplicationDispatcherTest {
                             (token, parts) -> {
                                 throw new AssertionError("record callback must own replies");
                             });
-            var fixture =
-                    java.nio.file.Path.of(
-                            "../../../test/fixtures/malformed-envelope-reply-route.tsv");
-            int count = 0;
-            for (String row : java.nio.file.Files.readAllLines(fixture)) {
-                if (row.isEmpty() || row.startsWith("#")) continue;
-                String[] fields = row.split("\t");
-                boolean request = Boolean.parseBoolean(fields[1]);
-                boolean expectedReply = fields[3].equals("reply_error");
+            var duplicate =
+                    zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry.newBuilder()
+                            .setKey("bad")
+                            .setValue("first")
+                            .build();
+            var duplicateMetadata =
+                    zlink.framework.channel.v1.ChannelHeaderV1.ChannelHeader.newBuilder()
+                            .setKindValue(1)
+                            .setChannelName("play")
+                            .setMessageName("String")
+                            .setContentType("application/json")
+                            .setCorrelationId("reply-correlation")
+                            .addMetadata(duplicate)
+                            .addMetadata(duplicate.toBuilder().setValue("last"))
+                            .build()
+                            .toByteArray();
+            var invalidCorrelation =
+                    zlink.framework.channel.v1.ChannelHeaderV1.ChannelHeader.newBuilder()
+                            .setKindValue(1)
+                            .setChannelName("play")
+                            .setMessageName("String")
+                            .setContentType("application/json")
+                            .setCorrelationId("x".repeat(65))
+                            .build()
+                            .toByteArray();
+            byte[][] headers = {duplicateMetadata, invalidCorrelation, {0x08}};
+            boolean[] replyExpected = {true, false, false};
+            String[] ids = {"duplicate-metadata", "correlation-65", "parse-failure"};
+            for (int i = 0; i < headers.length; i++) {
+                boolean request = true;
                 for (var kind :
-                        request
-                                ? List.of(RecordKind.NODE_REQUEST, RecordKind.CHANNEL_REQUEST)
-                                : List.of(RecordKind.NODE_SEND, RecordKind.CHANNEL_SEND)) {
+                        List.of(
+                                RecordKind.NODE_REQUEST,
+                                RecordKind.CHANNEL_REQUEST,
+                                RecordKind.NODE_SEND,
+                                RecordKind.CHANNEL_SEND)) {
+                    request = kind == RecordKind.NODE_REQUEST || kind == RecordKind.CHANNEL_REQUEST;
                     var reply = new CompletableFuture<ZLinkChannelEnvelope.Header>();
                     var closed = new CompletableFuture<Void>();
                     try (var base = record(kind, "play", "request")) {
@@ -656,7 +711,7 @@ final class ZLinkMeshApplicationDispatcherTest {
                                 new ZLinkMeshDispatchRecord(
                                         base.owner(),
                                         base.receive(),
-                                        List.of(Message.from(fields[2]), Message.from("request")),
+                                        List.of(Message.from(headers[i]), Message.from("request")),
                                         parts ->
                                                 reply.complete(
                                                         ZLinkChannelEnvelope.decodeHeader(
@@ -664,27 +719,21 @@ final class ZLinkMeshApplicationDispatcherTest {
                                         () -> closed.complete(null)));
                     }
                     closed.get(2, TimeUnit.SECONDS);
-                    assertEquals(expectedReply, reply.isDone(), fields[0] + ":" + kind);
+                    boolean expectedReply = request && replyExpected[i];
+                    assertEquals(expectedReply, reply.isDone(), ids[i] + ":" + kind);
                     if (expectedReply) {
-                        assertEquals(
-                                ZLinkChannelEnvelope.KIND_ERROR, reply.get().kind(), fields[0]);
-                        assertEquals("protocol_error", reply.get().errorCode(), fields[0]);
-                        var json =
-                                new com.fasterxml.jackson.databind.ObjectMapper()
-                                        .readTree(fields[2]);
-                        assertEquals(
-                                json.get("correlationId").textValue(),
-                                reply.get().correlationId(),
-                                fields[0]);
+                        assertEquals(ZLinkChannelEnvelope.KIND_ERROR, reply.get().kind(), ids[i]);
+                        assertEquals("reply-correlation", reply.get().correlationId(), ids[i]);
+                        assertEquals("protocol_error", reply.get().errorCode(), ids[i]);
                     }
                     String event = events.poll(2, TimeUnit.SECONDS);
-                    assertTrue(event != null && event.contains("reason=invalid_frame"), fields[0]);
-                    assertTrue(event.contains("action=" + fields[3]), fields[0]);
-                    assertTrue(events.isEmpty(), fields[0] + ": one dispatch error");
+                    assertTrue(event != null && event.contains("reason=invalid_frame"), ids[i]);
+                    assertTrue(
+                            event.contains("action=" + (expectedReply ? "reply_error" : "drop")),
+                            ids[i]);
+                    assertTrue(events.isEmpty(), ids[i] + ": one dispatch error");
                 }
-                count++;
             }
-            assertEquals(22, count);
         } finally {
             systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence.awaitIdle();
             logger.removeHandler(listener);
@@ -844,6 +893,87 @@ final class ZLinkMeshApplicationDispatcherTest {
         }
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "false,false,false", "false,true,true", "false,false,true",
+        "true,false,false", "true,true,true", "true,false,true"
+    })
+    void sameNamespaceOverlapsSynchronousHandlers(
+            boolean channel, boolean firstRequest, boolean secondRequest) throws Exception {
+        var probe = new NamespaceProbe();
+        probe.blockSynchronously = true;
+        namespaceProbe = probe;
+        var options =
+                new systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions();
+        try (var workers = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            options.useHandlerExecutor(workers);
+            var framework = options.registration();
+            framework.workers().maxThreads(2);
+            var mesh = new MeshNodeRegistration("game");
+            mesh.listen("inproc://namespace-sync-overlap");
+            if (channel) {
+                var server = mesh.channelName("play").server();
+                server.addSendHandler(NamespaceSend.class, String.class);
+                server.addRequestHandler(NamespaceRequest.class, String.class, String.class);
+            } else {
+                mesh.addRouteSendHandler(NamespaceRouteSend.class, String.class);
+                mesh.addRouteRequestHandler(
+                        NamespaceRouteRequest.class, String.class, String.class);
+            }
+            var drains = new ZLinkMeshDrainCoordinator(List.of("game"));
+            var activations = new ZLinkTrackingHandlerActivator();
+            var dispatcher =
+                    new ZLinkMeshApplicationDispatcher(
+                            mesh,
+                            new ZLinkStringMessageSerializer(),
+                            framework,
+                            activations,
+                            (token, parts) -> {
+                                throw new AssertionError("unexpected native reply");
+                            },
+                            drains);
+            var firstReply = new CompletableFuture<String>();
+            var secondReply = new CompletableFuture<String>();
+            var firstReleased = new CompletableFuture<Void>();
+            var secondReleased = new CompletableFuture<Void>();
+            try {
+                submitNamespaceRecord(
+                        dispatcher,
+                        framework,
+                        channel,
+                        firstRequest,
+                        "first",
+                        firstReply,
+                        firstReleased);
+                assertTrue(probe.firstEntered.await(2, TimeUnit.SECONDS));
+                submitNamespaceRecord(
+                        dispatcher,
+                        framework,
+                        channel,
+                        secondRequest,
+                        "second",
+                        secondReply,
+                        secondReleased);
+                assertTrue(
+                        probe.secondEntered.await(2, TimeUnit.SECONDS),
+                        "second synchronous handler must enter before first is released");
+                secondReleased.get(2, TimeUnit.SECONDS);
+                if (secondRequest)
+                    assertEquals("second-reply", secondReply.get(2, TimeUnit.SECONDS));
+                var stopping = drains.sealAndAwaitZero("game").toCompletableFuture();
+                assertFalse(stopping.isDone());
+                probe.release.complete(null);
+                firstReleased.get(2, TimeUnit.SECONDS);
+                if (firstRequest) assertEquals("first-reply", firstReply.get(2, TimeUnit.SECONDS));
+                stopping.get(2, TimeUnit.SECONDS);
+                assertEquals(2, activations.closed.get());
+            } finally {
+                probe.release.complete(null);
+                namespaceProbe = null;
+            }
+        }
+    }
+
     private static ZLinkMeshDispatchRecord submitNamespaceRecord(
             ZLinkMeshApplicationDispatcher dispatcher,
             ZLinkFrameworkRegistration framework,
@@ -900,12 +1030,19 @@ final class ZLinkMeshApplicationDispatcherTest {
     private static volatile NamespaceProbe namespaceProbe;
 
     private static final class NamespaceProbe {
+        boolean blockSynchronously;
+        final CountDownLatch firstEntered = new CountDownLatch(1);
+        final CountDownLatch secondEntered = new CountDownLatch(1);
         final List<String> starts = new CopyOnWriteArrayList<>();
         final List<String> completions = new CopyOnWriteArrayList<>();
         final CompletableFuture<Void> release = new CompletableFuture<>();
 
         CompletionStage<String> invoke(String value) {
             starts.add(value);
+            if (value.equals("first")) {
+                firstEntered.countDown();
+                if (blockSynchronously) release.join();
+            } else secondEntered.countDown();
             return (value.equals("first") ? release : CompletableFuture.<Void>completedFuture(null))
                     .whenComplete((ignored, error) -> completions.add(value))
                     .thenApply(ignored -> value + "-reply");
@@ -944,8 +1081,21 @@ final class ZLinkMeshApplicationDispatcherTest {
         mesh.addRouteSendHandler(GatedNodeHandler.class, String.class);
         ZLinkMeshApplicationDispatcher dispatcher = dispatcher(mesh);
         List<Message> parts =
-                List.of(
-                        Message.from("String".getBytes(StandardCharsets.UTF_8)),
+                ZLinkChannelEnvelope.encode(
+                        new ZLinkChannelEnvelope.Header(
+                                ZLinkChannelEnvelope.KIND_COMMAND,
+                                null,
+                                "String",
+                                ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                Map.of(),
+                                null,
+                                null),
                         Message.from("owned-value".getBytes(StandardCharsets.UTF_8)));
 
         Integer status =
@@ -1115,7 +1265,7 @@ final class ZLinkMeshApplicationDispatcherTest {
                     var header =
                             ZLinkChannelEnvelope.create(
                                     ZLinkChannelEnvelope.KIND_COMMAND,
-                                    null,
+                                    "game",
                                     "String",
                                     null,
                                     null,
@@ -1156,8 +1306,21 @@ final class ZLinkMeshApplicationDispatcherTest {
     private static CompletionStage<Integer> submitLocalAsync(
             ZLinkMeshApplicationDispatcher dispatcher, String packetName, String value) {
         List<Message> parts =
-                List.of(
-                        Message.from(packetName.getBytes(StandardCharsets.UTF_8)),
+                ZLinkChannelEnvelope.encode(
+                        new ZLinkChannelEnvelope.Header(
+                                ZLinkChannelEnvelope.KIND_COMMAND,
+                                null,
+                                packetName,
+                                ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                Map.of(),
+                                null,
+                                null),
                         Message.from(value.getBytes(StandardCharsets.UTF_8)));
         try {
             return dispatcher.submitLocalNodeSend(
@@ -1165,6 +1328,33 @@ final class ZLinkMeshApplicationDispatcherTest {
         } finally {
             parts.forEach(Message::close);
         }
+    }
+
+    @Test
+    void routeMeshHandlerContextReceivedAtIsTheDispatchRecordTime() throws Exception {
+        MeshNodeRegistration mesh = new MeshNodeRegistration("game");
+        mesh.listen("inproc://mesh-dispatch-received-at");
+        mesh.addRouteSendHandler(ReceivedAtHandler.class, String.class);
+        ZLinkMeshApplicationDispatcher dispatcher = dispatcher(mesh);
+        ReceivedAtHandler.received = new CompletableFuture<>();
+
+        Instant beforeRecord = Instant.now();
+        var record = record(RecordKind.NODE_SEND, null, "received-at");
+        Instant afterRecord = Instant.now();
+        // The record waits (for the executor queue, in production) before its handler runs.
+        Thread.sleep(300);
+        Instant submitted = Instant.now();
+        dispatcher.accept(record);
+
+        Instant receivedAt = ReceivedAtHandler.received.get(2, TimeUnit.SECONDS);
+        assertFalse(receivedAt.isBefore(beforeRecord), "receivedAt is not earlier than the record");
+        assertFalse(
+                receivedAt.isAfter(afterRecord),
+                "receivedAt is the time the record was received, not the time its handler ran: "
+                        + receivedAt
+                        + " > "
+                        + afterRecord);
+        assertTrue(receivedAt.isBefore(submitted));
     }
 
     private static ZLinkMeshApplicationDispatcher dispatcher(MeshNodeRegistration mesh) {
@@ -1216,12 +1406,32 @@ final class ZLinkMeshApplicationDispatcherTest {
                         0,
                         0,
                         2);
+        int headerKind =
+                kind == RecordKind.CHANNEL_REQUEST
+                        ? ZLinkChannelEnvelope.KIND_REQUEST
+                        : ZLinkChannelEnvelope.KIND_COMMAND;
+        var header =
+                new ZLinkChannelEnvelope.Header(
+                        headerKind,
+                        channelName,
+                        "String",
+                        contentType == null
+                                ? ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE
+                                : contentType,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        metadata,
+                        null,
+                        null);
         return new ZLinkMeshDispatchRecord(
                 owner,
                 receive,
-                List.of(
-                        Message.from("String".getBytes(StandardCharsets.UTF_8)),
-                        Message.from(value.getBytes(StandardCharsets.UTF_8))),
+                ZLinkChannelEnvelope.encode(
+                        header, Message.from(value.getBytes(StandardCharsets.UTF_8))),
                 reply);
     }
 
@@ -1250,10 +1460,66 @@ final class ZLinkMeshApplicationDispatcherTest {
         return new ZLinkMeshDispatchRecord(
                 owner,
                 receive,
-                List.of(
-                        Message.from("String".getBytes(StandardCharsets.UTF_8)),
-                        Message.from(value.getBytes(StandardCharsets.UTF_8)),
-                        ZLinkChannelContentTypeFrame.encode(contentType)),
+                ZLinkChannelEnvelope.encode(
+                        new ZLinkChannelEnvelope.Header(
+                                ZLinkChannelEnvelope.KIND_COMMAND,
+                                null,
+                                "String",
+                                contentType,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                Map.of(),
+                                null,
+                                null),
+                        Message.from(value.getBytes(StandardCharsets.UTF_8))),
+                null);
+    }
+
+    private static ZLinkMeshDispatchRecord recordWithFrameMetadata(
+            RecordKind kind, String channelName, String value, Map<String, String> metadata) {
+        RoutingId source = RoutingId.from("source-node");
+        ReadyRecord owner = new ReadyRecord(OwnerKind.NODE, 1, null, null);
+        ReceiveRecord receive =
+                new ReceiveRecord(
+                        kind,
+                        1,
+                        source,
+                        null,
+                        null,
+                        null,
+                        null,
+                        null,
+                        channelName,
+                        null,
+                        null,
+                        ZLinkApplicationMetadata.copyOf(metadata).encode(),
+                        0,
+                        0,
+                        0,
+                        2);
+        return new ZLinkMeshDispatchRecord(
+                owner,
+                receive,
+                ZLinkChannelEnvelope.encode(
+                        new ZLinkChannelEnvelope.Header(
+                                ZLinkChannelEnvelope.KIND_COMMAND,
+                                channelName,
+                                "String",
+                                ZLinkChannelEnvelope.DEFAULT_CONTENT_TYPE,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                null,
+                                Map.of(),
+                                null,
+                                null),
+                        Message.from(value.getBytes(StandardCharsets.UTF_8))),
                 null);
     }
 
@@ -1318,21 +1584,22 @@ final class ZLinkMeshApplicationDispatcherTest {
                         0,
                         0,
                         2);
-        String header =
-                "{\"formatMarker\":242,\"flowId\":\""
-                        + malformed.flowId
-                        + "\",\"flowOrigin\":"
-                        + malformed.flowOrigin
-                        + ",\"kind\":1,\"channelName\":\"flow-profile\","
-                        + "\"messageName\":\"String\",\"contentType\":\"application/json\","
-                        + "\"correlationId\":\""
-                        + malformed.correlationId
-                        + "\",\"metadata\":{}}";
+        byte[] header =
+                zlink.framework.channel.v1.ChannelHeaderV1.ChannelHeader.newBuilder()
+                        .setKindValue(1)
+                        .setChannelName("flow-profile")
+                        .setMessageName("String")
+                        .setContentType("application/json")
+                        .setCorrelationId(malformed.correlationId)
+                        .setFlowId(malformed.flowId)
+                        .setFlowOriginValue(malformed.flowOrigin)
+                        .build()
+                        .toByteArray();
         return new ZLinkMeshDispatchRecord(
                 owner,
                 receive,
                 List.of(
-                        Message.from(header.getBytes(StandardCharsets.UTF_8)),
+                        Message.from(header),
                         Message.from("request".getBytes(StandardCharsets.UTF_8))),
                 reply);
     }
@@ -1340,6 +1607,16 @@ final class ZLinkMeshApplicationDispatcherTest {
     private record MalformedFlow(String flowId, int flowOrigin, String correlationId) {}
 
     private record ErrorReply(ZLinkFrameworkErrorKind kind, String correlationId) {}
+
+    public static final class ReceivedAtHandler implements ZLinkRouteSendHandler<String> {
+        private static CompletableFuture<Instant> received;
+
+        @Override
+        public CompletionStage<Void> handle(String message, ZLinkRouteMessageContext context) {
+            received.complete(context.receivedAt());
+            return CompletableFuture.completedFuture(null);
+        }
+    }
 
     public static final class NodeHandler implements ZLinkRouteSendHandler<String> {
         private static CompletableFuture<String> received;
@@ -1459,6 +1736,7 @@ final class ZLinkMeshApplicationDispatcherTest {
 
     public static final class ChannelRouteHandler implements ZLinkRouteSendHandler<String> {
         private static CompletableFuture<String> received;
+        private static CompletableFuture<Map<String, String>> metadata;
 
         @Override
         public CompletionStage<Void> handle(String message, ZLinkRouteMessageContext context) {
@@ -1468,6 +1746,7 @@ final class ZLinkMeshApplicationDispatcherTest {
                             + context.sourceNodeRid()
                             + "@"
                             + context.channelName().orElse(""));
+            metadata.complete(context.metadata());
             return CompletableFuture.completedFuture(null);
         }
     }

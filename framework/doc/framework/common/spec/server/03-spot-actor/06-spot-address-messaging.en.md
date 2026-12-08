@@ -97,22 +97,19 @@ replacement lifecycle at the same endpoint, a new Entry Spot ID is issued, and w
 RID a new MeshNode RID is issued as well. The framework doesn't build the Entry Spot
 ID by concatenating the full MeshNode RID.
 
-The Object Server descriptor's `NewClaim` creates, in one Location Store
-transaction, the `(MeshName, NodeRid)` descriptor identity and the
-`EntrySpotId`'s global Spot identity claim, linked to the owner lease
-and lifecycle. If either conflicts with an active claim, it changes neither
-descriptor, Entry claim, nor index at all, and returns a startup
-configuration error at the first claim. It doesn't create a second Entry
-UUID or claim.
+The Object Server descriptor's `NewClaim` creates the `(MeshName, NodeRid)` descriptor identity in
+the Location Store, linked to the owner lease and lifecycle. `EntrySpotId` has no Store claim — its
+uniqueness comes from the UUID v4 issued anew for each lifecycle and from rejecting caller-chosen User
+and Instance Spot IDs in the reserved format (the paragraph above). If the descriptor identity conflicts
+with an active claim, it changes neither the descriptor nor the index, returns a startup configuration
+error, and doesn't create a second Entry UUID.
 
 [Descriptor](../00-foundation/02-glossary.en.md#descriptor) remove and owner cleanup — a
 descriptor being the registration record a remote runtime publishes so its endpoint, identity,
-and status can be discovered — release the linked Entry claim in the
-same transaction only if the stored descriptor's owner lease and
-lifecycle match the request. Stale cleanup from a previous lifecycle can't
-delete a replacement lifecycle's descriptor or Entry claim. `EntrySpotId` is
-included in the descriptor's immutable fields and immutable digest, and
-can't be changed by `Renew` or a mutable descriptor update.
+and status can be discovered — release the descriptor only if the stored descriptor's owner lease and
+lifecycle match the request. Stale cleanup from a previous lifecycle can't delete a replacement
+lifecycle's descriptor. `EntrySpotId` is included in the descriptor's immutable fields and immutable
+digest, and can't be changed by `Renew` or a mutable descriptor update.
 
 ### 2.2 SpotRef
 
@@ -532,6 +529,13 @@ condition. A local and remote owner have the same handler, metadata, and
 completion meaning. A direct call with no Instance intent is an
 existing-only operation, targeting only an already-existing Ready Spot.
 
+A message addressed by Spot ID (a direct call or a cold activation with Instance
+intent) finds its target by Spot ID and route and its handler by packet name.
+The inner application envelope header's `channelName` isn't used for this
+dispatch. The sending MeshNode may leave it as an empty string, and the
+receiving MeshNode doesn't reject the message because the value is empty or has
+any particular value.
+
 - **If close and recreate happened on the same owner after resolve, the
   current Ready Spot at the moment the target queue accepts it processes
   the message.**
@@ -617,6 +621,15 @@ The close procedure proceeds in the following order.
    or `Unavailable` when it is relocating (before or after the seal), and a send is recorded in
    diagnostics. An already accepted message is not placed again
    ([Submit and Completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification)).
+
+**When a Close for the same incarnation is already registered, a later Close request creates no new Close
+work item and joins that Close's result.** Joining is decided once, when the request arrives, by that incarnation's
+single Close registration. The request isn't decided after waiting for a catalog or lifecycle lane turn, and isn't
+decided again while it waits on the steps of the Close in progress. The registration is released when that
+Close's result is settled. If the joined caller's
+cancellation is observed before the shared result is settled, that call ends as cancelled and the Close in
+progress is unaffected. An internal reason a lifecycle turn couldn't resume (the Spot is closed) isn't the
+joined call's result; a joined call ends only with the shared result or its own cancellation. Own cancellation exists only in languages whose public Close accepts a caller cancellation (a cancellation token, signal and so on). In a language whose public Close does not (C++ `spot_context_t::close()`), a joined call ends only with the shared result.
 
 **A context Close requested before Ready starts after Ready.** Handlers and timer callbacks don't run
 before Ready ([Spot timer §1](10-spot-timer.en.md#1-timer-generation-and-cancel)), so such a request only comes from

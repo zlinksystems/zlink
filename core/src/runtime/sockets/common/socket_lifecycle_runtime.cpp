@@ -74,6 +74,19 @@ void zlink::socket_receive_runtime_t::release_turn ()
     coordinator.unlock_public_api_sync ();
 }
 
+int zlink::socket_receive_runtime_t::acquire_attempt_turn ()
+{
+    if (coordinator.public_api_sync_owned_by_current_thread ())
+        return 0;
+    report_turn_contention ();
+    return coordinator.enter_public_api_and_lock_sync () ? 1 : -1;
+}
+
+void zlink::socket_receive_runtime_t::release_attempt_turn ()
+{
+    coordinator.unlock_public_api_sync_and_leave ();
+}
+
 void zlink::socket_receive_runtime_t::report_turn_contention ()
 {
 #ifdef ZLINK_BUILD_TESTS
@@ -99,10 +112,15 @@ bool zlink::socket_lifecycle_coordinator_t::enter_public_api ()
 
 bool zlink::socket_lifecycle_coordinator_t::enter_public_api_and_lock_sync ()
 {
-    uint64_t expected = 0;
-    if (public_api_state.compare_exchange_strong (expected, 1u | public_api_sync_bit,
-                                                  std::memory_order_acq_rel,
-                                                  std::memory_order_acquire)) {
+    // Admission and the socket turn share one word: when the turn is free,
+    // one step takes the in-flight token and the sync bit together, so the
+    // closing check costs no atomic step beyond the turn itself.
+    uint64_t expected = public_api_state.load (std::memory_order_acquire);
+    if ((expected & (public_api_closing_bit | public_api_sync_bit)) == 0
+        && (expected & public_api_inflight_mask) != public_api_inflight_mask
+        && public_api_state.compare_exchange_strong (
+          expected, (expected + 1) | public_api_sync_bit,
+          std::memory_order_acq_rel, std::memory_order_acquire)) {
         mark_public_api_sync_owned ();
         return true;
     }
@@ -300,14 +318,8 @@ bool zlink::socket_lifecycle_coordinator_t::acquire_poller_registration ()
 
 bool zlink::socket_lifecycle_coordinator_t::begin_close_or_fail_busy ()
 {
-    // A public poller samples a registered socket's readiness through the
-    // same in-flight admission, and that sample is only microseconds long.
-    // Failing close on it would break the documented guarantee that a
-    // registered socket may be closed before it is removed from the poller,
-    // so let a transient admission drain on the sync bit's backoff schedule
-    // before reporting BUSY. A call that holds its admission for its whole
-    // body - a blocking receive, an endpoint teardown - outlives that window
-    // and still reports BUSY.
+    // Give short public admissions time to leave before reporting BUSY.
+    // Socket turns and mailbox lifetime pins do not count as admissions.
     unsigned int attempt = 0;
     uint64_t old = public_api_state.load (std::memory_order_acquire);
     while (true) {

@@ -6,14 +6,16 @@
   "run": {
     "commands": {
       "sh": [
+        "./run-server.sh",
         "./run-e2e.sh --build-only",
         "./run-e2e.sh",
         "./run-e2e.sh --scenario worlds,channel,reconnect,update"
       ],
       "powershell": [
-        "pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly",
-        "pwsh -NoProfile -File ./run-e2e.ps1",
-        "pwsh -NoProfile -File ./run-e2e.ps1 -Scenario worlds,channel,reconnect,update"
+        ".\\run-server.cmd",
+        ".\\run-e2e.cmd -BuildOnly",
+        ".\\run-e2e.cmd",
+        ".\\run-e2e.cmd -Scenario worlds,channel,reconnect,update"
       ]
     },
     "scenarios": ["worlds", "channel", "reconnect", "update"]
@@ -28,37 +30,37 @@
     {
       "id": "accounts",
       "role": "accounts",
-      "title": "accounts",
+      "title": "API node (accounts)",
       "config": "server/config/accounts.json"
     },
     {
       "id": "sessionA",
       "role": "session",
-      "title": "sessionA",
+      "title": "Session node A",
       "config": "server/config/sessionA.json"
     },
     {
       "id": "sessionB",
       "role": "session",
-      "title": "sessionB",
+      "title": "Session node B",
       "config": "server/config/sessionB.json"
     },
     {
       "id": "channelA1",
       "role": "channel",
-      "title": "channelA1",
+      "title": "Play node A1 (channel)",
       "config": "server/config/channelA1.json"
     },
     {
       "id": "channelA2",
       "role": "channel",
-      "title": "channelA2",
+      "title": "Play node A2 (channel)",
       "config": "server/config/channelA2.json"
     },
     {
       "id": "channelB",
       "role": "channel",
-      "title": "channelB",
+      "title": "Play node B (channel)",
       "config": "server/config/channelB.json"
     },
     {

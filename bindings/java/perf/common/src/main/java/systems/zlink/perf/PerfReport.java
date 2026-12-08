@@ -28,9 +28,15 @@ final class PerfReport {
         return String.join(System.lineSeparator(),
             metricLine(key, "throughput", result.throughput),
             metricLine(key, "bandwidth", result.bandwidth),
-            metricLine(key, "latency", result.latencyMean),
-            metricLine(key, "latency_p95", result.latencyP95),
-            metricLine(key, "latency_p99", result.latencyP99));
+            latencyLine(key, "latency", result.latencyMean, result.reason),
+            latencyLine(key, "latency_p95", result.latencyP95, result.reason),
+            latencyLine(key, "latency_p99", result.latencyP99, result.reason));
+    }
+
+    private static String latencyLine(String key, String metric, double value, String reason) {
+        return Double.isNaN(value) && !"-".equals(reason)
+            ? key + "," + metric + ",invalid:" + reason
+            : metricLine(key, metric, value);
     }
 
     private static String metricLine(String key, String metric, double value) {

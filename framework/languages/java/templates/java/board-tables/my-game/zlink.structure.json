@@ -6,19 +6,24 @@
   "run": {
     "commands": {
       "sh": [
+        "./run-server.sh",
         "./run-e2e.sh --build-only",
         "./run-e2e.sh",
-        "./run-e2e.sh --scenario table,reconnect,update"
+        "./run-e2e.sh --scenario table,reconnect,match,match-cancel,persist,update"
       ],
       "powershell": [
-        "pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly",
-        "pwsh -NoProfile -File ./run-e2e.ps1",
-        "pwsh -NoProfile -File ./run-e2e.ps1 -Scenario table,reconnect,update"
+        ".\\run-server.cmd",
+        ".\\run-e2e.cmd -BuildOnly",
+        ".\\run-e2e.cmd",
+        ".\\run-e2e.cmd -Scenario table,reconnect,match,match-cancel,persist,update"
       ]
     },
     "scenarios": [
       "table",
       "reconnect",
+      "match",
+      "match-cancel",
+      "persist",
       "update"
     ]
   },
@@ -36,44 +41,89 @@
       "config": "server/config/session.json"
     },
     {
-      "id": "tableA",
+      "id": "playA",
       "role": "table",
-      "title": "Table node A",
-      "config": "server/config/table-a.json"
+      "title": "Play node A",
+      "config": "server/config/play-a.json"
     },
     {
-      "id": "tableB",
+      "id": "playB",
       "role": "table",
-      "title": "Table node B",
-      "config": "server/config/table-b.json"
+      "title": "Play node B",
+      "config": "server/config/play-b.json"
+    },
+    {
+      "id": "matchmaker",
+      "role": "matchmaker",
+      "title": "Matchmaker node",
+      "config": "server/config/matchmaker.json"
+    },
+    {
+      "id": "api",
+      "role": "api",
+      "title": "API node (Actor DB)",
+      "config": "server/config/api.json"
     },
     {
       "id": "location",
       "role": "location-store",
-      "title": "Location Store",
+      "title": "Redis",
       "config": "docker-compose.yml"
     }
   ],
-  "channels": [],
+  "channels": [
+    {
+      "name": "player-api",
+      "owner": "playA",
+      "kind": "client-server",
+      "role": "client"
+    },
+    {
+      "name": "player-api",
+      "owner": "playB",
+      "kind": "client-server",
+      "role": "client"
+    },
+    {
+      "name": "player-api",
+      "owner": "api",
+      "kind": "client-server",
+      "role": "server"
+    }
+  ],
   "spots": [
     {
       "id": "table-entry-a",
       "kind": "entry",
       "type": null,
-      "owner": "tableA"
+      "owner": "playA"
     },
     {
       "id": "table-entry-b",
       "kind": "entry",
       "type": null,
-      "owner": "tableB"
+      "owner": "playB"
     },
     {
       "id": "table",
       "kind": "user",
       "type": "Table",
-      "owner": "tableA",
+      "owner": "playA",
       "dynamic": true
+    },
+    {
+      "id": "room-provisioner",
+      "kind": "instance",
+      "type": "RoomProvisioner",
+      "owner": "playA",
+      "logicalId": "room-provisioner-board"
+    },
+    {
+      "id": "pool",
+      "kind": "instance",
+      "type": "Pool",
+      "owner": "matchmaker",
+      "logicalId": "pool-board"
     }
   ],
   "edges": [
@@ -84,14 +134,39 @@
     },
     {
       "from": "session",
-      "to": "tableA",
+      "to": "playA",
       "label": "relay"
     },
     {
-      "from": "tableA",
+      "from": "playA",
       "to": "location",
       "label": "Location / lease",
       "semantic": "location-authority"
+    },
+    {
+      "from": "playA",
+      "to": "matchmaker",
+      "label": "match requests"
+    },
+    {
+      "from": "matchmaker",
+      "to": "playA",
+      "label": "room preparation"
+    },
+    {
+      "from": "playA",
+      "to": "api",
+      "label": "loadPlayer / commitRound"
+    },
+    {
+      "from": "playB",
+      "to": "api",
+      "label": "loadPlayer / commitRound"
+    },
+    {
+      "from": "api",
+      "to": "location",
+      "label": "Player records / round results"
     }
   ]
 }

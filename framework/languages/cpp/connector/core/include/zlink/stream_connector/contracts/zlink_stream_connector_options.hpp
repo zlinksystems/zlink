@@ -14,11 +14,6 @@
 namespace zlink::stream_connector
 {
 
-namespace detail
-{
-inline constexpr std::size_t default_max_receive_payload_size = 64 * 1024;
-}
-
 struct heartbeat_options_t
 {
     /// Enables connector heartbeat control frames.
@@ -79,12 +74,6 @@ struct connector_options_t
     /// Reconnect behavior for this connector.
     reconnect_options_t reconnect;
 
-    /// Maximum encoded payload bytes accepted by send and request calls.
-    std::size_t max_send_payload_size = 64 * 1024;
-
-    /// Maximum encoded payload bytes accepted from inbound stream frames.
-    std::size_t max_receive_payload_size = detail::default_max_receive_payload_size;
-
     /// Disables TLS server certificate validation when true.
     bool skip_server_certificate_validation = false;
 
@@ -113,6 +102,9 @@ struct connector_options_t
     /// Packet-name resolver injection point (stream-connector §5.4). Empty
     /// selects the default naming rule of §5.
     std::shared_ptr<const packet_name_resolver_t> name_resolver;
+
+    /// Maximum admission wait from the first rejection. Empty uses the request timeout.
+    std::optional<std::chrono::milliseconds> max_admission_wait;
 };
 
 } // namespace zlink::stream_connector

@@ -10,7 +10,7 @@ title: "12. 운영 — 런타임 메트릭 · graceful drain · readiness · C++
 # 12. 운영 — 런타임 메트릭 · graceful drain · readiness
 
 <!-- framework-adapter-nav:start -->
-[가이드 홈](README.ko.md) | [이전: Session 묶음의 동작 원리](39-session-binding.ko.md) | [다음: 옵션과 기본값](16-options.ko.md)
+[가이드 홈](README.ko.md) | [이전: Session 묶음의 동작 원리](39-session-binding.ko.md) | [다음: 로그인 버스트에서 인증 입장 제한 값 정하기](40-login-admission.ko.md)
 <!-- framework-adapter-nav:end -->
 
 <!-- language-switch:start -->
@@ -348,8 +348,8 @@ component 이벤트 스트림을 제공한다. Host termination은 framework run
 
 ```cpp
 // 노드·peer·channel의 immutable 현재 상태
-auto snapshot = mesh_runtime.snapshot ("game.room");
-const bool ready = mesh_runtime.is_ready ("game.room");
+const auto snapshot = mesh_runtime.snapshot ("game.room");
+const bool ready = snapshot->is_ready;
 
 // state/peer 전이가 순서대로 온다. capacity를 넘기면 느린 관찰자는 건너뛴다.
 auto observation = mesh_runtime.observe (
@@ -392,6 +392,19 @@ auto observation = runtime.observe (
 host lifecycle 상태(preparing · serving · relocating · relocated · draining ·
 stopped · error)을 그대로 관측한다. 표기는 언어를 따른다. Status의 relocation·termination 결과는 해당 operation의 terminal 결과와 같아야 한다.
 수치로 보려면 [런타임 메트릭](#2-런타임-메트릭)의 `zlink.host.*` 계기를 사용한다.
+
+#### 8.1.1 요청 수락 전 Serving 대기 {#wait-for-serving}
+
+응용에서 요청을 받기 전에 runtime 상태를 구독하고 `Serving`을 확인한다. 구독의 첫 상태에는
+등록 시점의 상태가 반영되므로 이미 `Serving`이면 다음 전이를 기다릴 필요가 없다. 첫 상태도
+더 최근 snapshot과 합쳐질 수 있다. 업무에 필요한 component readiness는
+[운영 호출과 readiness 연결](#5-운영-호출과-readiness-연결)에서 함께 확인한다.
+
+`Serving`을 확인하면 시작 대기를 끝내고 해당 관찰을 종료한다. 먼저 `Error` 또는 `Stopped`를
+관찰하거나, 관찰이 실패하거나 취소되거나 상태를 확인하기 전에 끝나면 요청 수락을 시작하지 않는다.
+관찰을 취소해도 runtime과 다른 구독은 계속 동작한다.
+
+`observe(capacity, observer)`의 callback에서 `status.state`를 `framework_runtime_state_t::serving`과 비교한다. 대기가 끝나면 반환된 observation handle의 소유권을 해제한다.
 
 ### 8.2 같은 RoutingId로 재시작
 

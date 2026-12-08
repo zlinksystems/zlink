@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Configuration;
+using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
@@ -10,6 +11,7 @@ namespace Zlink.Framework.Runtime.Streams;
 internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
 {
     private readonly ZLinkStreamSessionTable _sessions;
+    private readonly ZLinkStreamSessionLiveness.Reader _readerLiveness;
     private readonly ZLinkSessionSerialExecutor _sessionIngress;
     private readonly ZLinkSessionSerialExecutor _controlIngress;
     private readonly CancellationTokenSource _stopSource = new();
@@ -17,19 +19,17 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
     private readonly ZLinkFrameworkRuntime _runtime;
     private readonly TimeProvider _timeProvider;
     private readonly ZLinkStreamNodeRegistration _livenessOptions;
+    private readonly ZLinkAuthenticationAdmission _authenticationAdmission;
+    private readonly ZLinkAdmissionQueueNode? _admissionQueue;
+    private readonly ZLinkConnectTokenVerificationRuntime? _connectTokenVerification;
     private readonly string _transport;
     private readonly long _maxMessageSize;
     private readonly ZLinkApplicationJobQueue _applicationJobQueue;
     private readonly bool _ownsApplicationJobQueue;
-    private readonly ZLinkStateLane _lane = new();
-    private readonly Dictionary<RoutingId, LinkedListNode<RoutingId>> _disconnectedRoutingIds = [];
-    private readonly LinkedList<RoutingId> _disconnectedRoutingIdOrder = [];
-    private const int DisconnectedRoutingIdLimit = 4096;
     private Task? _disposeTask;
     private Task? _receiveLoop;
 
     internal Task ReceiveCompletion => _receiveLoop ?? Task.CompletedTask;
-    private Task? _livenessLoop;
 
     // The monitor loop closes the monitor when it returns.
     private readonly ZLinkReceiveSocketOwner _monitorOwner;
@@ -48,7 +48,10 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         string? boundEndpoint = null,
         string? advertisedEndpoint = null,
         long maxMessageSize = ZLinkSocketConfig.DefaultStreamMaxMessageSize,
-        ZLinkApplicationJobQueue? applicationJobQueue = null
+        ZLinkApplicationJobQueue? applicationJobQueue = null,
+        ZLinkAuthenticationAdmission? authenticationAdmission = null,
+        ZLinkAdmissionQueueNode? admissionQueue = null,
+        ZLinkConnectTokenVerificationRuntime? connectTokenVerification = null
     )
     {
         NodeName = nodeName;
@@ -69,13 +72,23 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 )
             );
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _readerLiveness = new ZLinkStreamSessionLiveness.Reader(
+            _timeProvider,
+            () => _receivePoller!.Wake()
+        );
         _transport = transport;
         _maxMessageSize = maxMessageSize;
         var runtime = services.GetRequiredService<ZLinkFrameworkRuntime>();
         _runtime = runtime;
+        runtime.Flow.PrepareDiagnostics();
         _livenessOptions =
             runtime.Registration.StreamNodes.GetValueOrDefault(nodeName)
             ?? new ZLinkStreamNodeRegistration { StreamNodeName = nodeName };
+        _connectTokenVerification = connectTokenVerification;
+        _authenticationAdmission =
+            authenticationAdmission
+            ?? new ZLinkAuthenticationAdmission(_livenessOptions.AuthenticationAdmission);
+        _admissionQueue = admissionQueue;
         _sessionIngress = new ZLinkSessionSerialExecutor(runtime.ExecutionOwner, runtime.ErrorSink);
         _controlIngress = new ZLinkSessionSerialExecutor(runtime.ExecutionOwner, runtime.ErrorSink);
         _sessions = new ZLinkStreamSessionTable(
@@ -87,7 +100,10 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             _timeProvider,
             actorDispatchEnabled,
             _runtime.ErrorSink,
-            _livenessOptions
+            _livenessOptions,
+            _readerLiveness,
+            admissionQueue,
+            _connectTokenVerification
         );
     }
 
@@ -152,18 +168,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         await CaptureAsync(_sessionIngress.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(_controlIngress.DisposeAsync).ConfigureAwait(false);
         await CaptureAsync(_monitorOwner.CloseAsync).ConfigureAwait(false);
-
-        if (_livenessLoop is not null)
-            try
-            {
-                await _livenessLoop;
-            }
-            catch (OperationCanceledException) { }
-            catch (ObjectDisposedException) { }
-            catch (Exception exception)
-            {
-                failures.Add(exception);
-            }
 
         if (_receiveLoop is not null)
             try
@@ -250,10 +254,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         _receivePoller ??= Socket.CreateReceivePoller();
         _receiveLoop = _taskRunner.Run($"stream-recv:{NodeName}", RunReceiveLoopUntilStopped);
         _monitorOwner.Start(_taskRunner, $"stream-monitor:{NodeName}", RunMonitorLoopUntilStopped);
-        _livenessLoop = _taskRunner.Run(
-            $"stream-liveness:{NodeName}",
-            runtimeToken => new ValueTask(RunLivenessLoopUntilStoppedAsync(runtimeToken))
-        );
     }
 
     private async ValueTask RunMonitorLoopUntilStopped(CancellationToken runtimeToken)
@@ -268,61 +268,152 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
     private ValueTask CloseMonitorAsync() =>
         Monitor is { } monitor ? monitor.DisposeAsync() : ValueTask.CompletedTask;
 
-    private async Task RunLivenessLoopUntilStoppedAsync(CancellationToken runtimeToken)
-    {
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(
-            _stopSource.Token,
-            runtimeToken
-        );
-        var sweepInterval =
-            _livenessOptions.HeartbeatInterval < ZLinkStreamSessionLiveness.SweepInterval
-                ? _livenessOptions.HeartbeatInterval
-                : ZLinkStreamSessionLiveness.SweepInterval;
-        if (
-            _livenessOptions.IdleTimeout > TimeSpan.Zero
-            && _livenessOptions.IdleTimeout < sweepInterval
-        )
-            sweepInterval = _livenessOptions.IdleTimeout;
-        while (!stop.IsCancellationRequested)
-        {
-            await Task.Delay(sweepInterval, _timeProvider, stop.Token).ConfigureAwait(false);
-            foreach (var session in await _sessions.SnapshotAsync().ConfigureAwait(false))
-                session.CheckLiveness();
-        }
-    }
-
     private async ValueTask RunReceiveLoopUntilStopped(CancellationToken runtimeToken)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(
             _stopSource.Token,
             runtimeToken
         );
+        var poller = _receivePoller!;
         var failureBackoff = new ZLinkPollingBackoff();
         try
         {
             while (!stop.IsCancellationRequested)
             {
-                // A failed wait or resume ends this logical source. Recovery
-                // below applies only after admission, while processing a record.
-                var readiness = await _receivePoller!
-                    .WaitAsync(Timeout.InfiniteTimeSpan, stop.Token)
+                // A failed wait or resume ends this logical source.
+                var readiness = await poller
+                    .WaitAsync(
+                        _readerLiveness.WakeRequested ? TimeSpan.Zero : Timeout.InfiniteTimeSpan,
+                        stop.Token
+                    )
                     .ConfigureAwait(false);
+                if (!CanReceive(readiness))
+                {
+                    if (!_readerLiveness.WakeRequested)
+                        continue;
+
+                    // A wake can follow the native poll snapshot. Take a fresh snapshot before
+                    // treating a wake without readiness as an empty receive round.
+                    readiness = await poller
+                        .WaitAsync(TimeSpan.Zero, stop.Token)
+                        .ConfigureAwait(false);
+                }
+                var permitResumedAt = _readerLiveness.PermitResumedAt;
                 if (
-                    (
-                        readiness
-                        & (
-                            ZLinkBackendSocketReadiness.Readable
-                            | ZLinkBackendSocketReadiness.Error
-                            | ZLinkBackendSocketReadiness.Priority
-                        )
-                    ) == 0
+                    CanReceive(readiness)
+                    && !await ReceivePacketsAsync(stop.Token, failureBackoff).ConfigureAwait(false)
                 )
-                    continue;
-                if (!await ReceivePacketsAsync(stop.Token, failureBackoff).ConfigureAwait(false))
                     return;
+                if (stop.IsCancellationRequested)
+                    return;
+                if (permitResumedAt != _readerLiveness.PermitResumedAt)
+                    await RestartLivenessAsync().ConfigureAwait(false);
+                else if (_readerLiveness.WakeRequested)
+                    await AdvanceDueLivenessAsync(confirmExpiry: true).ConfigureAwait(false);
             }
         }
         catch (Exception) when (stop.IsCancellationRequested) { }
+        finally
+        {
+            await stop.CancelAsync().ConfigureAwait(false);
+        }
+    }
+
+    private static bool CanReceive(ZLinkBackendSocketReadiness readiness) =>
+        (
+            readiness
+            & (
+                ZLinkBackendSocketReadiness.Readable
+                | ZLinkBackendSocketReadiness.Error
+                | ZLinkBackendSocketReadiness.Priority
+            )
+        ) != 0;
+
+    private async ValueTask AdvanceDueLivenessAsync(bool confirmExpiry)
+    {
+        var count = await _sessions.TakeDueLivenessWakeAsync().ConfigureAwait(false);
+        var timestamp = _timeProvider.GetTimestamp();
+        for (var index = 0; index < count; index++)
+        {
+            var timer = await _sessions.DequeueDueLivenessAsync().ConfigureAwait(false);
+            if (timer is null)
+                break; // The session table stopped while the reader was processing the wake.
+            await AdvanceLivenessAsync(timer.Session, timestamp, confirmExpiry, timer)
+                .ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask RestartLivenessAsync()
+    {
+        var sessions = await _sessions.RestartLivenessAsync().ConfigureAwait(false);
+        var timestamp = _timeProvider.GetTimestamp();
+        foreach (var session in sessions)
+            await AdvanceLivenessAsync(session, timestamp, confirmExpiry: true)
+                .ConfigureAwait(false);
+    }
+
+    private async ValueTask AdvanceLivenessAsync(
+        ZLinkStreamSessionRuntime session,
+        long timestamp,
+        bool confirmExpiry,
+        ZLinkStreamSessionRuntime.LivenessTimer? dueTimer = null
+    )
+    {
+        try
+        {
+            await session
+                .AdvanceLivenessAsync(timestamp, confirmExpiry, dueTimer)
+                .ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            _runtime.ErrorSink.ReportRuntimeTaskException(
+                $"stream-liveness:{session.Stream.SessionId}",
+                exception
+            );
+        }
+    }
+
+    private async ValueTask<ZLinkApplicationJobQueueLease> WaitForPermitAsync(
+        ValueTask<ZLinkApplicationJobQueueLease> permit,
+        CancellationToken stopToken
+    )
+    {
+        var pending = _readerLiveness.WaitForPermitAsync(permit).AsTask();
+        var poller = _receivePoller!;
+        try
+        {
+            if (!pending.IsCompleted)
+                pending.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(poller.Wake);
+
+            while (!pending.IsCompleted && !stopToken.IsCancellationRequested)
+            {
+                if (_readerLiveness.WakeRequested)
+                    await AdvanceDueLivenessAsync(confirmExpiry: false).ConfigureAwait(false);
+                if (!pending.IsCompleted)
+                    await poller.WaitForWakeAsync(stopToken).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            ZLinkUnawaitedSubmit.Observe(
+                ReleasePendingPermitAsync(),
+                $"stream-permit:{NodeName}",
+                _runtime.ErrorSink
+            );
+            throw;
+        }
+
+        return await pending.ConfigureAwait(false);
+
+        async ValueTask ReleasePendingPermitAsync()
+        {
+            try
+            {
+                (await pending.ConfigureAwait(false)).Dispose();
+            }
+            catch (OperationCanceledException) when (stopToken.IsCancellationRequested) { }
+        }
     }
 
     private async ValueTask<bool> ReceivePacketsAsync(
@@ -343,9 +434,13 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 break;
             RoutingId? routingId = null;
             ZLinkBackendStreamReceive? received = null;
-            ZLinkApplicationJobQueueLease? admission = await _applicationJobQueue
-                .AcquireAsync(stopToken, ZLinkApplicationJobOrigin.Remote)
-                .ConfigureAwait(false);
+            var permit = _applicationJobQueue.AcquireAsync(
+                stopToken,
+                ZLinkApplicationJobOrigin.Remote
+            );
+            if (!permit.IsCompleted)
+                permit = WaitForPermitAsync(permit, stopToken);
+            ZLinkApplicationJobQueueLease? admission = await permit.ConfigureAwait(false);
             try
             {
                 await _receivePoller!.ResumeAsync().ConfigureAwait(false);
@@ -405,8 +500,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         admission?.Dispose();
                         admission = null;
                         if (routingId is { } sourceRoutingId)
-                            await HandlePeerReceiveFailureAsync(sourceRoutingId, exception)
-                                .ConfigureAwait(false);
+                            HandlePeerReceiveFailure(sourceRoutingId, exception);
                         else
                             throw;
                     }
@@ -447,9 +541,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         return true;
     }
 
-    private async Task HandlePeerReceiveFailureAsync(RoutingId routingId, Exception exception)
+    private void HandlePeerReceiveFailure(RoutingId routingId, Exception exception)
     {
-        await MarkDisconnectedRoutingIdAsync(routingId).ConfigureAwait(false);
         try
         {
             Socket.DisconnectPeer(routingId);
@@ -501,6 +594,13 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 return true;
             }
 
+            if ((decoded.Flags & ZlinkStreamHeaderFlags.PayloadCompressed) != 0)
+                ZLinkStreamProtocolDefaults.EnsureDecompressedWithinLimit(
+                    _runtime.Registration.StreamCompressionCodec,
+                    payload.AsReadOnlyMemory(),
+                    _maxMessageSize
+                );
+
             if (decoded.Kind == ZlinkStreamMessageKind.Control)
             {
                 // Control is transport infrastructure and does not create an application session.
@@ -522,7 +622,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                             stream,
                             decoded,
                             payload.AsReadOnlyMemory(),
-                            ZLinkMessageFlowTracer.GetLogger(_runtime.Services)
+                            _runtime.Flow
                         );
                     }
                     catch (Exception protocolError)
@@ -541,17 +641,67 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 return true;
             }
 
-            var admitted = await AdmitApplicationPacketAsync(
-                    routingId,
-                    header,
-                    payload,
-                    decoded,
-                    frame.ApplicationJobAdmission
-                )
-                .ConfigureAwait(false);
-            if (admitted)
-                frame.Detach();
-            return admitted;
+            ZLinkAuthenticationAdmission.Lease? authentication = null;
+            if (_authenticationAdmission.IsAuthentication(decoded))
+            {
+                var epoch = 0UL;
+                if (_admissionQueue is { } queue)
+                {
+                    epoch = queue.Verify(
+                        decoded.Metadata.Get(ZLinkAdmissionQueueNode.TicketKey),
+                        NodeName,
+                        routingId
+                    );
+                    if (epoch == 0)
+                    {
+                        frame.Dispose();
+                        await RejectAuthenticationAsync(
+                                routingId,
+                                decoded,
+                                ZLinkAdmissionQueueNode.QueueRequired,
+                                "Authentication requires an admission ticket."
+                            )
+                            .ConfigureAwait(false);
+                        return true;
+                    }
+                }
+
+                authentication = _authenticationAdmission.TryAcquire(epoch);
+                if (authentication is null)
+                {
+                    frame.Dispose();
+                    await RejectAuthenticationAsync(
+                            routingId,
+                            decoded,
+                            _authenticationAdmission.RetryMetadata,
+                            "Authentication admission is full."
+                        )
+                        .ConfigureAwait(false);
+                    return true;
+                }
+            }
+
+            var admitted = false;
+            try
+            {
+                admitted = await AdmitApplicationPacketAsync(
+                        routingId,
+                        header,
+                        payload,
+                        decoded,
+                        frame.ApplicationJobAdmission,
+                        authentication
+                    )
+                    .ConfigureAwait(false);
+                if (admitted)
+                    frame.Detach();
+                return admitted;
+            }
+            finally
+            {
+                if (!admitted)
+                    authentication?.Release();
+            }
         }
         catch (ZLinkStreamPeerAdmissionException)
         {
@@ -566,18 +716,86 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         }
     }
 
+    private async ValueTask RejectAuthenticationAsync(
+        RoutingId routingId,
+        ZlinkStreamHeader decoded,
+        ZlinkStreamMetadata metadata,
+        string message
+    )
+    {
+        if (await _sessions.TryGetAsync(routingId).ConfigureAwait(false) is { } session)
+            session.RecordRejectedApplicationInbound();
+
+        var error = new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, message);
+        using var flow = ZLinkFlowContext.Enter(
+            decoded.FlowId,
+            decoded.FlowOrigin is { } origin
+                ? ZLinkStreamHeaderCodec.ToFrameworkOrigin(origin)
+                : null,
+            _runtime.Flow.CaptureEnabled,
+            ZLinkFlowOrigin.Inbound
+        );
+        if (_runtime.Flow.DispatchErrorsEnabled)
+            _runtime.Flow.TraceDispatchError(
+                new ZLinkDispatchFailure(
+                    ZLinkDispatchErrorSurface.StreamSession,
+                    ZLinkDispatchMessageKind.Request,
+                    ZLinkDispatchErrorReason.Backpressure,
+                    ZLinkDispatchErrorAction.ReplyError,
+                    decoded.Name,
+                    SourceRid: routingId.ToString(),
+                    CorrelationId: decoded.CorrelationId,
+                    Exception: error
+                )
+            );
+        var (_, reply) = ZLinkSessionStreamTransport.EncodeError(decoded, error, metadata);
+        ZLinkUnawaitedSubmit.Observe(
+            new ValueTask(Socket.SendAsync(routingId, reply, _stopSource.Token)),
+            "stream-authentication-admission-rejection",
+            _runtime.ErrorSink
+        );
+    }
+
+    internal async ValueTask DeliverAdmissionAsync(
+        AdmissionDelivery delivery,
+        CancellationToken cancellationToken
+    )
+    {
+        ZLinkAdmissionTicket.TryDecode(delivery.SessionRid, out var bytes);
+        var session = await _sessions.TryGetAsync(RoutingId.From(bytes)).ConfigureAwait(false);
+        if (session is null)
+            return;
+        ZLinkUnawaitedSubmit.Observe(
+            ZLinkAdmissionStreamPackets.DeliverAsync(
+                session.Stream,
+                delivery,
+                null,
+                cancellationToken
+            ),
+            "admission-queue-delivery",
+            _runtime.ErrorSink
+        );
+    }
+
     private async Task<bool> AdmitApplicationPacketAsync(
         RoutingId routingId,
         Message header,
         Message payload,
         ZlinkStreamHeader decoded,
-        ZLinkApplicationJobQueueLease? applicationJobAdmission
+        ZLinkApplicationJobQueueLease? applicationJobAdmission,
+        ZLinkAuthenticationAdmission.Lease? authentication
     )
     {
         applicationJobAdmission?.MarkQueued();
         if (await _sessions.TryGetAsync(routingId).ConfigureAwait(false) is { } existing)
         {
-            existing.EnqueuePacket(header, payload, decoded, applicationJobAdmission);
+            existing.EnqueuePacket(
+                header,
+                payload,
+                decoded,
+                applicationJobAdmission,
+                authentication
+            );
             return true;
         }
 
@@ -587,11 +805,17 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             try
             {
                 var session = await _sessions
-                    .GetOrCreateAsync(routingId, cancellationToken)
+                    .GetOrCreateAsync(routingId, cancellationToken, decoded)
                     .ConfigureAwait(false);
                 if (session is not null)
                 {
-                    session.EnqueuePacket(header, payload, decoded, applicationJobAdmission);
+                    session.EnqueuePacket(
+                        header,
+                        payload,
+                        decoded,
+                        applicationJobAdmission,
+                        authentication
+                    );
                     ownershipTransferred = true;
                 }
             }
@@ -601,6 +825,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 {
                     DisposeRejectedPacket(header, payload);
                     applicationJobAdmission?.Dispose();
+                    authentication?.Release();
                 }
             }
         });
@@ -624,7 +849,7 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                     break;
                 if (monitorEvent.RoutingId is RoutingId readyRoutingId)
                 {
-                    await ClearDisconnectedRoutingIdAsync(readyRoutingId).ConfigureAwait(false);
+                    var connectedAt = _timeProvider.GetTimestamp();
                     var connectedAdmission = _controlIngress.ExecuteControl(
                         async cancellationToken =>
                         {
@@ -635,7 +860,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                             {
                                 var sessionAdmission = session.EnqueueConnected(
                                     monitorEvent.LocalAddr,
-                                    monitorEvent.RemoteAddr
+                                    monitorEvent.RemoteAddr,
+                                    connectedAt
                                 );
                                 await ReportControlAdmissionAsync(
                                         "stream-session-connected",
@@ -656,11 +882,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
             case ZLinkSocketNativeEventType.Accepted:
                 break;
             case ZLinkSocketNativeEventType.Disconnected:
-                if (monitorEvent.RoutingId is { } disconnectedRoutingId)
-                {
-                    await MarkDisconnectedRoutingIdAsync(disconnectedRoutingId)
-                        .ConfigureAwait(false);
-                }
                 var disconnectedAdmission = _controlIngress.ExecuteControl(async _ =>
                 {
                     if (
@@ -672,7 +893,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         disconnectedSession.EnqueueDisconnected(
                             new ZLinkStreamError(
                                 ZLinkStreamSessionError.TransportError,
-                                monitorEvent.NativeEvent.ToString()
+                                monitorEvent.NativeEvent.ToString(),
+                                (ZLinkDisconnectReason)monitorEvent.Value
                             )
                         );
                 });
@@ -708,36 +930,6 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 "The STREAM control queue closed before the monitor event was admitted."
             )
         );
-    }
-
-    private ValueTask MarkDisconnectedRoutingIdAsync(RoutingId routingId)
-    {
-        return _lane.RunAsync(() =>
-        {
-            if (_disconnectedRoutingIds.ContainsKey(routingId))
-                return;
-            while (_disconnectedRoutingIdOrder.Count >= DisconnectedRoutingIdLimit)
-            {
-                var oldest = _disconnectedRoutingIdOrder.First;
-                if (oldest is null)
-                    break;
-                _disconnectedRoutingIdOrder.RemoveFirst();
-                _disconnectedRoutingIds.Remove(oldest.Value);
-            }
-
-            var node = _disconnectedRoutingIdOrder.AddLast(routingId);
-            _disconnectedRoutingIds.Add(routingId, node);
-        });
-    }
-
-    private ValueTask ClearDisconnectedRoutingIdAsync(RoutingId routingId)
-    {
-        return _lane.RunAsync(() =>
-        {
-            if (!_disconnectedRoutingIds.Remove(routingId, out var node))
-                return;
-            _disconnectedRoutingIdOrder.Remove(node);
-        });
     }
 
     private sealed class ZLinkStreamPeerAdmissionException(string message)

@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class ZLinkStreamActorControl {
     public static final String BOUND = "$zlink.actor.bound";
+    public static final String GENERATION = "$zlink.actor.generation";
     public static final String UNBOUND = "$zlink.actor.unbound";
     private static final int VERSION = 1;
 
@@ -31,5 +32,31 @@ public final class ZLinkStreamActorControl {
                 .put((byte) VERSION)
                 .putShort((short) actorSlot)
                 .array();
+    }
+
+    public static byte[] generation(int actorSlot, int generation) {
+        if (actorSlot <= 0 || actorSlot > 0xffff || generation <= 0 || generation > 0xffff) {
+            throw new IllegalArgumentException("STREAM Actor generation control is invalid");
+        }
+        return ByteBuffer.allocate(1 + Short.BYTES + Short.BYTES)
+                .put((byte) VERSION)
+                .putShort((short) actorSlot)
+                .putShort((short) generation)
+                .array();
+    }
+
+    /** Reads the Actor slot of a bound or unbound payload without consuming it. */
+    public static int actorSlot(ByteBuffer payload) {
+        int at = payload.position() + 1;
+        return (Byte.toUnsignedInt(payload.get(at)) << Byte.SIZE)
+                | Byte.toUnsignedInt(payload.get(at + 1));
+    }
+
+    /** Reads the ActorId of a {@link #bound} payload without consuming it. */
+    public static String boundActorId(ByteBuffer payload) {
+        int at = payload.position() + 1 + Short.BYTES;
+        byte[] id = new byte[Byte.toUnsignedInt(payload.get(at))];
+        payload.get(at + 1, id);
+        return new String(id, StandardCharsets.UTF_8);
     }
 }

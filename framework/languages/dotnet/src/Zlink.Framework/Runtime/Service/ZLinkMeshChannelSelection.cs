@@ -52,7 +52,7 @@ internal sealed class ZLinkMeshChannelSelection
                 static entry =>
                     entry.Value.Admission?.ObjectRole == (byte)ZLinkMeshNodeObjectRole.Client
                         ? ZLinkRouteMeshTargetClassification.ObjectClientTarget
-                    : entry.Value.State == MeshPeerState.Admitted
+                    : entry.Value.State is MeshPeerState.Admitted or MeshPeerState.Draining
                         ? ZLinkRouteMeshTargetClassification.ReadyEligible
                     : ZLinkRouteMeshTargetClassification.Unknown
             )

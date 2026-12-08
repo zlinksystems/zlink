@@ -19,28 +19,43 @@ public final class ZLinkSuspendInvocationContext {
 
     private ZLinkSuspendInvocationContext() {}
 
-    public static Object currentEntrySpotDispatch() {
-        return ENTRY_SPOT_DISPATCH.get();
+    public record Snapshot(
+            Object entrySpotDispatch,
+            Object spotOutbound,
+            String actorDispatch,
+            Object deferredActorJoin,
+            Object serialExecutionTurn,
+            ApplicationExecution applicationExecution) {}
+
+    public static Snapshot snapshot() {
+        return new Snapshot(
+                ENTRY_SPOT_DISPATCH.get(),
+                SPOT_OUTBOUND.get(),
+                ACTOR_DISPATCH.get(),
+                DEFERRED_ACTOR_JOIN.get(),
+                SERIAL_EXECUTION_TURN.get(),
+                APPLICATION_EXECUTION.get());
     }
 
-    public static ThreadLocal<Object> entrySpotDispatchThreadLocal() {
-        return ENTRY_SPOT_DISPATCH;
+    public static void restore(Snapshot snapshot) {
+        set(ENTRY_SPOT_DISPATCH, snapshot.entrySpotDispatch());
+        set(SPOT_OUTBOUND, snapshot.spotOutbound());
+        set(ACTOR_DISPATCH, snapshot.actorDispatch());
+        set(DEFERRED_ACTOR_JOIN, snapshot.deferredActorJoin());
+        set(SERIAL_EXECUTION_TURN, snapshot.serialExecutionTurn());
+        set(APPLICATION_EXECUTION, snapshot.applicationExecution());
+    }
+
+    public static Object currentEntrySpotDispatch() {
+        return ENTRY_SPOT_DISPATCH.get();
     }
 
     public static Object currentSpotOutbound() {
         return SPOT_OUTBOUND.get();
     }
 
-    public static ThreadLocal<Object> spotOutboundThreadLocal() {
-        return SPOT_OUTBOUND;
-    }
-
     public static String currentActorDispatch() {
         return ACTOR_DISPATCH.get();
-    }
-
-    public static ThreadLocal<String> actorDispatchThreadLocal() {
-        return ACTOR_DISPATCH;
     }
 
     public static Object currentDeferredActorJoin() {
@@ -55,32 +70,12 @@ public final class ZLinkSuspendInvocationContext {
         return SERIAL_EXECUTION_TURN.get();
     }
 
-    public static ThreadLocal<Object> serialExecutionTurnThreadLocal() {
-        return SERIAL_EXECUTION_TURN;
-    }
-
     public static ApplicationExecution currentApplicationExecution() {
         return APPLICATION_EXECUTION.get();
     }
 
-    public static ThreadLocal<ApplicationExecution> applicationExecutionThreadLocal() {
-        return APPLICATION_EXECUTION;
-    }
-
     public static Scope enterEntrySpotDispatch(Object context) {
-        Object previous = ENTRY_SPOT_DISPATCH.get();
-        if (context == null) {
-            ENTRY_SPOT_DISPATCH.remove();
-        } else {
-            ENTRY_SPOT_DISPATCH.set(context);
-        }
-        return () -> {
-            if (previous == null) {
-                ENTRY_SPOT_DISPATCH.remove();
-            } else {
-                ENTRY_SPOT_DISPATCH.set(previous);
-            }
-        };
+        return enter(ENTRY_SPOT_DISPATCH, context);
     }
 
     public static Scope enterSpotOutbound(Object outbound) {
@@ -112,6 +107,25 @@ public final class ZLinkSuspendInvocationContext {
         void requireYieldAllowed(String operation);
     }
 
+    /** Gate-free record context, also carried by coroutine resumes and managed completions. */
+    public interface ApplicationTurn {
+        systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext.Scope
+                enterApplicationJob();
+
+        <T> T call(java.util.function.Supplier<T> operation);
+
+        default void execute(Runnable command) {
+            call(
+                    () -> {
+                        command.run();
+                        return null;
+                    });
+        }
+
+        <T> java.util.concurrent.CompletionStage<T> manage(
+                java.util.concurrent.CompletionStage<T> stage);
+    }
+
     public static <T> T rejectYield(String operation) {
         throw invalid(operation + " does not support yield");
     }
@@ -126,7 +140,11 @@ public final class ZLinkSuspendInvocationContext {
         }
     }
 
-    public static void rejectSameSpotWait(String targetSpotId) {
+    public static void validateSpotRequest(String targetSpotId, boolean releaseTurn) {
+        if (releaseTurn) {
+            requireYieldAllowed("Spot request");
+            return;
+        }
         ApplicationExecution execution = APPLICATION_EXECUTION.get();
         if (execution != null
                 && execution.sharedSpotGate()
@@ -137,16 +155,22 @@ public final class ZLinkSuspendInvocationContext {
         }
     }
 
-    public static void rejectSameActorWait(String targetActorId) {
+    public static void validateActorRequest(String targetActorId, boolean releaseTurn) {
         ApplicationExecution execution = APPLICATION_EXECUTION.get();
-        if (execution == null || !execution.sharedSpotGate()) {
-            return;
+        if (execution != null) {
+            if (targetActorId.equals(execution.actorId())) {
+                throw invalid(
+                        "Awaiting a request to the current Actor would wait on its FIFO claim");
+            }
+            if (!releaseTurn
+                    && execution.sharedSpotGate()
+                    && execution.memberActor().test(targetActorId)) {
+                throw invalid(
+                        "Awaiting a request to a member Actor would wait on the same Spot gate");
+            }
         }
-        if (targetActorId.equals(execution.actorId())
-                || execution.memberActor().test(targetActorId)) {
-            throw invalid(
-                    "Awaiting a request to the current or another member Actor "
-                            + "would wait on the same User Spot gate");
+        if (releaseTurn) {
+            requireYieldAllowed("Actor request");
         }
     }
 
@@ -167,18 +191,13 @@ public final class ZLinkSuspendInvocationContext {
 
     private static <T> Scope enter(ThreadLocal<T> local, T value) {
         T previous = local.get();
-        if (value == null) {
-            local.remove();
-        } else {
-            local.set(value);
-        }
-        return () -> {
-            if (previous == null) {
-                local.remove();
-            } else {
-                local.set(previous);
-            }
-        };
+        set(local, value);
+        return () -> set(local, previous);
+    }
+
+    private static <T> void set(ThreadLocal<T> local, T value) {
+        if (value == null) local.remove();
+        else local.set(value);
     }
 
     @FunctionalInterface

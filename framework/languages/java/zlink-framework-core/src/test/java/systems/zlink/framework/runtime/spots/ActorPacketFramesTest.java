@@ -22,6 +22,7 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -32,18 +33,11 @@ import java.util.Optional;
 final class ActorPacketFramesTest {
     @Test
     void actorErrorEncoderFollowsSharedVectors() throws Exception {
-        var current = java.nio.file.Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null
-                && !java.nio.file.Files.isRegularFile(
-                        current.resolve("runtime/conformance/actor-error-payload-v1.json")))
-            current = current.getParent();
-        if (current == null) throw new IllegalStateException("Actor Error fixture was not found");
         var fixture =
                 new ObjectMapper()
                         .readTree(
                                 java.nio.file.Files.readString(
-                                        current.resolve(
-                                                "runtime/conformance/actor-error-payload-v1.json")));
+                                        ZLinkWireFiles.conformance("actor-error-payload-v1.json")));
         var request =
                 new ZLinkStreamHeader(
                         ZLinkStreamMessageKind.REQUEST,

@@ -4,61 +4,10 @@ import type { RoutingId, SpotId } from '../../contracts';
 import { decodeRoutingId } from '../routing-id';
 
 export const ZLINK_REMOTE_ACTOR_JOIN_PACKET = '__zlink.actor.join_spot.request';
-export const ZLINK_REMOTE_ACTOR_SOURCE_LEAVE_TERMINAL = '__zlink.actor.source_leave.terminal';
 export const REMOTE_ACTOR_JOIN_PACKET = ZLINK_REMOTE_ACTOR_JOIN_PACKET;
 export const REMOTE_ACTOR_JOIN_ADMISSION = 'admission';
-export const REMOTE_ACTOR_JOIN_COMMIT = 'commit';
 export const REMOTE_ACTOR_JOIN_ABORT = 'abort';
-export type ZLinkRemoteActorJoinPhase =
-  | typeof REMOTE_ACTOR_JOIN_ADMISSION
-  | typeof REMOTE_ACTOR_JOIN_COMMIT
-  | typeof REMOTE_ACTOR_JOIN_ABORT;
 
-export interface ZLinkRemoteActorSourceLeaveTerminal {
-  readonly packetName: typeof ZLINK_REMOTE_ACTOR_SOURCE_LEAVE_TERMINAL;
-  readonly transferId: string;
-  readonly actorId: string;
-  readonly succeeded: boolean;
-}
-
-const JSON_OBJECT_START = '{'.charCodeAt(0);
-const JSON_SPACE = ' '.charCodeAt(0);
-const JSON_TAB = '\t'.charCodeAt(0);
-const JSON_LINE_FEED = '\n'.charCodeAt(0);
-const JSON_CARRIAGE_RETURN = '\r'.charCodeAt(0);
-
-export function decodeRemoteActorSourceLeaveTerminal(
-  payload: Buffer
-): ZLinkRemoteActorSourceLeaveTerminal | undefined {
-  // A SourceLeave terminal is a JSON object. Binary channel frames and JSON
-  // primitives cannot be terminals, so do not materialize or parse them.
-  let offset = 0;
-  while (
-    payload[offset] === JSON_SPACE ||
-    payload[offset] === JSON_TAB ||
-    payload[offset] === JSON_LINE_FEED ||
-    payload[offset] === JSON_CARRIAGE_RETURN
-  )
-    offset++;
-  if (payload[offset] !== JSON_OBJECT_START) return undefined;
-  let decoded: unknown;
-  try {
-    decoded = JSON.parse(payload.toString());
-  } catch {
-    return undefined;
-  }
-  if (
-    typeof decoded !== 'object' ||
-    decoded === null ||
-    (decoded as { packetName?: unknown }).packetName !== ZLINK_REMOTE_ACTOR_SOURCE_LEAVE_TERMINAL ||
-    typeof (decoded as { transferId?: unknown }).transferId !== 'string' ||
-    typeof (decoded as { actorId?: unknown }).actorId !== 'string' ||
-    typeof (decoded as { succeeded?: unknown }).succeeded !== 'boolean'
-  ) {
-    return undefined;
-  }
-  return decoded as ZLinkRemoteActorSourceLeaveTerminal;
-}
 export interface ZLinkRemoteActorJoinWirePayload {
   readonly packetName?: unknown;
   readonly spotId?: unknown;
@@ -71,31 +20,16 @@ export interface ZLinkRemoteActorJoinWirePayload {
   readonly expectedAuthorityOwnerGeneration?: unknown;
   readonly expectedOwnerLeaseGeneration?: unknown;
   readonly expectedMembershipEpoch?: unknown;
-  readonly actorEntryNodeRid?: unknown;
-  readonly actorEntryNodeRidHex?: unknown;
   readonly actorCreateRequest?: unknown;
   readonly phase?: unknown;
   readonly transferId?: unknown;
-  readonly transferAdapterKey?: unknown;
-  readonly transferState?: unknown;
   readonly sourceSpotId?: unknown;
   readonly routerChannelId?: unknown;
   readonly boundSessionRouterChannelId?: unknown;
   readonly boundSessionTargetNodeRid?: unknown;
-  readonly boundSessionTargetNodeRidHex?: unknown;
   readonly boundSessionSpotId?: unknown;
-  readonly boundSessionNodeRid?: unknown;
-  readonly boundSessionNodeRidHex?: unknown;
-  readonly boundSessionRid?: unknown;
-  readonly boundSessionRidHex?: unknown;
-  readonly boundSessionBindingGeneration?: unknown;
-  readonly boundSessionPreviousAuthorityOwnerGeneration?: unknown;
-  readonly boundSessionPreviousOwnerLeaseGeneration?: unknown;
-  readonly boundSessionRelocationSealId?: unknown;
-  readonly boundSessionServiceWireRelocation?: unknown;
   readonly request?: unknown;
   readonly requestContentType?: unknown;
-  readonly handoffBacklog?: unknown;
   readonly completionOperationHigh?: unknown;
   readonly completionOperationLow?: unknown;
 }

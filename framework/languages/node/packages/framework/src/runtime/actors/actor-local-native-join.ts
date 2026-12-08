@@ -23,6 +23,7 @@ import { operationIdentityKey } from '../foundation/operation-identity';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
+  internalFrameworkErrorKindFromWireReply,
   wireReplyFailureException
 } from '../framework-errors-internal';
 import type { ZLinkLocationLifecycle } from '../locations';
@@ -30,6 +31,7 @@ import { frameworkPayloadContentType } from '../messaging/payload-codec';
 import { remainingActorRequestTimeout } from './actor-request-deadline';
 import { routingIdsEqual, toBackendRoutingId } from '../routing-id';
 import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
+import { ZLinkSpotSerialTurnExecutor } from '../spots/spot-serial-turn-executor';
 import type { ZLinkActorJoinRelocation } from './actor-join-relocation';
 import { ZLINK_REMOTE_ACTOR_JOIN_PACKET } from './actor-remote-wire';
 import type { ZLinkActorJoinRuntimeResult } from './actor-runtime-contracts';
@@ -46,6 +48,7 @@ const ZLINK_FRAMEWORK_ACTOR_JOIN_PACKET_NAME = 'ZLinkFrameworkActorJoinRequest';
 
 export interface ZLinkLocalNativeActorJoinOptions {
   readonly locationLifecycle?: ZLinkLocationLifecycle;
+  readonly invalidateSpotRouteIfMatches?: (used: ZLinkSpotRouteTarget) => void;
   readonly localSpotJoin?: (
     spotId: RoutingId,
     actor: ZLinkActor,
@@ -87,6 +90,9 @@ export class ZLinkLocalNativeActorJoin {
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
     if (signal?.aborted === true) throw createAbortError();
     const target = requireUserSpotRoute(spotRouteTarget, spotId);
+    if (target.authorityState === 'closing') {
+      throw ZLinkSpotSerialTurnExecutor.closingAdmissionError();
+    }
     const remote = !routingIdsEqual(
       toFrameworkRoutingId(node.status().routingId),
       target.targetNodeRid
@@ -184,6 +190,12 @@ export class ZLinkLocalNativeActorJoin {
     request: Message,
     signal: AbortSignal | undefined
   ): Promise<ZLinkActorJoinRuntimeResult<Message>> {
+    // The previous relocation's target flow may still write this Actor's authority row and
+    // location (Relocation Flow §9); commit only after it ends, as a cross-node Join does.
+    await this.options.actorJoinRelocation?.awaitPreviousActorRelocation?.(
+      actor.context.actorId,
+      signal
+    );
     const location = node.actorLookup(actor.context.actorId);
     const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
     if (routingIdsEqual(toFrameworkRoutingId(location.spotId), target.spotId)) {
@@ -309,6 +321,11 @@ export class ZLinkLocalNativeActorJoin {
         `Actor '${actor.context.actorId}' canonical remote Join identity is not configured.`
       );
     }
+    const meshName = runtimeActorMeshName(actor, state, target.routerChannelId);
+    this.options.actorJoinRelocation?.requireRelocatableActor?.(
+      state.meshName ?? meshName,
+      actorType
+    );
     const completions = this.requireCompletions();
     let relocationId: string = randomUUID();
     const completionOperationKey =
@@ -338,7 +355,20 @@ export class ZLinkLocalNativeActorJoin {
             },
             local: { phase: 'admission', transferId: relocationId } as const
           };
-    let admissionOperationId: ZLinkActorJoinOperationId | undefined;
+    const entryFence =
+      entrySpot &&
+      target.targetSpotGeneration !== undefined &&
+      target.targetNodeGeneration !== undefined &&
+      target.authorityOwnerGeneration !== undefined &&
+      target.ownerLeaseGeneration !== undefined
+        ? {
+            spot: { spotId: String(target.spotId), generation: target.targetSpotGeneration },
+            targetNodeRid: String(target.targetNodeRid),
+            targetNodeGeneration: target.targetNodeGeneration,
+            authorityOwnerGeneration: target.authorityOwnerGeneration,
+            ownerLeaseGeneration: target.ownerLeaseGeneration
+          }
+        : undefined;
     const admission = await this.waitForJoinCompletion(
       () => {
         const remainingTimeoutMs = remainingActorRequestTimeout(
@@ -349,50 +379,60 @@ export class ZLinkLocalNativeActorJoin {
           canonicalAdmission === undefined
             ? legacyRemoteActorJoinPayload(actor, state, actorRef, target, request, relocationId)
             : undefined;
-        const operationId =
-          canonicalAdmission === undefined
-            ? entrySpot
-              ? node.joinActorEntrySpot(
-                  actorRef,
-                  toBackendRoutingId(target.targetNodeRid),
-                  legacyAdmission!,
-                  remainingTimeoutMs
-                )
-              : node.joinActorSpot(
-                  actorRef,
-                  toBackendRoutingId(target.targetNodeRid),
-                  toBackendRoutingId(target.spotId),
-                  target.targetSpotGeneration!,
-                  legacyAdmission!,
-                  remainingTimeoutMs
-                )
-            : entrySpot
-              ? node.joinActorEntrySpotCanonical!(
-                  actorRef,
-                  toBackendRoutingId(target.targetNodeRid),
-                  canonicalAdmission.request,
-                  canonicalAdmission.actorFence,
-                  canonicalAdmission.local,
-                  remainingTimeoutMs
-                )
-              : node.joinActorSpotCanonical!(
-                  actorRef,
-                  toBackendRoutingId(target.targetNodeRid),
-                  toBackendRoutingId(target.spotId),
-                  target.targetSpotGeneration!,
-                  canonicalAdmission.request,
-                  canonicalAdmission.actorFence,
-                  canonicalAdmission.local,
-                  remainingTimeoutMs
-                );
-        admissionOperationId = operationId;
-        return operationId;
+        return canonicalAdmission === undefined
+          ? entrySpot
+            ? node.joinActorEntrySpot(
+                actorRef,
+                toBackendRoutingId(target.targetNodeRid),
+                legacyAdmission!,
+                remainingTimeoutMs,
+                entryFence
+              )
+            : node.joinActorSpot(
+                actorRef,
+                toBackendRoutingId(target.targetNodeRid),
+                toBackendRoutingId(target.spotId),
+                target.targetSpotGeneration!,
+                legacyAdmission!,
+                remainingTimeoutMs
+              )
+          : entrySpot
+            ? node.joinActorEntrySpotCanonical!(
+                actorRef,
+                toBackendRoutingId(target.targetNodeRid),
+                canonicalAdmission.request,
+                canonicalAdmission.actorFence,
+                canonicalAdmission.local,
+                remainingTimeoutMs,
+                entryFence
+              )
+            : node.joinActorSpotCanonical!(
+                actorRef,
+                toBackendRoutingId(target.targetNodeRid),
+                toBackendRoutingId(target.spotId),
+                target.targetSpotGeneration!,
+                canonicalAdmission.request,
+                canonicalAdmission.actorFence,
+                canonicalAdmission.local,
+                remainingTimeoutMs
+              );
       },
       completions,
       timeoutMs,
       signal,
       deadlineAtMs
     );
+    const failureKind = internalFrameworkErrorKindFromWireReply(
+      admission.terminalResult,
+      admission.failureErrno
+    );
+    if (
+      failureKind === ZLinkFrameworkInternalErrorKind.ActorLocationStale ||
+      failureKind === ZLinkFrameworkInternalErrorKind.SpotGenerationStale ||
+      failureKind === ZLinkFrameworkInternalErrorKind.SpotMoving
+    ) {
+      this.options.invalidateSpotRouteIfMatches?.(target);
+    }
     const control = admission.kindData;
     if (control?.kind !== 'actorJoinCompletion' || control.actor === null) {
       closeMeshCompletion(admission);
@@ -451,7 +491,7 @@ export class ZLinkLocalNativeActorJoin {
         throw new Error('Actor Join OperationId must be distinct from RelocationId.');
       }
       relocated = await relocation.relocateActorJoin({
-        meshName: runtimeActorMeshName(actor, state, target.routerChannelId),
+        meshName,
         actor,
         state,
         target,
@@ -463,12 +503,6 @@ export class ZLinkLocalNativeActorJoin {
           : {
               canonicalRecovery: {
                 handoffId: control.canonicalHandoffId,
-                admissionOperationId: {
-                  // Command 28 authenticates its operation as
-                  // (source node generation, Core request sequence).
-                  high: actorAuthorityFence!.nodeGeneration,
-                  low: admissionOperationId!.low
-                },
                 requestContentType: canonicalAdmission.request.contentType,
                 request: Buffer.from(canonicalAdmission.request.payload),
                 ...(completionOperationId === undefined || control.replyContentType === undefined

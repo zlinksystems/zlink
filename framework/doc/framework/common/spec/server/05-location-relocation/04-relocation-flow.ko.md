@@ -67,7 +67,10 @@ member Actor owner를 한 번의 조건부 변경으로 함께 바꾼다.
 Relocation은 object를 삭제하고 다시 만드는 작업이 아니므로 `ObjectGeneration`을 유지한다.
 Owner가 바뀐 순서는, 같은 object incarnation 안에서 owner가 바뀐 차례를 매기는
 [`AuthorityOwnerGeneration`](../00-foundation/02-glossary.ko.md#authority-owner-generation)으로
-구분한다. 여러 control message가 같은
+구분한다. **Actor의 membership epoch는 한 owner tenure(같은 `ObjectGeneration`과 `AuthorityOwnerGeneration`) 안에서만
+순서가 있다.** Relocation은 epoch를 옮기지 않으며 target은 새 owner tenure에서 epoch를 초기값부터 다시 센다.
+Epoch를 비교하는 곳은 두 값이 같은 owner tenure의 값인지 먼저 확인하고, 다른 tenure의 epoch는 크기로 비교하지
+않고 그 tenure가 현재가 아니라는 이유로 거부한다. 여러 control message가 같은
 이동에 속하는지는 runtime이 만든 0이 아닌 relocation identity로 구분한다. 이 identity는
 `RelocationId`, 하나의 `RelocationId` 안에서 target 준비 시도마다 유일한 0이 아닌 값
 `targetAttemptGeneration`과 coordinator fence — 이동을 시작한 coordinator가 예상하는 현재
@@ -152,7 +155,7 @@ connection의 다른 object message가 섞여 전송될 수 있다.
 전송 chunk 하나의 유효 크기는 다음 세 값 중 가장 작은 값이다 — server 설정
 `RelocationPayloadChunkLimit`(chunk 하나의 encoded 크기, 기본 256 KiB), target이 seal 전에
 이미 존재하는 reply로 알린 자기 유효 수신 chunk 상한, §5.3의 유효 in-flight 예산. 이 협상
-reply가 존재하지 않는 경로(승인 왕복이 없는 `JoinEntrySpot` 등)에서는 어느 배치에서도 안전한
+reply가 존재하지 않는 경로에서는 어느 배치에서도 안전한
 32 KiB 보수값을 chunk 크기로 사용한다.
 
 Capture로 확정한 기존 queue prefix와 timer를 source는 relay lane에 다시 넣지 않는다. 이
@@ -222,6 +225,8 @@ application dispatch를 열지 않은 상태에서 relay를 받을 준비를 끝
 `relay 수신 준비 완료` reply는 이 준비가 끝났다는 뜻이며 owner 변경이나 queue 개방을 뜻하지
 않는다.
 
+Target은 Restore 요청을 받을 때 source owner lease를 Location Store에서 따로 읽지 않는다. Source가 아직 유효한 owner인지는 §4.5의 CAS가 판정한다. 이 CAS는 source가 봉인한 inventory의 Store version을 조건으로 쓴다. Source lease가 끝났으면 CAS가 실패하거나 [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)의 `Preserve` fence로 owner가 확정된다. (#4718)
+
 ### 4.4 Ordered relay와 one-way cutover
 
 Source는 target의 relay 수신 준비 reply를 받은 뒤, capture 뒤 ingress hold가 수락한 message만
@@ -230,7 +235,7 @@ Source는 target의 relay 수신 준비 reply를 받은 뒤, capture 뒤 ingress
 현재까지 수락한 message 뒤에 one-way cutover control을 `[send]`로 넣는다. Cutover는 target에
 **boundary보다 앞선 relay를 모두 보냈으므로 Location Store owner CAS, queue 병합과 application
 dispatch 개방을 진행할 수 있다**고 알린다. Cutover control에는 `RelocationId`, boundary 전에
-보낸 relay record 수와 그 relay 전체의 CRC-32C checksum을 함께 싣는다. Target은 cutover
+보낸 relay record 수와 그 relay 전체의 CRC-32C checksum을 함께 싣는다(checksum의 입력은 [Wire protocol의 CRC-32C 규약](../02-channel-transport/06-wire-protocol.ko.md#crc-32c-규약과-capability)이 정한다). Target은 cutover
 reply를 보내지 않는다. 이 control을 보내는 동안 새 message가 계속 도착해도 boundary 뒤
 구간에 넣으므로 cutover가 mailbox drain을 기다리지 않는다.
 
@@ -261,10 +266,13 @@ boundary 전 relay 구간을 폐기하고 재전송된 batch 전체로 한 번�
 대기 시간이 끝나도 검증된 cutover 없이 CAS나 application dispatch를 시작하지 않는다. Target은 `cutover_timeout` Warning을 기록한다. 늦은 cutover와 duplicate cutover는 Store가 승인한 authority를 다시 바꾸지 않는다.
 
 **검증된 cutover 전의 target staging은 source `Preserve` 확인, target lease 만료, target host의 종료 [admission seal](../00-foundation/02-glossary.ko.md#admission-seal), target User Spot의 [Location runtime §5.1](01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여) 폐기 기록 중 먼저 확정된 것으로 끝나고 staging을 폐기한다.** 종료 seal 또는 폐기 기록과 cutover 검증의 순서는 그 target attempt를 소유한 실행 경계에서 한 번만 확정한다. Seal이나 폐기 기록이 먼저 확정되면 같은 attempt는 이후 Restore·cutover 수락·CAS를 시작하지 않는다. 폐기 기록은 [Location runtime §5.1](01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)의 latch가 그 Spot이 수락한 attempt에 전달한다. 폐기 기록이 relay 수신 준비 reply가 accepted 상태가 되기 전에 확정되면 target은 §4.3과 같이 명시적 실패 reply(`Unavailable`)를 보내고, source는 §4.3·§9의 명시적 실패 복원 경로를 따른다. Cutover 검증이 먼저 확정되면 종료나 폐기는 그 attempt를 폐기하지 않으며, CAS 결과는 [Location runtime §10](01-location-runtime.ko.md#10-store-응답을-받지-못했을-때)을 따른다. Relay 수신 준비 reply가 accepted 상태가 된 뒤이거나 결과를 알 수 없는 경로에서는 어느 경우에도 source는 `Preserve` 성공 전에는 재개하지 않는다.
+Actor Join에서 이 폐기 뒤 도착한 Restore가 받는 결과 종류는 [Spot과 Actor 모델 §4.2](../03-spot-actor/05-spot-actor-membership.ko.md#42-다른-node의-spot으로-actor를-join하는-순서)를 따른다.
 
 Source는 이 경계 뒤에도 이전 주소로 늦게 도착하는 message를 받을 수 있다. Owner 변경 전에는
 temporary queue로 relay하고, owner 변경 뒤에는 이전 owner가 그 message를 새 owner에게 대신
 전달하는 [Message Follow](../00-foundation/02-glossary.ko.md#message-follow) 경로로 target에 전달한다(§10).
+
+Ready Instance Spot의 `send`(command 39)도 같은 경로를 쓴다. Owner 변경 전에 이 message를 relay할 때 source는 operation ID, reply route와 metadata를 바꾸지 않고, boundary·cutover와 같은 TCP connection으로 command 39 그대로 target attempt에 보낸다. 바꾸는 값은 전달 대상 node RID와 node generation뿐이며, 새 command나 field를 두지 않는다. Ready command 39에는 원본 deadline field가 없으므로 relay한 message도 따로 deadline을 만들거나 보존하지 않는다. 비어 있는 metadata와 metadata가 없는 것은 같은 값으로 relay한다. Target은 [Spot 모델 §3.1](../03-spot-actor/01-spot-model.ko.md#31-relocation-중에는-temporary-queue를-먼저-확인한다)의 temporary queue 확인을 이 message에도 적용해 owner 조회 전에 queue에 넣는다. Boundary 뒤에 도착한 이 message는 boundary 전 relay의 record 수와 checksum에 들어가지 않는다. 같은 구간에 도착한 Ready Instance Spot `request`(command 39)는 relay하지 않는다. Source는 받은 reply route로 caller에 `Unavailable`을 한 번 보내 끝내고, caller는 같은 operation ID로 다시 시도한다. Boundary 뒤의 request에는 durable reply row가 없으므로(§9.3 수락 집합) target이 원 requester에게 결과를 돌려줄 근거가 없기 때문이다.
 
 Source lease가 만료되면 source는 해당 unit의 dispatch를 중단하고 보관 작업을 폐기한다. Terminal을 아직
 관찰하지 못한 pending request는 원래 deadline 안에서 원래 reply route로 `Unavailable`을 한 번 받는다.
@@ -537,6 +545,8 @@ Session owner가 검증하는 값, seal과 route 전환의 정확한 시점·tim
 | `SpotWide` User Spot | Spot과 전환 시점의 member Actor owner·membership을 조건부 batch 하나로 바꾼다. | `ApplicationSignaled`이면 target queue를 열기 전에 relocation-ready completion callback을 실행한다. |
 | Instance Spot | Spot owner와 state·queue·timer를 옮긴다. Actor와 Session 단계는 없다. | Target Restore 뒤 queue를 열고 source에 `OnClosing(RelocationOut)`을 적용한다. |
 
+Cross-node Actor Join의 commit 뒤 callback 실패가 Join 결과와 target publication에 미치는 영향은 [Spot·Actor membership](../03-spot-actor/05-spot-actor-membership.ko.md#actor-join-completion)이 정한다.
+
 각 API의 target 선택, membership callback과 completion payload는 Spot 문서와 Actor가 Spot에
 속하는 관계를 다루는 문서, host operation의 mode와 최종 결과는
 [Host relocation 전체 흐름](05-host-relocation-flow.ko.md)이 정의한다.
@@ -560,6 +570,7 @@ Session owner가 검증하는 값, seal과 route 전환의 정확한 시점·tim
 | CAS 성공 뒤 target process 종료 | Target authority를 유지하지만 object는 unavailable | Source로 rollback하거나 다른 target에서 자동 재개하지 않는다. |
 | `SessionRelocationSealTimeout` 안에 route update가 없음 | Target owner, Session connection 종료 | Session owner는 physical connection을 종료하고 binding, held message와 seal을 정리한다. 늦은 update는 Warning만 기록하고 무시한다. |
 | Caller cancellation | Shared relocation은 현재 phase 규칙을 계속 따름 | 해당 waiter만 끝낸다. Source 복원 여부는 cutover submit 또는 cancellation이 아니라 [Location runtime §6.1·§10](01-location-runtime.ko.md#61-read와-cas)의 authority settlement가 정한다. |
+| 같은 object의 이전 relocation이 owner 전환(`activated`) 뒤 아직 끝나지 않음(`cleaning`, 또는 `completed`를 기록했지만 publication 해제 전) | 이전 relocation의 target owner | 새 Actor Join(cross-node와 같은 node 모두)과 User Spot authority 이전은 실패하지 않고 시작 API의 남은 deadline 안에서 이전 relocation의 terminal phase를 기다린 뒤 capture를 시작한다. 새 timer나 재시도 횟수를 두지 않는다. 새 Join을 시작하는 node는 그 object의 현재 owner, 곧 이전 relocation의 target owner이므로 그 node의 이전 relocation target 흐름이 terminal에 도달한 사실(같은 process의 완료 신호)로 깨우고, 깨운 뒤 Store를 다시 읽어 일반 capture 판정을 한다. Store에 이전 relocation 기록이 남았는데 이 node에 그 target 흐름이 없으면(재시작 등) 기다리지 않고 `Unavailable`로 끝낸다. Deadline까지 끝나지 않으면 `DeadlineExceeded`다. 이 대기는 target의 application dispatch 개방(§4.6)을 늦추지 않는다. 이전 relocation이 끝나는 시점은 target dispatch 개방 직후이며 재전달한 send·event record의 handler terminal과 captured request 결과 전달([Location runtime §9.3](01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다) row)을 기다리지 않는다(§4.6). Host `Relocate`는 기다리지 않는 [Host relocation 흐름](05-host-relocation-flow.ko.md)의 `Blocked/OperationInProgress` 규칙을 따른다. |
 | Source shutdown과 경쟁 | 먼저 seal한 operation | Relocation이 owner 전환 뒤라면 Message Follow 정리만 수행한다. Shutdown이 먼저면 새 relocation을 시작하지 않는다. |
 | Cutover submit 결과를 알 수 없음 | Store authority 확인 | Source와 target은 [§4.4](#44-ordered-relay와-one-way-cutover)의 승인 결과가 확인될 때까지 dispatch를 열지 않는다. |
 
@@ -671,6 +682,7 @@ target·source의 request·reply·send 결과, 반환하는 Error·Warning log)�
 
 **정상 handoff와 chunk 전송**
 
+- Cross-node Actor Join의 target Actor에서 Join completion callback 안의 bound session push가 실패해도 Join 결과는 `Accepted`로 남고 target publication은 완료된다.
 - Actor, `PerActor`·`SpotWide` User Spot과 Instance Spot이 같은 target-only CAS 경계를 사용한다.
 - Source가 queue가 빌 때까지 기다리지 않고 이전 주소의 message를 target에 계속 relay한다.
 - Target의 relay 수신 준비 통지 전에 source가 ingress-hold relay를 보내지 않는다.

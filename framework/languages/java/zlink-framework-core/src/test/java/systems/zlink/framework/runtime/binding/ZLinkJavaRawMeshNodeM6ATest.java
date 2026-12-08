@@ -23,6 +23,7 @@ import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
@@ -41,6 +42,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -61,6 +63,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
 import java.util.stream.IntStream;
 
 final class ZLinkJavaRawMeshNodeM6ATest {
@@ -232,6 +235,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         RoutingId localRid = RoutingId.from("decode-target");
         var wire = new ZLinkServiceM6AWireCodec();
         var protocolErrors = new AtomicInteger();
+        var lastProtocolError = new AtomicReference<LogRecord>();
+        var formatter = new SimpleFormatter();
         var decodeDrops = new AtomicInteger();
         Logger logger = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
         Handler diagnostics =
@@ -239,8 +244,10 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                     @Override
                     public void publish(LogRecord record) {
                         if (record.getMessage()
-                                .startsWith("ProtocolError: rejected service record"))
+                                .startsWith("ProtocolError: rejected service record")) {
+                            lastProtocolError.set(record);
                             protocolErrors.incrementAndGet();
+                        }
                     }
 
                     @Override
@@ -344,9 +351,11 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                                 Duration.ofMillis(20),
                                                 null)
                                         .toCompletableFuture();
+                        ZLinkTelemetryTestFence.awaitIdle();
                         int beforeTruncated = protocolErrors.get();
                         int dropsBeforeTruncated = decodeDrops.get();
                         node.dispatch(receiveDecodeRecord(port, router));
+                        ZLinkTelemetryTestFence.awaitIdle();
                         assertEquals(beforeTruncated + 1, protocolErrors.get());
                         assertEquals(dropsBeforeTruncated + 1, decodeDrops.get());
                         awaitDecodeCompletion(peerPort, peer, dropped);
@@ -373,10 +382,15 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         peerPort.send(peer, localRid, List.of(head))
                                 .toCompletableFuture()
                                 .get(2, TimeUnit.SECONDS);
+                        ZLinkTelemetryTestFence.awaitIdle();
                         int beforeOneWay = protocolErrors.get();
                         int dropsBeforeOneWay = decodeDrops.get();
                         node.dispatch(receiveDecodeRecord(port, router));
+                        ZLinkTelemetryTestFence.awaitIdle();
                         assertEquals(beforeOneWay + 1, protocolErrors.get());
+                        assertEquals(
+                                "ProtocolError: rejected service record from decode-source",
+                                formatter.formatMessage(lastProtocolError.get()));
                         assertEquals(dropsBeforeOneWay + 1, decodeDrops.get());
                     }
                 }
@@ -679,10 +693,15 @@ final class ZLinkJavaRawMeshNodeM6ATest {
     }
 
     @Test
-    void securityIdentityMismatchRejectKeepsAdmittedPeer() throws Exception {
+    void securityIdentityMismatchRejectRequiresAdmissionBeforeApplicationRecords()
+            throws Exception {
         var targetRid = RoutingId.from("wire-reject-target");
         var peerRid = RoutingId.from("wire-reject-peer");
         var codec = new ZLinkServiceM6AWireCodec();
+        var admit =
+                List.of(
+                        codec.encodeAdmission(
+                                ServiceWireConstants.COMMAND_ADMIT, descriptor(peerRid)));
         try (var context = Zlink.createContext();
                 var target = meshNode(context);
                 var port = new ZLinkJavaRawServicePort(context);
@@ -705,6 +724,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         ServiceWireConstants.COMMAND_ADMIT,
                         codec.decodeHeader(admitted.frames().getFirst()).command());
             }
+            port.send(peer, targetRid, admit).toCompletableFuture().get(2, TimeUnit.SECONDS);
             var received = new CompletableFuture<ZLinkMeshDispatchRecord>();
             target.startDispatch(received::complete);
             // service-wire-v1.schema.json reject-reason: securityIdentityMismatch.
@@ -713,6 +733,42 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                     .get(2, TimeUnit.SECONDS);
             try (var packet = Message.from("wire-reject-marker");
                     var payload = Message.from(new byte[] {1})) {
+                port.send(
+                                peer,
+                                targetRid,
+                                List.of(
+                                        codec.encodeNodeSendHeader(0),
+                                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(
+                                                List.of(packet, payload))))
+                        .toCompletableFuture()
+                        .get(2, TimeUnit.SECONDS);
+            }
+            // This HELLO is ordered after REJECT and the unadmitted application record.
+            // Its ADMIT response proves that both earlier records have been processed.
+            port.send(
+                            peer,
+                            targetRid,
+                            List.of(
+                                    codec.encodeAdmission(
+                                            ServiceWireConstants.COMMAND_HELLO,
+                                            descriptor(peerRid))))
+                    .toCompletableFuture()
+                    .get(2, TimeUnit.SECONDS);
+            while (true) {
+                try (var admitted = receiveServiceControl(port, peer, descriptor(peerRid))) {
+                    int command = codec.decodeHeader(admitted.frames().getFirst()).command();
+                    // The prior admission can already have queued descriptor or probe controls.
+                    if (command == ServiceWireConstants.COMMAND_UPDATE
+                            || command == ServiceWireConstants.COMMAND_LIVENESS_PROBE) continue;
+                    assertEquals(ServiceWireConstants.COMMAND_ADMIT, command);
+                    break;
+                }
+            }
+            assertFalse(received.isDone(), "REJECT must revoke admission before the next record");
+            // The target completes its handshake when it receives the peer's ADMIT.
+            port.send(peer, targetRid, admit).toCompletableFuture().get(2, TimeUnit.SECONDS);
+            try (var packet = Message.from("wire-readmitted-marker");
+                    var payload = Message.from(new byte[] {2})) {
                 port.send(
                                 peer,
                                 targetRid,
@@ -2304,23 +2360,16 @@ final class ZLinkJavaRawMeshNodeM6ATest {
     }
 
     private static byte[] canonicalRelocationCommand(int command) throws Exception {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path fixture = current.resolve("runtime/protocol/golden/relocation-control-v1.json");
-            if (Files.isRegularFile(fixture)) {
-                var canonical =
-                        new ObjectMapper().readTree(Files.readString(fixture)).path("canonical");
-                for (var entry : canonical) {
-                    if (entry.path("command").asInt() == command) {
-                        return HexFormat.of().parseHex(entry.path("hex").asText());
-                    }
-                }
-                throw new IllegalStateException(
-                        "canonical relocation command is unavailable: " + command);
+        Path fixture = ZLinkWireFiles.golden("relocation-control-v1.json");
+        var canonical =
+                new ObjectMapper().readTree(Files.readString(fixture)).path("canonical");
+        for (var entry : canonical) {
+            if (entry.path("command").asInt() == command) {
+                return HexFormat.of().parseHex(entry.path("hex").asText());
             }
-            current = current.getParent();
         }
-        throw new IllegalStateException("shared relocation fixture was not found");
+        throw new IllegalStateException(
+                "canonical relocation command is unavailable: " + command);
     }
 
     private static MeshPeerEntry awaitState(ZLinkJavaRawMeshNode node, MeshPeerState state)

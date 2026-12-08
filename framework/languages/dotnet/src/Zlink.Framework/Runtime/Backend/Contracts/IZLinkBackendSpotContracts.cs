@@ -1,3 +1,5 @@
+using Systems.Zlink.Framework.Runtime.Protocol;
+
 namespace Zlink.Framework.Runtime.Backend.Contracts;
 
 internal delegate void ZLinkBackendRequestCallback(
@@ -85,6 +87,13 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         ulong expectedLifecycleGeneration
     );
 
+    bool TryConnectPeerAuto(
+        RoutingId? peerRid,
+        string endpoint,
+        string expectedSecurityIdentity,
+        ulong? expectedLifecycleGeneration
+    );
+
     void RemovePeerExpectation(RoutingId peerRid, string endpoint);
 
     void DisconnectPeer(string endpoint);
@@ -159,9 +168,14 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         SendFlags flags,
-        ReadOnlyMemory<byte> metadata
+        ReadOnlyMemory<byte> metadata,
+        Action<Exception>? failureObserver = null
     )
     {
+        if (failureObserver is not null)
+            throw new NotSupportedException(
+                "This MeshNode backend does not support node send failure observation."
+            );
         if (!metadata.IsEmpty)
             throw new NotSupportedException(
                 "This MeshNode backend does not support node metadata."
@@ -401,12 +415,11 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         CancellationToken cancellationToken
     ) => throw new NotSupportedException();
 
-    ValueTask<bool> DestroyActorRemoteAsync(
+    ValueTask SendActorDestroyAsync(
         ZLinkBackendActorRef actor,
         ulong targetNodeGeneration,
         ulong authorityOwnerGeneration,
         ulong ownerLeaseGeneration,
-        TimeSpan timeout,
         CancellationToken cancellationToken
     ) => throw new NotSupportedException();
 
@@ -418,6 +431,10 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         Func<IReadOnlyList<ZLinkBackendRouteReceived>, CancellationToken, ValueTask> handler,
         ZLinkRuntimeTaskRunner taskRunner
     );
+
+    void OnOrderedNodeRelay(
+        Func<ZLinkBackendRouteReceived, ZLinkEnvelopeHeader, CancellationToken, ValueTask> handler
+    ) { }
 }
 
 internal interface IZLinkBackendRelocationReplyRelay
@@ -448,6 +465,12 @@ internal interface IZLinkBackendCanonicalRelocation
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationTransferPayload payload,
         TimeSpan timeout,
+        CancellationToken cancellationToken
+    );
+
+    ValueTask SendCanonicalActorLeftAsync(
+        RoutingId targetNodeRid,
+        ServiceWireCodec.ActorLeft29 command,
         CancellationToken cancellationToken
     );
 

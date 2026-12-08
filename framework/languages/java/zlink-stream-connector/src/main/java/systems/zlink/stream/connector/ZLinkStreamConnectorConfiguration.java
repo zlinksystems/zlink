@@ -9,7 +9,6 @@ final class ZLinkStreamConnectorConfiguration {
     private final URI endpoint;
     private final ZLinkStreamDispatchMode dispatchMode;
     private final Timeouts timeouts;
-    private final Limits limits;
     private final Heartbeat heartbeat;
     private final Reconnect reconnect;
     private final Transport transport;
@@ -20,8 +19,10 @@ final class ZLinkStreamConnectorConfiguration {
         this.dispatchMode = options.dispatchMode();
         this.timeouts =
                 new Timeouts(
-                        options.connectTimeout(), options.requestTimeout(), options.waitTimeout());
-        this.limits = new Limits(options.maxSendPayloadSize(), options.maxReceivePayloadSize());
+                        options.connectTimeout(),
+                        options.requestTimeout(),
+                        options.waitTimeout(),
+                        options.maxAdmissionWait());
         this.heartbeat =
                 new Heartbeat(
                         options.heartbeatEnabled(),
@@ -59,6 +60,9 @@ final class ZLinkStreamConnectorConfiguration {
         requireOption(options.nameResolver(), "nameResolver");
         requirePositive(options.connectTimeout(), "connectTimeout");
         requirePositive(options.requestTimeout(), "requestTimeout");
+        if (options.maxAdmissionWait() != null) {
+            requirePositive(options.maxAdmissionWait(), "maxAdmissionWait");
+        }
         requirePositive(options.waitTimeout(), "waitTimeout");
         requirePositive(options.heartbeatInterval(), "heartbeatInterval");
         requirePositive(options.heartbeatTimeout(), "heartbeatTimeout");
@@ -74,12 +78,6 @@ final class ZLinkStreamConnectorConfiguration {
                 || options.maxReconnectAttempts() == 0) {
             throw ZLinkStreamException.validationFailed(
                     "maxReconnectAttempts must be unlimited or positive");
-        }
-        if (options.maxSendPayloadSize() <= 0) {
-            throw ZLinkStreamException.validationFailed("maxSendPayloadSize must be positive");
-        }
-        if (options.maxReceivePayloadSize() <= 0) {
-            throw ZLinkStreamException.validationFailed("maxReceivePayloadSize must be positive");
         }
         requireOption(options.compression(), "compression");
         if (options.compression() == ZLinkStreamCompression.LZ4
@@ -107,10 +105,6 @@ final class ZLinkStreamConnectorConfiguration {
         return timeouts;
     }
 
-    Limits limits() {
-        return limits;
-    }
-
     Heartbeat heartbeat() {
         return heartbeat;
     }
@@ -123,9 +117,11 @@ final class ZLinkStreamConnectorConfiguration {
         return transport;
     }
 
-    record Timeouts(Duration connect, Duration request, Duration waitForMessage) {}
-
-    record Limits(int sendPayload, int receivePayload) {}
+    record Timeouts(
+            Duration connect,
+            Duration request,
+            Duration waitForMessage,
+            Duration maxAdmissionWait) {}
 
     record Heartbeat(boolean enabled, Duration interval, Duration timeout) {}
 

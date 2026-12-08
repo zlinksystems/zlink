@@ -12,6 +12,7 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 
 public final class PerfControl {
     private static final Object STDIN_LOCK = new Object();
@@ -161,6 +162,25 @@ public final class PerfControl {
         watcher.setDaemon(true);
         watcher.start();
         return stopRequested;
+    }
+
+    public static void watchInput(String label, Consumer<String> onLine, Runnable onClose) {
+        Thread watcher = new Thread(() -> {
+            try {
+                synchronized (STDIN_LOCK) {
+                    String line;
+                    while ((line = STDIN_READER.readLine()) != null) {
+                        onLine.accept(line);
+                    }
+                }
+            } catch (IOException ex) {
+                System.err.println(label + " control read failed: " + ex.getMessage());
+            } finally {
+                onClose.run();
+            }
+        }, label + "-control");
+        watcher.setDaemon(true);
+        watcher.start();
     }
 
     public static void sendControlLine(BufferedWriter writer, String line) {

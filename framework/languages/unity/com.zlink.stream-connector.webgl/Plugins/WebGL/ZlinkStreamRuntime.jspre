@@ -491,7 +491,7 @@ var ZlinkStreamWebGlRuntime = (function () {
       case 'reconnecting': return 3;
       case 'disconnected': return 4;
       case 'closed': return 5;
-      default: return 0;
+      default: throw new Error("Unknown ZLink stream connection state: " + value);
     }
   }
 

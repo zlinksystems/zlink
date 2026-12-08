@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
@@ -13,9 +15,34 @@ using Zlink.Framework.Contracts.Messaging;
 
 internal sealed class Program
 {
+    internal static async Task WaitForFileAsync(
+        string file,
+        CancellationToken cancellationToken,
+        TimeSpan? timeout = null
+    )
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(timeout ?? TimeSpan.FromSeconds(60));
+        while (!File.Exists(file))
+            await Task.Delay(10, deadline.Token);
+    }
+
     private static async Task Main(string[] args)
     {
         var options = TestHostOptions.Parse(args);
+        if (options.Mode == "login-admission-queue-connector")
+        {
+            await LoginAdmissionQueue.ConnectAsync(options);
+            return;
+        }
+        if (options.Mode == "login-admission-connector")
+        {
+            await LoginAdmission.ConnectAsync(
+                options.StreamEndpoint
+                    ?? throw new InvalidOperationException("Missing --stream-endpoint.")
+            );
+            return;
+        }
         var readyFilePath = options.ReadyFilePath;
 
         Console.SetOut(
@@ -30,7 +57,9 @@ internal sealed class Program
         var builder = Host.CreateApplicationBuilder(args);
         builder.Logging.ClearProviders();
 
-        TestHostScenarioConfigurator.Configure(builder.Services, options);
+        using var events = new TestHostEventSink(options.EventFilePath);
+        builder.Services.AddSingleton(events);
+        TestHostScenarioConfigurator.Configure(builder.Services, options, events);
         builder.Services.AddHostedService(provider => new ReadySignalHostedService(
             provider.GetRequiredService<IHostApplicationLifetime>(),
             readyFilePath,
@@ -40,6 +69,7 @@ internal sealed class Program
         ));
 
         using var host = builder.Build();
+        _ = host.Services.GetService<TestHostMessageFlowListener>();
         await host.RunAsync();
     }
 }
@@ -109,22 +139,46 @@ internal sealed class ChannelClientStartupRequestHostedService(
 /// today. A whole-node RelocateAsync() drain then moves it to the peer node,
 /// and a post-relocation probe confirms it answers on the new owner.
 /// </summary>
-internal sealed class RelocationActor(string actorId, IZLinkActorContext context) : IZLinkActor
+internal sealed class RelocationActor(
+    string actorId,
+    IZLinkActorContext context,
+    TestHostEventSink sink,
+    SealedJoinObservation? sealedJoin
+) : IZLinkActor
 {
+    public string InstanceId { get; } = Guid.NewGuid().ToString("N");
+    public int CreationCount { get; } = OutageActorObservations.Created(actorId);
     public string ActorId { get; } = actorId;
     public IZLinkActorContext Context { get; } = context;
     public byte[] ApplicationState { get; set; } = [];
     public int StateVersion { get; set; }
+
+    public ValueTask OnJoinCompletedAsync(
+        ZLinkActorJoinCompletion completion,
+        CancellationToken cancellationToken
+    )
+    {
+        if (completion is ZLinkActorJoinCompletion.Accepted accepted)
+            sealedJoin?.FailCompletion(ActorId, accepted.Actor.NodeRid.ToString());
+        if (completion is ZLinkActorJoinCompletion.Failed failed)
+            sink.Append($"user-spot-join-failed|kind={failed.Kind}|actor={ActorId}");
+        return ValueTask.CompletedTask;
+    }
 }
 
-internal sealed class RelocationActorFactory : IZLinkActorFactory<RelocationActor>
+internal sealed class RelocationActorFactory(
+    TestHostEventSink sink,
+    SealedJoinObservation? sealedJoin = null
+) : IZLinkActorFactory<RelocationActor>
 {
     public ValueTask<RelocationActor> CreateAsync(
         IZLinkActorContext context,
         CancellationToken cancellationToken = default
     )
     {
-        return ValueTask.FromResult(new RelocationActor(context.ActorId, context));
+        return ValueTask.FromResult(
+            new RelocationActor(context.ActorId, context, sink, sealedJoin)
+        );
     }
 }
 
@@ -193,8 +247,11 @@ internal sealed record CrossLangProbeRes(
     string Marker
 );
 
-internal sealed class RelocationEntrySpot(IZLinkEntrySpotContext context)
-    : IZLinkEntrySpot<RelocationActor>
+internal sealed class RelocationEntrySpot(
+    IZLinkEntrySpotContext context,
+    TestHostEventSink sink,
+    UserSpotJoinObserver? observer = null
+) : IZLinkEntrySpot<RelocationActor>
 {
     public const string ActorType = "cross-lang-relocation-actor-type";
 
@@ -204,6 +261,8 @@ internal sealed class RelocationEntrySpot(IZLinkEntrySpotContext context)
     {
         Context.Handlers.AddHandler<RelocationProbeHandler>();
         Context.Handlers.AddHandler<BeginUserSpotJoinHandler>();
+        Context.Handlers.AddHandler<SourceUserSpotProbeHandler>();
+        Context.Handlers.AddHandler<OutageProbeHandler>();
     }
 
     public ValueTask<ZLinkActorCreateResponse> OnCreateActorAsync(
@@ -224,9 +283,11 @@ internal sealed class RelocationEntrySpot(IZLinkEntrySpotContext context)
         return ValueTask.FromResult(ZLinkActorCreateResponse.Accept());
     }
 
+    // The Entry Spot callback observes the committed membership after a remote join.
     public ValueTask OnJoinedActorAsync(RelocationActor actor, CancellationToken cancellationToken)
     {
-        _ = actor;
+        sink.Append($"entry-spot-joined|actor={actor.ActorId}|nodeRid={Context.NodeRid}");
+        observer?.Complete();
         return ValueTask.CompletedTask;
     }
 
@@ -272,6 +333,10 @@ internal sealed record BeginUserSpotJoinReq(string TargetSpotId, string Marker);
 
 internal sealed record UserSpotJoinReq(string Marker);
 
+internal sealed record BeginEntrySpotJoinReq(string Marker);
+
+internal sealed record EntrySpotJoinReq(string Marker);
+
 internal sealed record UserSpotJoinRes(
     bool Accepted,
     string ActorId,
@@ -281,6 +346,8 @@ internal sealed record UserSpotJoinRes(
 );
 
 internal sealed record UserSpotProbeReq(string Marker);
+
+internal sealed record UserSpotLateSend(string Marker);
 
 internal sealed record UserSpotProbeRes(
     string ActorId,
@@ -328,6 +395,72 @@ internal sealed class BeginUserSpotJoinHandler
     }
 }
 
+internal sealed class BeginEntrySpotJoinHandler
+    : IZLinkSpotActorRequestHandler<
+        RelocationUserSpot,
+        RelocationActor,
+        BeginEntrySpotJoinReq,
+        UserSpotJoinRes
+    >
+{
+    public ValueTask<UserSpotJoinRes> HandleAsync(
+        RelocationUserSpot spot,
+        RelocationActor actor,
+        IZLinkMessageContext context,
+        BeginEntrySpotJoinReq request,
+        CancellationToken cancellationToken
+    )
+    {
+        _ = context;
+        cancellationToken.ThrowIfCancellationRequested();
+        actor
+            .Context.JoinEntrySpot(new EntrySpotJoinReq(request.Marker))
+            .Timeout(TimeSpan.FromSeconds(30))
+            .Defer();
+        return ValueTask.FromResult(
+            new UserSpotJoinRes(
+                true,
+                actor.ActorId,
+                spot.Context.SpotId,
+                spot.Context.NodeRid.ToString(),
+                request.Marker
+            )
+        );
+    }
+}
+
+// Answers the owner probe while the Actor is a member of this node's Entry Spot,
+// like the Node, Java and C++ source Entry Spots.
+internal sealed class SourceUserSpotProbeHandler
+    : IZLinkEntrySpotActorRequestHandler<
+        RelocationEntrySpot,
+        RelocationActor,
+        UserSpotProbeReq,
+        UserSpotProbeRes
+    >
+{
+    public ValueTask<UserSpotProbeRes> HandleAsync(
+        RelocationEntrySpot entrySpot,
+        RelocationActor actor,
+        IZLinkMessageContext context,
+        UserSpotProbeReq request,
+        CancellationToken cancellationToken
+    )
+    {
+        _ = context;
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(
+            new UserSpotProbeRes(
+                actor.ActorId,
+                "",
+                entrySpot.Context.NodeRid.ToString(),
+                actor.StateVersion,
+                request.Marker
+            )
+        );
+    }
+}
+
 internal sealed class UserSpotJoinObserver
 {
     private readonly TaskCompletionSource _joined = new(
@@ -352,6 +485,8 @@ internal sealed class RelocationUserSpot(
     public void Configure()
     {
         Context.Handlers.AddHandler<UserSpotProbeHandler>();
+        Context.Handlers.AddHandler<UserSpotLateSendHandler>();
+        Context.Handlers.AddHandler<BeginEntrySpotJoinHandler>();
     }
 
     public ValueTask<ZLinkSpotCreateResponse> OnCreateAsync(
@@ -417,6 +552,7 @@ internal sealed class UserSpotProbeHandler(TestHostEventSink sink)
     {
         _ = context;
         cancellationToken.ThrowIfCancellationRequested();
+        OutageActorObservations.Enter(actor.ActorId, request.Marker);
         var nodeRid = spot.Context.NodeRid.ToString();
         sink.Append($"user-spot-probe-served|nodeRid={nodeRid}|actor={actor.ActorId}");
         return ValueTask.FromResult(
@@ -431,7 +567,24 @@ internal sealed class UserSpotProbeHandler(TestHostEventSink sink)
     }
 }
 
+internal sealed class UserSpotLateSendHandler(TestHostEventSink sink)
+    : IZLinkSpotActorSendHandler<RelocationUserSpot, RelocationActor, UserSpotLateSend>
+{
+    public ValueTask HandleAsync(
+        RelocationUserSpot spot,
+        RelocationActor actor,
+        IZLinkMessageContext context,
+        UserSpotLateSend message,
+        CancellationToken cancellationToken
+    )
+    {
+        sink.Append($"late-actor-send-executed|actor={actor.ActorId}|marker={message.Marker}");
+        return ValueTask.CompletedTask;
+    }
+}
+
 internal sealed class UserSpotTargetHostedService(
+    IZLinkFrameworkRuntime runtime,
     IZLinkSpotManager spots,
     IZLinkActorClient actors,
     IZLinkRouteClient routes,
@@ -442,12 +595,41 @@ internal sealed class UserSpotTargetHostedService(
     string spotId,
     string actorId,
     string meshName,
-    string sourceNodeRid,
-    int placementWeight
+    string? sourceNodeRid,
+    int placementWeight,
+    SealedJoinObservation? sealedJoin,
+    string? restartFilePath
 ) : IHostedService
 {
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        var serving = false;
+        await foreach (var observed in runtime.ObserveAsync(cancellationToken))
+        {
+            if (observed.Status.State == ZLinkFrameworkRuntimeState.Serving)
+            {
+                serving = true;
+                break;
+            }
+
+            if (
+                observed.Status.State
+                is ZLinkFrameworkRuntimeState.Error
+                    or ZLinkFrameworkRuntimeState.Stopped
+            )
+            {
+                throw new InvalidOperationException(
+                    $"Framework runtime reached {observed.Status.State} before serving."
+                );
+            }
+        }
+        if (!serving)
+        {
+            throw new InvalidOperationException(
+                "Framework runtime observation ended before serving."
+            );
+        }
+
         var created = await spots
             .GetOrCreate(spotId, RelocationUserSpot.SpotType)
             .InMesh(meshName)
@@ -455,25 +637,24 @@ internal sealed class UserSpotTargetHostedService(
             .Timeout(TimeSpan.FromSeconds(15))
             .Async(cancellationToken);
         var targetNodeRid = created.Spot.NodeRid.ToString();
-        // The fixed target Spot now exists locally. Exclude this node from the
-        // source Actor's subsequent Entry-Spot placement; this mode
-        // intentionally registers no Entry Spot. A cell that wants the create
-        // itself to travel here passes --placement-weight 100 instead, and
-        // gives the source --placement-weight 0.
+        // Apply the requested placement weight after creating the fixed User Spot locally.
         runtimeOptions.Mesh(meshName).PlacementWeight = placementWeight;
         sink.Append(
             $"user-spot-created|spot={created.Spot.SpotId}|nodeRid={targetNodeRid}|state={created.State}"
         );
-        _ = ObserveSourcePeerAsync(routes, routeMesh, cancellationToken);
-        _ = ProbeAsync(targetNodeRid, observer, cancellationToken);
+        // Discovery still runs when the harness has no peer RID, including after a restart.
+        if (sourceNodeRid is { } peerRid)
+            _ = ObserveSourcePeerAsync(peerRid, cancellationToken);
+        if (sealedJoin is null)
+            _ = ProbeAsync(targetNodeRid, cancellationToken);
     }
 
     private async Task ObserveSourcePeerAsync(
-        IZLinkRouteClient routes,
-        IZLinkRouteMeshRuntime routeMesh,
+        string expectedNodeRid,
         CancellationToken cancellationToken
     )
     {
+        var peerRid = RoutingId.From(expectedNodeRid);
         while (!cancellationToken.IsCancellationRequested)
         {
             var status = routeMesh.GetStatus(meshName);
@@ -484,12 +665,12 @@ internal sealed class UserSpotTargetHostedService(
                     var reply = await routes
                         .RequestToNode(
                             meshName,
-                            RoutingId.From(sourceNodeRid),
+                            peerRid,
                             new UserSpotDiscoveryProbeReq("reciprocal-discovery")
                         )
                         .Timeout(TimeSpan.FromSeconds(2))
                         .Async<UserSpotDiscoveryProbeRes>(cancellationToken);
-                    if (StringComparer.Ordinal.Equals(reply.NodeRid, sourceNodeRid))
+                    if (StringComparer.Ordinal.Equals(reply.NodeRid, expectedNodeRid))
                     {
                         sink.Append(
                             $"user-spot-source-peer-ready|ready=true|peers={status.ReadyPeerCount}"
@@ -503,42 +684,118 @@ internal sealed class UserSpotTargetHostedService(
         }
     }
 
-    private async Task ProbeAsync(
-        string targetNodeRid,
-        UserSpotJoinObserver observer,
+    private async Task ProbeAsync(string targetNodeRid, CancellationToken cancellationToken)
+    {
+        await observer.Joined.WaitAsync(TimeSpan.FromSeconds(75), cancellationToken);
+        bool IsLocalOwner(string nodeRid) => StringComparer.Ordinal.Equals(nodeRid, targetNodeRid);
+
+        var (reply, failure) = await ProbeOwnerAsync(
+            actorId,
+            "target-owner-probe",
+            IsLocalOwner,
+            cancellationToken
+        );
+        if (reply is null)
+        {
+            sink.Append(
+                $"user-spot-probe-timeout|targetRid={targetNodeRid}|failure={failure ?? "none"}"
+            );
+            return;
+        }
+
+        sink.Append(
+            $"user-spot-probe|nodeRid={reply.NodeRid}|targetRid={targetNodeRid}"
+                + $"|actor={reply.ActorId}|stateVersion={reply.StateVersion}"
+        );
+        if (restartFilePath is { } restartFile)
+            await EntryJoinBackAsync(restartFile, targetNodeRid, cancellationToken);
+    }
+
+    private async Task EntryJoinBackAsync(
+        string restartFile,
+        string ownNodeRid,
         CancellationToken cancellationToken
     )
     {
-        await observer.Joined.WaitAsync(TimeSpan.FromSeconds(75), cancellationToken);
+        bool IsLocalOwner(string nodeRid) => StringComparer.Ordinal.Equals(nodeRid, ownNodeRid);
+
+        await BeginEntryJoinAsync(actorId, "join", cancellationToken);
+        var (joined, firstFailure) = await ProbeOwnerAsync(
+            actorId,
+            "entry-join-probe",
+            nodeRid => !IsLocalOwner(nodeRid),
+            cancellationToken
+        );
+        if (joined is null)
+        {
+            sink.Append($"entry-join-probe-timeout|actor={actorId}|last={firstFailure ?? "none"}");
+            return;
+        }
+        sink.Append(
+            $"entry-join-probe|actor={actorId}|nodeRid={joined.NodeRid}|originRid={ownNodeRid}"
+        );
+
+        var restartActorId = EntrySpotJoinOptions.RestartActorId(actorId);
+        var (beforeRestart, restartFailure) = await ProbeOwnerAsync(
+            restartActorId,
+            "entry-join-probe",
+            IsLocalOwner,
+            cancellationToken
+        );
+        if (beforeRestart is null)
+        {
+            sink.Append(
+                $"entry-join-probe-timeout|actor={restartActorId}|last={restartFailure ?? "none"}"
+            );
+            return;
+        }
+        await Program.WaitForFileAsync(restartFile, cancellationToken, TimeSpan.FromSeconds(180));
+        await BeginEntryJoinAsync(restartActorId, "restart", cancellationToken);
+    }
+
+    private async Task BeginEntryJoinAsync(
+        string id,
+        string phase,
+        CancellationToken cancellationToken
+    )
+    {
+        var reply = await actors
+            .RequestToActor(id, new BeginEntrySpotJoinReq(phase))
+            .Timeout(TimeSpan.FromSeconds(45))
+            .Async<UserSpotJoinRes>(cancellationToken);
+        sink.Append(
+            $"entry-join-request-reply|phase={phase}|accepted={reply.Accepted.ToString().ToLowerInvariant()}|actor={reply.ActorId}"
+        );
+    }
+
+    private async Task<(UserSpotProbeRes? Reply, string? Failure)> ProbeOwnerAsync(
+        string id,
+        string marker,
+        Func<string, bool> isExpectedOwner,
+        CancellationToken cancellationToken
+    )
+    {
         var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(90);
-        string? lastFailure = null;
+        string? failure = null;
         while (DateTimeOffset.UtcNow < deadline && !cancellationToken.IsCancellationRequested)
         {
             try
             {
                 var reply = await actors
-                    .RequestToActor(actorId, new UserSpotProbeReq("target-owner-probe"))
+                    .RequestToActor(id, new UserSpotProbeReq(marker))
                     .Timeout(TimeSpan.FromSeconds(5))
                     .Async<UserSpotProbeRes>(cancellationToken);
-                if (StringComparer.Ordinal.Equals(reply.NodeRid, targetNodeRid))
-                {
-                    sink.Append(
-                        $"user-spot-probe|nodeRid={reply.NodeRid}|targetRid={targetNodeRid}"
-                            + $"|actor={reply.ActorId}|stateVersion={reply.StateVersion}"
-                    );
-                    return;
-                }
-                lastFailure = $"unexpected-owner:{reply.NodeRid}";
+                if (isExpectedOwner(reply.NodeRid))
+                    return (reply, null);
+                failure = $"unexpected-owner:{reply.NodeRid}";
             }
-            catch (ZLinkFrameworkException failure)
+            catch (ZLinkFrameworkException error)
             {
-                lastFailure = $"{failure.Kind}:{failure.Message}";
+                failure = $"{error.Kind}:{error.Message}";
             }
             await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken);
         }
-        sink.Append(
-            $"user-spot-probe-timeout|targetRid={targetNodeRid}|failure={lastFailure ?? "none"}"
-        );
+        return (null, failure);
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -553,7 +810,10 @@ internal sealed class UserSpotSourceHostedService(
     string spotId,
     string meshName,
     IZLinkRouteMeshRuntimeOptions runtimeOptions,
-    int placementWeight
+    int placementWeight,
+    OutageLocationStore? outage,
+    string? startFilePath,
+    string? restartActorId
 ) : IHostedService
 {
     public Task StartAsync(CancellationToken cancellationToken)
@@ -585,11 +845,18 @@ internal sealed class UserSpotSourceHostedService(
             sink.Append($"user-spot-source-placement-weight|weight={placementWeight}");
         }
 
-        var created = await actors
-            .GetOrCreate(actorId, RelocationEntrySpot.ActorType)
-            .Request(new CrossLangActorCreateReq(7, 4))
-            .Timeout(TimeSpan.FromSeconds(15))
-            .Async(cancellationToken);
+        if (startFilePath is not null)
+            await Program.WaitForFileAsync(startFilePath, cancellationToken);
+
+        if (
+            Environment.GetEnvironmentVariable("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS") is { } timeout
+        )
+        {
+            await ProbeSealedActorAsync(timeout, startFilePath + ".request", cancellationToken);
+            return;
+        }
+
+        var created = await CreateActorAsync(actorId, cancellationToken);
         var status = created switch
         {
             ZLinkActorCreateResult.Created => "created",
@@ -605,13 +872,93 @@ internal sealed class UserSpotSourceHostedService(
         };
         sink.Append($"user-spot-source-actor-created|status={status}|node={nodeRid}");
 
+        if (outage is not null)
+        {
+            outage.SourceCreated.TrySetResult();
+            await outage.Relocate.Task.WaitAsync(cancellationToken);
+        }
+
+        var reply = await RequestUserSpotJoinAsync(actorId, cancellationToken);
+        if (outage is not null)
+        {
+            if (!reply.Accepted)
+                throw new InvalidOperationException("Outage relocation Join was rejected.");
+            outage.JoinCompleted.TrySetResult();
+        }
+
+        if (restartActorId is { } secondId)
+        {
+            var second = await CreateActorAsync(secondId, cancellationToken);
+            sink.Append(
+                $"entry-join-restart-actor-created|status={(second is ZLinkActorCreateResult.Created ? "created" : "other")}"
+            );
+            await RequestUserSpotJoinAsync(secondId, cancellationToken);
+        }
+    }
+
+    private ValueTask<ZLinkActorCreateResult> CreateActorAsync(
+        string id,
+        CancellationToken cancellationToken
+    ) =>
+        actors
+            .GetOrCreate(id, RelocationEntrySpot.ActorType)
+            .Request(new CrossLangActorCreateReq(7, 4))
+            .Timeout(TimeSpan.FromSeconds(15))
+            .Async(cancellationToken);
+
+    private async Task<UserSpotJoinRes> RequestUserSpotJoinAsync(
+        string id,
+        CancellationToken cancellationToken
+    )
+    {
         var reply = await actorClient
-            .RequestToActor(actorId, new BeginUserSpotJoinReq(spotId, "canonical-28"))
+            .RequestToActor(id, new BeginUserSpotJoinReq(spotId, "canonical-28"))
             .Timeout(TimeSpan.FromSeconds(45))
             .Async<UserSpotJoinRes>(cancellationToken);
         sink.Append(
             $"user-spot-join-request-reply|accepted={reply.Accepted.ToString().ToLowerInvariant()}"
                 + $"|actor={reply.ActorId}|spot={reply.SpotId}"
+        );
+        return reply;
+    }
+
+    private async Task ProbeSealedActorAsync(
+        string timeoutMs,
+        string requestFile,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await actorClient.SendToActor(actorId, new UserSpotLateSend("late-send")).Async();
+            sink.Append("late-actor-send|submitted=true");
+        }
+        catch (ZLinkFrameworkException failure)
+        {
+            sink.Append(
+                $"late-actor-send|submitted=false|kind={failure.Kind}|message={failure.Message}"
+            );
+        }
+
+        await Program.WaitForFileAsync(requestFile, cancellationToken);
+        var timeout = TimeSpan.FromMilliseconds(int.Parse(timeoutMs, CultureInfo.InvariantCulture));
+        var elapsed = Stopwatch.StartNew();
+        var kind = "success";
+        var message = "";
+        try
+        {
+            await actorClient
+                .RequestToActor(actorId, new UserSpotProbeReq("late-request"))
+                .Timeout(timeout)
+                .Async<UserSpotProbeRes>(cancellationToken);
+        }
+        catch (ZLinkFrameworkException failure)
+        {
+            kind = failure.Kind.ToString().ToLowerInvariant();
+            message = failure.Message;
+        }
+        sink.Append(
+            $"late-actor-request|kind={kind}|elapsedMs={elapsed.ElapsedMilliseconds}|message={message}"
         );
     }
 
@@ -745,26 +1092,6 @@ internal sealed class EntryRelocationTargetHostedService(
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-}
-
-internal sealed class TestHostEventSink(string? path)
-{
-    private readonly object _gate = new();
-
-    public void Append(string value)
-    {
-        if (string.IsNullOrWhiteSpace(path))
-            return;
-
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrWhiteSpace(directory))
-            Directory.CreateDirectory(directory);
-
-        lock (_gate)
-        {
-            File.AppendAllText(path, value + Environment.NewLine);
-        }
-    }
 }
 
 internal sealed record TestHostProfileRequest(string Value);

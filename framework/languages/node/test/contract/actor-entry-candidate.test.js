@@ -261,6 +261,7 @@ test('GetOrCreate returns a Ready Actor when no new-creation target remains', as
   let current = authority;
   let authorityReads = 0;
   const coordinator = new ZLinkActorPlacementCoordinator({
+    leaseTracker: { isOwnerTokenLive: async () => true },
     store: {
       async readAuthority(key) {
         authorityReads += 1;
@@ -282,7 +283,7 @@ test('GetOrCreate returns a Ready Actor when no new-creation target remains', as
       internalFrameworkErrorKind(error) ===
       ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted
   );
-  assert.equal(authorityReads, 0);
+  assert.equal(authorityReads, 1);
 
   const result = await coordinator.create(
     actorId,
@@ -297,7 +298,29 @@ test('GetOrCreate returns a Ready Actor when no new-creation target remains', as
   assert.equal(String(result.actor.nodeRid), 'entry');
   assert.equal(result.actor.ownershipGeneration, 11n);
   assert.equal(result.actor.ownerLeaseGeneration, 5n);
-  assert.equal(authorityReads, 1);
+  assert.equal(authorityReads, 2);
+
+  current = {
+    ...authority,
+    payload: encodeActorAuthorityIdentity({
+      actorType: 'player',
+      actor: result.actor,
+      meshName: 'play',
+      ownerNodeGeneration: 7n,
+      owner: { ownerId: 'owner', leaseGeneration: 5n },
+      state: 'closing',
+      spotId: 'entry',
+      spotGeneration: 7n,
+      spotKind: 'entry'
+    })
+  };
+  await assert.rejects(
+    () =>
+      coordinator.create(actorId, 'player', true, 'play', Buffer.from('{}'), OPERATION_TIMEOUT_MS),
+    (error) =>
+      internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.ActorAlreadyExists
+  );
+  assert.equal(authorityReads, 3);
 
   current = { kind: 'missing', storeNow: new Date(0) };
   await assert.rejects(
@@ -307,7 +330,7 @@ test('GetOrCreate returns a Ready Actor when no new-creation target remains', as
       internalFrameworkErrorKind(error) ===
       ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted
   );
-  assert.equal(authorityReads, 2);
+  assert.equal(authorityReads, 4);
 });
 
 test('the requester excludes a target that refuses with routeNotConnected and picks another candidate', async () => {
@@ -316,6 +339,7 @@ test('the requester excludes a target that refuses with routeNotConnected and pi
   const targetsAsked = [];
   const remoteAsked = [];
   const store = {
+    async readAuthority() { return { kind: 'missing' }; },
     async reserve(request) {
       const target = request.target;
       return {
@@ -338,6 +362,7 @@ test('the requester excludes a target that refuses with routeNotConnected and pi
     }
   };
   const coordinator = new ZLinkActorPlacementCoordinator({
+    leaseTracker: { isOwnerTokenLive: async () => true },
     store,
     target: async (meshName, stableType, signal, excluded) => {
       targetsAsked.push([...excluded]);

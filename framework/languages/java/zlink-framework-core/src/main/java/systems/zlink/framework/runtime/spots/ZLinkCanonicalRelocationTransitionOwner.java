@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import java.time.Instant;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
@@ -7,6 +8,7 @@ import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Supplier;
 
 /**
  * Owns the production ingress boundary for canonical relocation controls.
@@ -15,7 +17,8 @@ import java.util.concurrent.CompletionStage;
  * Validation alone never makes a relocation transition effective; the coordinator must also own its
  * semantic state.
  */
-final class ZLinkCanonicalRelocationTransitionOwner {
+final class ZLinkCanonicalRelocationTransitionOwner
+        implements ZLinkInternalMeshNode.CanonicalRelocationControlHandler {
     private final StateMachine stateMachine;
 
     ZLinkCanonicalRelocationTransitionOwner(StateMachine stateMachine) {
@@ -23,10 +26,27 @@ final class ZLinkCanonicalRelocationTransitionOwner {
     }
 
     void install(ZLinkInternalMeshNode node) {
-        Objects.requireNonNull(node, "node").setCanonicalRelocationControlHandler(this::handle);
+        Objects.requireNonNull(node, "node").setCanonicalRelocationControlHandler(this);
     }
 
-    CompletionStage<byte[]> handle(
+    @Override
+    public <T> T receiveCanonicalRecord(Supplier<T> receive) {
+        return stateMachine.receiveCanonicalRecord(receive);
+    }
+
+    @Override
+    public Instant prepareArrivalTime() {
+        return stateMachine.prepareArrivalTime();
+    }
+
+    @Override
+    public CompletionStage<byte[]> claimPrepare(
+            RoutingId source, Long requestSequence, byte[] encoded, Instant arrivedAt) {
+        return stateMachine.claimPrepare(source, requestSequence, encoded, arrivedAt);
+    }
+
+    @Override
+    public CompletionStage<byte[]> handle(
             RoutingId transportSource, Long requestSequence, byte[] encoded) {
         Objects.requireNonNull(transportSource, "transportSource");
         byte[] record = Objects.requireNonNull(encoded, "encoded").clone();
@@ -81,5 +101,20 @@ final class ZLinkCanonicalRelocationTransitionOwner {
     interface StateMachine {
         CompletionStage<byte[]> apply(
                 RoutingId transportSource, Long requestSequence, int command, byte[] encoded);
+
+        default <T> T receiveCanonicalRecord(Supplier<T> receive) {
+            return receive.get();
+        }
+
+        default Instant prepareArrivalTime() {
+            return null;
+        }
+
+        default CompletionStage<byte[]> claimPrepare(
+                RoutingId source, Long requestSequence, byte[] encoded, Instant arrivedAt) {
+            return apply(
+                    source, requestSequence, ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                    encoded);
+        }
     }
 }

@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Text;
 
@@ -9,6 +10,7 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
     internal const string HeartbeatPingName = ZlinkStreamControlProtocol.HeartbeatPingName;
     internal const string HeartbeatPongName = ZlinkStreamControlProtocol.HeartbeatPongName;
     private readonly ZlinkStreamConnectorCallbacks _callbacks;
+    private readonly ZlinkStreamAdmissionQueue _admissionQueue;
     private readonly ZlinkStreamActors _actors;
     private readonly IZlinkStreamCompressionCodec? _compressionCodec;
     private readonly ZlinkStreamFrameSender _frameSender;
@@ -19,6 +21,7 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
     private readonly IZlinkStreamPacketNameResolver _nameResolver;
 
     private readonly ZlinkStreamPendingRequests _pending = new();
+    private readonly ZlinkStreamRequestClock _requestClock;
     private readonly ZlinkStreamReceiveDispatcher _receiveDispatcher;
     private readonly ZlinkStreamReceivedMessages _receivedMessages;
     private readonly ZlinkStreamReceiveLoop _receiveLoop;
@@ -34,9 +37,11 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
 
     internal ZlinkStreamConnector(
         ZlinkStreamConnectorOptions options,
-        Func<CancellationToken, ValueTask<IZlinkStreamConnection>> connectTransport
+        Func<CancellationToken, ValueTask<IZlinkStreamConnection>> connectTransport,
+        ZlinkStreamRequestClock? requestClock = null
     )
     {
+        _requestClock = requestClock ?? ZlinkStreamRequestClock.System;
         Options = options ?? throw new ArgumentNullException(nameof(options));
         ZlinkStreamConnectorOptionsValidator.Validate(options);
         _taskRunner = new ZlinkStreamTaskRunner(_lifetimeCts.Token);
@@ -46,6 +51,7 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
             options.DispatchMode,
             _receivedMessages
         );
+        _admissionQueue = new ZlinkStreamAdmissionQueue(_callbacks);
         _actors = new ZlinkStreamActors(this, _callbacks);
         _headerCodec = new ZlinkStreamHeaderCodec();
         _compressionCodec = CreateCompressionCodec(options);
@@ -60,6 +66,7 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
             _receivedMessages.ResetForConnection,
             async () =>
             {
+                _admissionQueue.Reset();
                 await _actors.ConnectionEndedAsync().ConfigureAwait(false);
                 _receivedMessages.ConnectionEnded();
             },
@@ -89,13 +96,14 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
             _frameSender,
             _callbacks,
             _actors,
-            _lifecycle.HandleServerCloseAsync
+            _lifecycle.HandleServerCloseAsync,
+            _requestClock,
+            _admissionQueue
         );
         _receiveLoop = new ZlinkStreamReceiveLoop(
             _receiveDispatcher,
             () => _lifecycle.Connection,
-            _lifecycle.RecordInbound,
-            options.MaxReceivePayloadSize
+            _lifecycle.RecordInbound
         );
         Connect = new ZlinkStreamLifecycleCall(ConnectCoreAsync);
         Close = new ZlinkStreamLifecycleCall(CloseCoreAsync);
@@ -128,6 +136,36 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
             throw new ArgumentNullException(nameof(handler));
         ThrowIfDisposed();
         return _callbacks.AddConnectionStateChanged(handler);
+    }
+
+    public IDisposable OnAdmissionQueued(Func<CancellationToken, ValueTask> handler)
+    {
+        if (handler is null)
+            throw new ArgumentNullException(nameof(handler));
+
+        ThrowIfDisposed();
+        return _callbacks.AddAdmissionQueued(handler);
+    }
+
+    public IDisposable OnAdmissionPosition(
+        Func<ZlinkStreamAdmissionPosition, CancellationToken, ValueTask> handler
+    )
+    {
+        if (handler is null)
+            throw new ArgumentNullException(nameof(handler));
+
+        ThrowIfDisposed();
+        return _callbacks.AddAdmissionPosition(handler);
+    }
+
+    public IDisposable OnAdmissionWaiting(
+        Func<ZlinkStreamAdmissionWaiting, CancellationToken, ValueTask> handler
+    )
+    {
+        if (handler is null)
+            throw new ArgumentNullException(nameof(handler));
+        ThrowIfDisposed();
+        return _callbacks.AddAdmissionWaiting(handler);
     }
 
     public IDisposable OnRequestSending(Action<ZlinkStreamRequestSendingContext> handler)
@@ -285,11 +323,13 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
                     connection,
                     frame.HeaderBytes,
                     frame.PayloadBytes,
-                    cancellationToken
+                    cancellationToken,
+                    frame.EncodedBytes,
+                    frame.ValidateWrite
                 )
                 .ConfigureAwait(false);
         }
-        catch (ZlinkStreamException ex)
+        catch (ZlinkStreamException ex) when (ex.Error.Code != ZlinkStreamErrorCode.RequestTimeout)
         {
             if (
                 !await _lifecycle
@@ -501,6 +541,7 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
                     compress,
                     timeout,
                     actorSlot,
+                    actorId,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -569,42 +610,161 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
         bool compress,
         TimeSpan timeout,
         ushort? actorSlot,
+        string? actorId,
         CancellationToken cancellationToken
     )
     {
-        var pending = _pending.Create(name);
+        var connection = default((IZlinkStreamConnection Transport, Task<ZlinkStreamError> Ended));
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var requestToken = timeoutCts.Token;
+        byte[]? requestBuffer = null;
+        Task? written = null;
         try
         {
-            var frame = _frameSender.BuildOutboundFrame(
-                ZlinkStreamMessageKind.Request,
-                name,
-                payload,
-                metadata,
-                compress,
-                pending.RequestSeq,
-                actorSlot
-            );
-            _frameSender.ValidateSendReady(frame.HeaderBytes, frame.PayloadBytes);
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken
-            );
-            await _oneWaySubmits
-                .SubmitRequestAsync(frame, timeoutCts.Token, () => timeoutCts.CancelAfter(timeout))
-                .ConfigureAwait(false);
+            TimeSpan deadline = default;
+            TimeSpan? admissionDeadline = null;
+            var originalFrame = default(ZlinkStreamOutboundFrame);
+            string? admissionTicket = null;
+            var initial = true;
+            while (true)
+            {
+                var frame = originalFrame;
+                var attempt = _pending.Create(name);
+                ZlinkStreamPendingCompletion completion;
+                long sentTicketVersion;
+                try
+                {
+                    if (initial)
+                    {
+                        frame = _frameSender.BuildOutboundFrame(
+                            ZlinkStreamMessageKind.Request,
+                            name,
+                            payload,
+                            metadata,
+                            compress,
+                            attempt.RequestSeq,
+                            actorSlot
+                        );
+                        var encoded = ZlinkStreamFrameSender.RentEncodedFrame(
+                            frame.HeaderBytes,
+                            frame.PayloadBytes,
+                            out requestBuffer
+                        );
+                        originalFrame = frame = frame with
+                        {
+                            EncodedBytes = encoded,
+                            PayloadBytes = encoded[
+                                (ZlinkStreamFrameCodec.PrefixSize + frame.HeaderBytes.Length)..
+                            ],
+                        };
+                    }
+                    else
+                    {
+                        frame = _frameSender.WithRequestSequence(
+                            originalFrame,
+                            attempt.RequestSeq,
+                            admissionTicket
+                        ) with
+                        {
+                            ValidateWrite = ValidateAdmissionWrite,
+                        };
+                    }
+                    requestToken.ThrowIfCancellationRequested();
+                    connection = _lifecycle.RegisterRequest(attempt, connection.Ended);
+                    sentTicketVersion = _admissionQueue.TicketVersion;
+                    written = _oneWaySubmits.SubmitRequestAsync(
+                        connection.Transport,
+                        frame,
+                        requestToken,
+                        initial
+                            ? () =>
+                            {
+                                deadline = _requestClock.Now + timeout;
+                                timeoutCts.CancelAfter(timeout);
+                            }
+                            : null
+                    );
+                    await written.WaitAsync(requestToken).ConfigureAwait(false);
+                    completion = await _pending
+                        .WaitAsync(attempt, requestToken)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    _pending.Remove(attempt.RequestSeq);
+                }
 
-            var pendingCompletion = await _pending
-                .WaitAsync(pending, timeoutCts.Token)
-                .ConfigureAwait(false);
-            var replyHeader = pendingCompletion.Header;
-            if (pendingCompletion.Error is { } remoteError)
-                return new ZlinkStreamRequestCompletion(null, remoteError, replyHeader.Metadata);
+                if (admissionDeadline is { } limit)
+                    EnsureBeforeDeadline(completion.ReceivedAt, limit);
 
-            // The receive path already decompressed the reply.
-            return new ZlinkStreamRequestCompletion(
-                new ZlinkStreamEncodedPayload(replyHeader.Codec, pendingCompletion.Frame.Payload),
-                null,
-                replyHeader.Metadata
-            );
+                if (!completion.QueueRequired && completion.RetryAfterMs is null)
+                {
+                    var replyHeader = completion.Header;
+                    return completion.Error is { } error
+                        ? new ZlinkStreamRequestCompletion(null, error, replyHeader.Metadata)
+                        : new ZlinkStreamRequestCompletion(
+                            new ZlinkStreamEncodedPayload(
+                                replyHeader.Codec,
+                                completion.Frame.Payload
+                            ),
+                            null,
+                            replyHeader.Metadata
+                        );
+                }
+
+                if (admissionDeadline is null)
+                {
+                    var maximumWait = Options.MaxAdmissionWait ?? timeout;
+                    admissionDeadline =
+                        deadline - completion.ReceivedAt <= maximumWait
+                            ? deadline
+                            : completion.ReceivedAt + maximumWait;
+                    var remaining = admissionDeadline.Value - _requestClock.Now;
+                    if (admissionDeadline < deadline && remaining > TimeSpan.Zero)
+                        timeoutCts.CancelAfter(remaining);
+                }
+
+                initial = false;
+                if (completion.QueueRequired)
+                {
+                    admissionTicket = await WaitForAdmissionTicketAsync(
+                            sentTicketVersion,
+                            admissionTicket,
+                            connection,
+                            admissionDeadline.Value,
+                            requestToken,
+                            ValidateAdmissionWrite
+                        )
+                        .ConfigureAwait(false);
+                    continue;
+                }
+
+                var retryAfter = TimeSpan.FromMilliseconds(completion.RetryAfterMs!.Value);
+                var retryAt =
+                    completion.ReceivedAt
+                    + retryAfter
+                    + TimeSpan.FromMilliseconds(_requestClock.NextJitterMs());
+                await _callbacks
+                    .NotifyAdmissionWaitingAsync(
+                        new ZlinkStreamAdmissionWaiting(name, actorId, retryAfter)
+                    )
+                    .ConfigureAwait(false);
+                await WaitForAdmissionRetryAsync(
+                        retryAt,
+                        admissionDeadline.Value,
+                        connection.Ended,
+                        requestToken
+                    )
+                    .ConfigureAwait(false);
+            }
+
+            void ValidateAdmissionWrite()
+            {
+                requestToken.ThrowIfCancellationRequested();
+                if (connection.Ended.IsCompleted)
+                    throw new ZlinkStreamException(connection.Ended.GetAwaiter().GetResult());
+                EnsureBeforeDeadline(_requestClock.Now, admissionDeadline!.Value);
+            }
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -612,8 +772,168 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
         }
         finally
         {
-            _pending.Remove(pending.RequestSeq);
+            if (requestBuffer is not null)
+                _ = ReturnRequestBufferAsync(requestBuffer, written);
         }
+
+        static async ValueTask ReturnRequestBufferAsync(byte[] buffer, Task? written)
+        {
+            // Cancellation or timeout can complete the request while the queue still
+            // holds the frame. Keep the buffer until that attempt reaches write completion.
+            if (written is { IsCompleted: false })
+                await Task.WhenAny(written).ConfigureAwait(false);
+            _ = written?.Exception;
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private async Task<string> WaitForAdmissionTicketAsync(
+        long sentTicketVersion,
+        string? rejectedTicket,
+        (IZlinkStreamConnection Transport, Task<ZlinkStreamError> Ended) connection,
+        TimeSpan deadline,
+        CancellationToken cancellationToken,
+        Action validateWrite
+    )
+    {
+        var waiter = _admissionQueue.Join(
+            connection.Ended,
+            sentTicketVersion,
+            rejectedTicket,
+            _requestClock.Now
+        );
+        try
+        {
+            while (true)
+            {
+                var work = _admissionQueue.Next(waiter, _requestClock.Now, out var register);
+                validateWrite();
+                if (work.Ticket is { } ticket)
+                    return ticket;
+
+                if (register)
+                {
+                    if (work.NotifyQueued)
+                        await _callbacks.NotifyAdmissionQueuedAsync().ConfigureAwait(false);
+
+                    var enqueue = _pending.Create(
+                        ZlinkStreamAdmissionQueue.EnqueueName,
+                        (registration, reply) =>
+                            _admissionQueue.OnResponseAsync(registration, waiter, reply)
+                    );
+                    var frame = _frameSender.BuildOutboundFrame(
+                        ZlinkStreamMessageKind.Request,
+                        ZlinkStreamAdmissionQueue.EnqueueName,
+                        new ZlinkStreamEncodedPayload(
+                            ZlinkStreamCodec.Json,
+                            new byte[] { (byte)'{', (byte)'}' }
+                        ),
+                        ZlinkStreamMetadata.Empty,
+                        compress: false,
+                        enqueue.RequestSeq,
+                        actorSlot: null
+                    ) with
+                    {
+                        ValidateWrite = validateWrite,
+                    };
+                    var transport = _lifecycle.RegisterRequest(enqueue, connection.Ended).Transport;
+                    if (
+                        !_admissionQueue.TryRegister(
+                            waiter,
+                            enqueue,
+                            _requestClock.Now,
+                            out var previous
+                        )
+                    )
+                    {
+                        _pending.Remove(enqueue.RequestSeq);
+                        continue;
+                    }
+                    RemoveRegistration(previous);
+                    try
+                    {
+                        await _oneWaySubmits
+                            .SubmitRequestAsync(transport, frame, cancellationToken, null)
+                            .WaitAsync(cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        _admissionQueue.Abandon(enqueue, _requestClock.Now);
+                        _pending.Remove(enqueue.RequestSeq);
+                        throw;
+                    }
+                    continue;
+                }
+
+                var wakeAt =
+                    work.RegisterAt is { } registerAt && registerAt < deadline
+                        ? registerAt
+                        : deadline;
+                await WaitForAdmissionWakeAsync(
+                        wakeAt,
+                        connection.Ended,
+                        cancellationToken,
+                        work.Changed
+                    )
+                    .ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            RemoveRegistration(_admissionQueue.Leave(waiter));
+        }
+
+        void RemoveRegistration(ZlinkStreamPendingRequests.PendingRequest? registration)
+        {
+            if (registration is not null)
+                _pending.Remove(registration.RequestSeq);
+        }
+    }
+
+    private async Task WaitForAdmissionRetryAsync(
+        TimeSpan retryAt,
+        TimeSpan deadline,
+        Task<ZlinkStreamError> connectionEnded,
+        CancellationToken cancellationToken
+    )
+    {
+        var wakeAt = retryAt < deadline ? retryAt : deadline;
+        while (!connectionEnded.IsCompleted && _requestClock.Now < wakeAt)
+            await WaitForAdmissionWakeAsync(wakeAt, connectionEnded, cancellationToken)
+                .ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (connectionEnded.IsCompleted)
+            throw new ZlinkStreamException(await connectionEnded.ConfigureAwait(false));
+        EnsureBeforeDeadline(_requestClock.Now, deadline);
+    }
+
+    private async Task WaitForAdmissionWakeAsync(
+        TimeSpan wakeAt,
+        Task<ZlinkStreamError> connectionEnded,
+        CancellationToken cancellationToken,
+        Task? queueProgress = null
+    )
+    {
+        var remaining = wakeAt - _requestClock.Now;
+        if (remaining <= TimeSpan.Zero)
+            return;
+
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var delay = _requestClock.DelayAsync(remaining, wait.Token);
+        var completed = queueProgress is null
+            ? await Task.WhenAny(delay, connectionEnded).ConfigureAwait(false)
+            : await Task.WhenAny(delay, connectionEnded, queueProgress).ConfigureAwait(false);
+        if (completed == delay)
+            await delay.ConfigureAwait(false);
+        else
+            wait.Cancel();
+    }
+
+    private static void EnsureBeforeDeadline(TimeSpan now, TimeSpan deadline)
+    {
+        if (now >= deadline)
+            throw Error(ZlinkStreamErrorCode.RequestTimeout, "Request timed out.");
     }
 
     private string ResolveName(Type payloadType)
@@ -661,9 +981,7 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
 
     private async ValueTask SendHeartbeatPingAsync(CancellationToken cancellationToken)
     {
-        await _frameSender
-            .SendControlAsync(HeartbeatPingName, cancellationToken)
-            .ConfigureAwait(false);
+        await _frameSender.SendHeartbeatAsync(pong: false, cancellationToken).ConfigureAwait(false);
     }
 
     private static IZlinkStreamCompressionCodec? CreateCompressionCodec(

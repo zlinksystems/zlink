@@ -43,6 +43,8 @@ test('canonical Actor Join returns the ingress permit before waiting for the Loc
   };
   const manager = {
     activations: { resolve: () => activation },
+    isSpotClosing: () => false,
+    requireActorJoinTarget: DefaultZLinkSpotManager.prototype.requireActorJoinTarget,
     formalRemoteActorAdmissions: {
       beginProvisional: () => ({ record: {}, created: true })
     },

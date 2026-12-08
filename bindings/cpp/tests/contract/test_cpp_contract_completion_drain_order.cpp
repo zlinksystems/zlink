@@ -71,8 +71,41 @@ void test_writable_before_send_registration ()
     assert (fixture.events == expected);
 }
 
+void test_late_writable_after_send_registration_failure ()
+{
+    completion_test::fixture_t fixture;
+    completion_test::active = &fixture;
+    fixture.owner->release_public (&fixture);
+    const auto target = zlink::routing_id_t::from ("peer");
+    auto message = zlink::message_t::from ("registration-failed");
+    try {
+        (void) fixture.socket.send (target).message (message).async ();
+        assert (false && "backpressured SEND without a completion owner must fail");
+    }
+    catch (const zlink::submit_error_t &failure) {
+        assert (failure.result () == zlink::submit_result_t::invalid_state);
+        assert (failure.internal_errno () == EBUSY);
+    }
+    assert (message.valid ());
+    assert (fixture.attempts.size () == 1);
+    assert (fixture.attempts.front ().token != 0);
+
+    zlink::poller_t replacement;
+    replacement.add (fixture.socket, zlink::poll_event_flag_t::pollcompletion, 1);
+    fixture.writable (0, "peer");
+    auto drained = std::async (std::launch::async, [&] { return fixture.owner->drain (); });
+    assert (drained.wait_for (std::chrono::seconds (1)) == std::future_status::ready
+            && "late WRITABLE waited for a SEND whose registration failed");
+    assert (drained.get () == 1);
+    assert (fixture.attempts.size () == 1);
+    const std::vector<std::string> expected = {
+      "submit:registration-failed", "recv:1", "NO_DATA"};
+    assert (fixture.events == expected);
+}
+
 int main ()
 {
     test_queued_send_and_request ();
     test_writable_before_send_registration ();
+    test_late_writable_after_send_registration_failure ();
 }

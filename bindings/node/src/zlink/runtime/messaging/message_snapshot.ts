@@ -3,14 +3,16 @@
 import {
   Message,
   acquireMessageWrapper,
-  canShareNativeMessage
+  canShareNativeMessage,
+  isMessageOpen
 } from '../../contracts/messaging/message';
+import { SubmitResult } from '../../contracts/errors/errors';
+import { createError } from '../errors/error_mapping';
 
 export interface MessageSnapshot {
   data?: Buffer;
   nativeMessage?: unknown;
   refCount?: number;
-  properties?: Readonly<Record<string, string>>;
   metadata?: Readonly<Map<number, Buffer>>;
 }
 
@@ -18,7 +20,6 @@ export function messageFromSnapshot(snapshot: MessageSnapshot): Message {
   const message = acquireMessageWrapper(
     snapshot.data,
     snapshot.refCount ?? 1,
-    snapshot.properties,
     snapshot.nativeMessage,
     snapshot.metadata,
     snapshot.data === undefined && snapshot.nativeMessage !== undefined
@@ -27,45 +28,26 @@ export function messageFromSnapshot(snapshot: MessageSnapshot): Message {
 }
 
 export function messageFromOwnedBuffer(data: Buffer, nativeMessage?: unknown): Message {
-  return acquireMessageWrapper(data, 1, undefined, nativeMessage);
+  return acquireMessageWrapper(data, 1, nativeMessage);
 }
 
 export function messageFromNativeFrame(
   nativeMessage: unknown,
-  properties?: Readonly<Record<string, string>>,
   nativeReadOnly = false
 ): Message {
-  return acquireMessageWrapper(undefined, 1, properties, nativeMessage, undefined, nativeReadOnly);
-}
-
-export function messageFromOwnedRoutedBuffer(
-  data: Buffer,
-  routingId: Buffer,
-  nativeMessage?: unknown
-): Message {
-  const identity = routingId.toString();
-  return messageFromSnapshot({
-    data,
-    properties: {
-      'Routing-Id': identity,
-      Identity: identity
-    },
-    nativeMessage
-  });
+  return acquireMessageWrapper(undefined, 1, nativeMessage, undefined, nativeReadOnly);
 }
 
 export function messageToSnapshot(message: Message): MessageSnapshot {
   const state = message as unknown as {
     _buffer: Buffer | undefined;
     _refCount: number;
-    _properties: Readonly<Record<string, string>>;
     _metadata: Readonly<Map<number, Buffer>>;
     _nativeMessage?: unknown;
   };
   return {
     ...(state._buffer === undefined ? {} : { data: state._buffer }),
     refCount: state._refCount,
-    properties: state._properties,
     metadata: state._metadata,
     ...(canShareNativeMessage(message) && state._nativeMessage !== undefined
       ? { nativeMessage: state._nativeMessage }
@@ -74,6 +56,9 @@ export function messageToSnapshot(message: Message): MessageSnapshot {
 }
 
 export function messageToNativeValue(message: Message): unknown {
+  if (!isMessageOpen(message)) {
+    throw createError('submit', 0, 'cannot submit a closed Message', SubmitResult.InvalidHandle);
+  }
   const state = message as unknown as {
     _buffer: Buffer | undefined;
     _nativeMessage?: unknown;

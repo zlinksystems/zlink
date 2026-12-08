@@ -164,33 +164,32 @@ struct serial_application_record_t
             native->invocation = {std::move (body), std::move (metadata)};
             return;
         }
-        native_t native;
         auto &frozen = std::get<frozen_t> (_storage);
         if (frozen) {
             auto &turn = *frozen;
             if (!turn.application_record && !turn.frozen_record && !turn.payload.empty ())
                 turn.frozen_record = protocol::decode_frozen_record (turn.payload);
-            native.header = application_header ();
-            native.identity = std::move (frozen);
-            auto &owned = *std::get<frozen_t> (native.identity);
-            // The accepted routing identity survives; the invocation is the sole body owner.
-            owned.payload = std::vector<std::uint8_t>{};
-            const auto discard_body = [] (protocol::application_payload_t &application) {
-                application.release_body ();
-            };
-            if (owned.application_record) {
-                std::visit ([&] (auto &value) { discard_body (value.application); },
-                            owned.application_record->body);
-                owned.frozen_record.reset ();
-            }
-            if (owned.frozen_record) {
-                if (owned.frozen_record->application)
-                    discard_body (*owned.frozen_record->application);
-                owned.frozen_record->canonical_bytes = std::vector<std::uint8_t>{};
-            }
+            auto header = application_header ();
+            set_frozen_invocation (std::move (turn), std::move (header),
+                                   {std::move (body), std::move (metadata)});
+            return;
         }
-        native.invocation = {std::move (body), std::move (metadata)};
-        _storage = std::move (native);
+        _storage = native_t{frozen_t{}, {}, {std::move (body), std::move (metadata)}};
+    }
+
+    void set_frozen_invocation (stateful::turn_record_t turn,
+                                zlink::message_t header,
+                                invocation_t invocation)
+    {
+        turn.payload = std::vector<std::uint8_t>{};
+        if (turn.application_record) {
+            // Typed captures can rebuild their application from the invocation.
+            std::visit ([] (auto &value) { value.application.release_body (); },
+                        turn.application_record->body);
+            turn.frozen_record.reset ();
+        }
+        // Wire captures keep their original encoded record for a subsequent relocation.
+        _storage = native_t{frozen_t{std::move (turn)}, std::move (header), std::move (invocation)};
     }
 
     std::optional<stateful::turn_record_t> &payload ()
@@ -199,14 +198,16 @@ struct serial_application_record_t
             auto *owned = std::get_if<frozen_t> (&native->identity);
             if (owned && !*owned)
                 return *owned;
-            std::vector<zlink::message_t> parts;
-            parts.push_back (native->header.copy ());
-            parts.push_back (native->invocation.first.copy ());
-            auto application = protocol::application_payload_t::from_parts (std::move (parts));
+            const auto invocation_application = [&] {
+                std::vector<zlink::message_t> parts;
+                parts.push_back (native->header.copy ());
+                parts.push_back (native->invocation.first.copy ());
+                return protocol::application_payload_t::from_parts (std::move (parts));
+            };
             if (const auto *spot = std::get_if<spot_identity_t> (&native->identity)) {
                 stateful::turn_record_t turn;
                 turn.application_record = stateful::accepted_spot_record (
-                  spot->header, spot->source, std::move (application),
+                  spot->header, spot->source, invocation_application (),
                   spot->header.correlation.has_value ());
                 turn.application_payload_bytes = protocol::application_payload_hwm_bytes (
                   std::get<protocol::frozen_spot_application_body_t> (turn.application_record->body)
@@ -215,16 +216,17 @@ struct serial_application_record_t
                 return std::get<frozen_t> (_storage);
             }
             auto turn = std::move (*owned);
-            const auto restore_body = [&] (protocol::application_payload_t &identity) {
-                application.flow_id = std::move (identity.flow_id);
-                application.flow_origin = identity.flow_origin;
-                identity = std::move (application);
-            };
-            if (turn->application_record)
-                std::visit ([&] (auto &value) { restore_body (value.application); },
-                            turn->application_record->body);
-            else
-                restore_body (*turn->frozen_record->application);
+            if (turn->application_record) {
+                auto application = invocation_application ();
+                std::visit (
+                  [&] (auto &value) {
+                      auto &identity = value.application;
+                      application.flow_id = std::move (identity.flow_id);
+                      application.flow_origin = identity.flow_origin;
+                      identity = std::move (application);
+                  },
+                  turn->application_record->body);
+            }
             _storage = std::move (turn);
         }
         return std::get<frozen_t> (_storage);

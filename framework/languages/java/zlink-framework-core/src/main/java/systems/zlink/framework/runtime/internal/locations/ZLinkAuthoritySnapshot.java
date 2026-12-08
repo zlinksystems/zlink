@@ -17,7 +17,9 @@ public record ZLinkAuthoritySnapshot(
         long ownerLeaseGeneration,
         ZLinkPlacementAllocation allocation,
         Optional<ZLinkPendingObjectCreation> pendingCreation,
-        Instant storeNow)
+        Instant storeNow,
+        ZLinkAuthorityRelocation relocation,
+        long aggregateGeneration)
         implements ZLinkAuthorityReadResult {
     public ZLinkAuthoritySnapshot {
         Objects.requireNonNull(storeVersion, "storeVersion");
@@ -26,6 +28,30 @@ public record ZLinkAuthoritySnapshot(
         Objects.requireNonNull(allocation, "allocation");
         pendingCreation = Objects.requireNonNull(pendingCreation, "pendingCreation");
         Objects.requireNonNull(storeNow, "storeNow");
+    }
+
+    public ZLinkAuthoritySnapshot(
+            String storeVersion,
+            byte[] payload,
+            long objectGeneration,
+            long authorityOwnerGeneration,
+            String ownerId,
+            long ownerLeaseGeneration,
+            ZLinkPlacementAllocation allocation,
+            Optional<ZLinkPendingObjectCreation> pendingCreation,
+            Instant storeNow) {
+        this(
+                storeVersion,
+                payload,
+                objectGeneration,
+                authorityOwnerGeneration,
+                ownerId,
+                ownerLeaseGeneration,
+                allocation,
+                pendingCreation,
+                storeNow,
+                null,
+                0);
     }
 
     public ZLinkAuthoritySnapshot(
@@ -59,8 +85,31 @@ public record ZLinkAuthoritySnapshot(
                         == other.allocation.descriptorLifecycleGeneration();
     }
 
+    public boolean isMarkerlessActor() {
+        return aggregateGeneration == 0
+                && allocation.objectKind() == ZLinkPlacementObjectKind.ACTOR;
+    }
+
+    public boolean relocationInProgress() {
+        return relocation != null
+                || aggregateGeneration != 0
+                || ZLinkCanonicalRelocationAuthorityStateCodec.decode(payload) != null;
+    }
+
     public boolean steadyReady() {
-        return pendingCreation.isEmpty() && steadyReady(payload, allocation);
+        return pendingCreation.isEmpty() && relocation == null && steadyReady(payload, allocation);
+    }
+
+    public static boolean actorClosing(byte[] payload, ZLinkPlacementAllocation allocation) {
+        return allocation.objectKind() == ZLinkPlacementObjectKind.ACTOR
+                && allocation.state() == ZLinkPlacementAllocationState.ACTIVE
+                && new ZLinkActorAuthorityPayloadCodec()
+                        .decode(payload)
+                        .filter(
+                                actor ->
+                                        actor.state()
+                                                == ZLinkActorAuthorityPayloadCodec.State.CLOSING)
+                        .isPresent();
     }
 
     public static boolean steadyReady(byte[] payload, ZLinkPlacementAllocation allocation) {

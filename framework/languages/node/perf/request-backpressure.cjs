@@ -7,7 +7,6 @@ const { createHook } = require('node:async_hooks');
 const { performance } = require('node:perf_hooks');
 const { Session } = require('node:inspector');
 const { setImmediate: immediate } = require('node:timers/promises');
-const net = require('node:net');
 require('reflect-metadata');
 const { Module, Injectable } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
@@ -48,23 +47,28 @@ function pressureMetrics() {
   };
 }
 
-async function endpoint() {
-  const server = net.createServer();
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  return `tcp://127.0.0.1:${port}`;
-}
-
 async function until(ready) {
   const deadline = performance.now() + DEADLINE_MS;
   while (!ready()) {
     if (performance.now() >= deadline) throw new Error('readiness deadline expired');
     await immediate();
   }
+}
+
+// Closes client then server (the order the pair used before), and still tries the
+// server when the client close fails.
+async function closeHosts(client, server) {
+  const errors = [];
+  for (const app of [client, server]) {
+    if (!app) continue;
+    try {
+      await app.close();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, 'frameworkPair host close failed');
 }
 
 async function frameworkPair(messageFlow) {
@@ -79,7 +83,7 @@ async function frameworkPair(messageFlow) {
     }
   }
   Injectable()(Echo);
-  const address = await endpoint();
+  let address;
   const meters = [];
   async function host(server) {
     class Host {}
@@ -96,7 +100,7 @@ async function frameworkPair(messageFlow) {
             builder.configureInboundDispatch().coreHwmBudgetBytes(CORE_BUDGET);
             const mesh = builder
               .addRouteMesh('bp')
-              .listen(server ? address : 'tcp://127.0.0.1:0')
+              .listen('tcp://127.0.0.1:0')
               .routingId(server ? 'bp-server' : 'bp-client');
             if (server) mesh.addRequestHandler('BenchPayload', Echo);
             else mesh.peerConnections().connect('bp-server', address);
@@ -108,10 +112,24 @@ async function frameworkPair(messageFlow) {
     })(Host);
     return NestFactory.createApplicationContext(Host, { logger: false, abortOnError: false });
   }
-  const server = await host(true);
-  const client = await host(false);
-  const topology = client.get(nest.ZLINK_ROUTE_MESH_RUNTIME, { strict: false });
-  await until(() => topology.snapshot('bp').readyPeerCount === 1);
+  let server;
+  let client;
+  try {
+    server = await host(true);
+    address = server
+      .get(nest.ZLINK_FRAMEWORK_RUNTIME, { strict: false })
+      .getListenerStatus('routeMesh', 'bp').endpoint;
+    client = await host(false);
+    const topology = client.get(nest.ZLINK_ROUTE_MESH_RUNTIME, { strict: false });
+    await until(() => topology.snapshot('bp').readyPeerCount === 1);
+  } catch (error) {
+    try {
+      await closeHosts(client, server);
+    } catch (closeError) {
+      throw new AggregateError([error, closeError], 'frameworkPair setup and cleanup failed');
+    }
+    throw error;
+  }
   const route = client.get(nest.ZLINK_ROUTE_CLIENT, { strict: false });
   const status = () => ({
     capacity: [client, server].map(
@@ -129,10 +147,7 @@ async function frameworkPair(messageFlow) {
       assert.equal(reply.body, BODY);
     },
     status,
-    close: async () => {
-      await client.close();
-      await server.close();
-    }
+    close: () => closeHosts(client, server)
   };
 }
 
@@ -148,9 +163,8 @@ async function bindingPair() {
   client.setRoutingId(zlink.RoutingId.from(Buffer.from('bp-client')));
   client.options.mandatory = true;
   client.options.setConnectRoutingId(peer);
-  const address = await endpoint();
-  server.bind(address);
-  client.connect(address);
+  server.bind('tcp://127.0.0.1:0');
+  client.connect(server.options.lastEndpoint);
   const received = new zlink.Received();
   const poller = zlink.createPoller();
   const events = zlink.createPollEvents(1);

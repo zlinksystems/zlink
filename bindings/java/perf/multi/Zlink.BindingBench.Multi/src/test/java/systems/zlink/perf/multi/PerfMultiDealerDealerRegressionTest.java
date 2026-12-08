@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -35,7 +34,7 @@ class PerfMultiDealerDealerRegressionTest {
     }
 
     private static void runSplitProcessDealerDealer(int clients) throws Exception {
-        String endpoint = "tcp://127.0.0.1:" + freePort();
+        String endpoint = "tcp://127.0.0.1:0";
 
         Process server = startPerfProcess(List.of(
             "--multi-server", "DEALER_DEALER", "tcp", "64",
@@ -45,10 +44,14 @@ class PerfMultiDealerDealerRegressionTest {
         ));
         ProcessOutput serverOutput = ProcessOutput.capture(server);
         waitForOutput(server, serverOutput, "READY,", Duration.ofSeconds(10), "server ready");
+        String boundEndpoint = serverOutput.snapshot().lines()
+            .filter(line -> line.startsWith("READY,"))
+            .map(line -> line.substring("READY,".length()))
+            .findFirst().orElseThrow(() -> new AssertionError("missing bound endpoint"));
 
         Process client = startPerfProcess(List.of(
             "--multi-client", "DEALER_DEALER", "tcp", "64",
-            "--endpoint", endpoint,
+            "--endpoint", boundEndpoint,
             "--clients", Integer.toString(clients),
             "--duration", "1"
         ));
@@ -121,13 +124,6 @@ class PerfMultiDealerDealerRegressionTest {
     private static void writeLine(OutputStream output, String line) throws Exception {
         output.write((line + "\n").getBytes(StandardCharsets.UTF_8));
         output.flush();
-    }
-
-    private static int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            socket.setReuseAddress(true);
-            return socket.getLocalPort();
-        }
     }
 
     private static final class ProcessOutput {

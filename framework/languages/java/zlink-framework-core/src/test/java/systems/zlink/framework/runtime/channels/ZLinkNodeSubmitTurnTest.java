@@ -332,6 +332,85 @@ final class ZLinkNodeSubmitTurnTest {
     }
 
     @Test
+    void contendedSourceSubmissionsDrainTogetherAndFinishBindingBeforeReturning() throws Exception {
+        var sourceExecutor = new HeldExecutor();
+        var onExecutor = new ThreadLocal<Boolean>();
+        var sourceOwner =
+                new ZLinkStateLane(
+                        command ->
+                                sourceExecutor.execute(
+                                        () -> {
+                                            onExecutor.set(true);
+                                            try {
+                                                command.run();
+                                            } finally {
+                                                onExecutor.remove();
+                                            }
+                                        }));
+        var hold = new CompletableFuture<Void>();
+        var bindingOrder = new java.util.concurrent.CopyOnWriteArrayList<Integer>();
+        var bindingExecutionContexts = new java.util.concurrent.CopyOnWriteArrayList<Boolean>();
+        var completions = new AtomicInteger();
+        try (Fixture f = new Fixture(null, false, sourceOwner);
+                var callers = Executors.newFixedThreadPool(8)) {
+            NodeProbe node = new NodeProbe(sourceOwner);
+            node.onNodeBinding =
+                    () -> {
+                        assertSame(sourceOwner, ZLinkStateLane.current());
+                        bindingExecutionContexts.add(Boolean.TRUE.equals(onExecutor.get()));
+                        bindingOrder.add(Integer.valueOf(node.metadata.get().get("sequence")));
+                    };
+            f.runtime.registerSpotRouterNode(CHANNEL, node.node);
+            assertTrue(sourceOwner.tryPost(() -> hold));
+            sourceExecutor.pending.remove().run();
+            var submitted = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+            try {
+                for (int index = 0; index < 8; index++) {
+                    int sequence = index;
+                    submitted.add(
+                            callers.submit(
+                                    () -> {
+                                        var call =
+                                                f.send()
+                                                        .metadata(
+                                                                "sequence",
+                                                                Integer.toString(sequence));
+                                        var result = call.submit();
+                                        assertTrue(
+                                                bindingOrder.contains(sequence),
+                                                "the caller must observe its binding attempt before return");
+                                        result.whenComplete(
+                                                        (value, failure) ->
+                                                                completions.incrementAndGet())
+                                                .toCompletableFuture()
+                                                .join();
+                                    }));
+                    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    while (ZLinkStateLaneTestAccess.queuedTurnCount(sourceOwner) < index + 1
+                            && System.nanoTime() < deadline) Thread.yield();
+                    assertEquals(index + 1, ZLinkStateLaneTestAccess.queuedTurnCount(sourceOwner));
+                    assertFalse(submitted.getLast().isDone());
+                }
+                hold.complete(null);
+                sourceExecutor.release();
+                for (var result : submitted) result.get(5, TimeUnit.SECONDS);
+                assertEquals(java.util.stream.IntStream.range(0, 8).boxed().toList(), bindingOrder);
+                assertEquals(8, completions.get(), "each caller completes once");
+                assertEquals(8, node.nodeSends.get());
+                assertEquals(
+                        java.util.Collections.nCopies(8, true),
+                        bindingExecutionContexts,
+                        "queued source work must progress on the owner executor");
+            } finally {
+                hold.complete(null);
+                sourceExecutor.release();
+                callers.shutdown();
+                assertTrue(callers.awaitTermination(5, TimeUnit.SECONDS));
+            }
+        }
+    }
+
+    @Test
     void busyRegistryLaneFinishesFirstBindingAttemptBeforeSubmitReturns() throws Exception {
         for (boolean request : new boolean[] {false, true}) {
             try (Fixture f = new Fixture();
@@ -450,7 +529,12 @@ final class ZLinkNodeSubmitTurnTest {
                                 "sendToSpotViaRouterChannel",
                                 () ->
                                         f.runtime.sendToSpotViaRouterChannel(
-                                                CHANNEL, TARGET, "target-spot", List.of(sendPart)));
+                                                CHANNEL,
+                                                TARGET,
+                                                "target-spot",
+                                                0L,
+                                                0L,
+                                                List.of(sendPart)));
                 spotAdmission.toCompletableFuture().join();
                 assertEquals(2, node.nodeCalls());
                 assertEquals(1, node.spotRequests.get());
@@ -599,11 +683,13 @@ final class ZLinkNodeSubmitTurnTest {
                                                                 CHANNEL,
                                                                 TARGET,
                                                                 "target-spot",
+                                                                0L,
+                                                                0L,
                                                                 List.of(sendPart)))
                                         .toCompletableFuture()
                                         .join()
                                 : f.runtime.sendToSpotViaRouterChannel(
-                                        CHANNEL, TARGET, "target-spot", List.of(sendPart));
+                                        CHANNEL, TARGET, "target-spot", 0L, 0L, List.of(sendPart));
 
                 assertTerminal(reply);
                 admission.toCompletableFuture().join();
@@ -647,6 +733,8 @@ final class ZLinkNodeSubmitTurnTest {
                                                         CHANNEL,
                                                         TARGET,
                                                         "target-spot",
+                                                        0L,
+                                                        0L,
                                                         List.of(part)));
                 try {
                     await(bindingEntered);
@@ -667,7 +755,7 @@ final class ZLinkNodeSubmitTurnTest {
                     try (Message next = Message.from("next")) {
                         f.runtime
                                 .sendToSpotViaRouterChannel(
-                                        CHANNEL, TARGET, "target-spot", List.of(next))
+                                        CHANNEL, TARGET, "target-spot", 0L, 0L, List.of(next))
                                 .toCompletableFuture()
                                 .join();
                     }
@@ -885,26 +973,20 @@ final class ZLinkNodeSubmitTurnTest {
                                         .class
                             },
                             (proxy, method, args) -> {
-                                if (method.getName().equals("sendToSpot") && args.length == 4) {
+                                if (method.getName().equals("sendToSpot") && args.length == 5) {
                                     spotSends.incrementAndGet();
                                     onSpotBinding.run();
                                     return CompletableFuture.completedFuture(null);
                                 }
-                                if (method.getName().equals("requestToSpot") && args.length == 10) {
-                                    timeout.set((Duration) args[6]);
-                                    ZLinkServiceOperationRegistry operations =
-                                            (ZLinkServiceOperationRegistry) args[7];
-                                    UUID operationId = (UUID) args[8];
-                                    return operations.submit(
-                                            operationId,
-                                            (Duration) args[6],
-                                            () -> {
-                                                assertEquals(1, operations.pendingCount());
-                                                spotRequests.incrementAndGet();
-                                                onSpotBinding.run();
-                                                return CompletableFuture.failedFuture(TERMINAL);
-                                            },
-                                            ZLinkBackendReceived::close);
+                                if (method.getName().equals("requestToSpot")) {
+                                    var operations = (ZLinkServiceOperationRegistry) args[6];
+                                    var operation =
+                                            (ZLinkServiceOperationRegistry.Operation<?>) args[7];
+                                    timeout.set(operations.remainingTimeout(operation.id()));
+                                    assertEquals(1, operations.pendingCount());
+                                    spotRequests.incrementAndGet();
+                                    onSpotBinding.run();
+                                    return CompletableFuture.failedFuture(TERMINAL);
                                 }
                                 return defaultValue(method.getReturnType());
                             });

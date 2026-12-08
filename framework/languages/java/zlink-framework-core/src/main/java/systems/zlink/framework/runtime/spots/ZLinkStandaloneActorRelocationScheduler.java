@@ -12,8 +12,8 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 
 /**
- * Executes one Entry Spot Actor relocation through the same fenced control channel used by User
- * Spot aggregates.
+ * Executes one Actor relocation through the same fenced control channel used by User Spot
+ * aggregates.
  */
 final class ZLinkStandaloneActorRelocationScheduler {
     CompletionStage<Void> executeRemote(
@@ -58,9 +58,10 @@ final class ZLinkStandaloneActorRelocationScheduler {
         return switch (settlement) {
             case TARGET_COMMITTED -> {
                 yield ZLinkRelocationHandOff.completeSourceCleanup(
+                        source.metrics.telemetryHost(),
                         List.of(
                                 source::completeSourceQueueCommit,
-                                source::cleanupLocal,
+                                source::cleanupHostLocal,
                                 source::discardInitialAfterCommit));
             }
             case SOURCE_PRESERVED ->

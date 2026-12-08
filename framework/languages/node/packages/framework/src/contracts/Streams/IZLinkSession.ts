@@ -31,7 +31,19 @@ export interface ZLinkSessionContext {
   readonly client: ZLinkSessionClient;
   readonly actors: ZLinkSessionActors;
   readonly handlers: ZLinkSessionHandlerRegistry;
+  readonly connectTokens?: ZLinkConnectTokens;
   close(signal?: AbortSignal): Promise<void>;
+}
+
+export interface ZLinkConnectTokens {
+  tryVerify(token: Uint8Array, clientId: bigint): ZLinkConnectTokenClaims | undefined;
+}
+
+export interface ZLinkConnectTokenClaims {
+  readonly clientId: bigint;
+  readonly spotAddress: string;
+  readonly issuedAt: Date;
+  readonly applicationData: Uint8Array;
 }
 
 export interface ZLinkSessionClient {

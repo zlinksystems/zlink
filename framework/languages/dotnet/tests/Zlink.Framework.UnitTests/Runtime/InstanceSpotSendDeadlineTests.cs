@@ -20,6 +20,13 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData(true)]
     public async Task InstanceRequestSuccessAllocationDoesNotDependOnErrorTracing(bool ready)
     {
+        var fixedUtcNow = DateTimeOffset.UtcNow.AddMinutes(10);
+        fixedUtcNow = new DateTimeOffset(
+            fixedUtcNow.Ticks - fixedUtcNow.Ticks % TimeSpan.TicksPerSecond,
+            TimeSpan.Zero
+        );
+        var timeProvider = new FixedTimeProvider(fixedUtcNow);
+
         async Task<(Action Call, Func<Task> Stop)> Prepare(ZLinkDiagnosticsLevel level)
         {
             var node = new SuccessfulInstanceNode();
@@ -44,10 +51,16 @@ public sealed partial class EntrySpotActorDispatchTests
                 relocationStore: new InMemoryRelocationStore(),
                 meshResolverWrapper: inner => new AllocationMeshResolver(
                     new ColdTypeResolver(inner, 1, 100)
-                )
+                ),
+                joinTimeProvider: timeProvider
             );
             var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
-                ZLinkClientCallCodec.CreateEnvelope(ZLinkMessageKind.Request, "entry", "Probe"),
+                ZLinkClientCallCodec.CreateEnvelope(
+                    timeProvider,
+                    ZLinkMessageKind.Request,
+                    "entry",
+                    "Probe"
+                ),
                 new ProbeRouteMessage("probe"),
                 runtime.Registration.Codecs
             );
@@ -129,13 +142,16 @@ public sealed partial class EntrySpotActorDispatchTests
                 baseline.Call();
                 errors.Call();
             }
+            // Each window runs both sides; S1 protobuf headers allocate about 4.4 KB per
+            // request, so 2 x 1000 calls overlapped a gen0 GC in every window.
+            const int callsPerWindow = 500;
             var (baselineBytes, errorsBytes) = PerCallAllocation.MinWindowPair(
                 _ => baseline.Call(),
                 _ => errors.Call(),
-                callsPerWindow: 1000
+                callsPerWindow
             );
             Console.WriteLine(
-                $"instance-request success ready={ready} Off={baselineBytes / 1000.0} Errors={errorsBytes / 1000.0} B/op"
+                $"instance-request success ready={ready} Off={baselineBytes / (double)callsPerWindow} Errors={errorsBytes / (double)callsPerWindow} B/op"
             );
             Assert.Equal(baselineBytes, errorsBytes);
         }
@@ -144,6 +160,22 @@ public sealed partial class EntrySpotActorDispatchTests
             await baseline.Stop();
             await errors.Stop();
         }
+    }
+
+    private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
+
+        public override long GetTimestamp() => TimeProvider.System.GetTimestamp();
+
+        public override long TimestampFrequency => TimeProvider.System.TimestampFrequency;
+
+        public override ITimer CreateTimer(
+            TimerCallback callback,
+            object? state,
+            TimeSpan dueTime,
+            TimeSpan period
+        ) => TimeProvider.System.CreateTimer(callback, state, dueTime, period);
     }
 
     private sealed class SuccessfulInstanceNode : CapturingSpotNode, IZLinkBackendSpotNode
@@ -343,6 +375,38 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
+    public async Task Instance_request_deadline_cancels_initial_authority_read()
+    {
+        const string spotId = "held-instance-authority-deadline";
+        HeldInstanceResolveStore? store = null;
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            new CapturingSpotNode(),
+            includeActorFactory: false,
+            includeInstanceSpotRoute: true,
+            locationStoreWrapper: inner => store = new(inner, spotId)
+        );
+        try
+        {
+            var request = new ZLinkSpotClient(runtime)
+                .RequestToSpot(spotId, new ProbeRouteMessage("request"))
+                .InstanceSpot("Tests.InstanceSpot")
+                .InMesh("entry")
+                .Timeout(TimeSpan.FromMilliseconds(100))
+                .Async<ProbeReply>(CancellationToken.None);
+            await store!.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                request.AsTask().WaitAsync(TimeSpan.FromSeconds(1))
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DeadlineExceeded, error.Kind);
+        }
+        finally
+        {
+            store?.Release.TrySetResult();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task LocalInstanceActivation_PublicRequest_AdmitsBeforeReply()
     {
         var probe = new ColdSendProbe();
@@ -463,6 +527,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         public async ValueTask<ProbeReply> HandleAsync(
             AdmissionInstanceSpot spot,
+            IZLinkMessageContext context,
             ProbeRouteMessage request,
             CancellationToken cancellationToken
         )
@@ -525,6 +590,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
                 ZLinkClientCallCodec.CreateEnvelope(
+                    TimeProvider.System,
                     ZLinkMessageKind.Request,
                     "entry",
                     ZLinkMessageNameResolver.ResolveFromMessage(message)
@@ -704,6 +770,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var message = new ProbeRouteMessage(Guid.NewGuid().ToString("N"));
             var encoded = ZLinkClientCallCodec.EncodeEnvelopeParts(
                 ZLinkClientCallCodec.CreateEnvelope(
+                    TimeProvider.System,
                     ZLinkMessageKind.Request,
                     "entry",
                     ZLinkMessageNameResolver.ResolveFromMessage(message)
@@ -795,6 +862,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
         public ValueTask<ProbeReply> HandleAsync(
             RecoveryColdSpot spot,
+            IZLinkMessageContext context,
             ProbeRouteMessage request,
             CancellationToken cancellationToken
         )
@@ -1157,6 +1225,7 @@ public sealed partial class EntrySpotActorDispatchTests
         var flowId = ZlinkStreamFlowId.Create();
         using var header = ZLinkEnvelopeCodec.EncodeHeader(
             ZLinkClientCallCodec.CreateEnvelope(
+                TimeProvider.System,
                 ZLinkMessageKind.Command,
                 "entry",
                 "ProbeRouteMessage"
@@ -1295,6 +1364,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         public async ValueTask HandleAsync(
             ColdSendInstanceSpot spot,
+            IZLinkMessageContext context,
             ProbeRouteMessage message,
             CancellationToken cancellationToken
         )
@@ -1324,7 +1394,9 @@ public sealed partial class EntrySpotActorDispatchTests
             meshResolverWrapper: inner => new RemoteInstanceResolver(inner)
         );
         var timeout = TimeSpan.FromMilliseconds(100);
-        runtime.Registration.SpotNodes["entry"].DefaultRequestTimeout = timeout;
+        var registration = runtime.Registration;
+        var source = registration.SpotNodes["entry"];
+        source.DefaultRequestTimeout = timeout;
         try
         {
             await PublishCandidateAsync(
@@ -1344,6 +1416,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var pending = call.Async().AsTask();
             var after = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             await heldStore!.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            source.DefaultRequestTimeout = TimeSpan.FromSeconds(10);
             await Task.Delay(TimeSpan.FromMilliseconds(350));
             Assert.False(pending.IsCompleted);
             heldStore.Release.TrySetResult();

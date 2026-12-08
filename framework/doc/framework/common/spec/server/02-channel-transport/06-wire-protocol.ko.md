@@ -8,7 +8,7 @@ title: "Service wire protocol"
 
 > **이 장이 답하는 것** — node 사이에 오가는 byte 형식과 command 목록.
 >
-> **계약 소유** — `framework/runtime/protocol/service-wire-v1.schema.json`이 command ID, frame
+> **계약 소유** — `framework/runtime/wire/schema/service-wire-v1.schema.json`이 command ID, frame
 > 배치, field 관계와 검증 순서를 정하는 유일한 기준이다. 다른 구현이 상호운용을 위해 의존하는
 > byte 배치(frame 순서, field 순서, 크기 상한, enum 값)는 이 장에서 **계약 서술**이다 — schema와
 > 다르면 schema에 맞춰 이 장을 고친다. 그 byte를 만드는 절차(어느 함수가 buffer를 재사용하고
@@ -46,10 +46,10 @@ title: "Service wire protocol"
 
 ### 규범 생성 기준
 
-`framework/runtime/protocol/service-wire-v1.schema.json`은 Framework service wire의 유일한 규범
+`framework/runtime/wire/schema/service-wire-v1.schema.json`은 Framework service wire의 유일한 규범
 기준이다. 이 schema가 command ID, frame·logical stream layout, enum 값, field bound, durable format과
 semantic constraint를 고정한다. C++·.NET·JVM·Node.js의 각 codec과 상수 surface는 이 schema에서
-생성해야 한다. W-2가 surface별 생성된 구현으로 교체를 완료할 때까지는 기존에 손으로 작성한 codec을
+생성해야 한다. surface별로 생성된 구현으로 교체를 끝낼 때까지는 기존에 손으로 작성한 codec을
 전환 구현으로 유지한다. 새 wire surface 또는 변경한 wire surface는 반드시 생성을 거쳐야 하며 새 손작성
 encode/decode 경로를 추가해서는 안 된다.
 
@@ -59,12 +59,55 @@ self-test, generated-asset check, decoder-fixture check와 schema의 golden fixt
 수단이다. 생성된 모든 codec과 교체 전의 전환 손작성 codec은 선언한 같은 bytes와 failure를 만들고
 받아들여야 한다.
 
+Channel envelope header는 service wire schema가 아니라 `framework/runtime/wire/schema/channel-header-v1.proto`가
+규범 기준이다. 네 runtime의 header codec은 이 `.proto`에서 공식 protobuf 생성기로 만들며 손으로 쓴
+encode/decode 경로를 두지 않는다. Header의 값 검증과 형식 변경 규칙은
+[ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)이 소유한다.
+
+### 생성 코드의 소유 범위와 모듈 경계
+
+생성 코드가 무엇을 하고 Runtime과 어떻게 이어지는지는 네 runtime이 모두 같은 규칙을 따른다.
+
+- **service wire schema에서 만든 생성 코드는 schema가 정한 byte 형식의 encode·decode, 상수, schema가 정한
+  검사만 한다.** Message 소유권, relocation 상태 계산, 완료와 취소 결정은 Runtime이 소유한다. 생성 코드가
+  이런 결정을 가지면 schema를 바꾸지 않고도 wire 동작이 달라지는 곳이 하나 더 생기기 때문이다.
+- **Runtime이 생성 코드를 호출하고, 생성 코드는 Runtime의 형식을 참조하지 않는다.** 의존은 Runtime에서
+  생성 코드로 한 방향이다. Runtime 자체 형식과 생성된 형식 사이의 변환은 Runtime이 소유한다.
+  생성 코드가 Runtime 형식에 의존하면 생성 코드만 따로 빌드할 수 없기 때문이다.
+- **생성된 형식은 애플리케이션 공개 API에 나타나지 않는다.** 애플리케이션이 wire 형식 변경에 묶이지
+  않게 하기 위해서다.
+- **각 언어는 생성 코드를 Runtime과 따로 빌드하는 단위에 둔다.** 이 단위에는 schema에서 생성한 파일만
+  넣고 손으로 쓴 코드를 넣지 않는다. 생성 코드가 Runtime에 의존하지 않는다는 규칙을 빌드가 확인하게
+  하기 위해서다. 단위의 모양과 그 안의 형식의 공개 범위는 구현별 재량이다. 생성 파일을 직접 고치지
+  않았는지는 위 생성 결과 대조 검사가 확인한다.
+- **한 surface의 손으로 쓴 codec은 그 surface를 생성 함수로 바꾸는 변경에서 함께 지운다.** 바꾸려면 그
+  언어의 시험이 해당 command의 golden fixture를 읽어 통과해야 한다. 옛 경로를 남기면 같은 bytes를
+  만드는 곳이 둘이 되어 한쪽만 고쳐질 수 있기 때문이다.
+
+golden fixture는 언어마다 같은 bytes와 같은 결과를 만드는지 확인하는 정답 파일이다.
+
+- **golden fixture는 bytes와 그 decode 결과(정상 값과 failure)만 고정한다.** Runtime이 어느 시점에 어떤
+  값을 고르는지는 그 동작을 소유한 스펙과 각 runtime 시험이 확인한다.
+- **bytes나 decode 결과가 틀린 wire 결함을 고칠 때는 수정 전 구현에서 실패하는 입력을 golden fixture에
+  먼저 추가한다.** 기존 입력이 수정 전에도 통과했다면 같은 결함이 다시 들어와도 시험이 잡지 못하기
+  때문이다. 기존 입력이 이미 그 결함을 잡았다면 새 입력은 필요 없다.
+
+### 저장소 경계와 버전 고정
+
+canonical wire와 그 생성물은 `zlink-wire` 저장소가 소유하고, 각 언어 Runtime은 그 저장소의 생성 모듈을 참조한다.
+
+- **service wire schema, golden fixture, 언어별 생성기 설정은 `zlink-wire` 저장소가 소유하고 Runtime 저장소에 사본을 두지 않는다.** 규범과 정답 파일이 두 곳에 있으면 한쪽만 바뀌어 네 언어가 서로 다른 bytes를 기준으로 삼을 수 있기 때문이다.
+- **언어별 생성 모듈, 곧 위에서 Runtime과 따로 빌드하는 단위는 `zlink-wire` 저장소가 소유하고, Runtime 쪽 단위는 그 모듈을 참조하는 의존으로 둔다.** Runtime 저장소가 생성 모듈의 사본을 두면 그 사본을 직접 고친 변경이 대조 검사에 걸리지 않기 때문이다.
+- **각 언어 Runtime은 `zlink-wire`의 버전 tag로 고정한 생성 모듈만 참조한다.** branch나 경로로 참조하면 Runtime의 빌드가 schema 변경을 검토 없이 받아들이게 되기 때문이다. wire를 바꾸려면 `zlink-wire`에서 schema 변경을 검토해 새 tag를 만들고, Runtime이 그 tag로 참조를 올린다. 고정한 tag가 다른 커밋을 가리키도록 바뀌면 Runtime 빌드가 실패한다.
+- **생성 결과 대조 검사와 schema self-test는 `zlink-wire`의 검사 절차가 실행한다.** 생성기와 생성 파일이 같은 저장소에 있어야 생성 파일을 직접 고친 변경을 그 자리에서 발견할 수 있기 때문이다.
+- **Runtime 저장소의 언어별 codec 시험은 고정한 tag의 golden fixture를 읽어 같은 bytes와 같은 결과를 확인한다.** 이 시험이 언어별 codec의 conformance를 확인하므로, 교차언어 시험은 형식이 아니라 relocation 순서와 reply 도착 같은 동작을 확인한다.
+
 ### 계층별 규범 형식
 
 | 계층 | 규범 형식 | 소유자와 해석 |
 |---|---|---|
 | Location Store record | canonical JSON envelope | [Location runtime §2.4](../05-location-relocation/01-location-runtime.ko.md)가 JSON record의 byte 배치를 정확히 정의하며 provider는 opaque bytes로 취급한다. |
-| ClientServer application record | JSON `0xF2` channel envelope | Client가 send/request를 시작하고 Server가 handler 실행과 reply를 담당하는 단방향 service 경계인 [ClientServer Channel](../00-foundation/02-glossary.ko.md#clientserver-channel)([상세](03-client-server-channel.ko.md))의 application-record 계약이 이 envelope와 JSON 의미를 소유한다. |
+| ClientServer application record | protobuf `ChannelHeader` channel envelope | Client가 send/request를 시작하고 Server가 handler 실행과 reply를 담당하는 단방향 service 경계인 [ClientServer Channel](../00-foundation/02-glossary.ko.md#clientserver-channel)([상세](03-client-server-channel.ko.md))의 application-record 계약이 이 envelope의 값 검증과 의미를 소유한다. |
 | Internal mesh command와 relocation 직접 전송 stream | `service-wire-v1.schema.json` binary format | 생성된 codec이 command frame을 소유하며 `relocation-envelope-v1`은 그 big-endian logical stream이다. |
 | Application payload bytes | opaque, application 소유 bytes | Framework는 선언한 envelope 경계만 검증하며 bytes에 업무 의미를 부여하지 않는다. |
 
@@ -85,11 +128,11 @@ codec 예외를 도입하지 않는다 — schema를 확장하고 generator를 �
 생성기와 fixture builder는 파일을 만들기 전에 validator를 실행한다.
 
 ```bash
-node framework/runtime/protocol/validate-service-wire-schema.mjs \
-  --self-test framework/runtime/protocol/service-wire-v1.schema.json
+node framework/runtime/wire/gen/validate-service-wire-schema.mjs \
+  --self-test framework/runtime/wire/schema/service-wire-v1.schema.json
 ```
 
-Wire major는 `1`이고 required capability는 `framework-service-v13`이다. Schema와 golden fixture가 다르거나
+Wire major는 `1`이고 required capability는 `framework-service-v14`이다. Schema와 golden fixture가 다르거나
 validator가 undefined type, 중복 ID, 잘못된 enum·bound·conditional field를 발견하면 build를 중단한다.
 
 ### Location Store authority key 형식
@@ -163,7 +206,8 @@ dispatch 없이 command 20의 `ProtocolError`/`requestProtocolError` terminal을
 ### Decode 검증과 크기 상한
 
 - Decoder는 allocation 전에 complete record 길이, item count, UTF-8 validity와 모든 bound를 검사한다.
-- Metadata frame은 1,024 byte를 넘을 수 없다.
+- Application metadata의 크기는 어느 command가 싣든 한 가지 계산으로 잰다. [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)처럼 entry 하나를 `ChannelHeader` field 13으로 encoding한 길이(field tag와 length prefix 포함)를 모든 entry에 대해 더하고, 그 합이 1,024 byte를 넘을 수 없다. Metadata frame을 쓰는 command(16·17·23·24·25·39)도 frame을 decode한 entry에 같은 계산을 적용한다. 그래서 한 command에서 받아들인 metadata는 Message Follow 등으로 다른 command(예: 39 → 21·22)에 옮겨도 상한 안에 있다.
+- Metadata frame 자체의 길이 상한 1,024 byte는 decode 전 allocation 방어용이다. Metadata가 유효한지는 위 계산으로만 판단한다.
 - Application payload의 schema 절대 상한은 `applicationPayloadAbsoluteBytes`인 4,294,966,774 byte다.
 - 여러 runtime node가 이름으로 서로를 찾아 message를 주고받는 연결 그룹인
   [RouteMesh](../00-foundation/02-glossary.ko.md#routemesh)의 ServerServer에서는 schema·wire 표현
@@ -234,7 +278,7 @@ Actor에게 보내는 typed message인 `actorSend`(24)와 `actorRequest`(25)는 
 
 ## 3. Command space
 
-Wire v1은 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `55..255`는 reserved이며
+Wire v1은 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `56..255`는 reserved이며
 다른 의미로 재사용하지 않는다. 괄호 안의 이전 command 이름은 호환 진단용 이름일 뿐 decode하거나
 전송하는 command가 아니다.
 
@@ -248,11 +292,11 @@ Wire v1은 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `55..25
 | 6 | `livenessAck` | infrastructure | 없음 | — | 같은 probe ID 응답 |
 | 16 | `nodeSend` | application | 필수 | `metadata` | node one-way |
 | 17 | `nodeRequest` | application | 필수 | `metadata` | node request |
-| 18 | `channelSend` | application | 필수 | `metadata` | channel one-way (RouteMesh connection 전용) |
-| 19 | `channelRequest` | application | 필수 | `metadata` | channel request (RouteMesh connection 전용) |
+| 18 | `channelSend` | application | 필수 | — | channel one-way (RouteMesh connection 전용) |
+| 19 | `channelRequest` | application | 필수 | — | channel request (RouteMesh connection 전용) |
 | 20 | `reply` | infrastructure | 선택 | — | request terminal result (RouteMesh connection 전용) |
-| 21 | `spotSend` | application | 필수 | `metadata` | Spot one-way |
-| 22 | `spotRequest` | application | 필수 | `metadata` | Spot request |
+| 21 | `spotSend` | application | 필수 | — | Spot one-way |
+| 22 | `spotRequest` | application | 필수 | — | Spot request |
 | 23 | `logicalMulticast` | application | 필수 | `metadata` | logical multicast |
 | 24 | `actorSend` | application | 필수 | `metadata`·`boundSession`·`sourceSpotId` | Actor one-way |
 | 25 | `actorRequest` | application | 필수 | `metadata`·`boundSession`·`sourceSpotId` | Actor request |
@@ -285,6 +329,7 @@ Wire v1은 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `55..25
 | 52 | `relocationState` | infrastructure | 없음 | — | source memory에서 target으로 직접 전달하는 payload chunk 전송(base·final stage) |
 | 53 | `relocationFailed` | infrastructure | 없음 | — | 대응하는 `relocationPrepare`에 대한 assembly·준비 실패 명시 reply |
 | 54 | `boundSessionClose` | infrastructure | 없음 | — | current binding의 physical connection close를 Session owner에 요청한다 |
+| 55 | `instanceSpotFollow` | application | 필수 | `metadata` | Message Follow로 전달하는 Ready Instance Spot one-way(operation ID 0, reply route 없음). [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다) |
 
 표의 "계층"·"application payload"·"사용할 수 있는 flag" 열은 schema 선언을 그대로 옮긴 것이다.
 **application 계층 command만 application handler로 들어간다.** infrastructure command는 runtime이
@@ -332,6 +377,7 @@ callback·연결 종료는 새 bind terminal을 지연시키거나 되돌리지 
 ### Admission 절차
 
 - RouteMesh와 ClientServer는 `hello → admit|reject`로 current physical connection을 service route로 승인한다.
+  REJECT 뒤의 route·peer 상태는 [MeshNode §7.1](../03-spot-actor/03-mesh-node.ko.md)이 정한다.
 - Manual 구성의 lifecycle token은 예측하기 어려운 난수를 만드는 [CSPRNG](../00-foundation/02-glossary.ko.md#csprng)로 만든 non-zero opaque equality token이다.
 - 숫자 크기로 새 값을 판단하지 않으며 current physical connection의 handover와 liveness로 이전 token을 차단한다.
 
@@ -354,8 +400,9 @@ physical pipe 선택·교체는 [Core ROUTER §10.1](../../../../../../../core/d
 
 - ClientServer connection은 application이 붙인 채널 이름인 [ChannelName](../00-foundation/02-glossary.ko.md#channelname) 하나와 client-to-server 방향을 고정한다.
 - ClientServer connection에서 service wire record는 infrastructure command에만 사용한다. client는 `hello`를 Core request로 시작하고 liveness 쌍을 주고받으며, server는 그 hello request의 reply leg로만 `admit`/`reject`를 돌려주고 `update`와 liveness를 push한다.
-- ClientServer connection의 application record는 service wire command를 사용하지 않는다. 네 runtime이 channel messaging에 공유하는 channel envelope — `[JSON header (formatMarker 0xF2; kind request/response/command/error), payload]` 두 frame record — 를 탄다. request는 Core request envelope을 타고 response/error는 그 reply leg로 돌아오며, one-way command는 plain send다. `channelSend`(18)/`channelRequest`(19)와 command 20 reply는 RouteMesh connection에서만 오간다.
+- ClientServer connection의 application record는 service wire command를 사용하지 않는다. 네 runtime이 channel messaging에 공유하는 channel envelope — `[protobuf ChannelHeader, payload]` 두 frame record — 를 탄다. request는 Core request envelope을 타고 response/error는 그 reply leg로 돌아오며, one-way command는 plain send다. `channelSend`(18)/`channelRequest`(19)와 command 20 reply는 RouteMesh connection에서만 오간다. RouteMesh의 `channelSend`(18)/`channelRequest`(19)와 `spotSend`(21)/`spotRequest`(22)가 싣는 application payload의 첫 part도 같은 `ChannelHeader`다.
 - ClientServer application metadata의 내부 wire 표현은 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)이 정한다.
+- RouteMesh의 `channelSend`(18)·`channelRequest`(19)·`spotSend`(21)·`spotRequest`(22)는 application metadata를 application payload 첫 part인 `ChannelHeader`의 metadata(field 13)에만 싣고, 값 검증·정렬·1,024 byte 계산은 [ClientServer Channel §5.3](03-client-server-channel.ko.md#53-application-record-계약)을 따른다. 이 네 command의 service-wire `metadata` flag(`0x01`)는 0이며, 별도 metadata frame이나 header와 frame 중 하나를 고르는 처리는 없다. flag가 1인 record는 protocol error다. 다른 application command의 metadata 표현은 이 규칙으로 바뀌지 않는다.
 - node 여럿이 이름으로 서로를 찾는 [RouteMesh](../00-foundation/02-glossary.ko.md#routemesh)의 record를 ClientServer connection에 재사용하거나 반대로 재사용하면 protocol error다.
 
 ## 5. Service liveness
@@ -659,13 +706,16 @@ seal/route-update leg만 추가하므로, 수신자는 canonical `actorJoin`(28)
   chunk·manifest checksum)은 같은 CRC-32C(Castagnoli) 규약을 사용한다: polynomial
   `0x1EDC6F41`, initial value `0xFFFFFFFF`, reflected input·output, XOR output
   `0xFFFFFFFF`, `check("123456789") == 0xE3069283`.
-- Wire major는 `1`이고 required capability는 `framework-service-v13`이다 — command 52·53과
-  Prepare·Cutover manifest field 때문에 v12에서 올렸으며 네 runtime을 동시에 승급했다.
+- `boundaryChecksumCrc32c`의 입력은 그 boundary가 마감하는 relay batch의 command 31 `relocationData`가 담은
+  frozen record bytes를 보낸 순서대로 이어 붙인 것이다. Command header, 다른 field와 wire framing은 넣지
+  않는다. `boundaryRecordCount`는 그 record의 수다.
+- Wire major는 `1`이고 required capability는 `framework-service-v14`이다 — channel envelope header를
+  JSON에서 protobuf `ChannelHeader`로 바꾸며 v13에서 올렸다(v13은 command 52·53과 Prepare·Cutover
+  manifest field 때문에 v12에서 올렸다). 네 runtime을 동시에 승급한다.
 - Target의 유효 수신 chunk-byte 상한은 admission-accept reply의 `receiveChunkLimitBytes`
-  field로 협상하거나, 그 reply가 없으면 host preflight로 협상한다. 협상 경로가 없는
-  `JoinEntrySpot`은 32 KiB — Compact 일반 data 하한 — 를 유효 상한으로 사용한다. 이 형태와 상한은
+  field로 협상하거나, 그 reply가 없으면 host preflight로 협상한다. 이 형태와 상한은
   `actor-join-reply-tail` golden fixture
-  (`framework/runtime/protocol/golden/actor-join-reply-v1.json`)가 고정하며 네 runtime(cpp,
+  (`framework/runtime/wire/golden/actor-join-reply-v1.json`)가 고정하며 네 runtime(cpp,
   dotnet, java, node) 모두 동일하게 decode한다. **네 runtime 모두** 다른 node에 있는 target의 canonical
   capability(observed authority fence + 그 generation에 admitted된 peer)가 확인되면 canonical
   `actorJoin`(28)을 `[request]`로 originate하고, command 20 reply — 이 request의 `[reply]`
@@ -770,23 +820,16 @@ Transport, target과 Session owner가 수행하는 검증과 그 경계는
 
 ### Terminal completion 추적
 
-- Target은 terminal completion과 delivery state를 새 immutable relocation root에 사용한 뒤 authority CAS로 `TerminalCompletionCount`와 `PendingRelayCount`를 함께 갱신한다.
-- `replyRelay`는 원래 reply route와 그 요청을 가리키는 source lease fence를 사용한다.
-- Source는 terminal result를 수락하거나 이미 terminal임을 확인한 뒤 authenticated `replyRelayAck`을 보낸다.
+- Target은 terminal result를 [Location runtime §9.3](../05-location-relocation/01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)의 그 request row에 CAS로 기록(`accepted` → `pending`)한 뒤에만 `replyRelay`를 보낸다.
+- `replyRelay`는 원래 reply route와 그 요청을 가리키는 source lease fence를 사용한다. 목적지는 row의 request source node(원 requester node)다. 그 node는 자기 request registry로 결과를 받았는지(`terminalReceived`) 이미 끝났는지(`alreadyTerminal`) 판정해 relay를 보낸 target에게 `replyRelayAck`(command 46)을 보낸다. Registry는 아직 결과를 기다리는 request만 둔다: 결과를 받으면(직접 reply든 relay든) 바로 지우고 끝난 request의 기록을 따로 보관하지 않는다. Registry에 없는 operation의 relay는 `alreadyTerminal`로 답하고 결과는 버린다(그 requester는 이미 결과를 받았거나 기다리지 않는다; 같은 relay의 재전송도 이렇게 걸러진다). 따라서 registry 크기는 진행 중 request 수를 넘지 않는다. Relay는 기존 peer authority fence(coordinator RID·generation·owner lease)로 인증하고 Store를 다시 읽지 않는다.
+- Source는 원래 requester가 terminal result를 수락하거나 이미 terminal임을 확인한 뒤에만 authenticated `replyRelayAck`을 보낸다. 중간 node의 submit 성공은 근거가 아니다. Target은 이 ACK로 row를 terminal 상태로 바꾼다.
+- Request source fence의 node generation은 받은 request 기록이 실어 온 송신 node의 generation(ingress source node generation)이다. 그 값이 없는 기록(이 node에서 만든 local request)만 이 node의 lifecycle generation을 쓴다.
 - Physical connection close는 terminal delivery의 증거가 아니다.
 
 ### `Completed` 조건
 
-`Completed`는 accepted request count와 terminal completion count가 같고 pending relay가 0일 때만 허용한다. Source
-lease가 유효한 동안 ACK를 확인하지 못한 채 deadline을 넘긴 경우의 결과와 보관 기간은
+`Completed`는 target dispatch 개방에서 기록하며 row 상태를 기다리지 않는다. ACK를 확인하지 못한 row의 결과와 보관 기간은
 [Location runtime §9.3](../05-location-relocation/01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)이 정한다.
-
-### Root replacement
-
-- Root replacement는 새 immutable root의 reference·checksum·inventory digest를 검증한 뒤 authority CAS로 연결한다.
-- Conflict loser root는 orphan으로 정리한다.
-- Cleanup은 Location authority에서 reference를 해제한 뒤 Relocation Store delete를 수행한다.
-- Published reference의 permanent missing, checksum mismatch 또는 inventory digest mismatch는 non-retriable `RelocationDataLost`이며 commit된 owner·membership을 source로 되돌리지 않는다.
 
 ### `SendReady` record와 binding completion
 
@@ -806,6 +849,8 @@ Schema self-test, 생성된 codec의 golden fixture decode 결과와 checked-in 
 **Schema와 codec**
 - 생성 결과와 checked-in codec table이 schema와 일치한다.
 - 모든 runtime은 typed application message의 `framework-json-v1` golden fixture에서 같은 value와 failure를 만든다.
+- `zlink-wire`의 검사 절차가 schema self-test와 생성 결과 대조 검사를 실행하며, 생성 파일을 직접 고친 변경은 이 검사가 실패시킨다.
+- 각 언어 Runtime의 codec 시험은 고정한 `zlink-wire` tag의 golden fixture를 읽고 같은 bytes와 같은 결과를 확인한다.
 
 **Decode와 admission**
 - 완결되지 않은 길이, item count, UTF-8, enum·flag 값 또는 topology 방향을 담은 record는 application
@@ -824,9 +869,8 @@ Schema self-test, 생성된 codec의 golden fixture decode 결과와 checked-in 
 - Relocation adapter bytes를 JSON이나 typed state contract로 해석하지 않는다.
 
 **Terminal completion**
-- 남은 pending request terminal record 경로(§11 Root replacement)에서는 `Captured` CAS 전
-  crash를 durable replay로 처리하지 않는다. 최상위 record를 사용하고 검증하는 일이 authority CAS보다
-  먼저이고, authority가 그 참조를 놓는 일이 record 삭제보다 먼저다.
+- Pending request 결과 row(§11 Terminal completion 추적)는 `Captured` CAS 전 crash를 durable replay로 처리하지 않는다.
+  Row는 target commit batch에서만 생기고, 결과 CAS가 `replyRelay`보다 먼저다.
 - `replyRelayAck` 없이 physical disconnect만으로 pending relay를 완료하지 않는다.
 
 ---

@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Handlers;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Timers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
@@ -11,8 +12,14 @@ internal sealed partial class ZLinkEntrySpotActivation
     : IZLinkEntrySpotContext,
         IZLinkCurrentSpotActivation,
         IZLinkSpotHandlerRegistrySink,
+        IZLinkObjectExecutionRecord,
         IAsyncDisposable
 {
+    ZLinkObjectExecutionStatus IZLinkObjectExecutionRecord.ExecutionStatus =>
+        _stopSource.IsCancellationRequested
+            ? ZLinkObjectExecutionStatus.Stopped
+            : _runtime.GetLocationExecutionStatus(this);
+
     ZLinkUserSpotExecutionMode IZLinkCurrentSpotActivation.ExecutionMode =>
         ZLinkUserSpotExecutionMode.PerActor;
     private static readonly AsyncLocal<ZLinkEntrySpotActivation?> Current = new();
@@ -118,6 +125,7 @@ internal sealed partial class ZLinkEntrySpotActivation
             )
         );
         cancellation.GetAwaiter().GetResult();
+        _serial?.NotifyReadiness();
     }
 
     internal void RequestStop()
@@ -153,8 +161,18 @@ internal sealed partial class ZLinkEntrySpotActivation
             new ZLinkRuntimeTaskRunner(errorSink, _stopSource.Token, _runtime.ExecutionOwner),
             errorSink,
             _stopSource.Token,
-            ZLinkExecutionLanePolicy.Default
+            ZLinkExecutionLanePolicy.Default,
+            applicationStartAllowed: static item =>
+                item.ExecutionStatus != ZLinkObjectExecutionStatus.Paused
         );
+        if (_runtime.Services.GetService<ZLinkLocationRuntime>() is { } locations)
+            locations.OwnerLeaseRenewed += ResumeTimerExecution;
+    }
+
+    private void ResumeTimerExecution(ZLinkOwnerLeaseRenewal renewal)
+    {
+        if (_serial.ApplicationPendingCount != 0)
+            _serial.NotifyReadiness();
     }
 
     public ValueTask DisposeAsync()
@@ -197,6 +215,8 @@ internal sealed partial class ZLinkEntrySpotActivation
     private async Task FinalizeAsync()
     {
         var failures = new List<Exception>();
+        if (_runtime.Services.GetService<ZLinkLocationRuntime>() is { } locations)
+            locations.OwnerLeaseRenewed -= ResumeTimerExecution;
         Capture(RequestStop);
         await CaptureAsync(_timers.DisposeAsync).ConfigureAwait(false);
         if (_serial is not null)
@@ -241,6 +261,8 @@ internal sealed partial class ZLinkEntrySpotActivation
     public TimeSpan DefaultRequestTimeout { get; }
 
     public ZLinkCodecRegistryBuilder Codecs => _runtime.Registration.Codecs;
+
+    TimeProvider IZLinkCurrentSpotActivation.TimeProvider => _runtime.Registration.TimeProvider;
 
     ZLinkMessageFlowTracer IZLinkCurrentSpotActivation.Flow => _runtime.Flow;
 
@@ -352,10 +374,10 @@ internal sealed partial class ZLinkEntrySpotActivation
         );
     }
 
-    public async ValueTask CloseAsync(CancellationToken cancellationToken)
+    public async ValueTask CloseAsync(DateTimeOffset deadline, CancellationToken cancellationToken)
     {
-        await ExecuteAsync(
-                static async (activation, ct) =>
+        await ExecuteLifecycleAsync(
+                async (activation, ct) =>
                 {
                     using var flow = ZLinkFlowContext.Enter(
                         null,
@@ -367,11 +389,13 @@ internal sealed partial class ZLinkEntrySpotActivation
                         .InvokeAsync(
                             activation.EntrySpot.OnClosingAsync,
                             ZLinkSpotCloseReason.HostShutdown,
-                            DateTimeOffset.UtcNow + activation.DefaultRequestTimeout
+                            deadline,
+                            activation._runtime.Registration.TimeProvider
                         )
                         .ConfigureAwait(false);
                 },
-                cancellationToken
+                cancellationToken,
+                ZLinkSpotClosingInvocation.PrepareWorkItem
             )
             .ConfigureAwait(false);
     }
@@ -383,26 +407,6 @@ internal sealed partial class ZLinkEntrySpotActivation
     )
     {
         return _actorHandlers.TryResolve(actorType, header, out descriptor);
-    }
-
-    public bool TryResolvePacket(ZLinkEnvelopeHeader header, out ZLinkSpotDescriptor? descriptor)
-    {
-        return _packets.TryResolve(header, out descriptor);
-    }
-
-    public async ValueTask InvokePacketAsync(
-        ZLinkSpotDescriptor descriptor,
-        object? message,
-        CancellationToken cancellationToken
-    )
-    {
-        await ExecuteAsync(
-                static (activation, state, ct) =>
-                    activation._invoker.InvokePacketAsync(state.Descriptor, state.Message, ct),
-                (Descriptor: descriptor, Message: message),
-                cancellationToken
-            )
-            .ConfigureAwait(false);
     }
 
     public bool TryResolveActorJoined(
@@ -493,13 +497,26 @@ internal sealed partial class ZLinkEntrySpotActivation
             );
     }
 
-    internal void SubmitActorLeft(IZLinkActor actor)
+    internal void SubmitActorLeft(IZLinkActor actor) => SubmitActorLeft(actor, migrated: false);
+
+    internal void SubmitMigratedActorLeft(IZLinkActor actor) =>
+        SubmitActorLeft(actor, migrated: true);
+
+    private void SubmitActorLeft(IZLinkActor actor, bool migrated)
     {
         if (!TryResolveActorLeft(actor.GetType(), out var descriptor) || descriptor is null)
             return;
         var admission = QueueSerialized(
             (activation, ct) =>
-                activation.InvokeActorLifecycleAsync(descriptor, actor, request: null, ct)
+                migrated
+                    ? activation._invoker.InvokeActorLifecycleAsync(
+                        descriptor,
+                        actor,
+                        request: null,
+                        ct,
+                        useSpotScope: true
+                    )
+                    : activation.InvokeActorLifecycleAsync(descriptor, actor, request: null, ct)
         );
         if (admission == ZLinkSerialPostAdmission.Closed)
             ErrorSink.ReportRuntimeTaskException(

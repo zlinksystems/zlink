@@ -29,11 +29,8 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             var resolved = (
-                await runtime.ResolveInstanceSpotAsync(
-                    new InstanceSpotIntentAddress(string.Empty, string.Empty, "spot-ready"),
-                    CancellationToken.None
-                )
-            ).Handle!;
+                await runtime.ResolveSpotHandleAsync("spot-ready", CancellationToken.None)
+            )!;
             if (remote)
                 resolved = new ZLinkResolvedSpotHandle(
                     resolved.Snapshot with

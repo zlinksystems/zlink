@@ -1,7 +1,17 @@
+const { relocationInventoryStore } = require('./fixtures/relocation-authority-store');
 const { MessageChannel } = require('node:worker_threads');
 const assert = require('node:assert/strict');
+const { performance } = require('node:perf_hooks');
 const test = require('node:test');
+const deferred = require('./helpers/deferred.cjs');
 const {
+  ZLinkFormalRemoteActorAdmissionRegistry
+} = require('../../packages/framework/dist/runtime/spots/formal-remote-actor-admission-registry');
+const {
+  createFrameworkRegistrationWithBuilder,
+  ZLinkFrameworkRuntimeHost,
+  ZLinkFrameworkTerminationOutcome,
+  ZLinkFrameworkTerminationReason,
   ZLinkHostServiceRelocationRuntime
 } = require('../../packages/framework/dist/internal');
 const {
@@ -68,10 +78,7 @@ test('source actor relocation terminal records its captured flow once', () => {
     flowOrigin: 'Application',
     errorMessage: undefined
   });
-  assert.equal(
-    samples.filter((sample) => sample.name === 'zlink.relocation.completed').length,
-    1
-  );
+  assert.equal(samples.filter((sample) => sample.name === 'zlink.relocation.completed').length, 1);
 });
 
 for (const path of ['coordinator', 'shell', 'wide']) {
@@ -92,10 +99,16 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         'cancel-after-commit',
         'cancel-without-preserve',
         ...(path === 'coordinator'
-          ? ['window-preserve-cleanup', 'window-target-cleanup', 'window-store-primary']
+          ? [
+              'draining',
+              'draining-deadline',
+              'window-preserve-cleanup',
+              'window-target-cleanup',
+              'window-store-primary'
+            ]
           : [])
       ]) {
-    test(`source relocation ${path} outcome: ${scenario}`, async () => {
+    test(`source relocation ${path} outcome: ${scenario}`, async (t) => {
       const samples = [];
       let sourceResumed = false;
       let failure;
@@ -156,7 +169,47 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         leaseGeneration: 2n,
         applicationVersion: 1n
       };
-      const runtime = new ZLinkHostServiceRelocationRuntime({
+      let storedAuthority = primary;
+      const stopDeadlineMs = 500;
+      const draining = scenario.startsWith('draining');
+      const expires = scenario === 'draining-deadline';
+      const sourceStops = scenario === 'shutdown' || draining;
+      const lifecycle = [];
+      const cleanupEntered = draining ? deferred() : undefined;
+      const releaseCleanup = draining ? deferred() : undefined;
+      const host = draining
+        ? new ZLinkFrameworkRuntimeHost({
+            lifecycleSink: lifecycle,
+            registration: createFrameworkRegistrationWithBuilder((builder) => {
+              builder
+                .addRouteMesh('mesh')
+                .listen(`inproc://source-relocation-${scenario}-${process.pid}`)
+                .routingId('source');
+            })
+          })
+        : undefined;
+      await host?.start();
+      if (host !== undefined) {
+        const wallStart = Date.now();
+        const monotonicStart = performance.now();
+        t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: wallStart });
+        t.mock.method(performance, 'now', () => monotonicStart + (Date.now() - wallStart));
+        const state = host.executionState;
+        const dispose = state.dispose.bind(state);
+        t.mock.method(state, 'dispose', async () => {
+          cleanupEntered.resolve();
+          await releaseCleanup.promise;
+          await dispose();
+        });
+      }
+      const restoreDeadlineAtMs = performance.now() + 10_000;
+      let shutdown;
+      let deadline;
+      let preserveWrites = 0;
+      // Fixture assertions run outside the Store's failure and retry handling.
+      const storeSignals = [];
+      const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
+      const runtimeOptions = {
         metrics,
         sourceQuiescenceChanged: () => {
           if (!windowControl || !runtime.isSafeToShutdown()) return;
@@ -168,9 +221,16 @@ for (const path of ['coordinator', 'shell', 'wide']) {
           });
           throw windowCleanupFailure;
         },
-        registration: { spotNodes: new Map([['mesh', {
-          spotFactoryRegistrations: { player: { relocation: { kind: 'recreate' } } }
-        }]]) },
+        registration: {
+          spotNodes: new Map([
+            [
+              'mesh',
+              {
+                spotFactoryRegistrations: { player: { relocation: { kind: 'recreate' } } }
+              }
+            ]
+          ])
+        },
         meshNode: () => ({
           status: () => ({ routingId: 'source', lifecycleGeneration: 1n }),
           sealSpotMessageFollowIngress: () => ({}),
@@ -182,12 +242,62 @@ for (const path of ['coordinator', 'shell', 'wide']) {
           }
         }),
         spotManager: () => ({
+          formalRemoteActorAdmissions: admissions,
           isSpotClosing: () => false,
           pendingSpotCloseDecision: () => undefined,
           completeRelocationSource: async () => {}
         }),
-        locationStore: () => ({ readAuthority: async () => primary })
-      });
+        locationStore: () => ({
+          ...relocationInventoryStore(),
+          async readAuthority(_key, storeSignal) {
+            if (shutdown !== undefined) {
+              // The read after Preserve releases authority already confirmed by settlement.
+              const settlementSignal =
+                preserveWrites === 0 ? runtime.options.shutdownDeadline() : undefined;
+              storeSignals.push(['readAuthority', storeSignal, settlementSignal]);
+            }
+            return storedAuthority;
+          },
+          async readOwnerLease(ownerId, storeSignal) {
+            storeSignals.push([
+              'readOwnerLease',
+              storeSignal,
+              runtime.options.shutdownDeadline?.()
+            ]);
+            return {
+              kind: 'found',
+              token: { ownerId, leaseGeneration: primary.ownerLeaseGeneration },
+              storeNow: new Date(0),
+              leaseExpiresAt: new Date(60_000)
+            };
+          },
+          async compareExchangeAuthority(_key, expected, mutation, storeSignal) {
+            if (sourceStops && mutation.relocation === undefined) {
+              storeSignals.push([
+                'compareExchangeAuthority',
+                storeSignal,
+                runtime.options.shutdownDeadline?.()
+              ]);
+              assert.equal(mutation.generationTransition, 'preserve');
+              preserveWrites += 1;
+            }
+            assert.equal(expected.value, storedAuthority.storeVersion.value);
+            storedAuthority = {
+              ...storedAuthority,
+              payload: mutation.payload,
+              relocation:
+                mutation.relocation === undefined
+                  ? storedAuthority.relocation
+                  : (mutation.relocation ?? undefined),
+              storeVersion: { value: `${storedAuthority.storeVersion.value}:cas` }
+            };
+            return { ...storedAuthority, kind: 'stored' };
+          }
+        })
+      };
+      const runtime =
+        host?.serviceRelocation ?? new ZLinkHostServiceRelocationRuntime(runtimeOptions);
+      if (host !== undefined) Object.assign(runtime.options, runtimeOptions);
       runtime.sendControl = async (
         _mesh,
         _rid,
@@ -206,8 +316,15 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         if (scenario.startsWith('preserve-request')) throw requestFailure;
         return { ...prepare, kind: 'ready', senderRole: 'target' };
       };
-      runtime.submitControlFrame = async () => {
+      runtime.submitControlFrame = async (_mesh, _rid, _frame, kind) => {
         if (scenario === 'shutdown') await runtime.dispose();
+        if (host !== undefined && kind === 'cutover') {
+          assert.ok(performance.now() + stopDeadlineMs < restoreDeadlineAtMs);
+          shutdown = host.shutdown({ deadlineMs: stopDeadlineMs }).then((result) => ({
+            result,
+            cleanupPhase: lifecycle.at(-1)
+          }));
+        }
       };
       const settle = runtime.settleSourceAuthority.bind(runtime);
       runtime.settleSourceAuthority = async (...args) => {
@@ -216,7 +333,7 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         if (scenario.startsWith('preserve') || scenario === 'window-preserve-cleanup')
           return 'source';
         if (scenario === 'missing') return 'lost';
-        if (scenario === 'shutdown') {
+        if (sourceStops) {
           return settle(...args);
         }
         if (scenario === 'cancel-without-preserve') {
@@ -268,20 +385,22 @@ for (const path of ['coordinator', 'shell', 'wide']) {
       const keepAlive = windowControl ? new MessageChannel() : undefined;
       keepAlive?.port1.on('message', () => {});
       try {
-        if (path === 'coordinator')
-          await runtime.runCoordinator(
-            'mesh',
-            target,
-            primary,
-            captured,
-            new Map([[key, primary]]),
-            signal.signal,
-            [],
-            undefined,
-            undefined,
-            metric
-          );
-        else {
+        if (path === 'coordinator') {
+          const relocate = () =>
+            runtime.runCoordinator(
+              'mesh',
+              target,
+              primary,
+              captured,
+              signal.signal,
+              [],
+              undefined,
+              host === undefined ? undefined : restoreDeadlineAtMs,
+              metric
+            );
+          if (host === undefined) await relocate();
+          else await host.admission.run('mesh', 'source relocation', relocate);
+        } else {
           const activation = {
             spotId: 'player',
             serial: new ZLinkSpotSerialTurnExecutor(),
@@ -321,11 +440,11 @@ for (const path of ['coordinator', 'shell', 'wide']) {
         failure = error;
         assert.ok(
           windowControl ||
+            sourceStops ||
             scenario.startsWith('preserve') ||
             [
               'preserve',
               'missing',
-              'shutdown',
               'shutdown-during-session-wait',
               'cleanup-error',
               'cancel-without-preserve'
@@ -335,14 +454,80 @@ for (const path of ['coordinator', 'shell', 'wide']) {
       } finally {
         keepAlive?.port1.close();
         keepAlive?.port2.close();
-        await runtime.dispose();
+        if (host === undefined) await runtime.dispose();
+        else {
+          try {
+            assert.ok(shutdown, 'cutover must start public shutdown');
+            const entered = await Promise.race([
+              cleanupEntered.promise.then(() => true),
+              shutdown.then(() => false)
+            ]);
+            assert.equal(entered, true, 'public shutdown must wait for execution state disposal');
+            deadline = runtime.options.shutdownDeadline();
+            assert.equal(deadline.aborted, false);
+            assert.equal(preserveWrites, 1, 'source authority must reach Preserve before cleanup');
+            assert.equal(sourceResumed, true, 'source must resume before cleanup');
+            assert.equal(lifecycle.at(-1), 'framework:stop');
+            if (expires) {
+              t.mock.timers.tick(stopDeadlineMs);
+              assert.equal(deadline.aborted, true, 'deadline must fire while disposal is held');
+            }
+          } finally {
+            releaseCleanup.resolve();
+            await host.stop();
+          }
+        }
+      }
+      if (sourceStops) {
+        assert.equal(preserveWrites, 1, 'source authority must reach Preserve');
+        assert.equal(storedAuthority.ownerId, primary.ownerId);
+        assert.equal(storedAuthority.authorityOwnerGeneration, primary.authorityOwnerGeneration);
+        if (host !== undefined) {
+          const { result, cleanupPhase } = await shutdown;
+          assert.equal(cleanupPhase, 'framework:stopped');
+          assert.equal(deadline.aborted, expires);
+          t.diagnostic(
+            `Preserve=${preserveWrites}, source resumed, deadline aborted=${deadline.aborted}, cleanup completed before shutdown returned, shutdown=${JSON.stringify(result)}`
+          );
+          assert.equal(
+            result.outcome,
+            expires
+              ? ZLinkFrameworkTerminationOutcome.ForceStopped
+              : ZLinkFrameworkTerminationOutcome.Stopped
+          );
+          assert.equal(
+            result.reason,
+            expires
+              ? ZLinkFrameworkTerminationReason.DeadlineExceeded
+              : ZLinkFrameworkTerminationReason.None
+          );
+          assert.equal(runtime.isSafeToShutdown(), true);
+        }
+      }
+      for (const [operation, actual, expected] of storeSignals) {
+        if (expected !== undefined) {
+          assert.ok(actual instanceof AbortSignal, `${operation} must receive a settlement signal`);
+          assert.notEqual(
+            actual,
+            expected,
+            `${operation} must receive the settlement-owned signal`
+          );
+          assert.ok(
+            !actual.aborted || expected.aborted,
+            `${operation} settlement signal must abort only with the stop deadline`
+          );
+        } else
+          assert.ok(
+            actual === undefined || (actual instanceof AbortSignal && !actual.aborted),
+            `${operation} must not be cancelled without a stop deadline`
+          );
       }
       const expected =
-        scenario.startsWith('preserve') || scenario === 'window-preserve-cleanup'
+        scenario.startsWith('preserve') || scenario === 'window-preserve-cleanup' || sourceStops
           ? scenario.includes('restore-failure') || scenario === 'preserve-stale-seal'
             ? 'failed'
             : 'aborted'
-          : scenario === 'shutdown' || scenario === 'shutdown-during-session-wait'
+          : scenario === 'shutdown-during-session-wait'
             ? 'shutdown'
             : ['missing', 'cancel-without-preserve', 'window-store-primary'].includes(scenario)
               ? 'failed'

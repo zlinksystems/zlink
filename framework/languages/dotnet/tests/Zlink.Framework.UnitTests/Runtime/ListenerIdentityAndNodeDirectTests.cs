@@ -226,9 +226,11 @@ public sealed class ListenerIdentityAndNodeDirectTests
     }
 
     [Fact]
-    public async Task Expected_route_rejection_is_logged_at_warning_with_both_endpoints()
+    public async Task FrameworkDiagnosticLogTests_Expected_route_rejection_completes_while_the_provider_is_blocked()
     {
-        var logger = new RecordingMeshNodeLogger();
+        var logger = new BlockingDiagnosticLogger<ZLinkManagedMeshNode>(
+            "Mesh peer admission rejected:"
+        );
         await using var context = Systems.Zlink.Zlink.CreateContext();
         await using var source = new ZLinkManagedMeshNode(context, "warning-mesh");
         await using var target = new ZLinkManagedMeshNode(context, "warning-mesh", logger: logger);
@@ -251,9 +253,16 @@ public sealed class ListenerIdentityAndNodeDirectTests
         );
 
         target.Start();
+        await using var monitor = target.OpenMonitor(MeshMonitorEventMask.PeerRejected);
+        async Task WaitForRejection()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Assert.True(await monitor.WaitAsync(timeout.Token));
+            Assert.Equal(MeshMonitorEventKind.PeerRejected, monitor.Recv(RecvFlags.DontWait)?.Kind);
+        }
         source.Start();
-
-        await WaitUntilAsync(() => logger.Entries.Any());
+        await logger.AssertDeliveredWhileCompletingAsync(WaitForRejection());
+        MessageFlowDeliveryTests.WaitForDelivery();
         var entry = Assert.Single(logger.Entries);
         Assert.Equal(LogLevel.Warning, entry.Level);
         Assert.Contains("reason=route_mismatch", entry.Message, StringComparison.Ordinal);
@@ -338,23 +347,5 @@ public sealed class ListenerIdentityAndNodeDirectTests
             IZLinkMessageContext context,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(new ProbeReply($"{request.Value}-reply"));
-    }
-
-    private sealed class RecordingMeshNodeLogger : ILogger<ZLinkManagedMeshNode>
-    {
-        internal ConcurrentQueue<(LogLevel Level, string Message)> Entries { get; } = new();
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter
-        ) => Entries.Enqueue((logLevel, formatter(state, exception)));
     }
 }

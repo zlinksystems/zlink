@@ -1,6 +1,6 @@
 // etcd Store wire oracle: common spec §3, checked against the shared golden vectors.
 const assert = require("node:assert/strict");
-const golden = require("../../framework/runtime/protocol/golden/location-store-etcd-v1.json");
+const golden = require("../../framework/runtime/wire/golden/location-store-etcd-v1.json");
 const MAX_TIME_MS = 9223372036854n;
 function keys(namespace) {
   const namespacePrefix = Buffer.from(`${namespace}\0`);

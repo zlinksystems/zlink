@@ -1,5 +1,6 @@
+import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
+import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import {
-  type RoutingId,
   ZLinkFrameworkException,
   ZLinkFrameworkRuntimeState,
   ZLinkObjectRole,
@@ -54,6 +55,7 @@ type ZLinkMeshDrainResult =
     };
 
 export interface ZLinkRouteMeshRuntimeCoordinatorOptions {
+  readonly diagnosticLease?: ZLinkDiagnosticLease;
   readonly meshNames: readonly string[];
   readonly meshOptions: ReadonlyMap<string, ZLinkSpotNodeOptions>;
   readonly meshNode: (meshName: string) => ZLinkBackendMeshNode | undefined;
@@ -122,119 +124,143 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
   }
 
   snapshot(meshName: string): ZLinkRouteMeshStatus {
-    const published = this.publishCurrentStatus(meshName, this.requireState(meshName));
-    if (published === undefined) throw routeNotFound(meshName);
-    return published;
+    return this.publishCurrentStatus(meshName, this.requireState(meshName));
   }
 
-  private buildSnapshot(meshName: string, sequence: bigint): ZLinkRouteMeshStatus {
-    const drain = this.requireState(meshName);
+  private projectSnapshot(
+    meshName: string,
+    drain: ZLinkMeshDrainState,
+    previous?: ZLinkRouteMeshStatus
+  ): ZLinkRouteMeshStatus | undefined {
     const node = this.options.meshNode(meshName);
-    if (node === undefined) throw routeNotFound(meshName);
-    const status = node.status();
+    const nativeState = node?.routeMeshState();
     const descriptor = this.options.meshNodeDescriptor?.(meshName);
-    const localPlacementCounts = this.options.localPlacementCounts?.(meshName);
-    // Active counts come only from this MeshNode's activation records (runtime monitoring §5);
-    // before the object managers exist nothing is active on it.
-    const populationCapacity =
-      descriptor === undefined
-        ? undefined
-        : {
-            ...descriptor.populationCapacity,
-            actors: {
-              ...descriptor.populationCapacity.actors,
-              active: localPlacementCounts?.activeActorCount ?? 0
-            },
-            spots: {
-              ...descriptor.populationCapacity.spots,
-              active: localPlacementCounts?.activeSpotCount ?? 0
-            }
-          };
-    const backendPeers = node.peers();
-    const peerChannels = backendPeers.map((peer) =>
-      peer.routingId === null
-        ? { names: [] as readonly string[], weights: [] as readonly number[] }
-        : node.peerChannels(peer.routingId, peer.lifecycleGeneration)
-    );
-    const peers = backendPeers.map((peer) => {
-      const state = peerState(peer.state);
-      return {
-        nodeRid: (peer.routingId === null ? '' : String(peer.routingId)) as RoutingId,
-        state,
-        unavailableReason: peerUnavailableReason(state)
-      };
-    });
-    const channels = Object.entries(this.options.meshOptions.get(meshName)?.meshChannels ?? {}).map(
-      ([channelName, channel]) => {
-        const readyMemberCount = BigInt(
-          peerChannels.filter(
-            (entry, index) =>
-              peers[index]?.state === ZLinkPeerState.Ready &&
-              entry.names.some(
-                (name, channelIndex) =>
-                  name === channelName && (entry.weights[channelIndex] ?? 0) > 0
-              )
-          ).length
-        );
-        const localWeight =
-          descriptor?.channelWeights[channelName] ?? channel.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
-        const readyTargetCount =
-          Number(readyMemberCount) + (channel.server === true && localWeight > 0 ? 1 : 0);
-        return { channelName, isReady: readyTargetCount > 0, readyTargetCount };
+    const counts = this.options.localPlacementCounts?.(meshName);
+    const activeActorCount = descriptor === undefined ? 0 : (counts?.activeActorCount ?? 0);
+    const activeSpotCount = descriptor === undefined ? 0 : (counts?.activeSpotCount ?? 0);
+    const hostState = this.options.hostState?.() ?? ZLinkFrameworkRuntimeState.Serving;
+    const hostReady = runtimeStateIsReady(hostState);
+    const channelOptions = this.options.meshOptions.get(meshName)?.meshChannels;
+    let channelCount = 0;
+    for (const name in channelOptions) {
+      if (Object.hasOwn(channelOptions, name)) channelCount++;
+    }
+    if (previous !== undefined && previous.channels.length !== channelCount) return undefined;
+
+    const channelNames = previous === undefined ? Object.keys(channelOptions ?? {}) : undefined;
+    // Only numeric counters are needed while reading the borrowed peer rows.
+    const readyMembers = channelCount === 0 ? undefined : new Float64Array(channelCount);
+    const peers: ZLinkRouteMeshStatus['peers'][number][] | undefined =
+      previous === undefined ? [] : undefined;
+    let readyPeerCount = 0;
+    const unavailableRequiredPeer = { value: false };
+    const peerCount = node?.visitRouteMeshPeers(previous?.peers, (index, nodeRid, nativePeer, advertised) => {
+      const state = peerState(nativePeer);
+      const unavailableReason = peerUnavailableReason(state);
+      if (previous === undefined) {
+        peers!.push({ nodeRid, state, unavailableReason });
+      } else {
+        const oldPeer = previous.peers[index];
+        if (index < 0 || index >= previous.peers.length || oldPeer.nodeRid !== nodeRid ||
+            oldPeer.state !== state ||
+            oldPeer.unavailableReason !== unavailableReason) return false;
       }
-    );
-    const backendTopologyState = backendState(status.state);
-    const hasUnavailableRequiredPeer = peers.some(
-      (peer) =>
-        peer.state === ZLinkPeerState.Connecting || peer.state === ZLinkPeerState.NotConnected
-    );
+      if (state === ZLinkPeerState.Ready) {
+        readyPeerCount++;
+        if (readyMembers !== undefined && advertised !== undefined) {
+          for (let channelIndex = 0; channelIndex < channelCount; channelIndex++) {
+            const name = previous?.channels[channelIndex]?.channelName ?? channelNames?.[channelIndex];
+            for (let advertisedIndex = 0; advertisedIndex < advertised.length; advertisedIndex++) {
+              const channel = advertised[advertisedIndex]!;
+              if (channel.name === name && channel.weight > 0) {
+                readyMembers[channelIndex]!++;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (state === ZLinkPeerState.Connecting || state === ZLinkPeerState.NotConnected) {
+        unavailableRequiredPeer.value = true;
+      }
+      return true;
+    }) ?? 0;
+    if (previous !== undefined && (previous.peers.length !== peerCount ||
+        previous.readyPeerCount !== readyPeerCount)) return undefined;
+
+    const backendTopologyState =
+      nativeState === undefined ? ZLinkTopologyState.Starting : backendState(nativeState);
     const localTopologyState =
       drain.state === ZLinkTopologyState.Ready ? backendTopologyState : drain.state;
-    const hostState = this.options.hostState?.() ?? ZLinkFrameworkRuntimeState.Serving;
     const hostTopologyState = topologyStateForHost(hostState, localTopologyState);
     const locationStoreHealthy = this.options.isLocationStoreHealthy?.() ?? true;
     const state =
       hostTopologyState === ZLinkTopologyState.Ready &&
-      (hasUnavailableRequiredPeer || !locationStoreHealthy)
+      (unavailableRequiredPeer.value || !locationStoreHealthy)
         ? ZLinkTopologyState.Degraded
         : hostTopologyState;
-    const hostReady = runtimeStateIsReady(hostState);
-    const objectRole = descriptor?.objectRole ?? ZLinkObjectRole.None;
-    const placementWeight = descriptor?.placementWeight ?? 0;
+    const terminal = topologyObservationIsTerminal(state);
+    const isReady = topologyRuntimeIsReady(hostState, state === ZLinkTopologyState.Ready ? 1 : 0);
     const capacityAvailable =
       descriptor !== undefined &&
-      populationCapacity !== undefined &&
       (this.options.activationAdmission?.hasHeadroom(meshName) ?? true) &&
-      (hasRemainingCapacity(populationCapacity.actors) ||
-        hasRemainingCapacity(populationCapacity.spots));
+      (hasRemainingCapacity(descriptor.populationCapacity.actors, activeActorCount) ||
+        hasRemainingCapacity(descriptor.populationCapacity.spots, activeSpotCount));
     const placementAvailable =
-      objectRole === ZLinkObjectRole.Server &&
-      placementWeight > 0 &&
+      descriptor?.objectRole === ZLinkObjectRole.Server &&
+      descriptor.placementWeight > 0 &&
       capacityAvailable &&
       locationStoreHealthy &&
       hostReady &&
       localTopologyState === ZLinkTopologyState.Ready;
-    const snapshot: ZLinkRouteMeshStatus = {
+    const placementReason = placementUnavailableReason(placementAvailable, hostState, locationStoreHealthy);
+    if (previous !== undefined && (
+      previous.state !== state ||
+      previous.isReady !== isReady ||
+      previous.placement.isAvailable !== placementAvailable ||
+      previous.placement.activeActorCount !== activeActorCount ||
+      previous.placement.activeSpotCount !== activeSpotCount ||
+      previous.placement.unavailableReason !== placementReason
+    )) return undefined;
+
+    const channels: ZLinkRouteMeshStatus['channels'][number][] | undefined =
+      previous === undefined ? [] : undefined;
+    let channelIndex = 0;
+    for (const channelName in channelOptions) {
+      if (!Object.hasOwn(channelOptions, channelName)) continue;
+      const channel = channelOptions[channelName]!;
+      const localWeight =
+        descriptor?.channelWeights[channelName] ?? channel.weight ?? ZLINK_DEFAULT_PUBLIC_WEIGHT;
+      const readyTargetCount = readyMembers![channelIndex]! +
+        (node !== undefined && channel.server === true && localWeight > 0 ? 1 : 0);
+      const channelReady = hostReady && readyTargetCount > 0;
+      if (previous === undefined) {
+        channels!.push({ channelName, isReady: channelReady, readyTargetCount });
+      } else {
+        const oldChannel = previous.channels[channelIndex]!;
+        if (oldChannel.channelName !== channelName || oldChannel.isReady !== channelReady ||
+            oldChannel.readyTargetCount !== readyTargetCount) return undefined;
+      }
+      channelIndex++;
+    }
+    if (previous !== undefined) return previous;
+    const projected: ZLinkRouteMeshStatus = {
       meshName,
       state,
-      isReady: topologyRuntimeIsReady(hostState, state === ZLinkTopologyState.Ready ? 1 : 0),
-      readyPeerCount: peers.filter((peer) => peer.state === ZLinkPeerState.Ready).length,
-      channels: hostReady ? channels : channels.map((channel) => ({ ...channel, isReady: false })),
-      peers,
+      isReady,
+      readyPeerCount,
+      peers: peers!,
+      channels: channels!,
       placement: {
         isAvailable: placementAvailable,
-        activeActorCount: populationCapacity?.actors.active ?? 0,
-        activeSpotCount: populationCapacity?.spots.active ?? 0,
-        unavailableReason: placementUnavailableReason(
-          placementAvailable,
-          hostState,
-          locationStoreHealthy
-        )
+        activeActorCount,
+        activeSpotCount,
+        unavailableReason: placementReason
       },
-      sequence,
+      sequence: 0n,
       observedAt: new Date()
     };
-    return snapshot;
+    return terminal ? terminalSnapshot(projected, state) : projected;
   }
 
   observe(
@@ -270,15 +296,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       const published = state.lastSnapshot;
       if (published !== undefined && topologyObservationIsTerminal(published.state)) continue;
       const current = published ?? this.publishCurrentStatus(meshName, state);
-      if (current === undefined) {
-        for (const observer of [...state.observers]) observer.close();
-      } else {
-        this.publishSnapshot(
-          meshName,
-          state,
-          terminalSnapshot(current, ZLinkTopologyState.Stopped)
-        );
-      }
+      this.publishSnapshot(meshName, state, terminalSnapshot(current, ZLinkTopologyState.Stopped));
     }
   }
 
@@ -394,6 +412,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       throw new TypeError('Relocation deadlineMs must be greater than zero.');
     }
     const entries = [...this.states.entries()];
+    const lease = this.options.diagnosticLease?.();
     const deadline = new AbortController();
     const timer = setTimeout(
       () => deadline.abort(createDeadlineExceededError('Relocation deadline exceeded.')),
@@ -408,9 +427,12 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       this.hostRetiringPrepared = false;
       return { kind: 'drained' };
     } catch (error) {
-      const classified = drainFailureReason(error);
+      const classified = drainFailureReason(error, lease);
       if (isRelocationDebugEnabled()) {
-        console.error('[zlink.runtime.relocation.drain_failed]', classified, error);
+        logDiagnostic(lease, 'error', 'relocation', '[zlink.runtime.relocation.drain_failed]', {
+          detail: { reason: classified },
+          error
+        });
       }
       const reason: ZLinkDrainForceReason = deadline.signal.aborted
         ? 'deadline_exceeded'
@@ -462,7 +484,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       result = { kind: 'drained' };
       this.transition(meshName, state, ZLinkTopologyState.Stopped);
     } catch (error) {
-      const classified = drainFailureReason(error);
+      const classified = drainFailureReason(error, this.options.diagnosticLease?.());
       const reason: ZLinkDrainForceReason =
         classified !== 'teardown_failed'
           ? classified
@@ -523,7 +545,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
         this.transition(meshName, state, ZLinkTopologyState.Stopped);
       }
     } catch (error) {
-      const classified = drainFailureReason(error);
+      const classified = drainFailureReason(error, this.options.diagnosticLease?.());
       const reason: ZLinkDrainForceReason =
         classified !== 'teardown_failed'
           ? classified
@@ -604,7 +626,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
         this.transition(meshName, state, ZLinkTopologyState.Stopped);
       }
     } catch (error) {
-      const classified = drainFailureReason(error);
+      const classified = drainFailureReason(error, this.options.diagnosticLease?.());
       const reason: ZLinkDrainForceReason =
         classified !== 'teardown_failed'
           ? classified
@@ -636,16 +658,10 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
   private transition(meshName: string, state: ZLinkMeshDrainState, next: ZLinkTopologyState): void {
     if (state.state === next) return;
     state.state = next;
-    const published = this.publishCurrentStatus(meshName, state);
-    if (topologyObservationIsTerminal(next) && published === undefined) {
-      for (const observer of [...state.observers]) observer.close();
-    }
+    this.publishCurrentStatus(meshName, state);
   }
 
-  private publishCurrentStatus(
-    meshName: string,
-    state: ZLinkMeshDrainState
-  ): ZLinkRouteMeshStatus | undefined {
+  private publishCurrentStatus(meshName: string, state: ZLinkMeshDrainState): ZLinkRouteMeshStatus {
     const published = state.lastSnapshot;
     if (published !== undefined && topologyObservationIsTerminal(published.state)) return published;
     const desired = topologyObservationIsTerminal(state.state)
@@ -657,15 +673,9 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
     if (published !== undefined && topologyObservationIsTerminal(desired)) {
       return this.publishSnapshot(meshName, state, terminalSnapshot(published, desired));
     }
-    if (this.options.meshNode(meshName) === undefined) return undefined;
-    const current = this.buildSnapshot(meshName, published?.sequence ?? 0n);
-    return this.publishSnapshot(
-      meshName,
-      state,
-      topologyObservationIsTerminal(current.state)
-        ? terminalSnapshot(current, current.state)
-        : current
-    );
+    const current =
+      this.projectSnapshot(meshName, state, published) ?? this.projectSnapshot(meshName, state)!;
+    return current === published ? published : this.publishSnapshot(meshName, state, current);
   }
 
   private publishSnapshot(
@@ -674,8 +684,20 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
     current: ZLinkRouteMeshStatus
   ): ZLinkRouteMeshStatus {
     const published = state.lastSnapshot;
-    if (published !== undefined && samePublicRouteMeshStatus(published, current)) return published;
-    const next = { ...current, sequence: (published?.sequence ?? 0n) + 1n, observedAt: new Date() };
+    const observedAt = Date.now();
+    current.peers.forEach(Object.freeze);
+    current.channels.forEach(Object.freeze);
+    const next = Object.freeze({
+      ...current,
+      peers: Object.freeze(current.peers),
+      channels: Object.freeze(current.channels),
+      placement: Object.freeze(current.placement),
+      sequence: (published?.sequence ?? 0n) + 1n,
+      // Runtime monitoring 6: a returned status stays read-only. Object.freeze does not stop
+      // Date setters (setTime and the rest), so the published time is kept as a number and
+      // every read gets its own Date; a caller changing that copy cannot change the status.
+      get observedAt() { return new Date(observedAt); }
+    });
     state.lastSnapshot = next;
     for (const observer of [...state.observers]) this.publishStatus(meshName, observer, next);
     return next;
@@ -740,40 +762,6 @@ function terminalSnapshot(
   };
 }
 
-function samePublicRouteMeshStatus(
-  left: ZLinkRouteMeshStatus,
-  right: ZLinkRouteMeshStatus
-): boolean {
-  return (
-    left.meshName === right.meshName &&
-    left.state === right.state &&
-    left.isReady === right.isReady &&
-    left.readyPeerCount === right.readyPeerCount &&
-    left.placement.isAvailable === right.placement.isAvailable &&
-    left.placement.activeActorCount === right.placement.activeActorCount &&
-    left.placement.activeSpotCount === right.placement.activeSpotCount &&
-    left.placement.unavailableReason === right.placement.unavailableReason &&
-    left.channels.length === right.channels.length &&
-    left.channels.every((channel, index) => {
-      const other = right.channels[index]!;
-      return (
-        channel.channelName === other.channelName &&
-        channel.isReady === other.isReady &&
-        channel.readyTargetCount === other.readyTargetCount
-      );
-    }) &&
-    left.peers.length === right.peers.length &&
-    left.peers.every((peer, index) => {
-      const other = right.peers[index]!;
-      return (
-        peer.nodeRid === other.nodeRid &&
-        peer.state === other.state &&
-        peer.unavailableReason === other.unavailableReason
-      );
-    })
-  );
-}
-
 function placementUnavailableReason(
   available: boolean,
   hostState: ZLinkFrameworkRuntimeState,
@@ -815,11 +803,10 @@ function topologyStateForHost(
 }
 
 function hasRemainingCapacity(capacity: {
-  readonly active: number;
   readonly limit: number;
   readonly reserved?: number;
-}): boolean {
-  return capacity.limit === 0 || capacity.active + (capacity.reserved ?? 0) < capacity.limit;
+}, active: number): boolean {
+  return capacity.limit === 0 || active + (capacity.reserved ?? 0) < capacity.limit;
 }
 
 export class ZLinkDrainingStatePublishError extends Error {
@@ -866,7 +853,7 @@ function backendState(state: MeshNodeRuntimeState): ZLinkTopologyState {
   }
 }
 
-function peerState(state: MeshPeerRuntimeState): ZLinkPeerState {
+function peerState(state: number): ZLinkPeerState {
   switch (state) {
     case MeshPeerRuntimeState.Serving:
       return ZLinkPeerState.Ready;
@@ -894,10 +881,17 @@ function peerUnavailableReason(state: ZLinkPeerState): ZLinkTopologyReason | und
   }
 }
 
-function drainFailureReason(error: unknown): ZLinkDrainForceReason {
+function drainFailureReason(
+  error: unknown,
+  lease: ZLinkTelemetryLease | undefined
+): ZLinkDrainForceReason {
   if (isStructuralGuardEnabled()) {
     const pending = debugPendingWorkNames();
-    if (pending.length > 0) console.error('[zlink.runtime.drain.pending]', pending);
+    if (pending.length > 0) {
+      logDiagnostic(lease, 'error', 'shutdown', '[zlink.runtime.drain.pending]', {
+        detail: { pending }
+      });
+    }
   }
   if (error instanceof ZLinkDrainingStatePublishError) return 'drain_state_publish_failed';
   if (

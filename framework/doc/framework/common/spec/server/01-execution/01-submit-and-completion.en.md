@@ -80,6 +80,10 @@ set by the per-language interface in §16.
 
 Verification uses the completion representations and outcomes actually exposed by Framework terminators to check that shared state does not contaminate results already returned for other calls or results of later calls. It does not require the Framework to expose a `Backpressured` result.
 
+**Concurrent submission from several application threads.** Different calls may be submitted at the same time from any application thread; the Framework puts no lock shared between calls on the submission path and completes each call independently (the same as the binding's concurrent send rule). When several threads submit the same call's terminal at the same time, exactly one submission is admitted and the others end with `InvalidOperation`. Whether that failure is a synchronous exception or a failed completion representation is decided by the language interface in §16.
+
+**The same receive result object is never used by two concurrent recvs.** Each socket's receiving is owned by one ingress owner ([Messaging Hot Path "4.4"](08-messaging-hot-path.en.md#44-placing-the-execution-resource--handing-off-the-receive-role)), and that role is handed over exclusively, so inside the Framework two recvs never overlap on the same binding result object (`Received`, `StreamPacket`, and so on). This holds for every language runtime, Python included.
+
 The layer returning the completion representation owns its isolation. [Cancellation and shutdown §3](03-cancellation-and-shutdown.en.md#3-handling-the-cancellation-race) owns the boundaries between cancellation of Framework queue waits, caller-wait cancellation of binding operations, and late-completion cleanup. Isolating a returned representation must not remove the cancellation connection of a pending stage that supports cancellation or introduce binding operation state, registries, or resubmission logic into the Framework.
 
 **Asynchronous results completed by the application, and bounded observation.** The application can create an asynchronous result that an external event completes, and can observe that result for a bounded time on an application thread.
@@ -510,6 +514,11 @@ readiness waits, and admission (HWM) waits — they read the same absolute deadl
 ([§9](#9-request-completion--the-completion-race-and-timeout-budget)) from the entry, and expiry is decided by the
 operation owner's deadline index.
 
+**A call that must learn from authority which mesh owns the entry may create the entry after the mesh is determined.**
+The authority reads and waits before that point also finish within the remaining time of the same absolute deadline
+fixed when the request entered. No entry exists in this interval, so one per-request cancellation means carrying that
+deadline may be used; it is not used after the entry is created.
+
 The state splits in two.
 
 | State | Class | Ownership and rule |
@@ -582,7 +591,9 @@ context, such as on an application thread, and has no lane to return to, the com
 asynchronous resumptions that the Framework delivers follow the new-execution-turn conditions above and the
 execution-resource placement in Messaging Hot Path "4.4".
 
-Value conversion and resource cleanup for internal results are not application callback delivery. Callbacks and suspended continuations delivered by the Framework follow this section's new execution turn regardless of whether the result settles immediately. Directly consuming an already completed value or registering dependent actions on a language completion representation follows that language API's contract. The thread on which a synchronous blocking wait returns also follows that language API's contract.
+**Python asyncio completion representations.** The Python runtime creates the `asyncio.Future` on the **running event loop at that moment** of the coroutine that submitted the asynchronous terminal (it doesn't use a loop captured at runtime start). Completion is posted to that loop through its thread-safe entry point (`call_soon_threadsafe`) and settled in a new execution turn; even when the thread settling the completion is that loop's thread, it isn't completed inline. Calling a synchronous blocking terminal on that event loop thread fails with `InvalidOperation`, because the Framework completion would have to be delivered to that same loop and would deadlock (the same reason as Node.js in §4.1).
+
+Value conversion and resource cleanup for internal results are not application callback delivery. Callbacks and suspended continuations delivered by the Framework follow this section's new execution turn regardless of whether the result settles immediately. Directly consuming an already completed value or registering dependent actions on a language completion representation follows that language API's contract. The thread on which a synchronous blocking wait returns also follows that language API's contract. However, the Framework completes a language completion representation returned by a public API (including Request and Send results and Actor and Spot lifecycle results such as Create, GetOrCreate, and Destroy) in this section's new execution turn. It doesn't complete it directly on the call stack that processes a Store or transport response, or on that client's I/O thread. Dependent actions that the application registers directly on that representation therefore don't hold an infrastructure execution resource.
 
 **Putting a completion callback on the dispatcher cannot fail.** The dispatcher has no limit.
 Nothing rejects a request for lack of a slot, and nothing throws away the completion of a

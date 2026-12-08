@@ -12,7 +12,7 @@ using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests;
 
-public sealed class SessionActorCoordinatorTests
+public sealed partial class SessionActorCoordinatorTests
 {
     [Theory]
     [InlineData(false, 0)]
@@ -173,15 +173,17 @@ public sealed class SessionActorCoordinatorTests
     }
 
     [Fact]
-    public async Task BindingAbsent_records_are_per_participant_expire_and_do_not_route_new_bindings()
+    public async Task FrameworkDiagnosticLogTests_BindingAbsent_records_are_per_participant_expire_and_do_not_route_new_bindings()
     {
         var time = new ControllableTimeProvider();
-        var logger = new SessionRouteLoggerFactory();
+        var logger = new BlockingDiagnosticLogger<ZLinkSessionActorBindingTable>(
+            "late_session_route_update "
+        );
         var table = new ZLinkSessionActorBindingTable(
             TimeSpan.FromSeconds(30),
             TimeSpan.FromMilliseconds(17),
             time,
-            logger: logger.CreateLogger("bindingAbsent")
+            logger: logger
         );
         var runtime = CreateRuntime();
         var context = CreateSessionContext(runtime, "absent-current");
@@ -219,7 +221,11 @@ public sealed class SessionActorCoordinatorTests
         );
         Assert.Equal(absent, await table.SealCanonicalRouteAsync(seal, CancellationToken.None));
         var late = BindingAbsentAbort(seal);
-        Assert.False(await table.RouteCanonicalAsync(late, default));
+        var rejected = Task.Run(async () => await table.RouteCanonicalAsync(late, default));
+        var log = await logger.AssertDeliveredWhileCompletingAsync(rejected);
+        Assert.False(await rejected);
+        Assert.Equal(LogLevel.Warning, log.Level);
+        Assert.Equal(new EventId(28002, "late_session_route_update"), log.EventId);
         Assert.NotNull(await table.GetBindingAsync("absent-actor", "binding-6"));
         Assert.NotNull(await table.SealCanonicalRouteAsync(other, CancellationToken.None));
         Assert.True(await table.RouteCanonicalAsync(BindingAbsentAbort(other), default));
@@ -230,29 +236,25 @@ public sealed class SessionActorCoordinatorTests
             await table.SealCanonicalRouteAsync(seal, CancellationToken.None)
         );
         Assert.False(await table.RouteCanonicalAsync(late, default));
-        Assert.Contains(
-            logger.Entries,
-            entry =>
-                entry.Level == LogLevel.Warning
-                && entry.Message.StartsWith("late_session_route_update ", StringComparison.Ordinal)
-        );
         await table.ResetGenerationAsync();
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task Closed_seal_retries_are_ignored_until_next_seal_or_binding_removal(
+    public async Task FrameworkDiagnosticLogTests_Closed_seal_retries_are_ignored_until_next_seal_or_binding_removal(
         bool commit
     )
     {
         var time = new ControllableTimeProvider();
-        var logger = new SessionRouteLoggerFactory();
+        var logger = new BlockingDiagnosticLogger<ZLinkSessionActorBindingTable>(
+            "late_session_relocation_seal "
+        );
         var table = new ZLinkSessionActorBindingTable(
             TimeSpan.FromSeconds(30),
             TimeSpan.FromMilliseconds(17),
             time,
-            logger: logger.CreateLogger("closed-seal")
+            logger: logger
         );
         var runtime = CreateRuntime();
         var context = CreateSessionContext(runtime, "closed-current");
@@ -288,7 +290,13 @@ public sealed class SessionActorCoordinatorTests
                 new(RoutingId.From("new-actor-owner"), 4, "actors", 14, 18)
             )
         );
-        Assert.Null(await table.SealCanonicalRouteAsync(seal, CancellationToken.None));
+        var retry = Task.Run(async () =>
+            await table.SealCanonicalRouteAsync(seal, CancellationToken.None)
+        );
+        var log = await logger.AssertDeliveredWhileCompletingAsync(retry);
+        Assert.Null(await retry);
+        Assert.Equal(LogLevel.Warning, log.Level);
+        Assert.Equal(new EventId(28003, "late_session_relocation_seal"), log.EventId);
         await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await table.SealCanonicalRouteAsync(
                 seal with
@@ -297,15 +305,6 @@ public sealed class SessionActorCoordinatorTests
                 },
                 CancellationToken.None
             )
-        );
-        Assert.Contains(
-            logger.Entries,
-            entry =>
-                entry.Level == LogLevel.Warning
-                && entry.Message.StartsWith(
-                    "late_session_relocation_seal ",
-                    StringComparison.Ordinal
-                )
         );
         Assert.Equal(0, time.ActiveTimerCount);
         var next = seal with
@@ -2102,14 +2101,14 @@ public sealed class SessionActorCoordinatorTests
             "target-owner-canonical-push",
             TimeSpan.FromMinutes(5)
         );
-        _ = Assert.IsType<ZLinkAuthoritySnapshot>(
+        var previousTarget = Assert.IsType<ZLinkAuthoritySnapshot>(
             await AuthorityLocationTestFixture.PublishActorAsync(
                 store,
                 new ZLinkResolvedActorLocation(
                     "actors",
-                    "actor-route-canonical-primer",
+                    "actor-route-canonical",
                     "player",
-                    new ActorRef("actor-route-canonical-primer", 1, "actors", targetNode),
+                    new ActorRef("actor-route-canonical", 1, "actors", targetNode),
                     targetNode,
                     targetNodeGeneration,
                     "entry:canonical-target",
@@ -2121,6 +2120,13 @@ public sealed class SessionActorCoordinatorTests
                     default,
                     0
                 )
+            )
+        );
+        Assert.IsType<ZLinkAuthorityCompareExchangeResult.Deleted>(
+            await store.CompareExchangeAuthorityAsync(
+                ZLinkAuthorityKeyCodec.EncodeActor("actor-route-canonical"),
+                previousTarget.StoreVersion,
+                new ZLinkAuthorityMutation.Delete()
             )
         );
         var targetAuthoritySnapshot = Assert.IsType<ZLinkAuthoritySnapshot>(
@@ -2311,6 +2317,7 @@ public sealed class SessionActorCoordinatorTests
             CancellationToken.None
         );
 
+        MessageFlowDeliveryTests.WaitForDelivery();
         Assert.Equal(
             2,
             loggerFactory.Entries.Count(entry =>

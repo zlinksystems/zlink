@@ -12,10 +12,12 @@ import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
+import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSurface;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRequestMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.messaging.ZLinkMessagePayloads;
@@ -39,6 +41,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 
 final class ZLinkBoundActor implements ZLinkSessionActor {
     static final int MAX_ACTOR_SLOT = 0xffff;
@@ -51,7 +54,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
     private final ZLinkMessageSerializer serializer;
     private final long bindingToken;
     private final ZLinkSessionDisconnected disconnectIdentity;
-    private final int actorSlot;
+    private final ZLinkSessionActorsRuntime.ActorSlot actorSlot;
     private final ZLinkSessionActorsRuntime.LocalActorDispatcher localActorDispatcher;
     private final boolean nativeSessionRelayAttached;
     private final ZLinkStreamCodec defaultCodec;
@@ -60,7 +63,8 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
     private final BooleanSupplier currentBinding;
     private final ZLinkSessionActorsRuntime.IngressAdmission ingressAdmission;
     private final ZLinkRelayMetadataPolicy metadataPolicy;
-    private Runnable unbindListener = () -> {};
+    private Supplier<CompletionStage<Void>> unbindListener =
+            () -> CompletableFuture.completedFuture(null);
     private volatile boolean nativeRebound;
     private CompletableFuture<Void> disconnect;
 
@@ -74,7 +78,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
             ZLinkMessageSerializer serializer,
             long bindingToken,
             ZLinkSessionDisconnected disconnectIdentity,
-            int actorSlot,
+            ZLinkSessionActorsRuntime.ActorSlot actorSlot,
             ZLinkSessionActorsRuntime.LocalActorDispatcher localActorDispatcher,
             boolean nativeSessionRelayAttached,
             ZLinkStreamCodec defaultCodec,
@@ -95,7 +99,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         if (disconnectIdentity.bindingGeneration() <= 0) {
             throw new IllegalArgumentException("bound Session binding generation must be positive");
         }
-        if (actorSlot <= 0 || actorSlot > MAX_ACTOR_SLOT) {
+        if (actorSlot.number() <= 0 || actorSlot.number() > MAX_ACTOR_SLOT) {
             throw new IllegalArgumentException(
                     "bound Session Actor slot must be in 1.." + MAX_ACTOR_SLOT);
         }
@@ -110,45 +114,6 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                 ingressAdmission == null ? operation -> operation.apply(0) : ingressAdmission;
         this.metadataPolicy =
                 metadataPolicy == null ? ZLinkRelayMetadataPolicy.EMPTY : metadataPolicy;
-    }
-
-    ZLinkBoundActor(
-            ZLinkBackendStreamSocket stream,
-            RoutingId sessionRid,
-            ZLinkBackendActorRef ref,
-            String meshName,
-            Optional<ZLinkActor> managedActor,
-            ZLinkActorRuntime actors,
-            ZLinkMessageSerializer serializer,
-            long bindingToken,
-            ZLinkSessionDisconnected disconnectIdentity,
-            ZLinkSessionActorsRuntime.LocalActorDispatcher localActorDispatcher,
-            boolean nativeSessionRelayAttached,
-            ZLinkStreamCodec defaultCodec,
-            ZLinkSessionRelayHeaders relayHeaders,
-            ZLinkMessageFlowTracer flow,
-            BooleanSupplier currentBinding,
-            ZLinkSessionActorsRuntime.IngressAdmission ingressAdmission,
-            ZLinkRelayMetadataPolicy metadataPolicy) {
-        this(
-                stream,
-                sessionRid,
-                ref,
-                meshName,
-                managedActor,
-                actors,
-                serializer,
-                bindingToken,
-                disconnectIdentity,
-                1,
-                localActorDispatcher,
-                nativeSessionRelayAttached,
-                defaultCodec,
-                relayHeaders,
-                flow,
-                currentBinding,
-                ingressAdmission,
-                metadataPolicy);
     }
 
     @Override
@@ -186,7 +151,11 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
     }
 
     int actorSlot() {
-        return actorSlot;
+        return actorSlot.number();
+    }
+
+    int udpGeneration() {
+        return actorSlot.udpGeneration();
     }
 
     CompletionStage<Void> prepareNativeActorRoute(
@@ -217,8 +186,8 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         rebindNativeActor(targetActor);
     }
 
-    void setUnbindListener(Runnable unbindListener) {
-        this.unbindListener = unbindListener == null ? () -> {} : unbindListener;
+    void setUnbindListener(Supplier<CompletionStage<Void>> unbindListener) {
+        this.unbindListener = Objects.requireNonNull(unbindListener, "unbindListener");
     }
 
     @Override
@@ -242,8 +211,9 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                     new IllegalStateException(
                             "Session actor relay requires an active stream dispatch."));
         }
-        ZLinkStreamHeader header = metadataPolicy.sessionToActor(currentHeader.get());
-        traceRelay(header);
+        ZLinkStreamHeader requestHeader = currentHeader.orElseThrow();
+        ZLinkStreamHeader header = metadataPolicy.sessionToActor(requestHeader);
+        traceRelay(header, null);
         Message message = ZLinkMessagePayloads.message(payload, serializer);
         byte[] payloadBytes = message.toByteArray();
         message.close();
@@ -253,63 +223,90 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                             if (managedActor.isPresent()
                                     && localActorDispatcher != null
                                     && !nativeRebound) {
-                                return relayLocal(header, payloadBytes, sourceSessionSequence);
+                                return relayLocal(
+                                        requestHeader, header, payloadBytes, sourceSessionSequence);
                             }
                             return relayUsingStoredBinding(
-                                    header, payloadBytes, sourceSessionSequence);
+                                    requestHeader, header, payloadBytes, sourceSessionSequence);
                         });
+        if (flow != null && flow.dispatchErrorsEnabled()) {
+            submission =
+                    submission.whenComplete(
+                            (ignored, failure) -> {
+                                Throwable cause = failure;
+                                while (cause instanceof CompletionException
+                                        && cause.getCause() != null) {
+                                    cause = cause.getCause();
+                                }
+                                if (cause
+                                        instanceof
+                                        ZLinkSessionActorsRuntime.RelayBindingUnavailable) {
+                                    traceRelay(header, cause);
+                                }
+                            });
+        }
         return header.requestSequence().isPresent()
                 ? submission
                 : ZLinkOneWayCalls.adaptOneWay(submission);
     }
 
-    private void traceRelay(ZLinkStreamHeader header) {
-        ZLinkMessageFlowTracer.TracePoint tracePoint =
-                flow == null ? null : flow.begin(ZLinkMessageFlowOutcome.SENT);
+    private void traceRelay(ZLinkStreamHeader header, Throwable failure) {
+        ZLinkMessageFlowOutcome phase =
+                failure == null ? ZLinkMessageFlowOutcome.SENT : ZLinkMessageFlowOutcome.DROPPED;
+        ZLinkMessageFlowTracer.TracePoint tracePoint = flow == null ? null : flow.begin(phase);
         if (tracePoint == null) {
             return;
         }
         tracePoint.trace(
                 new ZLinkMessageFlowEvent(
-                        ZLinkMessageFlowOutcome.SENT,
-                        ZLinkDispatchErrorSurface.SPOT_ACTOR,
-                        header.requestSequence().isPresent()
-                                ? ZLinkDispatchMessageKind.ACTOR_REQUEST
-                                : ZLinkDispatchMessageKind.ACTOR_SEND,
-                        header.packetName(),
-                        null,
-                        null,
-                        header.correlationId().orElse(null),
-                        null,
-                        null,
-                        ref.actorId(),
-                        null,
-                        null,
-                        null,
-                        null,
-                        null,
-                        header.flowId().orElse(null),
-                        header.flowOrigin().orElse(null)));
+                                phase,
+                                ZLinkDispatchErrorSurface.SPOT_ACTOR,
+                                header.requestSequence().isPresent()
+                                        ? ZLinkDispatchMessageKind.ACTOR_REQUEST
+                                        : ZLinkDispatchMessageKind.ACTOR_SEND,
+                                header.packetName(),
+                                null,
+                                null,
+                                header.correlationId().orElse(null),
+                                null,
+                                null,
+                                ref.actorId(),
+                                null,
+                                failure == null ? null : ZLinkDispatchErrorReason.STALE_TARGET,
+                                null,
+                                failure == null ? null : failure.getClass().getName(),
+                                failure == null ? null : failure.getMessage(),
+                                header.flowId().orElse(null),
+                                header.flowOrigin().orElse(null))
+                        .withStreamSessionId(sessionRid.toHex()));
     }
 
     private CompletionStage<Void> relayLocal(
-            ZLinkStreamHeader header, byte[] payloadBytes, long sourceSessionSequence) {
+            ZLinkStreamHeader requestHeader,
+            ZLinkStreamHeader header,
+            byte[] payloadBytes,
+            long sourceSessionSequence) {
         if (localActorDispatcher == null) {
             return CompletableFuture.failedFuture(
                     new ZLinkConfigurationException(
                             "local actor dispatch requires a Spot runtime"));
         }
         Message payload = Message.from(payloadBytes);
-        ZLinkRequestMetrics.Series metric =
-                header.requestSequence().isPresent() ? ZLinkRequestMetrics.actor(meshName) : null;
+        boolean request = header.requestSequence().isPresent();
+        ZLinkRequestMetrics.Series metric = request ? ZLinkRequestMetrics.actor(meshName) : null;
         long started =
                 metric != null && ZLinkRequestMetrics.durationEnabled()
                         ? System.nanoTime()
                         : ZLinkRequestMetrics.NO_START;
         ZLinkRequestMetrics.start(metric);
-        CompletionStage<Optional<ZLinkSessionActorsRuntime.LocalActorReply>> request;
+        var submitted =
+                request
+                        ? new java.util.concurrent.atomic.AtomicReference<CompletionStage<Void>>(
+                                CompletableFuture.completedFuture(null))
+                        : null;
+        CompletionStage<Void> dispatch;
         try {
-            request =
+            dispatch =
                     localActorDispatcher.dispatch(
                             ref,
                             ref.nodeRid(),
@@ -317,30 +314,27 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                             bindingGeneration(),
                             sourceSessionSequence,
                             header,
-                            payload);
-        } catch (RuntimeException failure) {
+                            payload,
+                            request
+                                    ? reply ->
+                                            submitted.set(replyLocal(requestHeader, header, reply))
+                                    : reply -> reply.payload().close());
+        } catch (RuntimeException | Error failure) {
             payload.close();
             completeRequest(metric, started, failure);
             throw failure;
         }
-        // The actor request terminal precedes forwarding its independent
-        // serialized reply to the STREAM session.
-        request.whenComplete(
-                (ignored, failure) -> {
-                    payload.close();
-                    completeRequest(metric, started, failure);
-                });
-        return request.thenCompose(
-                reply -> {
-                    if (reply.isEmpty()) {
-                        return CompletableFuture.completedFuture(null);
-                    }
-                    return replyLocal(header, reply.get());
-                });
+        return request
+                ? dispatch.whenComplete(
+                                (ignored, failure) -> completeRequest(metric, started, failure))
+                        .thenCompose(ignored -> submitted.get())
+                : dispatch;
     }
 
     private CompletionStage<Void> replyLocal(
-            ZLinkStreamHeader header, ZLinkSessionActorsRuntime.LocalActorReply reply) {
+            ZLinkStreamHeader requestHeader,
+            ZLinkStreamHeader header,
+            ZLinkSessionActorsRuntime.LocalActorReply reply) {
         ZLinkFrameworkMultipartView retained = ZLinkFrameworkMultipartView.owned(reply.payload());
         if (header.requestSequence().isEmpty()) {
             retained.close();
@@ -358,7 +352,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                                     EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
                                     header.packetName(),
                                     Map.of())
-                            .withActorSlot(actorSlot);
+                            .withActorSlot(actorSlot());
         } catch (RuntimeException | Error failure) {
             retained.close();
             throw failure;
@@ -373,13 +367,17 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
             retained.close();
             throw failure;
         }
-        return submission.whenComplete((ignored, failure) -> retained.close());
+        return completeRelayReply(submission, requestHeader, retained::close);
     }
 
     private CompletionStage<Void> relayUsingStoredBinding(
-            ZLinkStreamHeader header, byte[] payloadBytes, long sourceSessionSequence) {
+            ZLinkStreamHeader requestHeader,
+            ZLinkStreamHeader header,
+            byte[] payloadBytes,
+            long sourceSessionSequence) {
         if (header.requestSequence().isPresent()) {
-            return requestUsingStoredBinding(header, payloadBytes, sourceSessionSequence);
+            return requestUsingStoredBinding(
+                    requestHeader, header, payloadBytes, sourceSessionSequence);
         }
         Message payloadPart = Message.from(payloadBytes);
         CompletionStage<Void> submission;
@@ -400,7 +398,10 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
     }
 
     private CompletionStage<Void> requestUsingStoredBinding(
-            ZLinkStreamHeader requestHeader, byte[] payloadBytes, long sourceSessionSequence) {
+            ZLinkStreamHeader originalHeader,
+            ZLinkStreamHeader requestHeader,
+            byte[] payloadBytes,
+            long sourceSessionSequence) {
         Message payloadPart = Message.from(payloadBytes);
         ZLinkRequestMetrics.Series metric = ZLinkRequestMetrics.actor(meshName);
         long started =
@@ -429,7 +430,7 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                     payloadPart.close();
                     completeRequest(metric, started, failure);
                 });
-        return request.thenCompose(reply -> replyRemote(requestHeader, reply));
+        return request.thenCompose(reply -> replyRemote(originalHeader, requestHeader, reply));
     }
 
     private static void completeRequest(
@@ -443,7 +444,9 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
     }
 
     private CompletionStage<Void> replyRemote(
-            ZLinkStreamHeader requestHeader, List<Message> reply) {
+            ZLinkStreamHeader originalHeader,
+            ZLinkStreamHeader requestHeader,
+            List<Message> reply) {
         Message body = null;
         try {
             if (reply == null || reply.size() != 1) {
@@ -484,11 +487,13 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                             requestHeader.correlationId(),
                             requestHeader.flowId(),
                             requestHeader.flowOrigin(),
-                            Optional.of(actorSlot));
+                            Optional.of(actorSlot()));
             body = Message.from(decoded.body());
             Message replyBody = body;
-            return stream.replyAsync(sessionRid, clientHeader, List.of(replyBody))
-                    .whenComplete((ignored, failure) -> replyBody.close());
+            return completeRelayReply(
+                    stream.replyAsync(sessionRid, clientHeader, List.of(replyBody)),
+                    originalHeader,
+                    replyBody::close);
         } catch (RuntimeException failure) {
             if (body != null) {
                 body.close();
@@ -501,12 +506,33 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
         }
     }
 
+    private CompletionStage<Void> completeRelayReply(
+            CompletionStage<Void> submission, ZLinkStreamHeader requestHeader, Runnable release) {
+        return submission.whenComplete(
+                (ignored, failure) -> {
+                    try {
+                        if (failure == null) {
+                            relayHeaders.replyAccepted(requestHeader);
+                        }
+                    } finally {
+                        release.run();
+                    }
+                });
+    }
+
     @Override
     public CompletionStage<Void> notifyDisconnected() {
         return notifyDisconnected(ZLinkSessionActorsRuntime.RELAY_SUBMIT_TIMEOUT);
     }
 
     CompletionStage<Void> notifyDisconnected(Duration timeout) {
+        return notifyDisconnected(timeout, null, null);
+    }
+
+    CompletionStage<Void> notifyDisconnected(
+            Duration timeout,
+            CompletableFuture<Void> deadline,
+            CompletableFuture<Void> forcedStop) {
         Objects.requireNonNull(timeout, "timeout");
         CompletableFuture<Void> result;
         boolean bindingCurrent;
@@ -537,6 +563,10 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                                                 .thenCompose(
                                                         cleared ->
                                                                 cleared
+                                                                                && (forcedStop
+                                                                                                == null
+                                                                                        || !forcedStop
+                                                                                                .isDone())
                                                                         ? actors.notifyDisconnected(
                                                                                 managedActor.get(),
                                                                                 disconnectIdentity)
@@ -545,9 +575,15 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                                                                                         completedFuture(
                                                                                                 null))
                                         : notifyRemoteDisconnected());
-        notification
-                .toCompletableFuture()
-                .orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS)
+        var notificationTerminal = notification.toCompletableFuture();
+        var boundedTerminal =
+                deadline == null
+                        ? ZLinkExecutionSubmission.orTimeout(
+                                notificationTerminal, timeout.toMillis(), TimeUnit.MILLISECONDS)
+                        : CompletableFuture.anyOf(notificationTerminal, deadline);
+        (forcedStop == null
+                        ? boundedTerminal
+                        : CompletableFuture.anyOf(boundedTerminal, forcedStop))
                 .handle((ignored, notifyError) -> notifyError)
                 //  The disconnect notification can complete inline inside the
                 //  transport's reply callback, still inside the native router
@@ -557,36 +593,41 @@ final class ZLinkBoundActor implements ZLinkSessionActor {
                 //  shutdown hang that ends in SIGKILL). Always hop off the
                 //  completing thread before the unbind submit.
                 .thenComposeAsync(
-                        notifyError ->
-                                stream.unbindActor(sessionRid, ref.actorId())
-                                        .submit(timeout)
-                                        .handle(
-                                                (ignored, unbindError) -> {
-                                                    if (notifyError != null) {
-                                                        throw new CompletionException(notifyError);
-                                                    }
-                                                    if (unbindError != null) {
-                                                        throw new CompletionException(unbindError);
-                                                    }
-                                                    return null;
-                                                }))
+                        notifyError -> {
+                            if (forcedStop != null && forcedStop.isDone()) {
+                                return CompletableFuture.completedFuture(null);
+                            }
+                            return stream.unbindActor(sessionRid, ref.actorId())
+                                    .submit(timeout)
+                                    .handle(
+                                            (ignored, unbindError) -> {
+                                                if (notifyError != null) {
+                                                    throw new CompletionException(notifyError);
+                                                }
+                                                if (unbindError != null) {
+                                                    throw new CompletionException(unbindError);
+                                                }
+                                                return null;
+                                            });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor())
                 .whenComplete(
                         (ignored, error) -> {
-                            Throwable terminal = error;
-                            try {
-                                unbindListener.run();
-                            } catch (RuntimeException listenerFailure) {
-                                if (terminal == null) {
-                                    terminal = listenerFailure;
-                                } else {
-                                    terminal.addSuppressed(listenerFailure);
-                                }
-                            }
-                            if (terminal == null) {
-                                result.complete(null);
-                            } else {
-                                result.completeExceptionally(terminal);
-                            }
+                            ZLinkHandlerStages.fromStageSupplier(unbindListener)
+                                    .whenComplete(
+                                            (removed, listenerFailure) -> {
+                                                if (error != null) {
+                                                    if (listenerFailure != null
+                                                            && listenerFailure != error) {
+                                                        error.addSuppressed(listenerFailure);
+                                                    }
+                                                    result.completeExceptionally(error);
+                                                } else if (listenerFailure != null) {
+                                                    result.completeExceptionally(listenerFailure);
+                                                } else {
+                                                    result.complete(null);
+                                                }
+                                            });
                         });
         return result;
     }

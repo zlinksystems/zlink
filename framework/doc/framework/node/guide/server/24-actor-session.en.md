@@ -56,7 +56,11 @@ An authentication request, its answer, and the notification the Actor pushes. Th
 
     The code in this section goes into the process that registered the stream node in
     [STREAM](23-stream.en.md). **Actor dispatch has to be turned on at that registration** for the
-    relay in this chapter to work.
+    relay in this chapter to work. A session node that only accepts STREAM connections must also
+    register an **Object Client MeshNode** in the same process (same mesh and Location Store as the
+    play node); startup validation fails without it. The registration example for the session, play,
+    and api nodes and the path for delayed responses to a session node are in
+    [Overview §5.1 Session Node](01-overview.en.md#51-session-node).
 
 ### 3.1 Binding
 
@@ -98,6 +102,25 @@ An Actor knows the connection bound to it. This is not a reply but **a notificat
     push ends with `InvalidOperation` at the call's terminal, and the failure is observed through each
     language's asynchronous completion mechanism. The code above has already completed the rename
     before pushing, so it discards **only that failure**.
+
+### 3.4 Bind notification
+
+An Actor can receive its committed binding through the optional `onSessionBound(incoming, signal)`
+callback. `incoming` is a `ZLinkSessionBindingIdentity` containing the session owner node RID,
+lifecycle generation, and binding generation. The callback runs once for each successful bind,
+including the first bind and a resubmission from the same physical Session.
+
+```typescript
+onSessionBound(incoming: ZLinkSessionBindingIdentity, signal: AbortSignal): void | Promise<void>
+```
+
+The Framework commits the binding and sends the success reply before invoking the callback in
+the same Actor handler order. Omitting the callback performs no work; a bind without callbacks
+does not wait for the Actor gate. A rejected duplicate bind does not trigger this notification.
+
+Callback failures leave the bind result intact and are reported once as runtime task exceptions.
+After `sessionReplacementCallbackTimeoutMs` (default `30000 ms`), the Framework cancels `signal`
+and reports the timeout once. Cancellation caused by Actor or runtime shutdown is not reported.
 
 ## 4. The Attaching Side — a Client Outside the Mesh
 

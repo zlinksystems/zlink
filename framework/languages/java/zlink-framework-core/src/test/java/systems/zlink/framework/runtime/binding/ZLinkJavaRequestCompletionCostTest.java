@@ -298,6 +298,7 @@ public final class ZLinkJavaRequestCompletionCostTest {
                                                     java.util.concurrent.ExecutionException.class,
                                                     () -> result.get(1, TimeUnit.SECONDS))
                                             .getCause());
+                            fixture.operationLane.awaitResult(() -> null);
                             assertTrue(frames.stream().allMatch(part -> part.size() == 0));
                         }
                     } finally {
@@ -336,7 +337,7 @@ public final class ZLinkJavaRequestCompletionCostTest {
     }
 
     /** Runs allocation assertions with TLAB disabled, including under the normal Gradle JVM. */
-    public static void launchAllocationProbe(Class<?> testClass, String mode) throws Exception {
+    private static void launchAllocationProbe(Class<?> testClass, String mode) throws Exception {
         ChildJvm.runInJvm(
                 testClass,
                 List.of(
@@ -554,8 +555,10 @@ public final class ZLinkJavaRequestCompletionCostTest {
             assertTrue(request.admission.isDone());
             assertFalse(request.completion.isDone());
             var callerTerminals = new AtomicInteger();
-            request.completion.whenComplete(
-                    (ignored, failure) -> callerTerminals.incrementAndGet());
+            // Cancellation completes on the registry lane; wait for this dependent itself.
+            var callerTerminal =
+                    request.completion.whenComplete(
+                            (ignored, failure) -> callerTerminals.incrementAndGet());
             assertTrue(request.completion.cancel(false));
             var cancellation =
                     request.completion
@@ -573,6 +576,7 @@ public final class ZLinkJavaRequestCompletionCostTest {
                     request.completion
                             .handle((ignored, failure) -> failure)
                             .get(1, TimeUnit.SECONDS));
+            callerTerminal.handle((ignored, failure) -> null).get(1, TimeUnit.SECONDS);
             assertEquals(1, callerTerminals.get());
             assertEquals(1, fixture.submits.get());
             assertEquals(1, fixture.terminals.get());

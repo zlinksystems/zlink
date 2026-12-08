@@ -25,8 +25,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ForkJoinPool;
-import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -42,16 +40,16 @@ final class ZLinkServiceOperationRegistryTest {
             var result =
                     registry.<String>submitTerminal(
                             id, Duration.ofHours(1), terminal -> null, ignored -> {});
-            int workers = ForkJoinPool.getCommonPoolParallelism();
+            var pool = ZLinkServiceOperationRegistryTestAccess.completionPool();
+            int workers = pool.getParallelism();
             var occupied = new CountDownLatch(workers);
             var release = new CountDownLatch(1);
             for (int worker = 0; worker < workers; worker++)
-                ForkJoinPool.commonPool()
-                        .execute(
-                                () -> {
-                                    occupied.countDown();
-                                    await(release);
-                                });
+                pool.execute(
+                        () -> {
+                            occupied.countDown();
+                            await(release);
+                        });
             try {
                 assertTrue(occupied.await(5, TimeUnit.SECONDS));
                 assertTrue(registry.complete(id, "reply"));
@@ -751,7 +749,6 @@ final class ZLinkServiceOperationRegistryTest {
             var callback =
                     send.thenRun(
                             () -> {
-                                assertSame(ForkJoinPool.commonPool(), ForkJoinTask.getPool());
                                 assertTrue(ZLinkServiceCompletionDispatcher.isCurrentCompletion());
                                 assertFalse(lane.isOnLane());
                                 var request =
@@ -1412,14 +1409,12 @@ final class ZLinkServiceOperationRegistryTest {
         try (ZLinkServiceOperationRegistry registry = new ZLinkServiceOperationRegistry()) {
             var operation = ZLinkCompletionBridge.await(registry.register(Duration.ofSeconds(1)));
             var callbackThread = new CompletableFuture<Thread>();
-            var completionPool = new AtomicReference<ForkJoinPool>();
             var completionContext = new AtomicReference<Boolean>();
             Thread callerThread = Thread.currentThread();
             operation
                     .completion()
                     .whenComplete(
                             (ignored, failure) -> {
-                                completionPool.set(ForkJoinTask.getPool());
                                 completionContext.set(
                                         ZLinkServiceCompletionDispatcher.isCurrentCompletion());
                                 callbackThread.complete(Thread.currentThread());
@@ -1429,7 +1424,6 @@ final class ZLinkServiceOperationRegistryTest {
             Thread actualThread = callbackThread.orTimeout(1, TimeUnit.SECONDS).join();
             assertEquals("reply", operation.completion().join());
             assertNotEquals(callerThread, actualThread);
-            assertSame(ForkJoinPool.commonPool(), completionPool.get());
             assertTrue(completionContext.get());
         }
     }

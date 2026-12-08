@@ -1,9 +1,6 @@
-#include "perf_common.hpp"
-#include "perf_common_multi.hpp"
-#include "perf_multi_client_helpers.hpp"
+#include "bench_zlink_multi.hpp"
 #include "perf_multi_echo_policy.hpp"
 #include "perf_multi_metric_header.hpp"
-#include "bench_multi_resource.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -21,14 +18,12 @@ static const int k_client_socket_type = ZLINK_SOCKET_DEALER;
 namespace perf_multi_echo = perf_multi_echo_policy;
 
 using perf_multi_client::close_client_monitors;
-using perf_multi_client::create_client_sockets;
 using perf_multi_client::is_supported_transport;
 using perf_multi_client::next_metric_run_id;
 using perf_multi_client::parse_endpoint_arg;
 using perf_multi_client::print_client_result_lines;
 using perf_multi_client::resolve_case_max_msg_size;
 using perf_multi_client::resolve_case_msg_sizes;
-using perf_multi_client::send_blocked;
 using perf_multi_client::send_error;
 using perf_multi_client::send_ok;
 using perf_multi_client::send_status_t;
@@ -38,6 +33,7 @@ struct dealer_client_slot_t
     dealer_client_slot_t () :
         socket (NULL),
         slot_index (0),
+        wait_token (0),
         send_pending (false),
         inflight (false),
         send_enabled (false),
@@ -54,6 +50,7 @@ struct dealer_client_slot_t
     size_t slot_index;
     std::vector<char> payload;
     bench_latency_sampler_t latency;
+    zlink_completion_id_t wait_token;
     bool send_pending;
     bool inflight;
     bool send_enabled;
@@ -136,49 +133,7 @@ void close_dealer_slots (dealer_client_state_t *state)
 
 send_status_t send_dealer_request (dealer_client_slot_t *slot)
 {
-    if (!slot || !slot->socket || slot->msg_size == 0 || !slot->send_enabled)
-        return send_error;
-
-    const size_t payload_size = std::max (slot->msg_size, perf_multi_metric::header_size ());
-    if (slot->payload.size () < payload_size)
-        slot->payload.resize (payload_size, 'd');
-
-    zlink_msg_t part;
-    if (zlink_msg_init_data (&part,
-                             payload_size > 0 ? static_cast<void *> (slot->payload.data ())
-                                              : static_cast<void *> (NULL),
-                             payload_size, NULL, NULL)
-        != 0) {
-        return send_error;
-    }
-
-    if (!perf_multi_metric::stamp_payload (
-          slot->payload.data (), payload_size, slot->run_id, slot->phase, slot->msg_size,
-          (static_cast<uint64_t> (slot->slot_index) << 48) | slot->next_seq,
-          perf_multi_metric::now_us ())) {
-        zlink_msg_close (&part);
-        return send_error;
-    }
-
-    const int rc = zlink_std_compat_send (slot->socket, &part, 1, ZLINK_DONTWAIT);
-    if (rc == 0) {
-        slot->send_pending = false;
-        slot->inflight = true;
-        ++slot->next_seq;
-        return send_ok;
-    }
-
-    const int saved_errno = errno;
-    (void) zlink_msg_close (&part);
-    if (perf_multi_echo::echo_is_blocked_send_errno (saved_errno)) {
-        slot->send_pending = true;
-        slot->inflight = false;
-        errno = saved_errno;
-        return send_blocked;
-    }
-
-    errno = saved_errno;
-    return send_error;
+    return submit_comparison_echo (*slot, NULL);
 }
 
 recv_status_t receive_dealer_reply (dealer_client_state_t *state, dealer_client_slot_t *slot)
@@ -186,27 +141,20 @@ recv_status_t receive_dealer_reply (dealer_client_state_t *state, dealer_client_
     if (!state || !slot || !slot->socket)
         return recv_status_fatal;
 
-    zlink_msg_t *parts = NULL;
+    zlink_msg_t part;
     size_t part_count = 0;
-    const int rc = zlink_std_compat_recv (slot->socket, NULL, &parts, &part_count, ZLINK_DONTWAIT);
-    if (rc != 0) {
-        const int err = zlink_errno ();
-        if (err == EAGAIN || err == EINTR)
+    const zlink_recv_result_t rc = zlink_recv (slot->socket, NULL, &part, 1, &part_count, ZLINK_RECV_FLAGS_DONTWAIT);
+    if (rc != ZLINK_RECV_OK) {
+        if (rc == ZLINK_RECV_NO_DATA || zlink_errno () == EINTR)
             return recv_status_none;
         return recv_status_fatal;
     }
 
-    if (!parts || part_count == 0) {
-        if (parts) {
-            zlink_multipart_close (parts, part_count);
-        }
-        return recv_status_fatal;
-    }
 
     perf_multi_metric::header_t header;
     const bool header_ok = perf_multi_metric::decode_payload_header (
-      zlink_msg_data (&parts[0]), zlink_msg_size (&parts[0]), &header);
-    zlink_multipart_close (parts, part_count);
+      zlink_msg_data (&part), zlink_msg_size (&part), &header);
+    zlink_msg_close (&part);
 
     slot->inflight = false;
     if (header_ok && state->collect_active.load (std::memory_order_acquire)
@@ -215,11 +163,11 @@ recv_status_t receive_dealer_reply (dealer_client_state_t *state, dealer_client_
           perf_multi_metric::phase_active,
           state->active_msg_size.load (std::memory_order_acquire))) {
         state->active_received.fetch_add (1, std::memory_order_acq_rel);
-        const uint64_t now_us = perf_multi_metric::now_us ();
-        const double latency_us = header.sent_ts_us > 0 && now_us >= header.sent_ts_us
-                                    ? static_cast<double> (now_us - header.sent_ts_us) * 0.5
+        const uint64_t now_ns = perf_multi_metric::now_ns ();
+        const double latency_ns = header.sent_ts_ns > 0 && now_ns >= header.sent_ts_ns
+                                    ? static_cast<double> (now_ns - header.sent_ts_ns) * 0.5
                                     : 0.0;
-        slot->latency.add (latency_us);
+        slot->latency.add (latency_ns);
     }
 
     if (slot->send_enabled && slot->auto_send_on_recv) {
@@ -262,8 +210,8 @@ bool service_dealer_slots (dealer_client_state_t *state, int timeout_ms, bool *p
         if (!slot.socket)
             continue;
         short events = ZLINK_POLLIN;
-        if (slot.send_pending && slot.send_enabled)
-            events = static_cast<short> (events | ZLINK_POLLOUT);
+        if (slot.wait_token != 0)
+            events = static_cast<short> (events | ZLINK_POLLCOMPLETION);
         if (slot.poller_events != events) {
             if (zlink_poller_modify (state->poller, slot.socket, events) != 0) {
                 perf_multi_echo::echo_mark_fatal (state, zlink_errno ());
@@ -276,7 +224,7 @@ bool service_dealer_slots (dealer_client_state_t *state, int timeout_ms, bool *p
     bool progressed = false;
     std::vector<zlink_poller_event_t> events (state->slots.size ());
     const int poll_rc = zlink_poller_wait (state->poller, events.empty () ? NULL : &events[0],
-                                           static_cast<int> (events.size ()), timeout_ms);
+                                           static_cast<int> (events.size ()), timeout_ms, NULL);
     if (poll_rc < 0) {
         const int err = zlink_errno ();
         if (err != EINTR && err != EAGAIN) {
@@ -290,6 +238,18 @@ bool service_dealer_slots (dealer_client_state_t *state, int timeout_ms, bool *p
         if (!slot)
             continue;
 
+        if ((events[i].events & ZLINK_POLLCOMPLETION) != 0) {
+            if (!take_comparison_echo_credit (*slot)) {
+                perf_multi_echo::echo_mark_fatal (state, errno);
+                return false;
+            }
+            if (slot->send_enabled && send_dealer_request (slot) == send_error) {
+                perf_multi_echo::echo_mark_fatal (state, errno);
+                return false;
+            }
+            progressed = true;
+        }
+
         if ((events[i].events & ZLINK_POLLIN) != 0) {
             bool recv_progressed = false;
             if (!drain_dealer_replies (state, slot, &recv_progressed)) {
@@ -297,15 +257,6 @@ bool service_dealer_slots (dealer_client_state_t *state, int timeout_ms, bool *p
                 return false;
             }
             progressed = progressed || recv_progressed;
-        }
-
-        if ((events[i].events & ZLINK_POLLOUT) != 0 && slot->send_pending && slot->send_enabled) {
-            const send_status_t send_rc = send_dealer_request (slot);
-            if (send_rc == send_error) {
-                perf_multi_echo::echo_mark_fatal (state, errno);
-                return false;
-            }
-            progressed = progressed || send_rc == send_ok;
         }
     }
 
@@ -324,8 +275,9 @@ bool create_dealer_slots (dealer_client_state_t *state,
     if (!state)
         return false;
 
-    if (!create_client_sockets (ctx, transport, endpoint, settings, k_client_socket_type,
-                                &state->sockets, NULL)) {
+    if (!create_connected_comparison_clients (ctx, transport, endpoint, settings,
+                                               k_client_socket_type, max_payload_size,
+                                               &state->sockets, false)) {
         return false;
     }
 
@@ -356,7 +308,7 @@ void reset_active_metrics (dealer_client_state_t *state, uint32_t run_id, size_t
 
     perf_multi_echo::echo_reset_active_metrics (state, run_id, msg_size);
     for_each_dealer_slot (state->slots, [] (dealer_client_slot_t *slot) {
-        perf_multi_echo::echo_reset_slot_latency (slot);
+        slot->latency.reset ();
     });
 }
 
@@ -417,25 +369,6 @@ void stop_phase (dealer_client_state_t *state)
     });
 }
 
-bool build_latency_stats (const std::vector<dealer_client_slot_t> &slots,
-                          bench_latency_stats_t *latency_out,
-                          unsigned long long *latency_count_out)
-{
-    unsigned long long latency_count = 0;
-    double latency_sum_us = 0.0;
-    std::vector<double> latency_samples;
-
-    for_each_dealer_slot (slots, [&] (const dealer_client_slot_t *slot) {
-        perf_multi_echo::echo_append_slot_latency (slot, &latency_count, &latency_sum_us,
-                                                   &latency_samples);
-    });
-
-    if (latency_count_out)
-        *latency_count_out = latency_count;
-    return perf_multi_echo::echo_finalize_latency_stats (latency_count, latency_sum_us,
-                                                         latency_samples, latency_out);
-}
-
 bool run_single_size_case (dealer_client_state_t *state,
                            const multi_bench_settings_t &settings,
                            const std::string &lib_name,
@@ -455,7 +388,7 @@ bool run_single_size_case (dealer_client_state_t *state,
           service_dealer_slots))
         return false;
     if (!perf_multi_echo::echo_wait_phase_duration (
-          state, static_cast<double> (std::max (0, settings.warmup_seconds)),
+          state, static_cast<double> (resolve_comparison_warmup_seconds ()),
           service_dealer_slots)) {
         return false;
     }
@@ -486,7 +419,7 @@ bool run_single_size_case (dealer_client_state_t *state,
 
     unsigned long long latency_count = 0;
     bench_latency_stats_t latency;
-    const bool have_latency = build_latency_stats (state->slots, &latency, &latency_count);
+    const bool have_latency = collect_comparison_echo_latency (state->slots, &latency, &latency_count);
 
     if (state->fatal.load (std::memory_order_acquire) || active_received == 0
         || latency_count == 0) {
@@ -497,8 +430,8 @@ bool run_single_size_case (dealer_client_state_t *state,
 
     const double throughput = static_cast<double> (active_received)
                               / static_cast<double> (std::max (1, settings.duration_seconds));
-    print_client_result_lines (k_pattern, lib_name, transport, msg_size, throughput, latency,
-                               metrics);
+    print_client_result_lines (k_pattern, lib_name, transport, msg_size, throughput, latency);
+    print_comparison_client_resources (lib_name, k_pattern, transport, msg_size, metrics);
     return true;
 }
 
@@ -536,6 +469,13 @@ int run_client_benchmark (const std::string &lib_name,
 
     for (size_t si = 0; si < msg_sizes.size (); ++si) {
         if (!run_single_size_case (&state, settings, lib_name, transport, msg_sizes[si])) {
+            if (bench_debug_enabled ()) {
+                const int err = state.fatal_errno.load (std::memory_order_acquire);
+                std::cerr << k_pattern << " size " << msg_sizes[si] << " failed";
+                if (err)
+                    std::cerr << ": " << zlink_strerror (err);
+                std::cerr << std::endl;
+            }
             close_dealer_slots (&state);
             return 1;
         }

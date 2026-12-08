@@ -69,6 +69,24 @@ inline void check_structure (const std::filesystem::path &root)
     require (run.at ("scenarios").get<std::vector<std::string>> () == scenario_names (),
              "Scenario order mismatch");
     const auto &commands = run.at ("commands");
+    require (commands.at ("sh").at (0) == "./run-server.sh"
+               && commands.at ("powershell").at (0) == ".\\run-server.cmd",
+             "Run commands must start with run-server");
+    for (const auto &command : commands.at ("powershell"))
+        require (command.get<std::string> ().starts_with (".\\run-server.cmd")
+                   || command.get<std::string> ().starts_with (".\\run-e2e.cmd"),
+                 "Windows run commands must use the CMD wrappers");
+    require (nonempty (read_json (root / "server/config/sessionA.json"), "StreamEndpoint")
+               .starts_with ("ws://"),
+             "Session STREAM configuration must use WebSocket");
+    require (nonempty (read_json (root / "server/config/sessionB.json"), "StreamEndpoint")
+               .starts_with ("ws://"),
+             "Session STREAM configuration must use WebSocket");
+    for (const auto *script : {"run-server.sh", "run-server.ps1", "run-server.cmd", "run-e2e.sh",
+                               "run-e2e.ps1", "run-e2e.cmd"})
+        require (std::filesystem::is_regular_file (root / script),
+                 std::string ("Missing run script: ") + script);
+
     require (commands.is_object () && commands.size () == 2 && commands.contains ("sh")
                && commands.contains ("powershell"),
              "Invalid run commands");
@@ -122,7 +140,7 @@ inline void check_structure (const std::filesystem::path &root)
         const auto owner = nonempty (spot, "owner"), kind = nonempty (spot, "kind");
         require (configurations.contains (owner), "Unknown Spot owner");
         const auto &config = configurations.at (owner);
-        require (channels.contains (owner), "Spot owner must be a channel node");
+        require (channels.contains (owner), "Spot owner must be a play node (channel)");
         if (kind == "entry") {
             require (spot.at ("type").is_null () && !spot.contains ("logicalId")
                        && !spot.contains ("dynamic"),
@@ -141,7 +159,7 @@ inline void check_structure (const std::filesystem::path &root)
     for (const auto &[id, config] : configurations) {
         if (!channels.contains (id))
             continue;
-        require (entries[id] == 1, "Channel node requires one Entry Spot");
+        require (entries[id] == 1, "play node (channel) requires one Entry Spot");
         const auto ids = config.at ("ZoneIds").get<std::vector<std::string>> ();
         const std::set<std::string> configured (ids.begin (), ids.end ());
         require (configured.size () == ids.size () && configured == zones[id],

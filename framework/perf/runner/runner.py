@@ -21,7 +21,7 @@ import uuid
 
 from environment import ROOT, collect, digest
 from launchers import Launcher, declared_framework_version, launcher
-from results import aggregate, null_reason, write_json
+from results import aggregate, null_reason, read_binding_result, write_json
 from roles import plan_roles
 from scenarios import (BY_NAME, CLIENT, EXECUTABLES, MODE_VALUES, OPTIONS, PAYLOADS, ROLE_KINDS, TERMINAL_VALUES,
                        TOPOLOGY_VALUES, Cell, check, expand, owner_files, selected, values)
@@ -72,6 +72,8 @@ def options(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--channel-topology", choices=TOPOLOGY_VALUES)
     parser.add_argument("--codec", choices=("json",), default="json")
     parser.add_argument("--package-source", choices=("published", "local"), default="published")
+    parser.add_argument("--binding-result", type=Path,
+                        help="validated binding STREAM result for a comparison cell")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--run-id", default=time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + uuid.uuid4().hex[:10])
     args = parser.parse_args(argv)
@@ -87,6 +89,8 @@ def options(argv: list[str]) -> argparse.Namespace:
     problem = check(args, matrix)
     if problem:
         parser.error(problem)
+    if any(s.comparison for s in selected(args)) != (args.binding_result is not None):
+        parser.error("--binding-result is required only for stream-clientserver-comparison")
     for scenario in selected(args):
         consumed = values(scenario, args)
         if consumed["client_count"] > consumed.get("connections", consumed["client_count"]):
@@ -698,8 +702,11 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
         for role in roles:
             filename = cell / f"server-{role['role']}-{role['roleInstance']}.json"
             if not filename.exists():
+                base_url = role["metrics"]["baseUrl"]
+                if base_url is None:
+                    continue
                 try:
-                    write_json(filename, get_json(role["metrics"]["baseUrl"] + "/perf/stats",
+                    write_json(filename, get_json(base_url + "/perf/stats",
                                                   config["workload"]["adminTimeoutMs"] / 1000))
                 except (OSError, ValueError) as collection_error:
                     issues.append({"code": "CollectionFailure", "message": str(collection_error), "sourceFile": filename.name})
@@ -717,7 +724,8 @@ def cell_run(args: argparse.Namespace, cell_spec: Cell, env: dict, store: RunSto
             except (BrokenPipeError, OSError, subprocess.TimeoutExpired) as cleanup_error:
                 issues.append({"code": "CollectionFailure", "message": "Client shutdown: " + str(cleanup_error), "sourceFile": "cleanup.json"})
         issues.extend(owned.cleanup())
-    result = aggregate(cell, config, client_files, server_files, issues, owners, scenario.aggregation)
+    result = aggregate(cell, config, client_files, server_files, issues, owners, scenario.aggregation,
+                       args.binding_input if scenario.comparison else None)
     print(f"cell={cell_id} status={result['status']} result={cell / 'result.json'}", flush=True)
     if interrupted:
         raise KeyboardInterrupt("run interrupted after the cell result was written")
@@ -731,6 +739,13 @@ def run_exit_code(results: list[dict], store: RunStore) -> int:
 
 def main(argv: list[str]) -> int:
     args = options(argv)
+    if args.binding_result is not None:
+        cell = expand(args, False)[0]
+        args.binding_input = read_binding_result(args.binding_result, args.language, cell.mode,
+                                                   {"payloadSize": cell.payload,
+                                                    "logicalStreams": values(cell.scenario, args)["logical_streams"],
+                                                    "warmupSeconds": args.warmup_seconds,
+                                                    "durationSeconds": args.duration_seconds})
     if args.output.exists():
         raise FileExistsError("Refusing to overwrite an existing run root: " + str(args.output))
     args.output.mkdir(parents=True)

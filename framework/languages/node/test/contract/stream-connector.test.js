@@ -1,8 +1,10 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const deferred = require('./helpers/deferred.cjs');
 
 const connector = require('../../packages/stream-connector/dist');
 const protocolCodecs = require('./helpers/stream-protocol-codecs');
+const { startWebSocketEchoServer } = require('./helpers/websocket-echo-server');
 
 // A connected connector owns a heartbeat interval that keeps the Node event
 // loop alive until close() stops it (ZlinkStreamConnectorLifecycle.closeOnce).
@@ -36,7 +38,6 @@ test('stream connector exposes dotnet-shaped enums factory and default options',
   assert.equal(instance.options.requestTimeoutMs, 30000);
   assert.equal(instance.options.heartbeat.enabled, true);
   assert.equal(instance.options.reconnect.maxAttempts, 3);
-  assert.equal(instance.options.maxReceivePayloadSize, 64 * 1024);
 });
 
 test('stream header and frame codec follow dotnet binary layout', () => {
@@ -69,6 +70,24 @@ test('stream header and frame codec follow dotnet binary layout', () => {
   assert.equal(frame[5], 3);
   const decodedFrame = protocolCodecs.ZlinkStreamFrameCodec.decode(frame);
   assert.deepEqual([...decodedFrame.payload], [1, 2, 3]);
+});
+
+test('stream frame codec classifies outbound and inbound length failures', () => {
+  const { ZlinkStreamFrameCodec } = protocolCodecs;
+  const { ValidationFailed, FrameDecodeFailed } = connector.ZlinkStreamErrorCode;
+  const payload = new Uint8Array([1]);
+  const maxHeaderLength = 0xffff;
+  const frame = ZlinkStreamFrameCodec.encode(new Uint8Array(maxHeaderLength), payload);
+  assert.equal(ZlinkStreamFrameCodec.decode(frame).header.length, maxHeaderLength);
+
+  assert.throws(
+    () => ZlinkStreamFrameCodec.encode(new Uint8Array(maxHeaderLength + 1), payload),
+    (error) => error instanceof connector.ZlinkStreamException && error.error.code === ValidationFailed
+  );
+  assert.throws(
+    () => ZlinkStreamFrameCodec.decode(frame.subarray(0, -1)),
+    (error) => error instanceof connector.ZlinkStreamException && error.error.code === FrameDecodeFailed
+  );
 });
 
 test('stream header codec round-trips actor slots and rejects malformed slot fields', () => {
@@ -504,6 +523,42 @@ test('stream connector rejects outbound metadata above the fixed 1024-byte limit
   assert.equal(transportFactory.connection.frames.length, 0);
 });
 
+test('a send over the physical frame limit fails with ValidationFailed and keeps the connection open', async (t) => {
+  const transportFactory = new MemoryTransportFactory();
+  const instance = createStreamConnector({
+    endpoint: 'ws://127.0.0.1:19000',
+    transportFactory,
+    heartbeat: { enabled: false }
+  });
+  await instance.connect();
+
+  // The header length field is two bytes. No public option can build a longer header, so the
+  // header encoder returns one for a single send.
+  t.mock.method(
+    protocolCodecs.ZlinkStreamHeaderCodec,
+    'encode',
+    () => new Uint8Array(0x10000),
+    { times: 1 }
+  );
+  await assert.rejects(
+    () =>
+      instance
+        .send({ codec: connector.ZlinkStreamCodec.Raw, payload: new Uint8Array([1]) })
+        .packetName('TooLongHeader')
+        .submit(),
+    (error) => error.error?.code === connector.ZlinkStreamErrorCode.ValidationFailed
+  );
+  assert.equal(transportFactory.connection.frames.length, 0);
+  assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
+
+  await instance
+    .send({ codec: connector.ZlinkStreamCodec.Raw, payload: new Uint8Array([2]) })
+    .packetName('Next')
+    .submit();
+  assert.equal(transportFactory.connection.frames.length, 1);
+  assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
+});
+
 test('stream connector send builder writes a dotnet-compatible send frame once', async () => {
   const transportFactory = new MemoryTransportFactory();
   const instance = createStreamConnector({
@@ -556,71 +611,70 @@ test('stream connector disconnected send fails before transport write', async ()
   assert.equal(transportFactory.connection.frames.length, 0);
 });
 
-test('stream connector send and request enforce payload limit before transport write', async () => {
-  const sendTransportFactory = new MemoryTransportFactory();
-  const sendInstance = createStreamConnector({
+test('stream connector sends and receives 256 KiB payloads with and without LZ4', async () => {
+  const transportFactory = new MemoryTransportFactory();
+  const instance = createStreamConnector({
     endpoint: 'ws://127.0.0.1:19000',
-    transportFactory: sendTransportFactory,
-    maxSendPayloadSize: 1
+    transportFactory,
+    heartbeat: { enabled: false }
   });
-  await sendInstance.connect();
+  const payload = new Uint8Array(256 * 1024);
+  payload.fill(0x5a);
+  const received = [];
+  instance.on('LargePayload', (message) => received.push(message.payload.payload));
+  await instance.connect();
 
-  await assert.rejects(
-    () =>
-      sendInstance
-        .send({
-          codec: connector.ZlinkStreamCodec.Raw,
-          payload: new TextEncoder().encode('bb')
-        })
-        .packetName('h')
-        .submit(),
-    // stream-connector 32 §4.7/§9: a send-limit violation fails before the
-    // transport write as ValidationFailed. FrameTooLarge names the receive
-    // bound only and must never appear on the send path.
-    (error) => error.error?.code === connector.ZlinkStreamErrorCode.ValidationFailed
-  );
-  assert.equal(sendTransportFactory.connection.frames.length, 0);
+  for (const compressed of [false, true]) {
+    const send = instance
+      .send({ codec: connector.ZlinkStreamCodec.Raw, payload })
+      .packetName('LargePayload');
+    if (compressed) send.compress();
+    await send.submit();
 
-  const requestTransportFactory = new MemoryTransportFactory();
-  const requestInstance = createStreamConnector({
-    endpoint: 'ws://127.0.0.1:19000',
-    transportFactory: requestTransportFactory,
-    maxSendPayloadSize: 1
-  });
-  await requestInstance.connect();
-
-  await assert.rejects(
-    () =>
-      requestInstance
-        .request({
-          codec: connector.ZlinkStreamCodec.Raw,
-          payload: new TextEncoder().encode('bb')
-        })
-        .packetName('h')
-        .timeout(1000)
-        .submitEncoded(),
-    (error) => error.error?.code === connector.ZlinkStreamErrorCode.ValidationFailed
-  );
-  assert.equal(requestTransportFactory.connection.frames.length, 0);
+    const frameBytes = await transportFactory.connection.nextWrite();
+    const frame = protocolCodecs.ZlinkStreamFrameCodec.decode(frameBytes);
+    const header = protocolCodecs.ZlinkStreamHeaderCodec.decode(frame.header);
+    assert.equal(
+      (header.flags & connector.ZlinkStreamHeaderFlags.PayloadCompressed) !== 0,
+      compressed
+    );
+    if (!compressed) assert.deepEqual(frame.payload, payload);
+    transportFactory.connection.pushFrame(frameBytes);
+    await instance.dispatch();
+    assert.deepEqual(received.shift(), payload);
+  }
 });
 
-test('stream frame codec reports validationFailed over the send limit and succeeds at the limit', () => {
-  // stream-connector 32 §9: ValidationFailed covers "송신 payload 한도 초과"
-  // (send payload over limit); FrameTooLarge names the receive bound only.
-  // §4.7 line 228 requires this to fail before the transport write.
-  const header = new Uint8Array([0x01]);
-  const maxSendPayloadSize = 4;
+test('stream connector round-trips 256 KiB payloads with and without LZ4 over a real WebSocket', async (t) => {
+  if (typeof WebSocket !== 'function') {
+    t.skip('no global WebSocket in this Node version');
+    return;
+  }
+  const server = await startWebSocketEchoServer();
+  t.after(() => server.close());
+  const instance = createStreamConnector({
+    endpoint: server.endpoint,
+    heartbeat: { enabled: false }
+  });
+  const payload = new Uint8Array(256 * 1024);
+  for (let index = 0; index < payload.length; index += 1) payload[index] = index % 251;
+  const received = [];
+  instance.on('LargePayload', (message) => received.push(message.payload.payload));
+  await instance.connect();
 
-  const overLimitPayload = new Uint8Array(maxSendPayloadSize + 1);
-  assert.throws(
-    () => protocolCodecs.ZlinkStreamFrameCodec.encode(header, overLimitPayload, maxSendPayloadSize),
-    (error) => error.error?.code === connector.ZlinkStreamErrorCode.ValidationFailed
-  );
-
-  const atLimitPayload = new Uint8Array(maxSendPayloadSize);
-  assert.doesNotThrow(() =>
-    protocolCodecs.ZlinkStreamFrameCodec.encode(header, atLimitPayload, maxSendPayloadSize)
-  );
+  for (const compressed of [false, true]) {
+    const send = instance
+      .send({ codec: connector.ZlinkStreamCodec.Raw, payload })
+      .packetName('LargePayload');
+    if (compressed) send.compress();
+    await send.submit();
+    await waitFor(() => {
+      instance.dispatch().catch(() => undefined);
+      return received.length === 1;
+    }, 5000);
+    assert.deepEqual(received.shift(), payload);
+    assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
+  }
 });
 
 test('stream connector default compression uses LZ4 before transport write', async () => {
@@ -703,13 +757,9 @@ test('stream connector custom compression codec handles outbound and inbound pay
       compressed.set(payload, 1);
       return compressed;
     },
-    decompress(payload, maxDecompressedSize) {
+    decompress(payload) {
       assert.equal(payload[0], marker);
-      const restored = payload.slice(1);
-      if (restored.length > maxDecompressedSize) {
-        throw new Error('too large');
-      }
-      return restored;
+      return payload.slice(1);
     }
   };
   const transportFactory = new MemoryTransportFactory();
@@ -780,52 +830,13 @@ test('custom compression failure retains CompressionFailed scope', async () => {
   assert.equal(factory.connection.frames.length, 0);
 });
 
-test('a custom decompression result over the receive limit is FrameTooLarge and ends the connection', async () => {
+// Spec stream-connector 32 §9: an operation the ending connection fails ends
+// with Disconnected whatever ended it; the cause stays in the close reason.
+test('an undecodable header ends a pending request with Disconnected and closes with ProtocolError', async () => {
   const transportFactory = new MemoryTransportFactory();
   const instance = createStreamConnector({
     endpoint: 'ws://127.0.0.1:19000',
     transportFactory,
-    maxReceivePayloadSize: 4,
-    reconnect: { enabled: false },
-    compressionCodec: {
-      compress(payload) {
-        return payload;
-      },
-      decompress(_payload, maxDecompressedSize) {
-        return new Uint8Array(maxDecompressedSize + 1);
-      }
-    }
-  });
-  const errors = [];
-  instance.onErrorReceived((error) => {
-    errors.push(error.code);
-  });
-  await instance.connect();
-  transportFactory.connection.pushFrame(
-    protocolCodecs.ZlinkStreamFrameCodec.encode(
-      protocolCodecs.ZlinkStreamHeaderCodec.encode({
-        kind: connector.ZlinkStreamMessageKind.Send,
-        codec: connector.ZlinkStreamCodec.Raw,
-        flags: connector.ZlinkStreamHeaderFlags.PayloadCompressed,
-        name: 'TooLarge',
-        metadata: connector.ZlinkStreamMetadataMap.empty
-      }),
-      new Uint8Array([1])
-    )
-  );
-
-  await waitFor(() => instance.state === connector.ZlinkStreamConnectionState.Disconnected, 1000);
-  await instance.dispatch();
-  assert.deepEqual(errors, [connector.ZlinkStreamErrorCode.FrameTooLarge]);
-  assert.equal(instance.closeReason, 'ProtocolError');
-});
-
-test('an LZ4 response whose declared length exceeds the receive limit ends the connection', async () => {
-  const transportFactory = new MemoryTransportFactory();
-  const instance = createStreamConnector({
-    endpoint: 'ws://127.0.0.1:19000',
-    transportFactory,
-    maxReceivePayloadSize: 2,
     dispatchMode: connector.ZlinkStreamDispatchMode.Immediate,
     heartbeat: { enabled: false },
     reconnect: { enabled: false }
@@ -840,27 +851,14 @@ test('an LZ4 response whose declared length exceeds the receive limit ends the c
   await instance.connect();
   const pending = instance
     .request({ codec: connector.ZlinkStreamCodec.Raw, payload: new Uint8Array() })
-    .packetName('Compressed')
+    .packetName('Pending')
     .timeout(60_000)
     .submitEncoded();
-  const request = protocolCodecs.ZlinkStreamHeaderCodec.decode(
-    protocolCodecs.ZlinkStreamFrameCodec.decode(await transportFactory.connection.nextWrite())
-      .header
-  );
-  // Pickle header 0x40 declares one extra byte over the two-byte block: 3 bytes.
+  await transportFactory.connection.nextWrite();
   transportFactory.connection.pushFrame(
     protocolCodecs.ZlinkStreamFrameCodec.encode(
-      protocolCodecs.ZlinkStreamHeaderCodec.encode({
-        kind: connector.ZlinkStreamMessageKind.Response,
-        codec: connector.ZlinkStreamCodec.Raw,
-        flags:
-          connector.ZlinkStreamHeaderFlags.HasRequestSeq |
-          connector.ZlinkStreamHeaderFlags.PayloadCompressed,
-        requestSeq: request.requestSeq,
-        name: 'Compressed',
-        metadata: connector.ZlinkStreamMetadataMap.empty
-      }),
-      Uint8Array.from([0x40, 0x03])
+      new TextEncoder().encode('invalid-header'),
+      new TextEncoder().encode('payload')
     )
   );
   await assert.rejects(
@@ -869,85 +867,8 @@ test('an LZ4 response whose declared length exceeds the receive limit ends the c
   );
   await disconnectedOnce;
   assert.equal(instance.closeReason, 'ProtocolError');
-  assert.deepEqual(errors, [connector.ZlinkStreamErrorCode.FrameTooLarge]);
+  assert.deepEqual(errors, [connector.ZlinkStreamErrorCode.FrameDecodeFailed]);
 });
-
-test('stream connector applies the receive limit to each decoded frame payload', async () => {
-  const transportFactory = new MemoryTransportFactory();
-  const instance = createStreamConnector({
-    endpoint: 'ws://127.0.0.1:19000',
-    transportFactory,
-    maxReceivePayloadSize: 1,
-    reconnect: { enabled: false }
-  });
-  const errors = [];
-  let received = false;
-  instance.onErrorReceived((error) => {
-    errors.push(error.code);
-  });
-  instance.on('TooLarge', () => {
-    received = true;
-  });
-  await instance.connect();
-  transportFactory.connection.pushFrame(sendFrame('TooLarge', 'bb'));
-
-  await instance.dispatch();
-  await waitFor(() => instance.state === connector.ZlinkStreamConnectionState.Disconnected, 1000);
-  await instance.dispatch();
-
-  assert.deepEqual(errors, [connector.ZlinkStreamErrorCode.FrameTooLarge]);
-  assert.equal(received, false);
-  assert.equal(instance.closeReason, 'ProtocolError');
-});
-
-// Spec stream-connector 32 §9: an operation the ending connection fails ends
-// with Disconnected whatever ended it; the cause stays in the close reason.
-for (const [label, frame, cause] of [
-  ['an over-limit frame', () => sendFrame('TooLarge', 'bb'), 'FrameTooLarge'],
-  [
-    'an undecodable header',
-    () =>
-      protocolCodecs.ZlinkStreamFrameCodec.encode(
-        new TextEncoder().encode('invalid-header'),
-        new TextEncoder().encode('payload')
-      ),
-    'FrameDecodeFailed'
-  ]
-]) {
-  test(`a pending request ended by ${label} fails with Disconnected and the close reason keeps the cause`, async () => {
-    const transportFactory = new MemoryTransportFactory();
-    const instance = createStreamConnector({
-      endpoint: 'ws://127.0.0.1:19000',
-      transportFactory,
-      maxReceivePayloadSize: 1,
-      dispatchMode: connector.ZlinkStreamDispatchMode.Immediate,
-      heartbeat: { enabled: false },
-      reconnect: { enabled: false }
-    });
-    const errors = [];
-    instance.onErrorReceived((error) => errors.push(error.code));
-    let disconnected;
-    const disconnectedOnce = new Promise((resolve) => {
-      disconnected = resolve;
-    });
-    instance.onDisconnected(() => disconnected());
-    await instance.connect();
-    const pending = instance
-      .request({ codec: connector.ZlinkStreamCodec.Raw, payload: new Uint8Array() })
-      .packetName('Pending')
-      .timeout(60_000)
-      .submitEncoded();
-    await transportFactory.connection.nextWrite();
-    transportFactory.connection.pushFrame(frame());
-    await assert.rejects(
-      pending,
-      (error) => error.error?.code === connector.ZlinkStreamErrorCode.Disconnected
-    );
-    await disconnectedOnce;
-    assert.equal(instance.closeReason, 'ProtocolError');
-    assert.deepEqual(errors, [connector.ZlinkStreamErrorCode[cause]]);
-  });
-}
 
 test('stream connector request resolves when dispatch reads matching response frame', async () => {
   const transportFactory = new MemoryTransportFactory();
@@ -1343,13 +1264,12 @@ test('stream connector request resolves compressed response payloads', async () 
   assert.equal(new TextDecoder().decode(reply.payload), 'A'.repeat(96));
 });
 
-test('stream connector rejects compressed response payloads above receive limit', async () => {
+test('stream connector rejects a malformed LZ4 response payload', async () => {
   const transportFactory = new MemoryTransportFactory();
   const instance = createStreamConnector({
     endpoint: 'ws://127.0.0.1:19000',
     transportFactory,
-    compression: connector.ZlinkStreamCompression.Lz4,
-    maxReceivePayloadSize: 2
+    compression: connector.ZlinkStreamCompression.Lz4
   });
 
   await instance.connect();
@@ -1378,6 +1298,7 @@ test('stream connector rejects compressed response payloads above receive limit'
         name: 'CompressedRequest',
         metadata: connector.ZlinkStreamMetadataMap.empty
       }),
+      // This pickle declares two result bytes and contains no LZ4 block.
       Uint8Array.from([0x40, 0x02])
     )
   );
@@ -1388,6 +1309,18 @@ test('stream connector rejects compressed response payloads above receive limit'
     () => pending,
     (error) => error.error?.code === connector.ZlinkStreamErrorCode.DecompressionFailed
   );
+
+  // The bad payload fails that one message. The connection stays open and the next message
+  // is delivered.
+  assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
+  const received = [];
+  instance.on('Notice', (message) => {
+    received.push(new TextDecoder().decode(message.payload.payload));
+  });
+  transportFactory.connection.pushFrame(sendFrame('Notice', 'after'));
+  await instance.dispatch();
+  assert.deepEqual(received, ['after']);
+  assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
 });
 
 test('stream connector dispatch invokes typed handlers for send frames', async () => {
@@ -1742,10 +1675,6 @@ test('stream connector validates endpoint and lifecycle options like dotnet tran
     () => createStreamConnector({ endpoint: 'tcp://127.0.0.1:1' }),
     /supports only ws:\/\/ and wss:\/\//
   );
-  assert.throws(
-    () => createStreamConnector({ endpoint: 'ws://127.0.0.1:1', maxReceivePayloadSize: 0 }),
-    /MaxReceivePayloadSize/
-  );
 });
 
 test('connector options accept positive factors and validate disabled settings and closed enums', () => {
@@ -1809,12 +1738,15 @@ test('Manual state and request callbacks run only in dispatch', async (t) => {
   assert.deepEqual(calls, []);
   await instance.dispatch();
   assert.deepEqual(calls, ['state:connecting', 'state:connected']);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   instance
     .request({ codec: connector.ZlinkStreamCodec.Raw, payload: new Uint8Array() })
     .packetName('NoReply')
     .timeout(10)
     .submitCallback((result) => calls.push(result.error.code));
+  now = 10;
   t.mock.timers.tick(10);
   // The timeout has rejected the request; the macrotask boundary lets every
   // continuation of that rejection run before the check.
@@ -4611,4 +4543,351 @@ test('a transport write failure fails its operation as SendFailed and ends the c
   );
   await instance.dispatch();
   assert.deepEqual(errors, [connector.ZlinkStreamErrorCode.SendFailed]);
+});
+
+const loginAdmission = require('../../../../runtime/conformance/login-admission-v1.json');
+
+function admissionTestClock(t) {
+  let now = 0;
+  let jitter = 0;
+  const timers = new Map();
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(Math, 'random', () => jitter / 51);
+  t.mock.method(globalThis, 'setTimeout', (callback, delayMs) => {
+    const timer = {};
+    timers.set(timer, { callback, due: now + Math.max(1, delayMs) });
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', (timer) => timers.delete(timer));
+  return {
+    now: () => now,
+    setJitter(value) { jitter = value; },
+    jump(target) { now = target; },
+    async advance(target) {
+      for (;;) {
+        const next = [...timers.entries()]
+          .filter(([, timer]) => timer.due <= target)
+          .sort(([, left], [, right]) => left.due - right.due)[0];
+        if (next === undefined) break;
+        const [handle, timer] = next;
+        timers.delete(handle);
+        now = Math.max(now, timer.due);
+        timer.callback();
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      now = target;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+}
+
+function admissionResponse(response) {
+  const isError = response.kind === 'Error';
+  const metadata = response.retryAfterMs == null
+    ? connector.ZlinkStreamMetadataMap.empty
+    : connector.ZlinkStreamMetadataMap.empty.with(
+        loginAdmission.contract.retryMetadataKey, response.retryAfterMs);
+  return protocolCodecs.ZlinkStreamFrameCodec.encode(
+    protocolCodecs.ZlinkStreamHeaderCodec.encode({
+      kind: connector.ZlinkStreamMessageKind[response.kind],
+      codec: connector.ZlinkStreamCodec.Json,
+      flags: connector.ZlinkStreamHeaderFlags.HasRequestSeq,
+      requestSeq: BigInt(response.requestSeq),
+      name: '',
+      metadata
+    }),
+    Buffer.from(JSON.stringify(isError
+      ? { code: response.remoteCode, message: loginAdmission.contract.errorBody.message }
+      : { ok: true }))
+  );
+}
+
+test('stream connector passes the caller payload directly to the first frame encode', async (t) => {
+  const transportFactory = new MemoryTransportFactory();
+  const instance = createStreamConnector({
+    endpoint: 'ws://127.0.0.1:19000',
+    transportFactory,
+    heartbeat: { enabled: false }
+  });
+  const payload = Uint8Array.of(1, 2, 3);
+  const response = admissionResponse({ kind: 'Response', requestSeq: '1' });
+  const encode = t.mock.method(protocolCodecs.ZlinkStreamFrameCodec, 'encode');
+  await instance.connect();
+  const result = instance
+    .request({ codec: connector.ZlinkStreamCodec.Raw, payload })
+    .packetName('Echo')
+    .submit();
+  transportFactory.connection.pushFrame(response);
+  await instance.dispatch();
+  assert.deepEqual(await result, { ok: true });
+  assert.equal(encode.mock.callCount(), 1);
+  assert.strictEqual(encode.mock.calls[0].arguments[1], payload);
+});
+
+// The v1 fixture covers stage 1 only. Instance Spot, ticket and queue
+// scenarios belong to stage 2 and are outside this runtime driver.
+for (const { name, given, expect } of loginAdmission.connectorScenarios) {
+  test(`login admission connector fixture: ${name}`, async (t) => {
+    const clock = admissionTestClock(t);
+    const factory = new MemoryTransportFactory();
+    const sent = [];
+    factory.connection.write = async (bytes) => {
+      const frame = protocolCodecs.ZlinkStreamFrameCodec.decode(bytes);
+      sent.push({
+        at: clock.now(),
+        header: protocolCodecs.ZlinkStreamHeaderCodec.decode(frame.header),
+        payload: Buffer.from(frame.payload).toString('base64')
+      });
+    };
+    const instance = createStreamConnector({
+      endpoint: 'ws://127.0.0.1:19000',
+      transportFactory: factory,
+      heartbeat: { enabled: false },
+      reconnect: { enabled: false },
+      maxAdmissionWaitMs: given.maxAdmissionWaitMs ?? undefined
+    });
+    try {
+      let sendingHooks = 0;
+      let replyHooks = 0;
+      const waiting = [];
+      const results = [];
+      instance.onRequestSending(({ setMetadata }) => {
+        sendingHooks += 1;
+        for (const [key, value] of Object.entries(given.applicationMetadata)) {
+          setMetadata(key, value);
+        }
+      });
+      instance.onReplyReceived(() => { replyHooks += 1; });
+      instance.onAdmissionWaiting((context) => waiting.push(context));
+
+      await instance.connect();
+      const payload = Buffer.from(given.payloadBase64, 'base64');
+      instance.request({
+        codec: connector.ZlinkStreamCodec.Json,
+        payload
+      }).packetName(given.packetName).timeout(given.requestTimeoutMs).submitCallback((result) => {
+        results.push({
+          at: clock.now(),
+          result: result.isSuccess ? 'success' : result.error.code
+        });
+      });
+      assert.equal(sent.length, 1);
+      payload.fill(0);
+      for (const response of given.responses) {
+        await clock.advance(response.atElapsedMs);
+        clock.setJitter(response.jitterMs ?? 0);
+        factory.connection.pushFrame(admissionResponse(response));
+        await instance.dispatch();
+      }
+      if (expect.terminalAtElapsedMs !== undefined) {
+        await clock.advance(expect.terminalAtElapsedMs - 1);
+        await instance.dispatch();
+        assert.equal(results.length, 0);
+        await clock.advance(expect.terminalAtElapsedMs);
+      }
+      await instance.dispatch();
+      assert.deepEqual(sent.map(({ at }) => at), expect.sendAtElapsedMs);
+      assert.deepEqual(sent.map(({ header }) => String(header.requestSeq)), expect.requestSeqs);
+      for (const { header } of sent) assert.equal(header.name, given.packetName);
+      assert.equal(sent.every(({ payload }) => payload === given.payloadBase64), expect.payloadPreserved);
+      assert.equal(sent.every(({ header }) =>
+        JSON.stringify(Object.fromEntries(header.metadata.values)) ===
+          JSON.stringify(given.applicationMetadata)), expect.applicationMetadataPreserved);
+      assert.ok(sent[0].header.correlationId);
+      assert.equal(sent.every(({ header }) =>
+        header.correlationId === sent[0].header.correlationId), expect.correlationPreserved);
+      assert.equal(waiting.length, expect.waitingCallbacks);
+      assert.equal(sendingHooks, expect.requestSendingHooks);
+      assert.equal(replyHooks, expect.replyReceivedHooks);
+      assert.equal(results.length, expect.requestCallbacks);
+      assert.equal(results[0]?.result, connector.ZlinkStreamErrorCode[expect.result] ?? expect.result);
+      assert.deepEqual(waiting, given.responses
+        .filter(({ retryAfterMs }) => retryAfterMs != null && expect.waitingCallbacks > 0)
+        .map(({ retryAfterMs }) => ({
+          requestPacketName: given.packetName, retryAfterMs: Number(retryAfterMs)
+        })));
+      if (expect.terminalAtElapsedMs !== undefined) {
+        assert.equal(results[0].at, expect.terminalAtElapsedMs);
+      }
+      assert.equal(instance.isConnected, true);
+      assert.equal(factory.connection.closed, false);
+    } finally {
+      await instance.close();
+    }
+  });
+}
+
+test('login admission validates the Connector wait option', () => {
+  for (const maxAdmissionWaitMs of [0, -1, NaN, Infinity]) {
+    assert.throws(() => createStreamConnector({
+      endpoint: 'ws://127.0.0.1:19000', maxAdmissionWaitMs
+    }), /MaxAdmissionWait must be positive/);
+  }
+});
+
+test('login admission retries with the first compressed payload and metadata bytes', async (t) => {
+  const clock = admissionTestClock(t);
+  const transportFactory = new MemoryTransportFactory();
+  const { connection } = transportFactory;
+  let compressCalls = 0;
+  const instance = createStreamConnector({
+    endpoint: 'ws://127.0.0.1:19000',
+    transportFactory,
+    heartbeat: { enabled: false },
+    compressionCodec: {
+      compress: (bytes) => Uint8Array.of(++compressCalls, ...bytes),
+      decompress: (bytes) => bytes.subarray(1)
+    }
+  });
+  const metadata = connector.ZlinkStreamMetadataMap.empty.with('trace', '\uFEFFvalue');
+  await instance.connect();
+  const payload = Uint8Array.of(2, 3);
+  const result = instance
+    .request({ codec: connector.ZlinkStreamCodec.Raw, payload })
+    .packetName('Login')
+    .metadata(metadata)
+    .compress()
+    .submit();
+  const first = protocolCodecs.ZlinkStreamFrameCodec.decode(connection.frames[0]);
+  payload.fill(0);
+  connection.pushFrame(admissionResponse({
+    kind: 'Error', requestSeq: '1', remoteCode: 'unavailable', retryAfterMs: '10'
+  }));
+  await instance.dispatch();
+  await clock.advance(10);
+  const retry = protocolCodecs.ZlinkStreamFrameCodec.decode(connection.frames[1]);
+  connection.pushFrame(admissionResponse({ kind: 'Response', requestSeq: '2' }));
+  await instance.dispatch();
+  assert.deepEqual(await result, { ok: true });
+  assert.equal(compressCalls, 1);
+  assert.deepEqual(retry.payload, Uint8Array.of(1, 2, 3));
+  assert.deepEqual(retry.payload, first.payload);
+  assert.deepEqual(retry.header, protocolCodecs.ZlinkStreamHeaderCodec.encode({
+    ...protocolCodecs.ZlinkStreamHeaderCodec.decode(first.header),
+    metadata,
+    requestSeq: 2n
+  }));
+});
+
+for (const ending of ['caller cancellation', 'transport loss', 'busy writer']) {
+  test(`login admission connector: ${ending}`, async (t) => {
+    const clock = admissionTestClock(t);
+    const connections = [new MemoryConnection(), new MemoryConnection()];
+    let connects = 0;
+    const instance = createStreamConnector({
+      endpoint: 'ws://127.0.0.1:19000',
+      transportFactory: { async connect() { return connections[connects++]; } },
+      heartbeat: { enabled: false },
+      reconnect: {
+        enabled: ending === 'transport loss', initialDelayMs: 10, maxDelayMs: 10
+      },
+      maxAdmissionWaitMs: 100
+    });
+    const signal = new AbortController();
+    const waiting = [];
+    const replies = [];
+    const writeGate = deferred();
+    try {
+      instance.onAdmissionWaiting((context) => waiting.push(context));
+      instance.onReplyReceived((context) => replies.push(context));
+      await instance.connect();
+      const [connection, replacement] = connections;
+      const raw = { codec: connector.ZlinkStreamCodec.Raw, payload: Uint8Array.of(0) };
+      const result = instance.request(raw).packetName('Login').timeout(1000)
+        .submitEncoded(signal.signal).then(() => 'unexpected success', (error) => error.error.code);
+      await clock.advance(10);
+      clock.setJitter(50);
+      const retryAfterMs = '10';
+      connection.pushFrame(admissionResponse({
+        kind: 'Error', requestSeq: '1', remoteCode: 'unavailable', retryAfterMs
+      }));
+      await instance.dispatch();
+      assert.deepEqual(waiting, [{ requestPacketName: 'Login', retryAfterMs: Number(retryAfterMs) }]);
+      if (ending === 'caller cancellation') signal.abort();
+      if (ending === 'transport loss') {
+        connection.read = async () => { throw new Error('socket disconnected'); };
+        await instance.dispatch();
+      }
+      let blocker;
+      if (ending === 'busy writer') {
+        connection.write = async (frame) => {
+          connection.frames.push(frame);
+          await writeGate.promise;
+        };
+        blocker = instance.send(raw).packetName('Blocker').submit();
+      }
+      if (ending === 'busy writer') {
+        await clock.advance(70);
+        // The queue can advance in a microtask before the overdue timer runs.
+        clock.jump(110);
+      } else {
+        await clock.advance(110);
+      }
+      writeGate.resolve();
+      await blocker;
+      await clock.advance(1000);
+      await instance.dispatch();
+      const disconnected = ending === 'transport loss' || ending === 'caller cancellation';
+      assert.equal(await result, disconnected
+        ? connector.ZlinkStreamErrorCode.Disconnected
+        : connector.ZlinkStreamErrorCode.RequestTimeout);
+      assert.equal(connection.frames.length, ending === 'busy writer' ? 2 : 1);
+      assert.equal(replacement.frames.length, 0);
+      assert.equal(connects, ending === 'transport loss' ? 2 : 1);
+      assert.equal(replies.length, ending === 'caller cancellation' ? 0 : 1);
+      if (ending === 'transport loss') assert.equal(connection.closed, true);
+    } finally {
+      writeGate.resolve();
+      await instance.close();
+    }
+  });
+}
+
+test('login admission connector schedules the maximum wire delay plus jitter without overflow', async (t) => {
+  const clock = admissionTestClock(t);
+  const factory = new MemoryTransportFactory();
+  let read = deferred();
+  factory.connection.read = () => read.promise;
+  const close = factory.connection.close.bind(factory.connection);
+  factory.connection.close = async () => {
+    read.resolve();
+    await close();
+  };
+  const receive = async (response) => {
+    const pendingRead = read;
+    read = deferred();
+    pendingRead.resolve(admissionResponse(response));
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  const instance = createStreamConnector({
+    endpoint: 'ws://127.0.0.1:19000',
+    transportFactory: factory,
+    heartbeat: { enabled: false },
+    reconnect: { enabled: false }
+  });
+  try {
+    const waiting = [];
+    instance.onAdmissionWaiting((context) => waiting.push(context));
+    await instance.connect();
+    const wireDelay = 2_147_483_647;
+    const result = instance.request({}).packetName('Login').timeout(wireDelay + 1000)
+      .submit().then((reply) => reply, (error) => error.error.code);
+    await clock.advance(10);
+    clock.setJitter(50);
+    await receive({
+      kind: 'Error', requestSeq: '1', remoteCode: 'unavailable', retryAfterMs: String(wireDelay)
+    });
+    await instance.dispatch();
+    assert.deepEqual(waiting, [{ requestPacketName: 'Login', retryAfterMs: wireDelay }]);
+    const retryAt = 10 + wireDelay + 50;
+    await clock.advance(retryAt - 1);
+    assert.equal(factory.connection.frames.length, 1);
+    await clock.advance(retryAt);
+    assert.equal(factory.connection.frames.length, 2);
+    await receive({ kind: 'Response', requestSeq: '2' });
+    await instance.dispatch();
+    assert.deepEqual(await result, { ok: true });
+  } finally {
+    await instance.close();
+  }
 });

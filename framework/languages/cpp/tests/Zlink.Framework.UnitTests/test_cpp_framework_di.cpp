@@ -4,7 +4,11 @@
 #include "runtime/configuration/service_scope.hpp"
 
 #include <array>
+#include <atomic>
+#include <iostream>
 #include <memory>
+#include <string_view>
+#include <thread>
 #include <typeindex>
 #include <utility>
 #include <vector>
@@ -168,8 +172,30 @@ bool verify_reverse_creation_cleanup ()
 
 } // namespace
 
-int main ()
+int verify_immediate_application_logging ()
 {
+    using namespace zlink::framework;
+    auto called_on_caller = std::make_shared<std::atomic_bool> (false);
+    logging_builder_t logging;
+    logging.use_callback_sink (
+      [called_on_caller, caller = std::this_thread::get_id ()] (const log_record_t &) {
+          called_on_caller->store (std::this_thread::get_id () == caller);
+      });
+    service_collection_t services;
+    services.add_singleton<logger_factory_t> (
+      std::make_unique<logger_factory_t> (logging.factory ()));
+    services.add_transient<logger_dependent_t, logger_t<logger_dependent_t>> ();
+    auto provider = services.build_provider ();
+    provider.get_required<logger_dependent_t> ().write ();
+    const auto passed = called_on_caller->load ();
+    std::cout << "application sink ran on caller before return: " << passed << '\n';
+    return passed ? 0 : 28;
+}
+
+int main (int argc, char **argv)
+{
+    if (argc == 2 && std::string_view (argv[1]) == "--immediate-application-logging")
+        return verify_immediate_application_logging ();
     zlink::framework::service_collection_t services;
     services.add_singleton<singleton_t> ();
     services.add_scoped<scoped_t> ();

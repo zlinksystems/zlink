@@ -5,14 +5,13 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.runtime.internal.ZLinkCompletionBridge;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
 
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ForkJoinPool;
-import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -153,7 +152,7 @@ class ZLinkRequestStagesTest {
         var admission = new CompletableFuture<Void>();
         var stage = ZLinkRequestStages.observe(reply, admission);
         var resumedOn = new AtomicReference<Thread>();
-        var completionPool = new AtomicReference<ForkJoinPool>();
+        var dispatcherTurn = new AtomicReference<Boolean>();
         var completedOnStack = new AtomicReference<Boolean>();
         var completed = new CountDownLatch(1);
         // Attach while pending, then wait on the latch so no observing thread can help completion.
@@ -162,7 +161,8 @@ class ZLinkRequestStagesTest {
                         .thenRun(
                                 () -> {
                                     resumedOn.set(Thread.currentThread());
-                                    completionPool.set(ForkJoinTask.getPool());
+                                    dispatcherTurn.set(
+                                            ZLinkServiceCompletionDispatcher.isCurrentCompletion());
                                     completedOnStack.set(
                                             StackWalker.getInstance()
                                                     .walk(
@@ -186,7 +186,7 @@ class ZLinkRequestStagesTest {
         assertTrue(completed.await(5, TimeUnit.SECONDS));
         observed.toCompletableFuture().join();
         assertNotSame(completer, resumedOn.get());
-        assertSame(ForkJoinPool.commonPool(), completionPool.get());
+        assertTrue(dispatcherTurn.get());
         assertTrue(completedOnStack.get());
     }
 

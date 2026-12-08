@@ -23,7 +23,7 @@ public sealed class MeshReplyPayloadOwnershipTests
             reply.ApplicationPayloadView!.Value.GetSpan(1).Overlaps(wire[1].AsReadOnlySpan())
         );
         Assert.Equal(expected, Decode<Probe>(reply));
-        AssertDisposed(wire);
+        Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
     }
 
     [Fact]
@@ -40,7 +40,7 @@ public sealed class MeshReplyPayloadOwnershipTests
             reply.ApplicationPayloadView.Value.GetSpan(1).Overlaps(wire[1].AsReadOnlySpan())
         );
         Assert.Equal(expected, Decode<BytesValue>(reply, codecs));
-        AssertDisposed(wire);
+        Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
     }
 
     [Fact]
@@ -53,7 +53,7 @@ public sealed class MeshReplyPayloadOwnershipTests
         using var reply = Unpack(wire);
         AssertAlive(wire);
         Assert.Equal(new Probe("memory"), Decode<Probe>(reply, codecs));
-        AssertDisposed(wire);
+        Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         Assert.Equal("memory", Encoding.UTF8.GetString(serializer.Received.Span));
     }
 
@@ -64,13 +64,13 @@ public sealed class MeshReplyPayloadOwnershipTests
         var memoryWire = Wire(expected, typeof(Probe));
         using var memoryReply = Unpack(memoryWire);
         var memory = Decode<ReadOnlyMemory<byte>>(memoryReply);
-        AssertDisposed(memoryWire);
+        Assert.All(memoryWire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         Assert.Contains("retained", Encoding.UTF8.GetString(memory.Span));
 
         var messageWire = Wire(expected, typeof(Probe));
         using var messageReply = Unpack(messageWire);
         var message = Decode<ZLinkMessage>(messageReply);
-        AssertDisposed(messageWire);
+        Assert.All(messageWire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         Assert.Equal(expected, message.Decode<Probe>());
     }
 
@@ -80,7 +80,7 @@ public sealed class MeshReplyPayloadOwnershipTests
         var wire = Wire(new Probe("native"), typeof(Probe));
         using var reply = Unpack(wire);
         using var body = Decode<Message>(reply);
-        AssertDisposed(wire);
+        Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
         Assert.Contains("native", body.GetString());
     }
 
@@ -104,7 +104,7 @@ public sealed class MeshReplyPayloadOwnershipTests
         using var reply = Unpack(wire);
         AssertAlive(wire);
         Assert.Throws<ZLinkFrameworkException>(() => Decode<Probe>(reply));
-        AssertDisposed(wire);
+        Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
     }
 
     [Fact]
@@ -116,7 +116,7 @@ public sealed class MeshReplyPayloadOwnershipTests
         using var reply = Unpack(wire);
         var failure = Assert.Throws<ZLinkFrameworkException>(() => Decode<Probe>(reply, codecs));
         Assert.IsType<OperationCanceledException>(failure.InnerException);
-        AssertDisposed(wire);
+        Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
     }
 
     [Fact]
@@ -124,7 +124,7 @@ public sealed class MeshReplyPayloadOwnershipTests
     {
         var wire = new[] { Message.From("invalid service header"), Message.From("payload") };
         Assert.Throws<ZlinkRequestException>(() => Unpack(wire));
-        AssertDisposed(wire);
+        Assert.All(wire, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
     }
 
     private static ZLinkBackendRouteReceived Unpack(Message[] wire)
@@ -195,12 +195,6 @@ public sealed class MeshReplyPayloadOwnershipTests
     {
         foreach (var part in parts)
             Assert.True(part.Size > 0);
-    }
-
-    private static void AssertDisposed(IEnumerable<Message> parts)
-    {
-        foreach (var part in parts)
-            Assert.Throws<ObjectDisposedException>(() => part.Size);
     }
 
     public sealed record Probe(string Value);

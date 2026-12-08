@@ -365,10 +365,10 @@ inline bool run_oneway_phase (void *router1,
 
 } // namespace
 
-void run_router_router (const std::string &transport, size_t msg_size, const std::string &lib_name)
+bool run_router_router (const std::string &transport, size_t msg_size, const std::string &lib_name)
 {
     if (!transport_available (transport))
-        return;
+        return false;
 
     auto print_fail_no_queue = [&] () {
         print_fail_result (lib_name, "ROUTER_ROUTER", transport, msg_size);
@@ -377,20 +377,20 @@ void run_router_router (const std::string &transport, size_t msg_size, const std
     ctx_guard_t ctx;
     if (!ctx.valid ()) {
         print_fail_no_queue ();
-        return;
+        return false;
     }
 
     socket_guard_t router1 (ctx.get (), ZLINK_SOCKET_ROUTER);
     socket_guard_t router2 (ctx.get (), ZLINK_SOCKET_ROUTER);
     if (!router1.valid () || !router2.valid ()) {
         print_fail_no_queue ();
-        return;
+        return false;
     }
 
     if (!setup_router_router_session (router1.get (), router2.get (), transport,
                                       lib_name + "_router_router")) {
         print_fail_no_queue ();
-        return;
+        return false;
     }
 
     const int recv_timeout_ms = resolve_single_recv_timeout_ms ();
@@ -411,7 +411,7 @@ void run_router_router (const std::string &transport, size_t msg_size, const std
                            &seq, perf_single_metric::phase_warmup, warmup_s, 0, recv_timeout_ms,
                            NULL, &warmup_received, NULL)) {
         print_fail_with_queue ();
-        return;
+        return false;
     }
 
     const int duration_s = std::max (1, resolve_single_duration_seconds ());
@@ -421,7 +421,7 @@ void run_router_router (const std::string &transport, size_t msg_size, const std
                            &seq, perf_single_metric::phase_active, 0, duration_s, recv_timeout_ms,
                            &queue_probe, &received, &latency_stats)) {
         print_fail_with_queue ();
-        return;
+        return false;
     }
 
     const double throughput = static_cast<double> (received) / static_cast<double> (duration_s);
@@ -429,6 +429,7 @@ void run_router_router (const std::string &transport, size_t msg_size, const std
 
     print_result (lib_name, "ROUTER_ROUTER", transport, msg_size, throughput, latency_stats.mean_us,
                   latency_stats.p95_us, latency_stats.p99_us, queue_stats);
+    return true;
 }
 
 int main (int argc, char **argv)

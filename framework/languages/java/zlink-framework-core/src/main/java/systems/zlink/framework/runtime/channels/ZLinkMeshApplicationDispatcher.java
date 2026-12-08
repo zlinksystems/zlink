@@ -6,8 +6,6 @@ import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.ZLinkMessageSerializer;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
-import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
-import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
@@ -47,6 +45,7 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.runtime.messaging.ZLinkPacketNames;
 
 import java.nio.ByteBuffer;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,7 +55,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executor;
 
 /**
  * Dispatches MeshNode application records through the framework's typed serializer and handler
@@ -153,7 +151,8 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                 routeNamespace(
                         mesh.envelopeNames(),
                         mesh.nodeHandlers(),
-                        framework.handlerExecutor(),
+                        ZLinkApplicationExecutionScheduler.shared(
+                                framework.handlerExecutor(), framework.workers().maxThreads()),
                         framework.suspendHandlerInvokers()));
         mesh.channelHandlers()
                 .forEach(
@@ -167,7 +166,9 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                                                 mesh.channelHandlerGroups()
                                                         .getOrDefault(name, List.of()),
                                                 scannedHandlers,
-                                                framework.handlerExecutor(),
+                                                ZLinkApplicationExecutionScheduler.shared(
+                                                        framework.handlerExecutor(),
+                                                        framework.workers().maxThreads()),
                                                 framework.suspendHandlerInvokers())));
         namespaces
                 .values()
@@ -225,8 +226,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                     systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope
                             .decodeDispatchHeader(record.parts(), captureFlow);
         } catch (systems.zlink.framework.errors.ZLinkFrameworkException invalidEnvelope) {
-            //  A JSON-object first frame that is not a valid shared envelope
-            //  is a protocol error (C++ decode parity).
+            //  A frame that cannot be parsed and validated as ChannelHeader is a protocol error.
             recordDrop(record, ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED);
             var rejectedEnvelope =
                     invalidEnvelope
@@ -279,9 +279,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
             return;
         }
         ZLinkFlowContext.State inboundFlow =
-                captureFlow && envelope != null
-                        ? ZLinkChannelFlowFrame.fromEnvelopeHeader(envelope)
-                        : null;
+                captureFlow ? ZLinkChannelFlowFrame.fromEnvelopeHeader(envelope) : null;
         var flowScope =
                 captureFlow
                         ? ZLinkFlowContext.enterOrCreate(inboundFlow, ZLinkFlowOrigin.INBOUND)
@@ -290,16 +288,11 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
             String packetName =
                     ZLinkChannelEnvelope.decodeDispatchPacket(record.parts(), envelope)
                             .packetName();
-            String contentType =
-                    envelope != null
-                            ? envelope.contentType()
-                            : record.receive().contentType() != null
-                                    ? record.receive().contentType()
-                                    : ZLinkChannelContentTypeFrame.decode(record.parts());
+            String contentType = envelope.contentType();
             Map<String, String> metadata;
             try {
                 metadata =
-                        envelope != null && !envelope.metadata().isEmpty()
+                        !envelope.metadata().isEmpty()
                                 ? envelope.metadata()
                                 : ZLinkApplicationMetadata.decode(
                                         record.receive().applicationMetadata());
@@ -360,13 +353,10 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
         try {
             payload = Message.from(parts.get(1));
             Map<String, String> metadata =
-                    envelope != null && !envelope.metadata().isEmpty()
+                    !envelope.metadata().isEmpty()
                             ? envelope.metadata()
                             : ZLinkApplicationMetadata.decode(metadataBytes);
-            String contentType =
-                    envelope != null
-                            ? envelope.contentType()
-                            : ZLinkChannelContentTypeFrame.decode(parts);
+            String contentType = envelope.contentType();
             Message ownedPayload = payload;
             CompletableFuture<ZLinkApplicationJobQueue.Permit> acquisition =
                     applicationJobQueue
@@ -388,6 +378,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                             closeLocalSubmission(ownedPayload, claim);
                             return;
                         }
+                        Instant receivedAt = Instant.now();
                         try (ZLinkApplicationJobContext.Scope ignored =
                                 ZLinkApplicationJobContext.enter(permit)) {
                             boolean accepted =
@@ -415,7 +406,9 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                                                                                             ownedPayload
                                                                                                     .dataBuffer(),
                                                                                             metadata,
-                                                                                            contentType));
+                                                                                            contentType,
+                                                                                            receivedAt,
+                                                                                            null));
                                                 } catch (RuntimeException handlerFailure) {
                                                     invocation =
                                                             CompletableFuture.failedFuture(
@@ -505,6 +498,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                                                                 payload,
                                                                 metadata,
                                                                 contentType,
+                                                                record.receivedAt(),
                                                                 flow.enabled(
                                                                                 ZLinkMessageFlowOutcome
                                                                                         .DISPATCHED)
@@ -523,6 +517,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                                                                 payload,
                                                                 metadata,
                                                                 contentType,
+                                                                record.receivedAt(),
                                                                 flow.enabled(
                                                                                 ZLinkMessageFlowOutcome
                                                                                         .DISPATCHED)
@@ -631,7 +626,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                     () -> {
                         traceFlow(ZLinkMessageFlowOutcome.ADMITTED, record, packetName);
                         try {
-                            CompletionStage<Message> invocation =
+                            CompletionStage<ZLinkFrameworkMultipartView> invocation =
                                     route != null
                                             ? invoker.executeHandler(
                                                     () ->
@@ -643,6 +638,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                                                                     payload,
                                                                     metadata,
                                                                     contentType,
+                                                                    record.receivedAt(),
                                                                     flow.enabled(
                                                                                     ZLinkMessageFlowOutcome
                                                                                             .DISPATCHED)
@@ -661,6 +657,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                                                                     payload,
                                                                     metadata,
                                                                     contentType,
+                                                                    record.receivedAt(),
                                                                     flow.enabled(
                                                                                     ZLinkMessageFlowOutcome
                                                                                             .DISPATCHED)
@@ -885,9 +882,9 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
     private static Namespace routeNamespace(
             ZLinkChannelEnvelope.PreparedNames channelNames,
             List<MeshNodeRegistration.DispatchHandler> handlers,
-            Executor executor,
+            ZLinkApplicationExecutionScheduler scheduler,
             List<ZLinkSuspendInvocationAdapter> suspendInvokers) {
-        Namespace namespace = new Namespace(executor, channelNames);
+        Namespace namespace = new Namespace(scheduler, channelNames);
         for (MeshNodeRegistration.DispatchHandler handler : handlers) {
             String packetName = ZLinkPacketNames.resolve(handler.messageType());
             if (handler.request()) {
@@ -921,9 +918,9 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
             List<MeshNodeRegistration.DispatchHandler> handlers,
             List<String> handlerGroups,
             ZLinkScannedHandlerCatalog scannedHandlers,
-            Executor executor,
+            ZLinkApplicationExecutionScheduler scheduler,
             List<ZLinkSuspendInvocationAdapter> suspendInvokers) {
-        Namespace namespace = new Namespace(executor, channelNames);
+        Namespace namespace = new Namespace(scheduler, channelNames);
         Set<String> groups =
                 handlerGroups.isEmpty() ? Set.of(channelName) : Set.copyOf(handlerGroups);
         for (ZLinkScannedHandler handler :
@@ -1017,13 +1014,15 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
         private final Map<String, ChannelSendHandlerRegistration> channelSends = new HashMap<>();
         private final Map<String, ChannelRequestHandlerRegistration> channelRequests =
                 new HashMap<>();
-        private final ZLinkSerialExecutionQueue queue;
+        private final ZLinkApplicationExecutionScheduler.Owner queue;
 
         private final ZLinkChannelEnvelope.PreparedNames channelNames;
 
-        Namespace(Executor executor, ZLinkChannelEnvelope.PreparedNames channelNames) {
+        Namespace(
+                ZLinkApplicationExecutionScheduler scheduler,
+                ZLinkChannelEnvelope.PreparedNames channelNames) {
             this.channelNames = channelNames;
-            queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.generic());
+            queue = scheduler.register();
         }
     }
 }

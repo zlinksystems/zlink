@@ -257,8 +257,12 @@ Each judgment selects among nodes that meet all of conditions 1-5 (condition 2 i
 validation of [Location runtime §4.1](../05-location-relocation/01-location-runtime.en.md#41-validating-a-target-descriptors-owner-lease)).
 If there is none, but some node with positive placement weight meets conditions 2-4, the create
 operation waits for the existing discovery refresh within its remaining deadline and judges again.
-It doesn't re-read the Store per request. If there is neither, it ends with the `Unavailable` of
-§5.1. When the deadline expires the result is `DeadlineExceeded`.
+It doesn't re-read the Store per request. If there is neither, before ending with `Unavailable` it
+reads that Mesh's discovery from the Store once and judges conditions 1-5 again within the same
+remaining deadline. The fresh read updates the existing discovery observation, so other judgments
+see the same result. This keeps a node that is not yet in the observation, such as a replacement that
+has just become `Serving`, from being missed until the next discovery refresh. If there is still
+neither, it ends with the `Unavailable` of §5.1. When the deadline expires the result is `DeadlineExceeded`.
 
 The framework reserves a slot to place the object on the selected node so it
 doesn't double-use capacity with another creation operation. It doesn't
@@ -280,6 +284,9 @@ The framework starts a MeshNode in the following order.
    The Entry Spot isn't published to the descriptor and resolver before
    initialization finishes. The wait required for Fixed RID reclaim follows
    [§3.3](#33-fixed-rid).
+   On a Store whose format conversion hasn't finished, it runs
+   [Location Store §8.1](../05-location-relocation/02-location-store-redis.en.md#81-converting-from-v11-to-v12)
+   before any other Store work in this step.
 3. Binds the ROUTER, then fixes the actual endpoint to publish to other
    peers.
 4. Publishes the MeshNode descriptor containing all necessary information
@@ -320,12 +327,30 @@ changes, Core discards the pending records of the standby pipe right before prom
 the peer. HELLO is idempotent for the same identity. No separate timer is added for this, and HELLO
 is not sent again once ADMIT has been received.
 
-**Until admission is confirmed by a handshake on the selected route, records other than the
-handshake received on that route are discarded without processing, and no response is sent.** The
-same applies to records the peer sent before the handshake of a new route after the selected route
-changed. A request lost this way isn't sent again. The sender starts a request only on a selected route
-where it received the peer's ADMIT ([Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification)), so this
-loss happens only at a selected-route change, and that request ends with the binding's typed result or its deadline.
+**Sending and accepting HELLO close only at the host's [admission seal](../00-foundation/02-glossary.en.md#admission-seal)
+(shutdown or drain).** A node that lost its owner lease and can't take new owner work still sends and
+accepts HELLO, because replies, relays, and recovery requests for work it already accepted still need the
+connection. Whether new work is taken is decided by the Location runtime's owner admission, and mesh
+admission doesn't decide it again.
+
+**A node that receives REJECT on the selected route leaves that route not admitted.** If the peer was admitted,
+the node removes its admitted record and liveness admission. REJECT does not remove the connection intent; after it
+the node follows the ADMIT wait rule above (HELLO is sent again every liveness management cycle). No separate peer
+state or timer exists for REJECT.
+
+**The receiver processes records other than the handshake that arrive on the selected route once it
+has itself admitted the peer's HELLO on that route. Records received before that are discarded without
+processing, and no response is sent.** The receive decision doesn't require that the peer's ADMIT has
+arrived. Receiving the peer's ADMIT is the condition for the sender to use that route. The sender starts
+a request only on a selected route where it received the peer's ADMIT
+([Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification)), and the peer sends ADMIT only after it
+admits the HELLO. So a record from the sender arrives after the receiver has admitted it. The receiver
+processes that record even if it hasn't yet received the ADMIT for its own HELLO.
+
+After the selected route changes, records the peer sent before the handshake of the new route are
+discarded, because the receiver hasn't admitted the peer on the new route yet. A request lost this way
+isn't sent again. This loss happens only at a selected-route change, and that request ends with the
+binding's typed result or its deadline.
 
 Lifecycle generation is a non-zero opaque equality token. Which lifecycle is
 newer isn't judged by numeric magnitude.
@@ -542,8 +567,8 @@ runtime snapshot and event).
 - The Entry Spot ID uses the same diagnostic prefix as the MeshNode and a
   separately generated UUID v4, and the descriptor publishes the
   lifecycle mapping.
-- A replacement lifecycle issues a new Entry Spot ID and fails immediately on
-  an Entry Spot authority conflict.
+- A replacement lifecycle issues a new Entry Spot ID, and the in-memory and Redis
+  providers treat Entry Spot ID conflicts on descriptor writes the same way (not judged).
 - Duplicate stable type and an omitted relocation policy fail at startup.
 - Placement weight allows `0`, default `100`, and the upper bound `10000`,
   and rejects `-1` and `10001` in both startup config and runtime change.
@@ -570,6 +595,11 @@ runtime snapshot and event).
   new RID's Hello and complete admission.
 - A late READY arriving for the endpoint and RID of a peer whose intent was removed
   doesn't report that peer as admitted again.
+- While the receiving node has admitted the peer's HELLO but hasn't yet received the peer's ADMIT for
+  its own HELLO, each Spot or Actor send and Logical Multicast the peer sends on that route reaches the
+  receiving node's handler once.
+- After the selected route changes, an application record that arrives before the new route's
+  handshake doesn't reach a handler, and no response is sent.
 
 ---
 

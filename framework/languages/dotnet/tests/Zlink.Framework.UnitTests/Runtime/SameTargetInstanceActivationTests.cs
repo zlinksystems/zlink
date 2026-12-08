@@ -77,6 +77,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 object message = request ? new ProbeRouteMessage("race") : new RecoveryRaceEvent();
                 var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
                     ZLinkClientCallCodec.CreateEnvelope(
+                        TimeProvider.System,
                         request ? ZLinkMessageKind.Request : ZLinkMessageKind.Command,
                         "entry",
                         ZLinkMessageNameResolver.ResolveFromMessage(message)
@@ -185,6 +186,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         public async ValueTask HandleAsync(
             RecoveryRaceSpot spot,
+            IZLinkMessageContext context,
             RecoveryRaceEvent message,
             CancellationToken cancellationToken
         )
@@ -200,6 +202,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         public ValueTask<ProbeReply> HandleAsync(
             RecoveryRaceSpot spot,
+            IZLinkMessageContext context,
             ProbeRouteMessage message,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(new ProbeReply(message.Value + "-reply"));
@@ -221,13 +224,16 @@ public sealed partial class EntrySpotActorDispatchTests
                 "Tests.InstanceSpot",
                 "spot-ready"
             );
+            var deadline =
+                runtime.Registration.TimeProvider.GetElapsedTime(0)
+                + runtime.Registration.DefaultRequestTimeout;
             var beforeReady = counter!.AuthorityReads;
             Assert.NotNull(
                 (
                     await runtime.ResolveInstanceSpotAsync(
                         address,
                         CancellationToken.None,
-                        instanceIntent: true
+                        deadline
                     )
                 ).Handle
             );
@@ -238,7 +244,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     await runtime.ResolveInstanceSpotAsync(
                         address,
                         CancellationToken.None,
-                        instanceIntent: true
+                        deadline
                     )
                 ).Handle
             );
@@ -306,7 +312,18 @@ public sealed partial class EntrySpotActorDispatchTests
             locationTimeProvider: time,
             joinTimeProvider: time,
             locationStoreWrapper: inner =>
-                counter = new CountingIntentStore(inner, "ended-instance")
+                counter = new CountingIntentStore(inner, "ended-instance"),
+            configureNode: registration =>
+            {
+                if (policy == "recreate")
+                    registration.InstanceSpotRelocations["Tests.InstanceSpot"] =
+                        registration.InstanceSpotRelocations["Tests.InstanceSpot"] with
+                        {
+                            PolicyKind = ZLinkObjectRelocationRegistration.RecreatePolicy,
+                        };
+                if (policy == "unregistered")
+                    registration.InstanceSpotRelocations.Remove("Tests.InstanceSpot");
+            }
         );
         try
         {
@@ -330,6 +347,35 @@ public sealed partial class EntrySpotActorDispatchTests
                 LeaseGeneration = oldOwner.LeaseGeneration,
                 EntrySpotId = "old-instance-entry",
             };
+            if (policy == "unregistered")
+                oldDescriptor = oldDescriptor with
+                {
+                    ObjectCapabilities =
+                    [
+                        .. oldDescriptor.ObjectCapabilities,
+                        new ZLinkObjectCapability(
+                            ZLinkPlacementObjectKind.InstanceSpot,
+                            "Tests.InstanceSpot",
+                            ZLinkObjectMaintenancePolicyKind.Disabled,
+                            false,
+                            0
+                        ),
+                    ],
+                    Capacity = oldDescriptor.Capacity with
+                    {
+                        SpotTypes =
+                        [
+                            .. oldDescriptor.Capacity.SpotTypes,
+                            new ZLinkSpotTypeCapacity(
+                                ZLinkPlacementObjectKind.InstanceSpot,
+                                "Tests.InstanceSpot",
+                                0,
+                                0,
+                                0
+                            ),
+                        ],
+                    },
+                };
             _ = await store.UpdateMeshNodeAsync(oldDescriptor, ZLinkLocationWriteIntent.NewClaim);
             const string spotId = "ended-instance";
             var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(spotId);
@@ -379,14 +425,15 @@ public sealed partial class EntrySpotActorDispatchTests
             await store.ReleaseOwnerLeaseAsync(oldOwner);
             var address = new InstanceSpotIntentAddress("wrong-mesh", "wrong-type", spotId);
             await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await runtime.ResolveInstanceSpotAsync(address, CancellationToken.None)
+                await runtime.ResolveSpotHandleAsync(spotId, CancellationToken.None)
             );
             var authorityReads = counter!.AuthorityReads;
             var ownerReads = counter.EndedOwnerReads;
             var resolution = await runtime.ResolveInstanceSpotAsync(
                 address,
                 CancellationToken.None,
-                instanceIntent: true
+                runtime.Registration.TimeProvider.GetElapsedTime(0)
+                    + runtime.Registration.DefaultRequestTimeout
             );
             Assert.Equal(authorityReads + 1, counter.AuthorityReads);
             Assert.Equal(ownerReads + 1, counter.EndedOwnerReads);
@@ -395,14 +442,6 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal("Tests.InstanceSpot", canonical.InstanceSpotType);
             Assert.Null(resolution.Handle);
             var registration = runtime.Registration.SpotNodes["entry"];
-            if (policy == "recreate")
-                registration.InstanceSpotRelocations["Tests.InstanceSpot"] =
-                    registration.InstanceSpotRelocations["Tests.InstanceSpot"] with
-                    {
-                        PolicyKind = ZLinkObjectRelocationRegistration.RecreatePolicy,
-                    };
-            if (policy == "unregistered")
-                registration.InstanceSpotRelocations.Remove("Tests.InstanceSpot");
             var target = new ZLinkInstanceSpotActivationTarget(
                 store,
                 new ZLinkProviderRelocationRepository(blobs),
@@ -433,6 +472,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 );
             var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
                 ZLinkClientCallCodec.CreateEnvelope(
+                    TimeProvider.System,
                     ZLinkMessageKind.Request,
                     "entry",
                     ZLinkMessageNameResolver.ResolveFromMessage(new ProbeRouteMessage("new"))
@@ -512,6 +552,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         public ValueTask<ProbeReply> HandleAsync(
             ReclaimedColdSpot spot,
+            IZLinkMessageContext context,
             ProbeRouteMessage message,
             CancellationToken cancellationToken
         ) => ValueTask.FromResult(new ProbeReply("new"));
@@ -571,6 +612,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 object message = request ? new ProbeRouteMessage("query") : new JoinedColdEvent();
                 var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(
                     ZLinkClientCallCodec.CreateEnvelope(
+                        TimeProvider.System,
                         request ? ZLinkMessageKind.Request : ZLinkMessageKind.Command,
                         "entry",
                         ZLinkMessageNameResolver.ResolveFromMessage(message)
@@ -677,6 +719,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         public ValueTask HandleAsync(
             JoinedColdSpot spot,
+            IZLinkMessageContext context,
             JoinedColdEvent message,
             CancellationToken cancellationToken
         )
@@ -691,6 +734,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         public ValueTask<ProbeReply> HandleAsync(
             JoinedColdSpot spot,
+            IZLinkMessageContext context,
             ProbeRouteMessage message,
             CancellationToken cancellationToken
         ) =>

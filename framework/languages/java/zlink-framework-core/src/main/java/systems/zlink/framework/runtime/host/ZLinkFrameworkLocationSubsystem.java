@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.host;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkLocationRuntimeQuery;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.channels.ZLinkClientServerRuntimeConfiguration;
 import systems.zlink.framework.runtime.internal.channels.ZLinkFanoutRuntimeConfiguration;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -37,6 +38,7 @@ final class ZLinkFrameworkLocationSubsystem {
     private final ZLinkLocationAutoConnectHost locationAutoConnectHost;
     private final SpotTransportAddressResolver spotTransportAddressResolver;
     private final ZLinkStoreLocationResolvers storeLocationResolvers;
+    private final ZLinkLiveLocationRows liveLocationRows;
     private final CompletionStage<Void> startup;
 
     private ZLinkFrameworkLocationSubsystem(
@@ -47,6 +49,7 @@ final class ZLinkFrameworkLocationSubsystem {
             ZLinkLocationAutoConnectHost locationAutoConnectHost,
             SpotTransportAddressResolver spotTransportAddressResolver,
             ZLinkStoreLocationResolvers storeLocationResolvers,
+            ZLinkLiveLocationRows liveLocationRows,
             CompletionStage<Void> startup) {
         this.locationStores = locationStores;
         this.locationRuntime = locationRuntime;
@@ -55,6 +58,7 @@ final class ZLinkFrameworkLocationSubsystem {
         this.locationAutoConnectHost = locationAutoConnectHost;
         this.spotTransportAddressResolver = spotTransportAddressResolver;
         this.storeLocationResolvers = storeLocationResolvers;
+        this.liveLocationRows = liveLocationRows;
         this.startup = startup;
     }
 
@@ -63,6 +67,7 @@ final class ZLinkFrameworkLocationSubsystem {
             ZLinkHandlerActivator.MutableServices runtimeHandlers,
             ZLinkRuntimeEventDispatcher runtimeEvents,
             Supplier<Instant> cleanupDeadline,
+            ZLinkTelemetryOwner.Host telemetryHost,
             ZLinkFrameworkRuntimeConstruction construction) {
         ZLinkRegisteredLocationStores locationStores =
                 construction.locationStores() == null
@@ -86,7 +91,8 @@ final class ZLinkFrameworkLocationSubsystem {
         locationRuntime.setStoreOutageRetention(
                 registration.locations().options().storeOutageRetention());
         CompletionStage<Void> startup =
-                locationRuntime.start(RoutingId.from(locationRuntime.ownerId()), cleanupDeadline);
+                locationRuntime.start(
+                        RoutingId.from(locationRuntime.ownerId()), cleanupDeadline, telemetryHost);
 
         ZLinkLiveLocationRows liveLocationRows =
                 ZLinkLiveLocationRows.create(locationStores, registration.locations().options());
@@ -149,6 +155,7 @@ final class ZLinkFrameworkLocationSubsystem {
                 locationAutoConnectHost,
                 locationSpotHandleResolver,
                 storeLocationResolvers,
+                liveLocationRows,
                 startup);
     }
 
@@ -184,13 +191,25 @@ final class ZLinkFrameworkLocationSubsystem {
         return storeLocationResolvers;
     }
 
+    ZLinkLiveLocationRows liveLocationRows() {
+        return liveLocationRows;
+    }
+
     CompletionStage<Void> startup() {
         return startup;
     }
 
     private static ZLinkFrameworkLocationSubsystem disabled() {
         return new ZLinkFrameworkLocationSubsystem(
-                null, null, null, null, null, null, null, CompletableFuture.completedFuture(null));
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                null,
+                CompletableFuture.completedFuture(null));
     }
 
     private static List<String> spotMeshNames(ZLinkFrameworkRegistration registration) {

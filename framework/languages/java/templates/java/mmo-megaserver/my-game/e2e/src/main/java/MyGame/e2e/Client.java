@@ -33,7 +33,6 @@ public final class Client implements AutoCloseable {
                                 Duration.ofSeconds(MESSAGE_SECONDS),
                                 d.maxReconnectAttempts(),
                                 d.connectTimeout(),
-                                d.maxSendPayloadSize(),
                                 d.heartbeatEnabled(),
                                 d.heartbeatInterval(),
                                 d.heartbeatTimeout(),
@@ -88,7 +87,10 @@ public final class Client implements AutoCloseable {
                 RegionView.class,
                 v ->
                         v.players().stream()
-                                .anyMatch(p -> p.playerId().equals(playerId) && p.sequence() == sequence));
+                                .anyMatch(
+                                        p ->
+                                                p.playerId().equals(playerId)
+                                                        && p.sequence() == sequence));
     }
 
     RegionView view() throws Exception {

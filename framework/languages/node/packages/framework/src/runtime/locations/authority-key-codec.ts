@@ -64,6 +64,16 @@ export function decodeAuthorityKey(key: ZLinkAuthorityKey): {
   };
 }
 
+export function selectRelocationRepresentativeAuthorityKey(
+  keys: readonly ZLinkAuthorityKey[]
+): ZLinkAuthorityKey {
+  if (keys.length === 0) throw new TypeError('Relocation aggregate has no authority participants.');
+  const ordered = [...keys].sort((left, right) =>
+    Buffer.compare(Buffer.from(left.value, 'utf8'), Buffer.from(right.value, 'utf8'))
+  );
+  return ordered.find((key) => decodeAuthorityKey(key).kind !== 'actor') ?? ordered[0]!;
+}
+
 function percentEncode(bytes: Uint8Array): string {
   let result = '';
   for (const byte of bytes) {

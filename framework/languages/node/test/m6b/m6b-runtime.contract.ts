@@ -1,3 +1,4 @@
+import { goldenPath } from '../../scripts/wire-paths';
 import { ZLinkHostServiceRelocationRuntime } from '../../packages/framework/src/runtime/host/service-relocation-host-runtime';
 import { inspectRuntime } from '../../packages/framework/src/runtime/internal-observation';
 import {
@@ -28,7 +29,7 @@ import { DefaultZLinkActorContext } from '../../packages/framework/src/runtime/a
 import {
   ServiceWireCommand,
   ServiceWireFlag
-} from '../../../../runtime/protocol/generated/node/service_wire_constants';
+} from '../../../../runtime/wire/generated/node/service_wire_constants';
 import {
   OperationCancelledError,
   OperationRegistry,
@@ -301,16 +302,18 @@ test('unbound native fallback does not attempt a native bound-session send', asy
       }
     } as never,
     routedTransport: {} as never,
-    actorRefProvider: () => ({
-      actorId: 'actor-unbound',
-      objectGeneration: 2n,
-      meshName: 'mesh',
-      nodeRid: 'node-a',
-      bindingGeneration: 0n
+    targetProvider: () => ({
+      actorRef: {
+        actorId: 'actor-unbound',
+        objectGeneration: 2n,
+        meshName: 'mesh',
+        nodeRid: 'node-a',
+        bindingGeneration: 0n
+      },
+      remoteTarget: undefined
     }),
     nativeActorNodeProvider: () => ({}) as never,
     localActorProvider: () => true,
-    remoteBoundSessionTargetProvider: () => undefined,
     remoteActorPacketTargetProvider: () => undefined,
     actorId: 'actor-unbound',
     reportError: () => undefined
@@ -350,16 +353,18 @@ test('unbound native fallback disconnect reports session-not-bound without nativ
       }
     } as never,
     routedTransport: {} as never,
-    actorRefProvider: () => ({
-      actorId: 'actor-unbound',
-      objectGeneration: 2n,
-      meshName: 'mesh',
-      nodeRid: 'node-a',
-      bindingGeneration: 0n
+    targetProvider: () => ({
+      actorRef: {
+        actorId: 'actor-unbound',
+        objectGeneration: 2n,
+        meshName: 'mesh',
+        nodeRid: 'node-a',
+        bindingGeneration: 0n
+      },
+      remoteTarget: undefined
     }),
     nativeActorNodeProvider: () => ({}) as never,
     localActorProvider: () => true,
-    remoteBoundSessionTargetProvider: () => undefined,
     remoteActorPacketTargetProvider: () => undefined,
     actorId: 'actor-unbound',
     reportError: () => undefined
@@ -402,20 +407,22 @@ test('routed bound-session sends use infrastructure node routing after native bi
         return { status: ZLinkSubmitStatus.Submitted };
       }
     } as never,
-    actorRefProvider: () => ({
-      actorId: 'actor-a',
-      objectGeneration: 7n,
-      meshName: 'mesh',
-      nodeRid: 'node-a',
-      bindingGeneration: 3n
+    targetProvider: () => ({
+      actorRef: {
+        actorId: 'actor-a',
+        objectGeneration: 7n,
+        meshName: 'mesh',
+        nodeRid: 'node-a',
+        bindingGeneration: 3n
+      },
+      remoteTarget: {
+        routerChannelId: 'mesh',
+        targetNodeRid: 'gateway',
+        spotId: 'gateway'
+      }
     }),
     nativeActorNodeProvider: () => ({}) as never,
     localActorProvider: () => true,
-    remoteBoundSessionTargetProvider: () => ({
-      routerChannelId: 'mesh',
-      targetNodeRid: 'gateway',
-      spotId: 'gateway'
-    }),
     remoteActorPacketTargetProvider: () => undefined,
     actorId: 'actor-a',
     reportError: () => undefined
@@ -1580,7 +1587,7 @@ test('outbound stateful routes use resolved authority generations and never obje
       return () => {};
     },
     setServiceIngress: () => {},
-    sendService: async (target: string, parts: readonly Buffer[]) => {
+    sendApplication: (target: string, parts: readonly Buffer[]) => {
       sent.push({ target, parts });
       return true;
     }
@@ -1696,7 +1703,8 @@ test('a newer authority generation without its route is NotConnected and makes t
       return () => {};
     },
     setServiceIngress: () => {},
-    sendService: async (target: string, parts: readonly Buffer[]) => {
+    sendApplication: (target: string, parts: readonly Buffer[], generation: bigint) => {
+      if (generation !== 7n) return false;
       sent.push({ target, parts });
       return true;
     }
@@ -3274,7 +3282,7 @@ test('Instance activation encoding distinguishes absent metadata from explicit e
     },
     setServiceIngress: () => {},
     isPeerRouteReady: () => true,
-    sendService: async (target: string, parts: readonly Buffer[]) => {
+    sendApplication: (target: string, parts: readonly Buffer[]) => {
       sent.push({ target, parts });
       return false;
     }
@@ -3313,7 +3321,7 @@ test('Instance activation encoding distinguishes absent metadata from explicit e
   runtime.close();
 });
 
-test('retained peer routes may submit while endpoint convergence reports not ready', async () => {
+test('stateful sends use outbound admission without a separate readiness probe', async () => {
   const sent: Array<{ readonly target: string; readonly parts: readonly Buffer[] }> = [];
   const raw = {
     topology: {
@@ -3326,8 +3334,8 @@ test('retained peer routes may submit while endpoint convergence reports not rea
       return () => {};
     },
     setServiceIngress: () => {},
-    isPeerRouteReady: () => false,
-    sendService: async (target: string, parts: readonly Buffer[]) => {
+    isPeerRouteReady: () => assert.fail('outbound admission owns route readiness'),
+    sendApplication: (target: string, parts: readonly Buffer[]) => {
       sent.push({ target, parts });
       return true;
     }
@@ -5252,7 +5260,7 @@ test('bound session transition wire format fences the binding generation', async
 
 test('boundSessionReplaced command 51 matches its golden and malformed fixtures', async () => {
   const fixture = JSON.parse(
-    readFileSync('../../runtime/protocol/golden/bound-session-replaced-v1.json', 'utf8')
+    readFileSync(goldenPath('bound-session-replaced-v1.json'), 'utf8')
   ) as {
     readonly canonical: {
       readonly bytes: readonly number[];
@@ -5733,6 +5741,78 @@ test('bound-session replacement is one-way, does not retry admission, and fences
   }
 });
 
+test('session bind target separates an ObjectGeneration mismatch from a stale location fence', async () => {
+  let ingress: ((record: RawServiceIngressRecord) => string | undefined) | undefined;
+  const replies: Buffer[][] = [];
+  const raw = {
+    topology: {
+      peer: () => ({ descriptor: { lifecycleGeneration: 3n } })
+    },
+    mailbox: { tryEnqueue: () => true },
+    observePeerRoute: () => ({ generation: 1n, ready: true }),
+    observePeerRouteChanged: () => () => {},
+    observePeerConnectionIntentRemoved() {
+      return () => {};
+    },
+    setServiceIngress(handler: typeof ingress) {
+      ingress = (record) =>
+        handler!(
+          withIngressOwner(
+            record,
+            raw.topology.peer(record.sourceRoutingId)?.descriptor.lifecycleGeneration
+          )
+        );
+    },
+    replyService(_record: RawServiceIngressRecord, parts: readonly Buffer[]) {
+      replies.push([...parts]);
+    }
+  } as unknown as RawServiceMeshRuntime;
+  const runtime = withTestSessionOwners(new ServiceStatefulRuntime(raw, 'actor-node', 3n));
+  const actor = runtime.createActor('actor-generation-bind');
+  const bindError = async (
+    correlation: bigint,
+    fence: { readonly generation: bigint; readonly targetNodeGeneration: bigint }
+  ) => {
+    replies.length = 0;
+    await ingress?.({
+      command: M6bServiceWireCommand.boundSessionBind,
+      flags: 0,
+      sourceRoutingId: 'session-node',
+      requestSequence: correlation,
+      parts: [
+        encodeBoundSessionBindHeader(
+          correlation,
+          {
+            actor: { ...actor.ref, generation: fence.generation },
+            targetNodeGeneration: fence.targetNodeGeneration,
+            authorityOwnerGeneration: actor.authorityOwnerGeneration,
+            ownerLeaseGeneration: 3n
+          },
+          'session-a',
+          { state: 'active', generation: 9n }
+        )
+      ]
+    });
+    assert.equal(replies.length, 1);
+    const reply = decodeStatefulReply(replies[0]![0]!, correlation, 'streamBind');
+    return wireReplyFailureException(reply.terminalResult, reply.failureCode, 'bind');
+  };
+
+  // Session-Actor binding §12: another ObjectGeneration of a known ActorId is InvalidOperation.
+  assert.equal(
+    (await bindError(51n, { generation: actor.ref.generation + 1n, targetNodeGeneration: 3n }))
+      .kind,
+    ZLinkFrameworkErrorKind.InvalidOperation
+  );
+  // Every other fence mismatch (here the target node generation) stays Unavailable.
+  assert.equal(
+    (await bindError(52n, { generation: actor.ref.generation, targetNodeGeneration: 4n })).kind,
+    ZLinkFrameworkErrorKind.Unavailable
+  );
+  assert.equal(runtime.registry.binding(actor.ref), undefined);
+  runtime.close();
+});
+
 test('mailbox saturation reports dropped actor binding control records', async () => {
   let ingress: ((record: RawServiceIngressRecord) => string | undefined) | undefined;
   const dropped: Array<{ readonly kind: string; readonly owner: string }> = [];
@@ -6092,7 +6172,7 @@ test('remote Session bind publishes its exact Location fence for the first Actor
         })
       ]);
     },
-    async sendService(_targetNodeRid: string, parts: readonly Buffer[]) {
+    sendApplication(_targetNodeRid: string, parts: readonly Buffer[]) {
       relayHeaders.push(decodeStatefulHeader(parts[0]!));
       return true;
     }
@@ -7195,7 +7275,6 @@ test('public SpotId call reaches production host Missing Instance placement with
             kindData: null,
             parts: encodeChannelReplyParts(
               {
-                formatMarker: 0xf2,
                 kind: ZLinkChannelMessageKind.Request,
                 channelName: 'mesh',
                 messageName: 'Ping',
@@ -7387,7 +7466,6 @@ test('Missing Instance placement capacity fails without polling or retaining a c
             kindData: null,
             parts: encodeChannelReplyParts(
               {
-                formatMarker: 0xf2,
                 kind: ZLinkChannelMessageKind.Request,
                 channelName: 'mesh',
                 messageName: 'Ping',
@@ -7480,6 +7558,7 @@ test('Missing Instance request classifies an actorLocationStale terminal as Unav
     meshNames: () => ['mesh'],
     meshNode: () => node,
     dispatchErrors: {
+      captureEnabled: () => true,
       flow: {
         flowCreationEnabled: () => false,
         accepts: () => false
@@ -7689,7 +7768,6 @@ test('Instance target-not-found completes once and a new call cold-activates Mis
             kindData: null,
             parts: encodeChannelReplyParts(
               {
-                formatMarker: 0xf2,
                 kind: ZLinkChannelMessageKind.Request,
                 channelName: 'mesh',
                 messageName: 'Lookup',
@@ -7994,7 +8072,6 @@ test('Ready Instance routes use command 39 with the complete authority fence', a
   } as unknown as ZLinkBackendMeshNode;
   const completionParts = encodeChannelReplyParts(
     {
-      formatMarker: 0xf2,
       kind: ZLinkChannelMessageKind.Request,
       channelName: 'mesh',
       messageName: 'Ping',
@@ -8291,10 +8368,12 @@ async function drainOne(backend: ZLinkNodeRawMeshBackend, domain: number): Promi
   const result = claim.recvBatch(receive);
   assert.equal(result.ok, true);
   assert.equal(result.records.length, 1);
+  // Received records belong to the receive batch; take the record before closing it.
+  const record = result.records[0]!;
   claim.release();
   receive.close();
   ready.close();
-  return result.records[0]!;
+  return record;
 }
 
 async function pollUntil(condition: () => boolean): Promise<void> {
@@ -8648,6 +8727,11 @@ for (const remote of [false, true]) {
   test(`bound Session close uses the physical close terminal and exact identity (remote=${remote})`, async () => {
     let ingress: ((record: RawServiceIngressRecord) => Promise<unknown>) | undefined;
     let physicalCloses = 0;
+    const closeEvents: string[] = [];
+    let notifyCloseStarted!: () => void;
+    const closeStarted = new Promise<void>((resolve) => {
+      notifyCloseStarted = resolve;
+    });
     let resolveClose!: () => void;
     const closeTerminal = new Promise<void>((resolve) => {
       resolveClose = resolve;
@@ -8674,6 +8758,7 @@ for (const remote of [false, true]) {
       },
       reserveLocalIngress: async () => testIngressJobOwner(),
       replyService(record: RawServiceIngressRecord, parts: readonly Buffer[]) {
+        closeEvents.push('reply');
         record.reply?.(parts);
       },
       sendService: async () => true
@@ -8689,7 +8774,10 @@ for (const remote of [false, true]) {
       undefined,
       async () => {
         physicalCloses++;
+        closeEvents.push('physical close started');
+        notifyCloseStarted();
         await closeTerminal;
+        closeEvents.push('physical close terminal');
       }
     ).promise;
     const binding = runtime.registry.binding(actor)!;
@@ -8738,19 +8826,24 @@ for (const remote of [false, true]) {
       { ...request.session, retiredBindingGeneration: binding.bindingGeneration + 1n }
     ]) {
       const result = await send({ ...request, session });
-      assert.notEqual(result.terminalResult, RequestResult.Ok);
+      assert.equal(
+        wireReplyFailureException(result.terminalResult, result.failureCode, 'invalid close').kind,
+        ZLinkFrameworkErrorKind.Unavailable
+      );
       assert.equal(physicalCloses, 0);
     }
-    let replied = false;
-    const terminal = send(request).then((reply) => {
-      replied = true;
-      return reply;
-    });
-    await new Promise((resolve) => setImmediate(resolve));
+    closeEvents.length = 0;
+    const terminal = remote
+      ? send(request)
+      : runtime.closeBoundSession(actor, binding.bindingGeneration, 1_000).promise;
+    await Promise.race([
+      closeStarted,
+      terminal.then(() => assert.fail('reply must follow transport close terminal'))
+    ]);
     assert.equal(physicalCloses, 1);
-    assert.equal(replied, false, 'reply must follow transport close terminal');
     resolveClose();
     assert.equal((await terminal).terminalResult, RequestResult.Ok);
+    assert.deepEqual(closeEvents, ['physical close started', 'physical close terminal', 'reply']);
     assert.notEqual(runtime.registry.binding(actor), undefined, 'close does not separately unbind');
     const malformed = await ingress!(
       withIngressOwner({
@@ -8874,14 +8967,16 @@ for (const remote of [false, true]) {
     );
     assert.equal(replacementCloses, 0);
     assert.equal(physicalCloses, 1);
-    const currentReply = await send({
-      ...request,
-      session: {
-        ...request.session,
-        sessionRid: Buffer.from('replacement-rid'),
-        retiredBindingGeneration: current.bindingGeneration
-      }
-    });
+    const currentReply = await (remote
+      ? send({
+          ...request,
+          session: {
+            ...request.session,
+            sessionRid: Buffer.from('replacement-rid'),
+            retiredBindingGeneration: current.bindingGeneration
+          }
+        })
+      : runtime.closeBoundSession(actor, current.bindingGeneration, 1_000).promise);
     assert.equal(currentReply.terminalResult, RequestResult.Ok);
     assert.equal(replacementCloses, 1);
     runtime.close();

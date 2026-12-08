@@ -1,6 +1,6 @@
 # scripts/dev/release-check.sh --write framework cpp writes the one entry below from the archive
 # that framework/languages/cpp/scripts/package-source.py builds before the tag.
 sources:
-  "0.32.0":
-    url: "https://github.com/zlink-systems/zlink/releases/download/framework-cpp/v0.32.0/zlink-framework-cpp-0.32.0.tar.gz"
-    sha256: "5eab1347c1be73ad0486e7a154c160fba37e20a0238f79713ef992323f9c688d"
+  "0.36.0":
+    url: "https://github.com/zlink-systems/zlink/releases/download/framework-cpp/v0.36.0/zlink-framework-cpp-0.36.0.tar.gz"
+    sha256: "ab17e45a62fdc4e5dbd5c3f26a4910ad6bb6a3161db3970f4d6f3bb7f4374f36"

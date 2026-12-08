@@ -7,6 +7,7 @@
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/locations/diagnostics.hpp>
 #include <zlink/framework/contracts/locations/values.hpp>
+#include <zlink/framework/contracts/locations/stores.hpp>
 #include <zlink/framework/contracts/locations/options.hpp>
 #include <runtime/locations/location_records.hpp>
 #include <runtime/locations/location_repository_values.hpp>
@@ -14,6 +15,7 @@
 #include <zlink/framework/contracts/spots/spot_identity.hpp>
 #include <zlink/framework/contracts/spots/spot.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <memory>
@@ -31,6 +33,11 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+namespace zlink::framework::runtime::relocation_completion
+{
+class repository_t;
+}
 
 namespace zlink::framework
 {
@@ -98,6 +105,8 @@ struct pending_object_creation_t
     bool operator== (const pending_object_creation_t &) const = default;
 };
 
+struct authority_aggregate_t;
+
 struct authority_snapshot_t
 {
     std::string store_version;
@@ -108,6 +117,7 @@ struct authority_snapshot_t
     std::chrono::system_clock::time_point store_now;
     placement_allocation_t allocation;
     std::optional<pending_object_creation_t> pending_creation;
+    std::shared_ptr<const authority_aggregate_t> aggregate{};
 
     bool same_incarnation (const authority_snapshot_t &other) const
     {
@@ -171,6 +181,7 @@ struct authority_put_t
     std::vector<std::byte> payload;
     std::optional<std::chrono::steady_clock::time_point> operation_deadline;
     std::shared_ptr<const std::pair<authority_snapshot_t, location_owner_token_t>> preservation;
+    std::optional<std::shared_ptr<const authority_aggregate_t>> replace_aggregate{};
 
     static authority_put_t preserve (authority_snapshot_t snapshot, location_owner_token_t owner)
     {
@@ -242,6 +253,8 @@ struct authority_retarget_t
 {
     std::vector<std::byte> payload;
     object_creation_target_t target;
+    std::optional<std::shared_ptr<const authority_aggregate_t>> replace_aggregate{};
+    std::vector<store_put_t> relocation_replies;
 };
 struct authority_restore_t
 {
@@ -274,10 +287,15 @@ struct authority_conflict_t
 struct authority_generation_exhausted_t
 {
 };
+struct relocation_reply_batch_rejected_t
+{
+};
+
 using authority_compare_exchange_result_t = std::variant<authority_stored_t,
                                                          authority_deleted_t,
                                                          authority_conflict_t,
-                                                         authority_generation_exhausted_t>;
+                                                         authority_generation_exhausted_t,
+                                                         relocation_reply_batch_rejected_t>;
 
 struct object_creation_key_t
 {
@@ -309,13 +327,37 @@ struct object_reserve_request_t
     std::vector<std::byte> creating_payload;
     placement_capacity_bundle_t capacity_bundle;
     std::chrono::system_clock::time_point operation_deadline{};
-    std::optional<detail::factory_relocation_kind_t> relocation_policy;
 };
 inline bool authority_matches_creation_type (const authority_snapshot_t &authority,
                                              const object_reserve_request_t &request)
 {
     return authority.allocation.object_kind == request.key.kind
            && authority.allocation.stable_type == request.intent.stable_type;
+}
+
+inline const object_capability_t *find_object_capability (const mesh_node_descriptor_t &descriptor,
+                                                          placement_object_kind_t kind,
+                                                          std::string_view stable_type)
+{
+    const auto found = std::find_if (
+      descriptor.object_capabilities.begin (), descriptor.object_capabilities.end (),
+      [&] (const object_capability_t &capability) {
+          return capability.object_kind == kind && capability.stable_type == stable_type;
+      });
+    return found == descriptor.object_capabilities.end () ? nullptr : &*found;
+}
+
+inline void require_disabled_creation_policy (const object_reserve_request_t &request,
+                                              const mesh_node_descriptor_t *target)
+{
+    if (target && target->lifecycle_generation == request.target.node_lifecycle_generation) {
+        const auto *capability =
+          find_object_capability (*target, request.key.kind, request.intent.stable_type);
+        if (capability && capability->policy == maintenance_policy_kind_t::disabled)
+            return;
+    }
+    throw framework_exception_t (framework_error_kind_t::unavailable,
+                                 "Object owner lease is unavailable");
 }
 
 struct object_reservation_fence_t
@@ -502,7 +544,20 @@ struct aggregate_participant_t
       authority_generation_transition_t::new_owner;
     std::vector<std::byte> authority_payload;
     std::vector<std::byte> membership_mutation;
+    // The coordinator's phase writes advance the authority version after sealing the inventory.
+    std::optional<std::string> prepared_store_version{};
+
+    const std::string &qualification_store_version () const
+    {
+        return prepared_store_version ? *prepared_store_version : expected_store_version;
+    }
 };
+struct aggregate_relocation_attempt_t
+{
+    authority_key_t representative;
+    std::uint64_t generation;
+};
+
 struct aggregate_prepare_request_t
 {
     aggregate_id_t aggregate_id;
@@ -513,6 +568,7 @@ struct aggregate_prepare_request_t
     std::uint64_t target_descriptor_lifecycle_generation = 0;
     placement_capacity_bundle_t capacity_bundle;
     location_owner_token_t target_owner;
+    std::optional<aggregate_relocation_attempt_t> relocation_attempt{};
 };
 struct aggregate_fence_t
 {
@@ -520,6 +576,8 @@ struct aggregate_fence_t
     std::uint64_t aggregate_generation = 0;
     // Carries the manifest digest across private aggregate retries.
     std::optional<inventory_digest_t> inventory_digest;
+    std::vector<store_put_t> relocation_replies;
+    std::optional<aggregate_relocation_attempt_t> relocation_attempt{};
 };
 struct aggregate_prepared_t
 {
@@ -546,7 +604,8 @@ enum class aggregate_commit_result_t : std::uint8_t
     committed = 1,
     already_committed = 2,
     stale = 3,
-    generation_exhausted = 4
+    generation_exhausted = 4,
+    relocation_reply_batch_rejected
 };
 enum class aggregate_abort_result_t : std::uint8_t
 {
@@ -594,18 +653,25 @@ class location_repository_t
     {
         std::function<bool ()> admit;
         std::function<void (authority_key_t, authority_snapshot_t)> observe;
+        std::function<void (authority_key_t, std::optional<std::string>)> observe_route;
     };
     void configure_access (std::shared_ptr<const access_t> access)
     {
         std::atomic_store (&_access, std::move (access));
     }
     virtual ~location_repository_t () = default;
+    virtual runtime::relocation_completion::repository_t *relocation_replies () noexcept
+    {
+        return nullptr;
+    }
 
     void configure_reclaim_margin (std::chrono::milliseconds margin)
     {
         const std::lock_guard lock (_reclaim_mutex);
         _reclaim_margin = margin;
     }
+    virtual task_t<void> ensure_store_format (std::stop_token) { co_return; }
+
     virtual task_t<void> refresh_capacity_metrics (std::string mesh_name, zlink::routing_id_t rid)
     {
         co_return;
@@ -659,9 +725,12 @@ class location_repository_t
         require_admission ();
         auto result = co_await read_authority_core (key, cancellation);
         const auto access = std::atomic_load (&_access);
-        if (access && access->observe)
-            if (const auto *snapshot = std::get_if<authority_snapshot_t> (&result))
-                access->observe (std::move (key), *snapshot);
+        const auto *snapshot = std::get_if<authority_snapshot_t> (&result);
+        if (access && access->observe_route)
+            access->observe_route (key, snapshot ? std::make_optional (snapshot->store_version)
+                                                 : std::nullopt);
+        if (access && access->observe && snapshot)
+            access->observe (std::move (key), *snapshot);
         co_return result;
     }
     virtual task_t<authority_read_result_t>
@@ -674,8 +743,21 @@ class location_repository_t
     {
         if (!std::holds_alternative<authority_delete_t> (mutation))
             require_admission ();
-        co_return co_await compare_exchange_authority_core (
-          std::move (key), std::move (expected_store_version), std::move (mutation), cancellation);
+        auto result = co_await compare_exchange_authority_core (
+          key, std::move (expected_store_version), std::move (mutation), cancellation);
+        const auto access = std::atomic_load (&_access);
+        if (access && access->observe_route) {
+            if (const auto *stored = std::get_if<authority_stored_t> (&result))
+                access->observe_route (key, stored->snapshot.store_version);
+            else if (std::holds_alternative<authority_deleted_t> (result))
+                access->observe_route (key, std::nullopt);
+            else if (const auto *conflict = std::get_if<authority_conflict_t> (&result)) {
+                const auto *current = std::get_if<authority_snapshot_t> (&conflict->current);
+                access->observe_route (key, current ? std::make_optional (current->store_version)
+                                                    : std::nullopt);
+            }
+        }
+        co_return result;
     }
     virtual task_t<authority_compare_exchange_result_t>
     compare_exchange_authority_core (authority_key_t key,
@@ -717,10 +799,12 @@ class location_repository_t
             const auto spot = runtime::decode_direct_user_spot_authority_payload (current->payload);
             if (!spot)
                 co_return false;
+            // Membership lives in Actor authority records, so the snapshot reads the Actor kind
+            // prefix only (location runtime §3.4).
             std::optional<authority_scan_cursor_t> cursor;
             do {
-                const auto scanned =
-                  co_await list_authorities ("", cursor, location_page_item_limit, cancellation);
+                const auto scanned = co_await list_authorities (
+                  "zla1:a:", cursor, location_page_item_limit, cancellation);
                 const auto *page = std::get_if<authority_page_t> (&scanned);
                 if (!page)
                     co_return false;
@@ -808,6 +892,17 @@ class location_repository_t
         return task_t<std::optional<std::vector<aggregate_participant_t>>> (
           result_t<std::optional<std::vector<aggregate_participant_t>>>::success (std::nullopt));
     }
+    virtual task_t<bool>
+    seal_relocation_inventory (aggregate_fence_t, std::string, std::vector<aggregate_participant_t>)
+    {
+        co_return false;
+    }
+    virtual task_t<std::optional<std::vector<aggregate_participant_t>>>
+    read_relocation_inventory (aggregate_fence_t, std::string)
+    {
+        co_return std::nullopt;
+    }
+    virtual task_t<bool> delete_relocation_inventory (aggregate_fence_t) { co_return false; }
     virtual task_t<std::int64_t> remove_all_by_owner (location_owner_token_t owner) = 0;
     virtual task_t<std::int64_t>
     remove_all_by_owner (location_owner_token_t owner,
@@ -847,7 +942,18 @@ class location_repository_t
     }
 
   protected:
-    // Location runtime §6.1: one observation per record and exact owner token.
+    // An invalid authority owner token keeps its first observation for this repository.
+    bool authority_release_wait_elapsed (const location_owner_token_t &owner)
+    {
+        const std::lock_guard lock (_reclaim_mutex);
+        const auto now = _reclaim_now ();
+        const auto first = _authority_reclaim_observations
+                             .try_emplace (std::pair{owner.owner_id, owner.lease_generation}, now)
+                             .first;
+        return reclaim_delay_elapsed (now - first->second);
+    }
+
+    // Fixed RID claims retain the descriptor-scoped observation.
     // Capture the sequence before Store I/O; older continuations cannot replace newer observations.
     std::uint64_t reclaim_read_sequence ()
     {
@@ -885,9 +991,7 @@ class location_repository_t
             found->second = {owner, now, read_sequence};
         else
             found->second.sequence = read_sequence;
-        // Divide elapsed time rather than multiplying a potentially large configured margin.
-        return std::chrono::duration_cast<std::chrono::milliseconds> (now - found->second.at) / 3
-               >= _reclaim_margin;
+        return reclaim_delay_elapsed (now - found->second.at);
     }
 
     void retain_reclaim_observation (
@@ -917,6 +1021,12 @@ class location_repository_t
     }
 
   private:
+    bool reclaim_delay_elapsed (std::chrono::steady_clock::duration elapsed) const
+    {
+        return std::chrono::duration_cast<std::chrono::milliseconds> (elapsed) / 3
+               >= _reclaim_margin;
+    }
+
     struct reclaim_observation_t
     {
         location_owner_token_t owner;
@@ -925,6 +1035,8 @@ class location_repository_t
     };
     std::mutex _reclaim_mutex;
     std::map<std::string, reclaim_observation_t> _reclaim_observations;
+    std::map<std::pair<std::string, std::int64_t>, std::chrono::steady_clock::time_point>
+      _authority_reclaim_observations;
     std::uint64_t _reclaim_sequence = 0;
     std::chrono::milliseconds _reclaim_margin{detail::default_owner_lease_fencing_margin};
     std::function<std::chrono::steady_clock::time_point ()> _reclaim_now{
@@ -934,6 +1046,8 @@ class location_repository_t
 class relocation_repository_t
 {
   public:
+    static constexpr auto default_retention = std::chrono::hours (24);
+
     virtual ~relocation_repository_t () = default;
     virtual task_t<relocation_stored_t>
     put_relocation (std::vector<std::byte> payload,

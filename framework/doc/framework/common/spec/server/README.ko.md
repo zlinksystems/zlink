@@ -198,6 +198,10 @@ tracing을 켠 채로 두는 비용 규칙은
 - [32 Stream connector](../stream-connector/32-stream-connector.ko.md)
 - [언어별 Stream connector 계약](../stream-connector/README.ko.md#언어별-public-api)
 
+## 네트워크 동기화
+
+- [네트워크 동기화 스펙 목차](../network-sync/README.ko.md)
+
 ## 인용 표기
 
 인용은 **절 제목**으로 한다. 링크를 누르면 그 절로 바로 이동한다.

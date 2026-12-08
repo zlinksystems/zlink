@@ -25,8 +25,6 @@ class StreamDisconnectRidContractTest {
     void disconnectRidClosesAcceptedClientAndReturnsConnectNotFound() throws Exception {
         TestSupport.assumeNative();
 
-        String endpoint = TestSupport.tcpEndpoint();
-        int port = Integer.parseInt(endpoint.substring(endpoint.lastIndexOf(':') + 1));
         byte[] payload = "disconnect-peer".getBytes(java.nio.charset.StandardCharsets.UTF_8);
         byte[] frame = ByteBuffer.allocate(6 + payload.length)
             .putShort((short) 0)
@@ -39,7 +37,9 @@ class StreamDisconnectRidContractTest {
              java.net.Socket client = new java.net.Socket();
              StreamPacket packet = new StreamPacket()) {
             stream.options().recvMode(StreamRecvMode.PACKET);
-            stream.bind(endpoint);
+            stream.bind("tcp://127.0.0.1:0");
+            String endpoint = TestSupport.boundEndpoint(stream);
+            int port = Integer.parseInt(endpoint.substring(endpoint.lastIndexOf(':') + 1));
             client.connect(new InetSocketAddress("127.0.0.1", port),
                 TestSupport.DEFAULT_TIMEOUT_MS);
             client.setSoTimeout(TestSupport.DEFAULT_TIMEOUT_MS);

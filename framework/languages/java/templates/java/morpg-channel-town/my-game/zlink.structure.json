@@ -6,16 +6,18 @@
   "run": {
     "commands": {
       "sh": [
+        "./run-server.sh",
         "./run-e2e.sh --build-only",
-        "./gradlew --no-daemon :server:town:test :server:instance:test",
+        "./gradlew --no-daemon --max-workers=4 :server:town:test :server:instance:test",
         "./run-e2e.sh",
         "./run-e2e.sh --scenario channel,dungeon,reconnect,update"
       ],
       "powershell": [
-        "pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly",
-        "./gradlew.bat --no-daemon :server:town:test :server:instance:test",
-        "pwsh -NoProfile -File ./run-e2e.ps1",
-        "pwsh -NoProfile -File ./run-e2e.ps1 -Scenario channel,dungeon,reconnect,update"
+        ".\\run-server.cmd",
+        ".\\run-e2e.cmd -BuildOnly",
+        "./gradlew.bat --no-daemon --max-workers=4 :server:town:test :server:instance:test",
+        ".\\run-e2e.cmd",
+        ".\\run-e2e.cmd -Scenario channel,dungeon,reconnect,update"
       ]
     },
     "scenarios": [
@@ -35,31 +37,31 @@
     {
       "id": "session",
       "role": "session",
-      "title": "session",
+      "title": "Session node",
       "config": "server/config/session.json"
     },
     {
       "id": "townA",
       "role": "town",
-      "title": "townA",
+      "title": "Play node A (town)",
       "config": "server/config/townA.json"
     },
     {
       "id": "townB",
       "role": "town",
-      "title": "townB",
+      "title": "Play node B (town)",
       "config": "server/config/townB.json"
     },
     {
       "id": "instanceA",
       "role": "instance",
-      "title": "instanceA",
+      "title": "Play node A (dungeon)",
       "config": "server/config/instanceA.json"
     },
     {
       "id": "instanceB",
       "role": "instance",
-      "title": "instanceB",
+      "title": "Play node B (dungeon)",
       "config": "server/config/instanceB.json"
     },
     {

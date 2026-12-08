@@ -211,6 +211,149 @@ function deferred() {
   });
   return { promise, resolve };
 }
+
+for (const kind of ['Actor', 'Spot', 'SpotFailure']) {
+  test(
+    `generationShutdownCompletes${kind}DiscardAfterBackendClose`,
+    { timeout: 15000 },
+    async (t) => {
+      class Entry {}
+      class Room {}
+      Injectable({ scope: Scope.TRANSIENT })(Room);
+      class Factory {
+        async create(context) {
+          return { context };
+        }
+      }
+      class Adapter {
+        async capture() {
+          return new Uint8Array();
+        }
+        async restore() {}
+      }
+      const provider = new internal.ZLinkInMemoryProviderLocationStore();
+      const store = new internal.ZLinkLocationStoreRepository(provider);
+      const builder = nestjs.zlinkFramework().addLocationStore(provider);
+      builder.configureDispatch().messageFlow('detailed');
+      builder
+        .addRouteMesh('discarded')
+        .listen('tcp://127.0.0.1:0')
+        .objects()
+        .server()
+        .addEntrySpot(Entry, 'player')
+        .addActorFactory('player', Factory, (factory) => factory.preserveStateWith(Adapter))
+        .addSpotFactory('room', Room, (factory) => factory.preserveStateWith(Adapter));
+      class App {}
+      Module({
+        imports: [nestjs.ZLinkModule.forRoot(builder.build())],
+        providers: [Factory, Adapter, Room]
+      })(App);
+      t.after(() => flow.close());
+      const app = await NestFactory.createApplicationContext(App, {
+        logger: false,
+        abortOnError: false
+      });
+      t.after(() => app.close());
+      const host = app.get(nestjs.ZLINK_FRAMEWORK_RUNTIME);
+      const actors = app.get(nestjs.ZLINK_ACTOR_MANAGER);
+      const spots = host.spotManager;
+      const location = host.locationOwner.currentRuntime;
+      const node = host.spotNodeRuntime.meshNode('discarded');
+      const failures = [];
+      host.errorSink.onRuntimeTaskException((failure) => failures.push(failure));
+      const discardStarted = deferred();
+      const trackExecution = location.trackExecution;
+      t.mock.method(location, 'trackExecution', function (owner, steadyReady, discard, recovery) {
+        trackExecution.call(
+          this,
+          owner,
+          steadyReady,
+          (error) => {
+            const disposal = discard(error);
+            discardStarted.resolve({ disposal });
+            return disposal;
+          },
+          recovery
+        );
+      });
+      const objectId = 'shutdown-discard';
+      const created =
+        kind === 'Actor'
+          ? await actors.getOrCreate(objectId, 'player').inMesh('discarded').submit()
+          : await app
+              .get(nestjs.ZLINK_SPOT_MANAGER)
+              .getOrCreate(objectId, 'room')
+              .inMesh('discarded')
+              .submit();
+      assert.ok(created.actor ?? created.spot);
+      const owner = location.currentOwnerToken;
+      async function loseOwnerLease() {
+        await store.releaseOwnerLease(owner);
+        assert.equal(await location.renewOwnerLeaseOnce(), true);
+      }
+
+      const resumeSpotDiscard = deferred();
+      let disposal;
+      let disposalSettled = false;
+      const discardFailure = new Error('Spot discard cleanup failed.');
+      if (kind !== 'Actor') {
+        const discardSpot = spots.activationLifecycle.discard;
+        t.mock.method(spots.activationLifecycle, 'discard', async function (activation) {
+          await resumeSpotDiscard.promise;
+          if (kind === 'SpotFailure') throw discardFailure;
+          await discardSpot.call(this, activation);
+        });
+        const drain = spots.drainForShutdown;
+        t.mock.method(spots, 'drainForShutdown', async function (...args) {
+          await loseOwnerLease();
+          assert.equal(await spots.find('discarded', created.spotId), null);
+          const draining = drain.apply(this, args);
+          disposal = (await discardStarted.promise).disposal;
+          assert.ok(disposal);
+          void disposal.then(
+            () => (disposalSettled = true),
+            () => (disposalSettled = true)
+          );
+          setTimeout(resumeSpotDiscard.resolve, 20);
+          await draining;
+        });
+      }
+      const shutdown = node.shutdown;
+      t.mock.method(node, 'shutdown', async function (...args) {
+        if (kind === 'Actor') {
+          assert.equal(host.actorManager.getState(objectId), undefined);
+          const result = await shutdown.apply(this, args);
+          await loseOwnerLease();
+          return result;
+        }
+        assert.equal(disposalSettled, true);
+        return await shutdown.apply(this, args);
+      });
+
+      if (kind === 'Actor') {
+        await host.stop();
+      } else {
+        const result = await host.shutdown();
+        assert.equal(result.outcome, internal.ZLinkFrameworkTerminationOutcome.Stopped);
+      }
+      assert.equal(location.isStarted, false);
+      if (kind === 'SpotFailure') {
+        // The detached task reports the failure once; the drain only waits for it.
+        await assert.rejects(disposal, discardFailure);
+        assert.deepEqual(
+          failures.map(({ taskName, error }) => [taskName, error]),
+          [['Discard Spot execution', discardFailure]]
+        );
+        return;
+      }
+      if (kind === 'Spot') {
+        assert.ok(disposal);
+        await disposal;
+      }
+      assert.deepEqual(failures, []);
+    }
+  );
+}
 async function cleanupFixture(
   t,
   provider,
@@ -422,7 +565,8 @@ async function cleanupFixture(
     originalOwner,
     cas,
     discarded: () => discarded,
-    async addActor(actorId, objectGeneration = 2n, onDiscard) {
+    async addActor(actorId, onDiscard) {
+      const objectGeneration = provider ? 1n : 2n;
       const actor = { actorId, objectGeneration, meshName: 'play', nodeRid: rid };
       assert.equal((await lifecycle.claimActor('player', actorId, rid)).status, 'claimed');
       await lifecycle.setActorRef('player', actorId, actor, 1n);
@@ -562,6 +706,25 @@ for (const provider of [false, true])
     });
   }
 
+test('discarded User Spot membership snapshot reads only Actor authorities', async (t) => {
+  const s = await cleanupFixture(t, true, 'user_spot');
+  await s.addActor('unrelated-actor');
+  s.runtime.discardExecution(s.execution);
+  const scan = s.store.listAuthorities.bind(s.store);
+  const prefixes = [];
+  let items = 0;
+  s.store.listAuthorities = async (prefix, cursor, limit, signal) => {
+    prefixes.push(prefix);
+    const page = await scan(prefix, cursor, limit, signal);
+    if (page.kind === 'page') items += page.items.length;
+    return page;
+  };
+  await s.runtime.reclaimOwnerAuthorities();
+  assert.equal((await s.store.readAuthority(s.key)).kind, 'missing');
+  assert.deepEqual(prefixes, ['zla1:a:']);
+  assert.equal(items, 1);
+});
+
 test('discarded User Spot retains another node member and does not treat failed or expired scans as empty', async (t) => {
   const s = await cleanupFixture(t, true, 'user_spot');
   await s.addActor('first-nonmember');
@@ -589,7 +752,7 @@ test('discarded User Spot retains another node member and does not treat failed 
   const memberKey = encodeAuthorityKey('actor', 'remote-member');
   await publishInitialActorAuthority(s.store, {
     actorType: 'player',
-    actor: { actorId: 'remote-member', objectGeneration: 3n, meshName: 'play', nodeRid: remoteRid },
+    actor: { actorId: 'remote-member', objectGeneration: 1n, meshName: 'play', nodeRid: remoteRid },
     meshName: 'play',
     ownerNodeGeneration: 1n,
     owner: remoteLease.token,
@@ -896,17 +1059,18 @@ for (const expired of [false, true])
     assert.equal(lost, true);
     assert.equal((await s.store.readAuthority(s.key)).kind, 'missing');
     await s.runtime.reclaimOwnerAuthorities();
-    const capacity = await s.backing.scan({ prefix: 'zlink:v11:capacity:', limit: 10 });
+    const capacity = await s.backing.scan({ prefix: 'zlink:v12:capacity\0', limit: 10 });
     assert.equal(capacity.kind, 'page');
-    for (const row of capacity.value.items)
-      assert.equal(JSON.parse(Buffer.from(row.value.bytes)).active.actors, 0);
+    const active = capacity.value.items.filter((row) => row.key.value.endsWith('\0actors\0active'));
+    assert.ok(active.length > 0);
+    for (const row of active) assert.equal(Buffer.from(row.value.bytes).toString(), '0');
   });
 
 for (const pendingPhase of ['local', 'store'])
   test(`Spot membership snapshot waits for its Actor ${pendingPhase} cleanup while an unrelated Spot proceeds`, async (t) => {
     const s = await cleanupFixture(t, true, 'user_spot');
     const settled = deferred();
-    const member = await s.addActor('dependent-member', 2n, () =>
+    const member = await s.addActor('dependent-member', () =>
       pendingPhase === 'local' ? settled.promise : undefined
     );
     const authority = await s.store.readAuthority(member.key);
@@ -1044,3 +1208,109 @@ test('shutdown releases the owner and drains a rejected discarded cleanup operat
   assert.equal((await s.store.readOwnerLease(s.originalOwner.ownerId)).kind, 'missing');
   assert.equal(s.runtime.ownerLeaseRecoveryRequired, false);
 });
+
+for (let iteration = 1; iteration <= 40; iteration++)
+  test(`authority Delete capacity race returns Conflict after winner Delete (${iteration})`, async (t) => {
+    const s = await cleanupFixture(t, true, 'actor');
+    const write = s.backing.write.bind(s.backing);
+    let race = true;
+    let deletes = 0;
+    let writes = 0;
+    s.backing.write = async (request, signal) => {
+      writes++;
+      if (race && request.mutations.some((mutation) => mutation.kind === 'add')) {
+        race = false;
+        assert.equal(
+          (await s.cas(s.key, s.authority.storeVersion, { kind: 'delete' })).kind,
+          'deleted'
+        );
+      }
+      const result = await write(request, signal);
+      if (result.kind === 'applied')
+        deletes += request.mutations.filter(
+          (mutation) => mutation.kind === 'delete' && mutation.key.value.includes('authority\0')
+        ).length;
+      return result;
+    };
+    let loser;
+    try {
+      loser = await s.cas(s.key, s.authority.storeVersion, { kind: 'delete' });
+    } finally {
+      assert.equal(race, false);
+      assert.equal(deletes, 1);
+      assert.equal(writes, 2);
+      assert.equal((await s.store.readAuthority(s.key)).kind, 'missing');
+      const capacity = await s.backing.scan({ prefix: 'zlink:v12:capacity\0', limit: 10 });
+      assert.equal(capacity.value.items.length, 2);
+      assert.deepEqual(
+        capacity.value.items.map((row) => [
+          row.key.value.split('\0').at(-1),
+          Buffer.from(row.value.bytes).toString()
+        ]),
+        [
+          ['active', '0'],
+          ['pending', '0']
+        ]
+      );
+    }
+    assert.equal(loser.kind, 'conflict');
+    assert.equal(loser.current.kind, 'missing');
+  });
+
+for (const change of ['unchanged', 'preserve', 'reincarnate'])
+  test(`authority Delete capacity underflow checks current incarnation (${change})`, async (t) => {
+    const s = await cleanupFixture(t, true, 'instance_spot');
+    const read = s.backing.read.bind(s.backing);
+    let corrupt = true;
+    let latest = s.authority;
+    let originalCapacity;
+    const write = s.backing.write.bind(s.backing);
+    s.backing.write = async (request, signal) => {
+      const counter = request.mutations.find(
+        (mutation) => mutation.kind === 'add' && mutation.key.value.endsWith('\0spots\0active')
+      );
+      if (corrupt && counter !== undefined) {
+        corrupt = false;
+        if (change !== 'unchanged') {
+          latest = await s.cas(s.key, s.authority.storeVersion, {
+            kind: 'put',
+            generationTransition: change,
+            payload: s.authority.payload
+          });
+          assert.equal(latest.kind, 'stored');
+        }
+        const { key } = counter;
+        const row = await read(key, signal);
+        originalCapacity = { key, bytes: row.value.bytes };
+        assert.equal(
+          (
+            await write({
+              conditions: [{ kind: 'version', key, expected: row.value.version }],
+              mutations: [{ kind: 'put', key, bytes: Buffer.from('0') }]
+            })
+          ).kind,
+          'applied'
+        );
+      }
+      return write(request, signal);
+    };
+    try {
+      const deletion = s.cas(s.key, s.authority.storeVersion, { kind: 'delete' });
+      if (change === 'unchanged')
+        await assert.rejects(deletion, { kind: internal.ZLinkFrameworkErrorKind.DataLost });
+      else {
+        const result = await deletion;
+        assert.equal(result.kind, 'conflict');
+        assert.equal(result.current.storeVersion.value, latest.storeVersion.value);
+        assert.equal(result.current.objectGeneration, latest.objectGeneration);
+        assert.equal(result.current.authorityOwnerGeneration, latest.authorityOwnerGeneration);
+      }
+    } finally {
+      if (originalCapacity !== undefined)
+        await s.backing.write({
+          conditions: [],
+          mutations: [{ kind: 'put', ...originalCapacity }]
+        });
+    }
+    assert.equal((await s.store.readAuthority(s.key)).kind, 'snapshot');
+  });

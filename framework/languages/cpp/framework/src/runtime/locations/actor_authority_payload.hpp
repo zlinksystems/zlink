@@ -7,7 +7,7 @@
 #include <zlink/framework/detail/crc32c.hpp>
 
 #include "runtime/actors/actor_ref_access.hpp"
-#include "../../../../../../runtime/protocol/generated/cpp/service_wire_constants.hpp"
+#include "../../../../../../runtime/wire/generated/cpp/service_wire_constants.hpp"
 #include <zlink/framework/contracts/spots/spot.hpp>
 
 #include <algorithm>
@@ -30,7 +30,8 @@ inline constexpr char default_mesh_name[] = "default";
 enum class actor_authority_state_t : std::uint8_t
 {
     creating = 0,
-    ready = 1
+    ready = 1,
+    closing = 2
 };
 
 enum class actor_authority_spot_kind_t : std::uint8_t
@@ -134,6 +135,8 @@ inline bool valid_text8 (std::string_view value) noexcept
 
 inline constexpr std::string_view canonical_envelope_magic = "ZLAU";
 inline constexpr std::uint8_t captured_relocation_phase = 2;
+inline constexpr std::uint8_t committed_relocation_phase = 4;
+inline constexpr std::uint8_t completed_relocation_phase = 8;
 
 struct relocation_capture_identity_t
 {
@@ -143,6 +146,11 @@ struct relocation_capture_identity_t
     std::uint64_t source_owner_lease_generation = 0;
     std::string coordinator_owner_id;
     std::uint64_t coordinator_lease_generation = 0;
+    std::string source_node_rid;
+    std::uint64_t source_node_generation = 0;
+    std::string coordinator_node_rid;
+    std::uint64_t coordinator_node_generation = 0;
+    std::uint64_t target_attempt_generation = 0;
 };
 inline constexpr std::size_t canonical_envelope_header_bytes =
   canonical_envelope_magic.size () + sizeof (std::uint8_t) + sizeof (std::uint16_t)
@@ -330,9 +338,9 @@ inline bool read_actor_authority_relocation_state (
         return false;
     (void) relocation_reader.text16be ();
     (void) relocation_reader.u32be ();
-    if (relocation_reader.take (relocation_reader.u8 ()).empty ())
-        return false;
-    if (relocation_reader.u64be () == 0)
+    const auto source_node_rid = relocation_reader.take (relocation_reader.u8 ());
+    const auto source_node_generation = relocation_reader.u64be ();
+    if (source_node_rid.empty () || source_node_generation == 0)
         return false;
     const auto source_owner_id = relocation_reader.text8 ();
     const auto source_owner_lease_generation = relocation_reader.u64be ();
@@ -346,9 +354,10 @@ inline bool read_actor_authority_relocation_state (
     const auto target_owner_lease_generation = relocation_reader.u64be ();
     const auto coordinator_owner_id = relocation_reader.text8 ();
     const auto coordinator_lease_generation = relocation_reader.u64be ();
-    if (coordinator_lease_generation == 0
-        || relocation_reader.take (relocation_reader.u8 ()).empty ()
-        || relocation_reader.u64be () == 0)
+    const auto coordinator_node_rid = relocation_reader.take (relocation_reader.u8 ());
+    const auto coordinator_node_generation = relocation_reader.u64be ();
+    if (coordinator_lease_generation == 0 || coordinator_node_rid.empty ()
+        || coordinator_node_generation == 0)
         return false;
     std::string expected_version;
     if (!read_optional_text8 (relocation_reader, nullptr, &expected_version))
@@ -386,9 +395,19 @@ inline bool read_actor_authority_relocation_state (
         if (relocation_expected_store_version)
             *relocation_expected_store_version = expected_version;
         if (capture_identity)
-            *capture_identity = {relocation_high,      relocation_low,
-                                 source_owner_id,      source_owner_lease_generation,
-                                 coordinator_owner_id, coordinator_lease_generation};
+            *capture_identity = {
+              relocation_high,
+              relocation_low,
+              source_owner_id,
+              source_owner_lease_generation,
+              coordinator_owner_id,
+              coordinator_lease_generation,
+              {reinterpret_cast<const char *> (source_node_rid.data ()), source_node_rid.size ()},
+              source_node_generation,
+              {reinterpret_cast<const char *> (coordinator_node_rid.data ()),
+               coordinator_node_rid.size ()},
+              coordinator_node_generation,
+              target_attempt_generation};
     }
     return valid;
 }
@@ -454,6 +473,36 @@ decode_canonical_authority_payload (std::span<const std::byte> encoded)
     catch (...) {
         return std::nullopt;
     }
+}
+
+inline std::optional<actor_authority_detail::relocation_capture_identity_t>
+decode_finishing_relocation (std::span<const std::byte> encoded)
+{
+    using namespace actor_authority_detail;
+    const auto canonical = decode_canonical_authority_payload (encoded);
+    if (!canonical)
+        return std::nullopt;
+    try {
+        reader_t body (canonical->body);
+        (void) body.u8 ();
+        (void) body.u8 ();
+        (void) body.take (body.u16be ());
+        (void) body.text8 ();
+        (void) body.u64be ();
+        (void) body.text8 ();
+        (void) body.take (body.u8 ());
+        (void) body.u64be ();
+        std::uint8_t phase = 0;
+        relocation_capture_identity_t identity;
+        if (read_actor_authority_relocation_state (body, std::nullopt, nullptr, &phase, nullptr,
+                                                   &identity)
+            && phase >= committed_relocation_phase && phase <= completed_relocation_phase)
+            return identity;
+    }
+    catch (const std::exception &) {
+        return std::nullopt;
+    }
+    return std::nullopt;
 }
 
 inline std::vector<std::byte>
@@ -743,11 +792,24 @@ decode_instance_spot_authority_payload (std::span<const std::byte> encoded)
     }
 }
 
+inline std::optional<std::uint8_t> actor_authority_operation (actor_authority_state_t state)
+{
+    switch (state) {
+        case actor_authority_state_t::creating:
+            return 1;
+        case actor_authority_state_t::ready:
+            return 0;
+        case actor_authority_state_t::closing:
+            return 3;
+    }
+    return std::nullopt;
+}
+
 inline std::vector<std::byte>
 encode_actor_authority_payload (const actor_authority_payload_t &value)
 {
-    if (value.state != actor_authority_state_t::creating
-        && value.state != actor_authority_state_t::ready)
+    const auto operation = actor_authority_operation (value.state);
+    if (!operation)
         throw std::invalid_argument ("actor authority state is invalid");
     if (value.current_spot_kind != actor_authority_spot_kind_t::entry
         && value.current_spot_kind != actor_authority_spot_kind_t::user)
@@ -771,8 +833,7 @@ encode_actor_authority_payload (const actor_authority_payload_t &value)
         throw std::invalid_argument ("actor authority actor slice is too large");
 
     std::vector<std::byte> body;
-    actor_authority_detail::append_u8 (body,
-                                       value.state == actor_authority_state_t::creating ? 1 : 0);
+    actor_authority_detail::append_u8 (body, *operation);
     actor_authority_detail::append_u8 (body, 1); // actor
     actor_authority_detail::append_u16be (body, static_cast<std::uint16_t> (actor.size ()));
     actor_authority_detail::append_bytes (body, actor);
@@ -835,12 +896,9 @@ inline std::optional<actor_authority_payload_t> decode_direct_actor_authority_pa
         const auto spot_generation = actor_reader.u64be ();
         const auto spot_kind = static_cast<actor_authority_spot_kind_t> (actor_reader.u8 ());
         if (!actor_reader.done () || spot_generation == 0
-            || (state != actor_authority_state_t::creating
-                && state != actor_authority_state_t::ready)
+            || actor_authority_operation (state) != operation
             || (spot_kind != actor_authority_spot_kind_t::entry
-                && spot_kind != actor_authority_spot_kind_t::user)
-            || (state == actor_authority_state_t::creating && operation != 1)
-            || (state == actor_authority_state_t::ready && operation != 0))
+                && spot_kind != actor_authority_spot_kind_t::user))
             return std::nullopt;
         const auto owner_id = body_reader.text8 ();
         const auto owner_lease_generation = body_reader.u64be ();
@@ -857,6 +915,7 @@ inline std::optional<actor_authority_payload_t> decode_direct_actor_authority_pa
             || !actor_authority_detail::read_actor_authority_relocation_state (
               body_reader, std::nullopt, &has_relocation_state, &relocation_phase,
               &relocation_expected_store_version, capture_identity)
+            || (state == actor_authority_state_t::closing && has_relocation_state)
             || body_reader.u8 () != 0 || body_reader.u32be () != 0 || !body_reader.done ())
             return std::nullopt;
         std::string node_rid;
@@ -890,7 +949,7 @@ decode_actor_authority_payload (const std::vector<std::byte> &bytes,
     if (object_generation == 0)
         return std::nullopt;
     const auto payload = decode_direct_actor_authority_payload (bytes);
-    if (!payload)
+    if (!payload || payload->state == actor_authority_state_t::closing)
         return std::nullopt;
     return actor_authority_projection_t{::zlink::framework::detail::actor_ref_access_t::make (
                                           payload->node_rid, payload->stable_type,

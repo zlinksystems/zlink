@@ -4,7 +4,9 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
@@ -30,15 +32,18 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 final class ZLinkSpotTimerRegistry implements AutoCloseable {
+    private static final Logger LOGGER = Logger.getLogger(ZLinkSpotTimerRegistry.class.getName());
     private final String spotId;
     private final ScheduledExecutorService executor;
     private final ZLinkHandlerInstanceOwner handlers;
     private final List<ZLinkSuspendInvocationAdapter> suspendHandlerInvokers;
     private final String sourceName;
     private final Dispatch dispatch;
+    private final ZLinkTelemetryOwner.Host telemetryHost;
     final ZLinkStateLane stateLane;
     private final Map<String, ManagedTimer> timers = new LinkedHashMap<>();
     private Object spot;
@@ -52,18 +57,7 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
     }
 
     private <T> T inStateLane(Supplier<T> work) {
-        try {
-            return stateLane.runAsync(work).toCompletableFuture().join();
-        } catch (CompletionException failure) {
-            Throwable cause = failure.getCause();
-            if (cause instanceof RuntimeException runtimeFailure) {
-                throw runtimeFailure;
-            }
-            if (cause instanceof Error error) {
-                throw error;
-            }
-            throw failure;
-        }
+        return stateLane.awaitResult(work);
     }
 
     ZLinkSpotTimerRegistry(
@@ -107,6 +101,27 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
             String sourceName,
             Dispatch dispatch,
             ZLinkStateLane stateLane) {
+        this(
+                spotId,
+                executor,
+                handlers,
+                suspendHandlerInvokers,
+                sourceName,
+                dispatch,
+                stateLane,
+                null);
+    }
+
+    ZLinkSpotTimerRegistry(
+            String spotId,
+            ScheduledExecutorService executor,
+            ZLinkHandlerInstanceOwner handlers,
+            List<ZLinkSuspendInvocationAdapter> suspendHandlerInvokers,
+            String sourceName,
+            Dispatch dispatch,
+            ZLinkStateLane stateLane,
+            ZLinkTelemetryOwner.Host telemetryHost) {
+        this.telemetryHost = telemetryHost;
         this.spotId = spotId;
         this.executor = executor;
         this.handlers = handlers;
@@ -133,7 +148,8 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                             if (added.previous() != null) added.previous().close();
                             added.timer().publishSchedule(added.schedule());
                             return added.timer();
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private AddedTimer addCore(
@@ -334,7 +350,8 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                                         current.stream()
                                                 .map(ManagedTimer::getOrStartFinalizationAsync)
                                                 .map(CompletionStage::toCompletableFuture)
-                                                .toArray(CompletableFuture[]::new)));
+                                                .toArray(CompletableFuture[]::new)),
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})
@@ -345,7 +362,12 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
             ZLinkTimerTick tick) {
         try {
             Object handler = handlers.instance(handlerType);
-            return invocation.invoke(handler, handlerSpot, tick).thenApply(ignored -> null);
+            var result =
+                    handlerSpot instanceof ZLinkEntrySpotTimerSurface entrySurface
+                            ? invocation.invoke(
+                                    handler, handlerSpot, tick, entrySurface.entrySpot())
+                            : invocation.invoke(handler, handlerSpot, tick);
+            return result.thenApply(ignored -> null);
         } catch (RuntimeException ex) {
             return CompletableFuture.failedFuture(
                     new ZLinkConfigurationException(
@@ -356,8 +378,11 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
     private void publishFailure(
             ManagedTimer timer, ZLinkTimerTick tick, Throwable error, boolean stopped) {
         Throwable failure = unwrap(error);
-        Logger.getLogger(ZLinkSpotTimerRegistry.class.getName())
-                .warning(
+        ZLinkTelemetryOwner.log(
+                telemetryHost,
+                LOGGER,
+                Level.WARNING,
+                () ->
                         (stopped ? "Spot timer stopped" : "Spot timer handler failed")
                                 + ": source="
                                 + sourceName
@@ -374,7 +399,8 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                                 + ", exception="
                                 + failure.getClass().getName()
                                 + ", message="
-                                + String.valueOf(failure.getMessage()));
+                                + failure.getMessage(),
+                null);
     }
 
     private static Throwable unwrap(Throwable error) {
@@ -394,7 +420,13 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                         ZLinkHandlerMethodInvoker.HANDLER_METHOD_NAME,
                         null,
                         ZLinkTimerTick.class);
-        return ZLinkHandlerMethodInvoker.prepare(method, suspendHandlerInvokers, 0, 1);
+        // Entry Spot timers can also declare the application Entry Spot as their first parameter.
+        int spotArgument =
+                spot instanceof ZLinkEntrySpotTimerSurface
+                                && !method.getParameterTypes()[0].isInstance(spot)
+                        ? 2
+                        : 0;
+        return ZLinkHandlerMethodInvoker.prepare(method, suspendHandlerInvokers, spotArgument, 1);
     }
 
     private final class ManagedTimer implements ZLinkTimer {
@@ -437,7 +469,16 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
         }
 
         private void scheduleNext(long delayNanos) {
-            SchedulePlan plan = inStateLane(() -> prepareScheduleCore(delayNanos));
+            stateLane
+                    .runNowOrQueue(() -> prepareScheduleCore(delayNanos))
+                    .whenComplete(this::publishScheduleOrReport);
+        }
+
+        private void publishScheduleOrReport(SchedulePlan plan, Throwable failure) {
+            if (failure != null) {
+                reportCompletionFailure(failure);
+                return;
+            }
             publishSchedule(plan);
         }
 
@@ -459,8 +500,8 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
             ScheduledFuture<?> task =
                     executor.schedule(
                             () -> run(plan.attempt()), plan.delayNanos(), TimeUnit.NANOSECONDS);
-            boolean cancel =
-                    inStateLane(
+            stateLane
+                    .runNowOrQueue(
                             () -> {
                                 if (disposed
                                         || phase != Phase.RUNNING
@@ -469,15 +510,21 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                                 }
                                 future = task;
                                 return false;
+                            })
+                    .whenComplete(
+                            (cancel, failure) -> {
+                                if (failure != null) {
+                                    task.cancel(false);
+                                    reportCompletionFailure(failure);
+                                } else if (cancel) {
+                                    task.cancel(false);
+                                }
                             });
-            if (cancel) {
-                task.cancel(false);
-            }
         }
 
         private void run(ScheduleAttempt attempt) {
-            ZLinkSpotTimerSchedule.PendingTick selected =
-                    inStateLane(
+            stateLane
+                    .runNowOrQueue(
                             () -> {
                                 if (disposed || phase != Phase.RUNNING || scheduled != attempt) {
                                     return null;
@@ -489,40 +536,64 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                                 pendingTick = next;
                                 nextScheduledAt = null;
                                 return next;
+                            })
+                    .whenComplete(
+                            (selected, failure) -> {
+                                if (failure != null) reportCompletionFailure(failure);
+                                else if (selected != null) dispatchPending(selected);
                             });
-            if (selected != null) {
-                dispatchPending(selected);
-            }
         }
 
         private void dispatchPending(ZLinkSpotTimerSchedule.PendingTick selected) {
-            if (inStateLane(
-                    () -> {
-                        if (!dispatch.paused()) return false;
-                        scheduled = null;
-                        return true;
-                    })) return;
+            stateLane
+                    .runNowOrQueue(
+                            () -> {
+                                if (!dispatch.paused()) return false;
+                                scheduled = null;
+                                return true;
+                            })
+                    .whenComplete(
+                            (paused, failure) -> {
+                                if (failure != null) reportCompletionFailure(failure);
+                                else if (!paused) enqueueDispatch(selected);
+                            });
+        }
+
+        private void enqueueDispatch(ZLinkSpotTimerSchedule.PendingTick selected) {
             ZLinkTimerTick tick = selected.tick();
             dispatch.enqueue(name, () -> dispatchClaimed(selected, tick))
                     .whenComplete(
                             (ignored, error) -> {
-                                if (error != null) {
-                                    stateLane
-                                            .runAsync(
-                                                    () ->
-                                                            activeDispatch == null
-                                                                    || activeDispatch.tick()
-                                                                            != selected)
-                                            .whenComplete(
-                                                    (notStarted, ownerFailure) -> {
-                                                        if (ownerFailure != null) {
-                                                            reportCompletionFailure(ownerFailure);
-                                                        } else if (notStarted) {
-                                                            completeDispatch(
-                                                                    selected, tick, error, null);
+                                if (error == null) return;
+                                stateLane
+                                        .runAsync(
+                                                () -> {
+                                                    if (disposed
+                                                            || phase != Phase.RUNNING
+                                                            || pendingTick != selected
+                                                            || (activeDispatch != null
+                                                                    && activeDispatch.tick()
+                                                                            == selected))
+                                                        return false;
+                                                    scheduled = null;
+                                                    return true;
+                                                })
+                                        .whenComplete(
+                                                (unstarted, failure) -> {
+                                                    if (failure != null) {
+                                                        reportCompletionFailure(failure);
+                                                    } else if (unstarted) {
+                                                        if (systems.zlink.framework.runtime
+                                                                .locations.ZLinkLocationRuntime
+                                                                .isExecutionPaused(error)) {
+                                                            // Recovery may have notified us before
+                                                            // this attempt was cleared.
+                                                            if (!dispatch.paused()) resume();
+                                                        } else {
+                                                            close();
                                                         }
-                                                    });
-                                }
+                                                    }
+                                                });
                             });
         }
 
@@ -625,11 +696,12 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
         }
 
         private void reportCompletionFailure(Throwable failure) {
-            Logger.getLogger(ZLinkSpotTimerRegistry.class.getName())
-                    .log(
-                            java.util.logging.Level.WARNING,
-                            "Timer completion ownership failed",
-                            failure);
+            ZLinkTelemetryOwner.log(
+                    telemetryHost,
+                    LOGGER,
+                    Level.WARNING,
+                    () -> "Timer completion ownership failed",
+                    failure);
         }
 
         private void publishDispatchCompletion(
@@ -666,8 +738,8 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
         }
 
         void resume() {
-            ResumePlan plan =
-                    inStateLane(
+            stateLane
+                    .runNowOrQueue(
                             () -> {
                                 if (disposed) {
                                     return null;
@@ -687,15 +759,19 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                                                 ? schedule.delayAfterDispatchNanos()
                                                 : nanosUntil(scheduledAt);
                                 return new ResumePlan(null, delay);
+                            })
+                    .whenComplete(
+                            (plan, failure) -> {
+                                if (failure != null) {
+                                    reportCompletionFailure(failure);
+                                } else if (plan != null) {
+                                    if (plan.pendingTick() != null) {
+                                        dispatchPending(plan.pendingTick());
+                                    } else {
+                                        scheduleNext(plan.delayNanos());
+                                    }
+                                }
                             });
-            if (plan == null) {
-                return;
-            }
-            if (plan.pendingTick() != null) {
-                dispatchPending(plan.pendingTick());
-            } else {
-                scheduleNext(plan.delayNanos());
-            }
         }
 
         TimerSnapshot snapshot() {
@@ -888,6 +964,28 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
     interface Dispatch {
         default boolean paused() {
             return false;
+        }
+
+        static Dispatch withExecution(
+                Supplier<
+                                ? extends
+                                        systems.zlink.framework.runtime.internal.execution
+                                                .ZLinkExecutionAvailability>
+                        execution,
+                Dispatch dispatch) {
+            return new Dispatch() {
+                @Override
+                public boolean paused() {
+                    var current = execution.get();
+                    return current != null && current.paused();
+                }
+
+                @Override
+                public CompletionStage<Void> enqueue(
+                        String timerName, Supplier<CompletionStage<Void>> operation) {
+                    return dispatch.enqueue(timerName, operation);
+                }
+            };
         }
 
         CompletionStage<Void> enqueue(String timerName, Supplier<CompletionStage<Void>> operation);

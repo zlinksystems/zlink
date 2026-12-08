@@ -6,16 +6,20 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
+import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,15 +34,83 @@ import java.util.function.BiFunction;
 import java.util.function.Supplier;
 
 final class ZLinkStandaloneActorRelocationStagingOwnerTest {
+    @Test
+    void savedAndRelayedWorkReplayWhileTemporaryIngressAwaitsConfirmation() {
+        var executed = new ArrayList<Integer>();
+        var owner =
+                new ZLinkStandaloneActorRelocationStagingOwner(
+                        new FakeBackend() {
+                            @Override
+                            public CompletionStage<Optional<LocalActorReply>> replay(
+                                    Object actor,
+                                    ZLinkStandaloneActorRelocationStagingOwner.Request request,
+                                    ZLinkActorAcceptedJournal.Record record) {
+                                executed.add((int) record.payload()[0]);
+                                return CompletableFuture.completedFuture(Optional.empty());
+                            }
+                        });
+        var id = UUID.randomUUID();
+        var saved =
+                ZLinkAcceptedJournalTestRecords.actor(
+                        "actor-a", 1, "probe", Map.of(), new byte[] {1});
+        var root =
+                ZLinkCanonicalActorRelocationEnvelope.encode(
+                        id,
+                        "actor-a",
+                        7,
+                        11,
+                        true,
+                        new byte[] {4, 5},
+                        List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved)));
+        var staged = owner.stage(request(id, true), root).toCompletableFuture().join();
+        owner.stageRelayedRecord(
+                        staged,
+                        ZLinkAcceptedJournalTestRecords.actor(
+                                "actor-a", 2, "probe", Map.of(), new byte[] {2}))
+                .toCompletableFuture()
+                .join();
+        var confirmation = new CompletableFuture<Boolean>();
+        assertTrue(
+                owner.acceptIngress(
+                        staged,
+                        () ->
+                                ZLinkAcceptedJournalTestRecords.actor(
+                                        "actor-a", 3, "probe", Map.of(), new byte[] {3}),
+                        null,
+                        failure -> fail(failure),
+                        confirmation));
+        assertTrue(
+                owner.acceptIngress(
+                        staged,
+                        ZLinkAcceptedJournalTestRecords.actor(
+                                "actor-a", 4, "probe", Map.of(), new byte[] {4}),
+                        null,
+                        failure -> fail(failure)));
+        var backlog = owner.closeDurableBacklog(staged, root, actorReplayer(owner, staged));
+        owner.publishHidden(backlog, 12);
+        try {
+            var adopted = owner.drainDurableBacklog(backlog).toCompletableFuture();
+            assertTrue(adopted.isDone(), "an unconfirmed item must not hold backlog admission");
+            assertTrue(executed.isEmpty());
+            owner.openAdmission(staged);
+            assertEquals(List.of(1, 2), executed);
+            confirmation.complete(false);
+            adopted.join().toCompletableFuture().join();
+            assertEquals(List.of(1, 2, 4), executed);
+        } finally {
+            confirmation.complete(false);
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"saved", "relayed", "temporary"})
     void hiddenBacklogIsAdoptedByActorFifoBeforeFinalPublicationOpensHandlers(String origin) {
-        var handlerTerminal = new CompletableFuture<Optional<byte[]>>();
+        var handlerTerminal = new CompletableFuture<Optional<LocalActorReply>>();
         var events = new ArrayList<String>();
         FakeBackend backend =
                 new FakeBackend() {
                     @Override
-                    public CompletionStage<Optional<byte[]>> replay(
+                    public CompletionStage<Optional<LocalActorReply>> replay(
                             Object actor,
                             ZLinkStandaloneActorRelocationStagingOwner.Request request,
                             ZLinkActorAcceptedJournal.Record record) {
@@ -277,7 +349,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                     private int batches;
 
                     @Override
-                    public CompletionStage<Optional<byte[]>> replay(
+                    public CompletionStage<Optional<LocalActorReply>> replay(
                             Object actor,
                             ZLinkStandaloneActorRelocationStagingOwner.Request request,
                             ZLinkActorAcceptedJournal.Record record) {
@@ -643,7 +715,9 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                                 CompletableFuture.failedFuture(
                                         new AssertionError(
                                                 "standalone Actor must not replay Spot")),
-                        record -> owner.replayActor(staged, record),
+                        record ->
+                                owner.replayActor(staged, record)
+                                        .thenApply(ZLinkSpotRuntime::takeReplayPayloadBytes),
                         new ZLinkAcceptedJournalReplayer.ReplyRelay() {
                             @Override
                             public CompletionStage<Void> completeSpot(
@@ -872,7 +946,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                         new ZLinkApplicationJobQueue.ProcessorCandidates(1, null, null, null));
         var events = new ArrayList<Integer>();
         var captured = new AtomicReference<ZLinkSerialExecutionQueue.RelocationSeal>();
-        var p1Terminal = new CompletableFuture<Optional<byte[]>>();
+        var p1Terminal = new CompletableFuture<Optional<LocalActorReply>>();
         var qAdmission = new AtomicReference<CompletableFuture<Void>>();
         var backend =
                 new FakeBackend() {
@@ -886,7 +960,8 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                                             CompletableFuture<Void>,
                                             Supplier<CompletionStage<Void>>>
                                     replay) {
-                        return serial.admitDurablePrefix(records, replay, jobs)
+                        return ZLinkSpotCloseCallAccess.admitDurablePrefix(
+                                        serial, records, replay, jobs)
                                 .thenApply(
                                         terminal -> {
                                             // The same semantic boundary as the red fixture: Q
@@ -944,7 +1019,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                     }
 
                     @Override
-                    public CompletionStage<Optional<byte[]>> replay(
+                    public CompletionStage<Optional<LocalActorReply>> replay(
                             Object actor,
                             ZLinkStandaloneActorRelocationStagingOwner.Request request,
                             ZLinkActorAcceptedJournal.Record record) {
@@ -1115,7 +1190,7 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
         }
 
         @Override
-        public CompletionStage<Optional<byte[]>> replay(
+        public CompletionStage<Optional<LocalActorReply>> replay(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
                 ZLinkActorAcceptedJournal.Record record) {
@@ -1127,7 +1202,11 @@ final class ZLinkStandaloneActorRelocationStagingOwnerTest {
                 return CompletableFuture.failedFuture(
                         new IllegalStateException("first replay failed"));
             }
-            return CompletableFuture.completedFuture(replayReply);
+            return CompletableFuture.completedFuture(
+                    replayReply.map(
+                            bytes ->
+                                    new LocalActorReply(
+                                            Message.from(bytes), ZLinkStreamCodec.RAW)));
         }
 
         @Override

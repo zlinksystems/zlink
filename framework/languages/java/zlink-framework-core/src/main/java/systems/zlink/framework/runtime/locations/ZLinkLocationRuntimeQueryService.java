@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.locations;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.*;
 
 import java.nio.charset.StandardCharsets;
@@ -315,7 +316,8 @@ public final class ZLinkLocationRuntimeQueryService implements ZLinkLocationRunt
                                                 bytes[0],
                                                 itemPositions);
                                     });
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<ZLinkLocationPage<ZLinkLocationObjectEntry>> fitObjectPage(
@@ -361,7 +363,8 @@ public final class ZLinkLocationRuntimeQueryService implements ZLinkLocationRunt
                                 remainingBytes,
                                 itemPositions,
                                 previous,
-                                batchStart));
+                                batchStart),
+                ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private record BatchPosition(Optional<ZLinkAuthorityScanCursor> start, int rows) {}
@@ -524,7 +527,8 @@ public final class ZLinkLocationRuntimeQueryService implements ZLinkLocationRunt
                                         pageSize,
                                         originalOffset,
                                         remainingOffset,
-                                        values));
+                                        values),
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<ZLinkLocationPage<ZLinkLocationTopologyEntry>> scanTopologyItems(
@@ -604,7 +608,8 @@ public final class ZLinkLocationRuntimeQueryService implements ZLinkLocationRunt
                                     originalOffset,
                                     remainingOffset,
                                     values);
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<Map<String, MutableSummary>> loadServiceSummaryPage(
@@ -626,7 +631,8 @@ public final class ZLinkLocationRuntimeQueryService implements ZLinkLocationRunt
                 .listMeshNodes(
                         meshName, new ZLinkPageRequest(DESCRIPTOR_SCAN_PAGE_ITEMS, continuation))
                 .thenComposeAsync(
-                        page -> scanServiceSummaryItems(meshes, meshIndex, page, 0, grouped));
+                        page -> scanServiceSummaryItems(meshes, meshIndex, page, 0, grouped),
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<Map<String, MutableSummary>> scanServiceSummaryItems(
@@ -649,7 +655,8 @@ public final class ZLinkLocationRuntimeQueryService implements ZLinkLocationRunt
                                     .add(node.updatedAt(), remaining != null);
                             return scanServiceSummaryItems(
                                     meshes, meshIndex, page, itemIndex + 1, grouped);
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private List<String> queryMeshes(String requestedMesh) {

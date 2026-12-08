@@ -15,6 +15,7 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.time.Duration;
 import java.util.concurrent.*;
@@ -90,15 +91,12 @@ final class ZLinkActorLookupDeadlineContractTest {
 
     @Test
     void deadlineIncludesAuthorityReadAndCallerTerminalIsRecordedOnce() throws Exception {
-        var root = java.nio.file.Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        var relative =
-                java.nio.file.Path.of("runtime/conformance/actor-request-lookup-deadline-v1.json");
-        while (root != null && !java.nio.file.Files.isRegularFile(root.resolve(relative)))
-            root = root.getParent();
-        assertNotNull(root);
         var fixture =
                 new com.fasterxml.jackson.databind.ObjectMapper()
-                        .readTree(java.nio.file.Files.readString(root.resolve(relative)));
+                        .readTree(
+                                java.nio.file.Files.readString(
+                                        ZLinkWireFiles.conformance(
+                                                "actor-request-lookup-deadline-v1.json")));
         var store = new HeldStore();
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(store);

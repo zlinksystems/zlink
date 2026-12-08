@@ -10,22 +10,21 @@ import systems.zlink.framework.monitoring.ZLinkMeshChannelSnapshot;
 import systems.zlink.framework.monitoring.ZLinkMeshNodeSnapshot;
 import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.monitoring.ZLinkObservedStatus;
-import systems.zlink.framework.monitoring.ZLinkPeerState;
 import systems.zlink.framework.monitoring.ZLinkPlacementSnapshot;
 import systems.zlink.framework.monitoring.ZLinkRouteMeshRuntime;
 import systems.zlink.framework.monitoring.ZLinkTopologyReason;
 import systems.zlink.framework.monitoring.ZLinkTopologyState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
-import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
-import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
-import systems.zlink.framework.runtime.internal.binding.spot.PeerChannels;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkMeshNodeMonitoringProjection;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkTopologyRuntimeProjection;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkTopologyStatusSource;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -48,25 +47,6 @@ final class ZLinkRouteMeshRuntimeView
         statuses =
                 new ZLinkTopologyStatusSource<>(
                         this::buildSnapshot,
-                        status ->
-                                List.of(
-                                        status.state(),
-                                        status.isReady(),
-                                        status.readyPeerCount(),
-                                        status.channels(),
-                                        status.peers(),
-                                        status.placement()),
-                        (status, sequence) ->
-                                new ZLinkMeshNodeSnapshot(
-                                        status.meshName(),
-                                        status.state(),
-                                        status.isReady(),
-                                        status.readyPeerCount(),
-                                        status.channels(),
-                                        status.peers(),
-                                        status.placement(),
-                                        sequence,
-                                        status.observedAt()),
                         ZLinkMeshNodeSnapshot::sequence,
                         status ->
                                 status.state() == ZLinkTopologyState.STOPPED
@@ -81,131 +61,142 @@ final class ZLinkRouteMeshRuntimeView
 
     private ZLinkMeshNodeSnapshot buildSnapshot(String meshName, ZLinkMeshNodeSnapshot previous) {
         ZLinkFrameworkRuntimeState hostState = runtime.status().state();
-        if (hostState == ZLinkFrameworkRuntimeState.PREPARING
-                || (previous != null
-                        && (runtime.closing()
-                                || hostState == ZLinkFrameworkRuntimeState.STOPPED
-                                || hostState == ZLinkFrameworkRuntimeState.ERROR))) {
-            List<ZLinkMeshChannelSnapshot> channels =
-                    previous == null
-                            ? runtime.monitoringMeshNodeChannelNames(meshName).stream()
-                                    .distinct()
-                                    .sorted()
-                                    .map(name -> new ZLinkMeshChannelSnapshot(name, false, 0))
-                                    .toList()
-                            : previous.channels().stream()
-                                    .map(
-                                            channel ->
-                                                    new ZLinkMeshChannelSnapshot(
-                                                            channel.channelName(),
-                                                            false,
-                                                            channel.readyTargetCount()))
-                                    .toList();
-            return new ZLinkMeshNodeSnapshot(
-                    meshName,
-                    ZLinkTopologyRuntimeProjection.hostState(hostState),
-                    false,
-                    previous == null ? 0 : previous.readyPeerCount(),
-                    channels,
-                    previous == null ? List.of() : previous.peers(),
-                    new ZLinkPlacementSnapshot(
-                            false,
-                            previous == null ? 0 : previous.placement().activeActorCount(),
-                            previous == null ? 0 : previous.placement().activeSpotCount(),
-                            Optional.of(placementUnavailableReason(hostState, true))),
-                    0,
-                    Instant.now());
-        }
-        ZLinkInternalMeshNode node = requireNode(meshName);
-        var nativeStatus = node.status();
-        List<MeshPeerEntry> nativePeers = List.copyOf(node.peers());
-        ZLinkTopologyState state = topologyState(nativeStatus.state());
-        boolean locationStoreHealthy = locationStoreHealthy();
-        if (hostState != ZLinkFrameworkRuntimeState.SERVING) {
+        var oldPeers = previous == null ? List.<ZLinkMeshPeerSnapshot>of() : previous.peers();
+        var oldChannels =
+                previous == null ? List.<ZLinkMeshChannelSnapshot>of() : previous.channels();
+        var oldPlacement = previous == null ? null : previous.placement();
+        var peers = oldPeers;
+        int readyPeerCount = previous == null ? 0 : previous.readyPeerCount();
+        int actorCount = oldPlacement == null ? 0 : oldPlacement.activeActorCount();
+        int spotCount = oldPlacement == null ? 0 : oldPlacement.activeSpotCount();
+        boolean placementAvailable = false;
+        boolean hostOnly =
+                hostState == ZLinkFrameworkRuntimeState.PREPARING
+                        || runtime.closing()
+                        || hostState == ZLinkFrameworkRuntimeState.STOPPED
+                        || hostState == ZLinkFrameworkRuntimeState.ERROR;
+        ZLinkTopologyState state;
+        ZLinkTopologyReason placementReason;
+        List<ZLinkMeshChannelSnapshot> channels;
+        if (hostOnly) {
             state = ZLinkTopologyRuntimeProjection.hostState(hostState);
+            placementReason = placementUnavailableReason(hostState, true);
+            var names =
+                    previous == null
+                            ? channelNames(meshName)
+                            : oldChannels.stream()
+                                    .map(ZLinkMeshChannelSnapshot::channelName)
+                                    .toList();
+            var readyTargets =
+                    previous == null
+                            ? Collections.nCopies(names.size(), 0)
+                            : oldChannels.stream()
+                                    .map(ZLinkMeshChannelSnapshot::readyTargetCount)
+                                    .toList();
+            channels = projectChannels(oldChannels, names, readyTargets, false);
+        } else {
+            var node = requireNode(meshName);
+            var names = channelNames(meshName);
+            boolean locationStoreHealthy = locationStoreHealthy();
+            ZLinkMeshNodeMonitoringProjection placement =
+                    runtime.monitoringMeshNodeProjection(meshName);
+            var topology = node.readRouteMeshTopology(oldPeers, names);
+            state =
+                    hostState == ZLinkFrameworkRuntimeState.SERVING
+                            ? topologyState(topology.state())
+                            : ZLinkTopologyRuntimeProjection.hostState(hostState);
+            if (state == ZLinkTopologyState.READY && !locationStoreHealthy) {
+                state = ZLinkTopologyState.DEGRADED;
+            }
+            placementAvailable =
+                    state == ZLinkTopologyState.READY
+                            && placement.objectRole() == ZLinkMeshNodeObjectRole.SERVER
+                            && placement.placementWeight() > 0
+                            && hasActivationCapacity(placement)
+                            && hasAvailableObjectCapacity(placement);
+            if (state == ZLinkTopologyState.READY && topology.requiredPeerUnavailable()) {
+                state = ZLinkTopologyState.DEGRADED;
+            }
+            peers = topology.peers();
+            readyPeerCount = topology.readyPeerCount();
+            actorCount = runtime.activeActorCount(meshName);
+            spotCount = runtime.activeSpotCount(meshName);
+            placementReason =
+                    placementAvailable
+                            ? null
+                            : placementUnavailableReason(hostState, locationStoreHealthy);
+            channels =
+                    projectChannels(
+                            oldChannels,
+                            names,
+                            topology.readyTargets(),
+                            hostState == ZLinkFrameworkRuntimeState.SERVING);
         }
-        if (state == ZLinkTopologyState.READY && !locationStoreHealthy) {
-            state = ZLinkTopologyState.DEGRADED;
+
+        boolean samePlacement =
+                oldPlacement != null
+                        && oldPlacement.isAvailable() == placementAvailable
+                        && oldPlacement.activeActorCount() == actorCount
+                        && oldPlacement.activeSpotCount() == spotCount
+                        && oldPlacement.unavailableReason().orElse(null) == placementReason;
+        boolean isReady = state == ZLinkTopologyState.READY && !hostOnly;
+        if (previous != null
+                && previous.state() == state
+                && previous.isReady() == isReady
+                && previous.readyPeerCount() == readyPeerCount
+                && peers == oldPeers
+                && channels == oldChannels
+                && samePlacement) {
+            return previous;
         }
-        ZLinkMeshNodeMonitoringProjection placement =
-                runtime.monitoringMeshNodeProjection(meshName);
-        boolean placementAvailable =
-                state == ZLinkTopologyState.READY
-                        && placement.objectRole() == ZLinkMeshNodeObjectRole.SERVER
-                        && placement.placementWeight() > 0
-                        && hasActivationCapacity(placement)
-                        && hasAvailableObjectCapacity(placement);
-        if (state == ZLinkTopologyState.READY
-                && nativePeers.stream()
-                        .anyMatch(ZLinkRouteMeshRuntimeView::requiredPeerUnavailable)) {
-            state = ZLinkTopologyState.DEGRADED;
-        }
-        List<ZLinkMeshChannelSnapshot> channels =
-                runtime.monitoringMeshNodeChannelNames(meshName).stream()
-                        .distinct()
-                        .sorted()
-                        .map(
-                                channelName -> {
-                                    long readyTargets =
-                                            nativePeers.stream()
-                                                    .filter(
-                                                            peer ->
-                                                                    peer.state()
-                                                                            == systems.zlink
-                                                                                    .framework
-                                                                                    .runtime
-                                                                                    .internal
-                                                                                    .binding.spot
-                                                                                    .MeshPeerState
-                                                                                    .ADMITTED)
-                                                    .map(peer -> peerChannels(node, peer))
-                                                    .filter(
-                                                            peerChannels -> {
-                                                                int index =
-                                                                        peerChannels
-                                                                                .names()
-                                                                                .indexOf(
-                                                                                        channelName);
-                                                                return index >= 0
-                                                                        && peerChannels
-                                                                                        .weights()
-                                                                                        .get(index)
-                                                                                > 0;
-                                                            })
-                                                    .count();
-                                    return new ZLinkMeshChannelSnapshot(
-                                            channelName,
-                                            hostState == ZLinkFrameworkRuntimeState.SERVING
-                                                    && readyTargets > 0,
-                                            Math.toIntExact(readyTargets));
-                                })
-                        .toList();
         return new ZLinkMeshNodeSnapshot(
                 meshName,
                 state,
-                state == ZLinkTopologyState.READY,
-                Math.toIntExact(
-                        nativePeers.stream()
-                                .filter(
-                                        peer ->
-                                                peer.state()
-                                                        == systems.zlink.framework.runtime.internal
-                                                                .binding.spot.MeshPeerState
-                                                                .ADMITTED)
-                                .count()),
+                isReady,
+                readyPeerCount,
                 channels,
-                nativePeers.stream().map(ZLinkRouteMeshRuntimeView::peer).toList(),
-                new ZLinkPlacementSnapshot(
-                        placementAvailable,
-                        runtime.activeActorCount(meshName),
-                        runtime.activeSpotCount(meshName),
-                        placementAvailable
-                                ? Optional.empty()
-                                : Optional.of(
-                                        placementUnavailableReason(
-                                                hostState, locationStoreHealthy))),
-                0,
+                peers,
+                samePlacement
+                        ? oldPlacement
+                        : new ZLinkPlacementSnapshot(
+                                placementAvailable,
+                                actorCount,
+                                spotCount,
+                                Optional.ofNullable(placementReason)),
+                previous == null ? 1 : Math.addExact(previous.sequence(), 1),
                 Instant.now());
+    }
+
+    private List<String> channelNames(String meshName) {
+        return runtime.monitoringMeshNodeChannelNames(meshName).stream()
+                .distinct()
+                .sorted()
+                .toList();
+    }
+
+    private static List<ZLinkMeshChannelSnapshot> projectChannels(
+            List<ZLinkMeshChannelSnapshot> previous,
+            List<String> names,
+            List<Integer> readyTargets,
+            boolean hostServing) {
+        List<ZLinkMeshChannelSnapshot> changed = null;
+        for (int index = 0; index < names.size(); index++) {
+            String name = names.get(index);
+            int count = readyTargets.get(index);
+            boolean ready = hostServing && count > 0;
+            var old = index < previous.size() ? previous.get(index) : null;
+            boolean same =
+                    old != null
+                            && old.channelName().equals(name)
+                            && old.readyTargetCount() == count
+                            && old.isReady() == ready;
+            if (!same && changed == null) changed = new ArrayList<>(previous.subList(0, index));
+            if (changed != null) {
+                changed.add(same ? old : new ZLinkMeshChannelSnapshot(name, ready, count));
+            }
+        }
+        if (changed != null) return changed;
+        return names.size() == previous.size() ? previous : previous.subList(0, names.size());
     }
 
     @Override
@@ -284,10 +275,12 @@ final class ZLinkRouteMeshRuntimeView
 
     private boolean locationStoreHealthy() {
         try {
-            return runtime.monitoringLocationRuntimeQuery()
-                    .getStatus()
-                    .toCompletableFuture()
-                    .orTimeout(LOCATION_HEALTH_QUERY_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS)
+            return ZLinkExecutionSubmission.orTimeout(
+                            runtime.monitoringLocationRuntimeQuery()
+                                    .getStatus()
+                                    .toCompletableFuture(),
+                            LOCATION_HEALTH_QUERY_TIMEOUT_MILLIS,
+                            TimeUnit.MILLISECONDS)
                     .join()
                     .storeHealthy();
         } catch (ZLinkConfigurationException notConfigured) {
@@ -295,40 +288,6 @@ final class ZLinkRouteMeshRuntimeView
         } catch (RuntimeException unavailable) {
             return false;
         }
-    }
-
-    private static ZLinkMeshPeerSnapshot peer(MeshPeerEntry peer) {
-        ZLinkPeerState state =
-                switch (peer.state()) {
-                    case CONNECTING -> ZLinkPeerState.CONNECTING;
-                    case ADMITTED -> ZLinkPeerState.READY;
-                    case DRAINING -> ZLinkPeerState.DRAINING;
-                    case NOT_REQUIRED -> ZLinkPeerState.NOT_REQUIRED;
-                    default -> ZLinkPeerState.NOT_CONNECTED;
-                };
-        return new ZLinkMeshPeerSnapshot(
-                peer.routingId(),
-                state,
-                state == ZLinkPeerState.READY || state == ZLinkPeerState.NOT_REQUIRED
-                        ? Optional.empty()
-                        : Optional.of(
-                                state == ZLinkPeerState.DRAINING
-                                        ? ZLinkTopologyReason.DRAINING
-                                        : ZLinkTopologyReason.NO_READY_PEER));
-    }
-
-    private static PeerChannels peerChannels(ZLinkInternalMeshNode node, MeshPeerEntry peer) {
-        try {
-            return node.peerChannels(peer.routingId(), peer.lifecycleGeneration());
-        } catch (RuntimeException ignored) {
-            return new PeerChannels(List.of(), List.of());
-        }
-    }
-
-    private static boolean requiredPeerUnavailable(MeshPeerEntry peer) {
-        return peer.state() != MeshPeerState.ADMITTED
-                && peer.state() != MeshPeerState.DRAINING
-                && peer.state() != MeshPeerState.NOT_REQUIRED;
     }
 
     private static ZLinkTopologyState topologyState(MeshNodeState state) {

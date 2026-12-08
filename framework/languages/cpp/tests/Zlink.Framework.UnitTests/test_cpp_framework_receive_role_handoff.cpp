@@ -7,6 +7,7 @@
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/foundation/operation_registry.hpp"
 #include <zlink/framework/contracts/channels/call.hpp>
+#include "../support/allocation_counter.hpp"
 #include "scope_exit.hpp"
 
 #include <atomic>
@@ -15,12 +16,12 @@
 #include <array>
 #include <algorithm>
 #include <iostream>
+#include <limits>
 
-#ifdef ZLINK_TEST_HANDOFF_ALLOC_FAIL
+#ifdef ZLINK_TEST_HANDOFF_TRYLOCK_WRAP
 #include <pthread.h>
 namespace
 {
-thread_local int allocation_failure_after = -1;
 std::atomic<pthread_mutex_t *> observed_mutex{nullptr};
 std::atomic_uint observed_attempts{0};
 }
@@ -30,16 +31,6 @@ extern "C" int __wrap_pthread_mutex_trylock (pthread_mutex_t *mutex)
     if (mutex == observed_mutex.load ())
         ++observed_attempts;
     return __real_pthread_mutex_trylock (mutex);
-}
-extern "C" void *real_allocate (std::size_t) __asm__ ("__real__Znwm");
-extern "C" void *wrapped_allocate (std::size_t) __asm__ ("__wrap__Znwm");
-extern "C" void *wrapped_allocate (std::size_t size)
-{
-    if (allocation_failure_after >= 0 && allocation_failure_after-- == 0) {
-        allocation_failure_after = -1;
-        throw std::bad_alloc ();
-    }
-    return real_allocate (size);
 }
 #endif
 
@@ -79,7 +70,7 @@ struct offload_executor_test_access_t
         std::lock_guard lock (executor._mutex);
         return executor._role_active;
     }
-#ifdef ZLINK_TEST_HANDOFF_ALLOC_FAIL
+#ifdef ZLINK_TEST_HANDOFF_TRYLOCK_WRAP
     static void observe_attempts (offload_executor_t &executor)
     {
         observed_attempts = 0;
@@ -294,12 +285,14 @@ TEST (ReceiveRoleHandoff, T03RotationHasOneReceiverAndOneAttempt)
 {
     rt::offload_executor_t executor (3);
     ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 3; }));
-#ifdef ZLINK_TEST_HANDOFF_ALLOC_FAIL
+#ifdef ZLINK_TEST_HANDOFF_TRYLOCK_WRAP
     access_t::observe_attempts (executor);
     const zlink::framework::test::scope_exit_t reset_observer ([] { observed_mutex = nullptr; });
 #endif
     mesh::service_mailbox_t mailbox;
     std::atomic_uint active{0}, maximum{0}, rotations{0}, publications{0}, started_records{0};
+    std::promise<void> completed_turns;
+    auto turns_completed = completed_turns.get_future ();
     unsigned handoffs = 0, failures = 0;
     std::thread::id previous_receiver;
     mesh::service_mailbox_t::application_ready_batch_t ready;
@@ -337,6 +330,7 @@ TEST (ReceiveRoleHandoff, T03RotationHasOneReceiverAndOneAttempt)
         previous_receiver = current;
         if (rotations == 33) {
             --active;
+            completed_turns.set_value ();
             return false;
         }
         const auto rotation = ++rotations;
@@ -360,18 +354,76 @@ TEST (ReceiveRoleHandoff, T03RotationHasOneReceiverAndOneAttempt)
         mesh::service_mailbox_t::notify_application_ready (batch);
     };
     ASSERT_TRUE (executor.start_role (role));
-    ASSERT_TRUE (until ([&] { return publications == 33; }));
+    ASSERT_EQ (std::future_status::ready, turns_completed.wait_for (5s));
     executor.drain ();
     EXPECT_EQ (1u, maximum.load ());
     EXPECT_EQ (rotations, publications);
     EXPECT_EQ (rotations, handoffs + failures);
-#ifdef ZLINK_TEST_HANDOFF_ALLOC_FAIL
+#ifdef ZLINK_TEST_HANDOFF_TRYLOCK_WRAP
     EXPECT_EQ (rotations, observed_attempts.load ());
     EXPECT_EQ (observed_attempts.load (), handoffs + failures);
 #endif
     EXPECT_EQ (0u, access_t::roles (executor));
     EXPECT_EQ (32u * 64, started_records.load ());
     EXPECT_EQ (0u, mailbox.pending_messages (mesh::service_mailbox_domain_t::application));
+}
+
+TEST (ReceiveRoleHandoff, T03DrainAtPublicationEntryRejectsLastOwner)
+{
+    rt::offload_executor_t executor (3);
+    ASSERT_TRUE (until ([&] { return access_t::idle (executor) == 3; }));
+    mesh::service_mailbox_t mailbox;
+    std::promise<void> publishing, release;
+    auto published = publishing.get_future ();
+    auto released = release.get_future ().share ();
+    std::atomic_uint publications{0}, started{0};
+    bool submitted = true;
+    mesh::service_mailbox_t::application_ready_batch_t ready;
+    mailbox.bind_application_dispatch ({}, [&] (const auto &owner) {
+        submitted = executor.try_submit_internal ([&, owner] {
+            EXPECT_TRUE (mailbox.begin_application_drain (owner));
+            auto claim = mailbox.try_claim_owner (mesh::service_mailbox_domain_t::application,
+                                                  owner, 64, 65536);
+            if (claim) {
+                for (unsigned i = 0; i != claim->claimed_messages; ++i) {
+                    if (mailbox.take ({claim, i}))
+                        ++started;
+                }
+                mailbox.end_application_drain (owner);
+            }
+        });
+    });
+    bool first = true;
+    auto role = std::make_shared<role_t> ();
+    role->receive = [&] {
+        if (!std::exchange (first, false))
+            return false;
+        mailbox.begin_application_receive_turn ();
+        for (unsigned i = 0; i != 64; ++i)
+            EXPECT_TRUE (mailbox.try_enqueue (record ("last-owner", i)));
+        ready = mailbox.take_application_receive_turn ();
+        return true;
+    };
+    role->publication = [&] {
+        ++publications;
+        publishing.set_value ();
+        released.wait ();
+        auto batch = std::move (ready);
+        ready.reset ();
+        mesh::service_mailbox_t::notify_application_ready (batch);
+    };
+    ASSERT_TRUE (executor.start_role (role));
+    const auto reached = published.wait_for (5s);
+    auto draining = std::async (std::launch::async, [&] { executor.drain (); });
+    const bool stopping = until ([&] { return access_t::stopping (executor); });
+    release.set_value ();
+    draining.get ();
+    EXPECT_EQ (std::future_status::ready, reached);
+    EXPECT_TRUE (stopping);
+    EXPECT_EQ (1u, publications.load ());
+    EXPECT_FALSE (submitted);
+    EXPECT_EQ (0u, started.load ());
+    EXPECT_EQ (64u, mailbox.pending_messages (mesh::service_mailbox_domain_t::application));
 }
 
 mesh::service_mailbox_record_t record (std::string owner, unsigned sequence)
@@ -626,8 +678,34 @@ TEST (SameOwner, ShutdownAgainstEnqueueAndSettlement)
 
 TEST (SameOwner, ClaimAllocationFailureRepublishesUntakenOriginal)
 {
-#ifdef ZLINK_TEST_HANDOFF_ALLOC_FAIL
-    for (int allocation = 0; allocation != 3; ++allocation) {
+    namespace tests = zlink::framework::tests;
+    auto &allocations_before_failure = tests::allocations_before_failure;
+    // Count only allocations before the consumer can take the original. A later
+    // ready publication has a different ownership boundary, tested separately.
+    std::size_t claim_allocations = 0;
+    {
+        mesh::service_mailbox_t probe;
+        ASSERT_TRUE (probe.try_enqueue (record ("node", 0)));
+        original_t original;
+        const mesh::service_mailbox_t::claimed_t before_take = [&] (const auto &claim) {
+            claim_allocations = tests::tracked_allocation_count;
+            tests::tracking_allocations = false;
+            original.emplace (std::move (*claim->records.front ()));
+            claim->records.front ()->application.reset ();
+        };
+        tests::tracked_allocation_size = 0;
+        tests::tracked_allocation_count = 0;
+        tests::tracking_allocations = true;
+        auto claim = probe.try_claim_owner (mesh::service_mailbox_domain_t::application, "node", 64,
+                                            65536, before_take);
+        tests::tracking_allocations = false;
+        ASSERT_TRUE (claim && original);
+        ASSERT_GT (claim_allocations, 0u);
+        EXPECT_TRUE (original->transferred ());
+        EXPECT_EQ (0u, probe.pending_messages (mesh::service_mailbox_domain_t::application));
+    }
+    std::cout << "claim-fault-sites before-transfer=" << claim_allocations << '\n';
+    for (std::size_t allocation = 0; allocation != claim_allocations; ++allocation) {
         SCOPED_TRACE (allocation);
         mesh::service_mailbox_t mailbox;
         unsigned publications = 0;
@@ -639,15 +717,17 @@ TEST (SameOwner, ClaimAllocationFailureRepublishesUntakenOriginal)
         ASSERT_TRUE (mailbox.begin_application_drain ("node"));
         bool failed = false;
         original_t original;
-        allocation_failure_after = allocation;
+        allocations_before_failure = allocation;
         try {
             (void) take_independent (mailbox, "node", original);
         }
         catch (const std::bad_alloc &) {
             failed = true;
         }
-        allocation_failure_after = -1;
+        const bool failure_injected = !allocations_before_failure.has_value ();
+        allocations_before_failure.reset ();
         EXPECT_TRUE (failed);
+        EXPECT_TRUE (failure_injected);
         EXPECT_FALSE (original);
         EXPECT_EQ (2u, mailbox.pending_messages (mesh::service_mailbox_domain_t::application));
         EXPECT_EQ (2u, publications);
@@ -663,9 +743,6 @@ TEST (SameOwner, ClaimAllocationFailureRepublishesUntakenOriginal)
         mailbox.end_application_drain ("node");
     }
     same_owner_negative_controls ();
-#else
-    GTEST_SKIP () << "allocation injection requires Linux/GNU linker wrapping";
-#endif
 }
 
 TEST (SameOwner, RejectedReadyPublicationKeepsNextOriginal)
@@ -1220,7 +1297,6 @@ TEST (ReceiveRoleHandoff, T10BatchPublicationIsPerOwnerAndKeepsQueueFifo)
 
 TEST (ReceiveRoleHandoff, T11QueueAllocationFailurePreservesRecordAndNotification)
 {
-#ifdef ZLINK_TEST_HANDOFF_ALLOC_FAIL
     rt::offload_executor_t executor (1);
     std::promise<void> busy, release;
     auto entered = busy.get_future ();
@@ -1253,9 +1329,11 @@ TEST (ReceiveRoleHandoff, T11QueueAllocationFailurePreservesRecordAndNotificatio
         return mailbox.take_application_receive_turn ();
     };
     auto ready = prepare (0);
-    allocation_failure_after = 0;
+    auto &allocations_before_failure = zlink::framework::tests::allocations_before_failure;
+    allocations_before_failure = 0;
     EXPECT_THROW (mesh::service_mailbox_t::notify_application_ready (ready), std::bad_alloc);
-    allocation_failure_after = -1;
+    EXPECT_FALSE (allocations_before_failure.has_value ());
+    allocations_before_failure.reset ();
     ASSERT_TRUE (ready);
     EXPECT_EQ ((std::list<std::string>{"node-0"}), ready->first);
     EXPECT_EQ (0u, calls.load ());
@@ -1266,15 +1344,17 @@ TEST (ReceiveRoleHandoff, T11QueueAllocationFailurePreservesRecordAndNotificatio
     unsigned records = 1;
     for (; records != 256; ++records) {
         ready = prepare (records);
-        allocation_failure_after = 1;
+        allocations_before_failure = 1;
         try {
             mesh::service_mailbox_t::notify_application_ready (ready);
         }
         catch (const std::bad_alloc &) {
             publication_failed = true;
         }
-        allocation_failure_after = -1;
+        const bool failure_injected = !allocations_before_failure.has_value ();
+        allocations_before_failure.reset ();
         if (publication_failed) {
+            EXPECT_TRUE (failure_injected);
             ASSERT_TRUE (ready);
             EXPECT_EQ ((std::list<std::string>{"node-" + std::to_string (records)}), ready->first);
             ++records;
@@ -1291,9 +1371,6 @@ TEST (ReceiveRoleHandoff, T11QueueAllocationFailurePreservesRecordAndNotificatio
     executor.drain ();
     EXPECT_EQ (records, calls.load ());
     EXPECT_EQ (0u, mailbox.pending_messages (mesh::service_mailbox_domain_t::application));
-#else
-    GTEST_SKIP () << "allocation injection requires Linux/GNU linker wrapping";
-#endif
 }
 
 TEST (ReceiveRoleHandoff, T11PublicationExceptionRetainsUnacceptedOwner)

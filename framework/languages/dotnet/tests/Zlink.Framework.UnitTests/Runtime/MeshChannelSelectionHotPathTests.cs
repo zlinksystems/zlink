@@ -32,7 +32,7 @@ public sealed class MeshChannelSelectionHotPathTests
             endpoint,
             1,
             1,
-            new Dictionary<string, uint>(),
+            new Dictionary<string, uint> { ["worker"] = 1 },
             1,
             1,
             (byte)ZLinkMeshNodeObjectRole.Server,
@@ -67,9 +67,11 @@ public sealed class MeshChannelSelectionHotPathTests
         var draining = admission with { DescriptorRevision = 2, RuntimeState = 2 };
         process(rid, 1UL, ServiceWireConstants.Command.Update, draining, null);
         Assert.Equal(
-            ZLinkRouteMeshTargetClassification.Unknown,
+            ZLinkRouteMeshTargetClassification.ReadyEligible,
             node.ClassifyLiveRouterTarget(rid)
         );
+        // Host relocation flow §3: a Relocating peer stays a direct target until seal; new selection excludes it.
+        Assert.False(node.TrySelectChannelTarget("worker").Selected);
         AssertDirectPeerPublished(node, rid);
         node.EndRouteAdmissionUnderLock(new RouterRoute(rid, 1));
         Assert.Equal(

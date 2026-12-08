@@ -248,13 +248,12 @@ func FrameStreamPacketMessage(header, body *zlink.Message) *zlink.Message {
 	}
 	headerData := header.Data()
 	bodyData := body.Data()
-	frame := make([]byte, 6+len(headerData)+len(bodyData))
+	msg := NewMessageWithSize(6 + len(headerData) + len(bodyData))
+	frame := msg.Data()
 	binary.BigEndian.PutUint16(frame[:2], uint16(len(headerData)))
 	binary.BigEndian.PutUint32(frame[2:6], uint32(len(bodyData)))
 	copy(frame[6:], headerData)
 	copy(frame[6+len(headerData):], bodyData)
-	msg, err := zlink.NewMessage(frame)
-	Must(err)
 	return msg
 }
 

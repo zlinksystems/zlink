@@ -1,4 +1,5 @@
 #include "../Shared/contracts.hpp"
+#include "../Shared/host_readiness_handler.hpp"
 #include "http_operations.hpp"
 
 #include <zlink/framework.hpp>
@@ -373,11 +374,10 @@ int main (int argc, char **argv)
 
         // --8<-- [start:channel-client-register]
         // This node opens an endpoint too. Both sides listen to become peers.
-        zlink::routing_id_t client_rid = zlink::routing_id_t::from ("game-client-1");
+        zlink::routing_id_t client_routing_id = zlink::routing_id_t::from ("game-client-1");
         auto mesh = options.add_route_mesh ("game")
                       .listen ("tcp://127.0.0.1:7402")
-                      .set_routing_id (client_rid)
-                      .set_advertise_host ("127.0.0.1");
+                      .set_routing_id (client_routing_id);
 
         // client() means this node exposes no handler for the channel; it only calls.
         mesh.channel ("profile").client ();
@@ -414,6 +414,7 @@ int main (int argc, char **argv)
         // The HTTP surface the examples are driven through.
         options.http ()
           .listen ("http://127.0.0.1:5180")
+          .map_get<host_readiness_http_handler_t> ("/ops/ready")
           .map_get<get_profile_http_handler_t> ("/players/{playerId}/profile")
           .map_post<record_login_http_handler_t> ("/players/{playerId}/logins")
           .map_get<node_status_http_handler_t> ("/ops/nodes/{nodeRid}/status")

@@ -284,8 +284,10 @@ class raw_mesh_node_owner_t
     std::optional<protocol::request_source_fence_t>
     relocated_request_source (const protocol::wire_operation_id_t &operation,
                               std::uint64_t reply_route_id) const;
-    static bool owns_request_source (const protocol::request_source_fence_t &source,
-                                     const service_node_descriptor_t &local) noexcept;
+    std::optional<protocol::request_source_fence_t> local_relocation_reply_source () const;
+    bool
+    authenticates_relocation_reply (const service_mailbox_record_t &record,
+                                    const protocol::relocation_coordinator_fence_t &peer) const;
     bool complete_relocated_request (const protocol::reply_relay_t &relay,
                                      const std::optional<protocol::application_payload_t> &reply);
     std::shared_ptr<foundation::operation_registry_t> operation_registry () const
@@ -382,8 +384,11 @@ class raw_mesh_node_owner_t
     task_t<bool>
     send_bound_session_replaced (const std::vector<std::uint8_t> &retired_session_owner_routing_id,
                                  const protocol::bound_session_replaced_t &record);
+    using infrastructure_submit_t =
+      std::function<bool (std::function<task_t<bool> ()>, std::function<void (result_t<void>)>)>;
     task_t<void> request_bound_session_close (protocol::bound_session_close_t record,
-                                              std::chrono::milliseconds timeout);
+                                              std::chrono::milliseconds timeout,
+                                              infrastructure_submit_t submit = {});
     bool reply_bound_session_bind (
       const service_mailbox_record_t &request,
       std::uint32_t terminal_result = 0,
@@ -404,6 +409,15 @@ class raw_mesh_node_owner_t
                                       protocol::application_payload_t application_payload,
                                       std::chrono::milliseconds timeout,
                                       foundation::operation_registry_t::callback_t callback);
+    task_t<bool> relay_instance_spot_send (protocol::instance_spot_activation_header_t header,
+                                           std::optional<std::vector<std::uint8_t>> metadata,
+                                           protocol::application_payload_t application);
+    task_t<bool>
+    send_instance_spot_follow (const protocol::instance_spot_activation_header_t &source,
+                               const protocol::spot_route_fence_t &target,
+                               std::uint8_t hop,
+                               std::optional<std::vector<std::uint8_t>> metadata,
+                               zlink::message_t payload);
     task_t<bool>
     send_instance_spot_activation (const std::vector<std::uint8_t> &target_routing_id,
                                    protocol::instance_spot_activation_header_t request,
@@ -455,6 +469,9 @@ class raw_mesh_node_owner_t
       std::optional<protocol::application_payload_t> application_reply = std::nullopt);
     task_t<bool> send_reply_relay_ack (const std::vector<std::uint8_t> &target_routing_id,
                                        const protocol::reply_relay_ack_t &ack);
+    task_t<bool> send_actor_left (std::vector<std::uint8_t> target_routing_id,
+                                  std::vector<std::uint8_t> frame);
+    task_t<bool> send_actor_destroy (protocol::actor_destroy_command_t command);
     task_t<bool> send_message_follow (const std::vector<std::uint8_t> &target_routing_id,
                                       const protocol::message_follow_notice_t &notice);
     task_t<bool> send_relocation_control (const std::vector<std::uint8_t> &target_routing_id,
@@ -516,7 +533,13 @@ class raw_mesh_node_owner_t
     std::optional<zlink::poll_event_flag_t>
     wait_for_activity_impl (std::chrono::milliseconds timeout,
                             bool accept_application_receive) noexcept;
+    std::uint64_t activity_sequence () const noexcept
+    {
+        return _activity_sequence.load (std::memory_order_acquire);
+    }
     void signal_activity () noexcept;
+    // Wake the receive role for its own task completion or supply.
+    void wake_activity_waiter () noexcept;
     std::size_t last_pump_bytes () const;
     // A rotation with no probe, timeout or admission retry due returns at once (spec 08
     // section 4.2); the liveness registry owns that decision.
@@ -616,13 +639,14 @@ class raw_mesh_node_owner_t
     submit_owned_send_result (std::span<const std::uint8_t> target_routing_id,
                               std::span<zlink::message_t> parts,
                               detail::backend::raw_send_stage_trace_t trace);
-    task_t<zlink::submit_result_t>
-    send_with_header_result (std::span<const std::uint8_t> target_routing_id,
-                             zlink::message_t header,
-                             protocol::application_payload_t application_payload,
-                             detail::backend::raw_send_stage_trace_t trace = {},
-                             bool target_claimed = false,
-                             std::optional<std::vector<std::uint8_t>> metadata = {});
+    task_t<zlink::submit_result_t> send_with_header_result (
+      std::span<const std::uint8_t> target_routing_id,
+      zlink::message_t header,
+      std::variant<protocol::application_payload_t, zlink::message_t> payload,
+      detail::backend::raw_send_stage_trace_t trace = {},
+      bool target_claimed = false,
+      std::optional<std::vector<std::uint8_t>> metadata = {},
+      std::uint64_t target_lifecycle_generation = 0);
     task_t<bool> send_header_only (const std::vector<std::uint8_t> &target_routing_id,
                                    std::vector<std::uint8_t> header);
     task_t<bool> send_control (std::vector<std::uint8_t> target_routing_id,
@@ -677,7 +701,9 @@ class raw_mesh_node_owner_t
       const std::function<std::vector<std::uint8_t> (const detail::backend::raw_message_t &)>
         &decode_reply,
       foundation::operation_registry_t::clock_t::time_point deadline,
-      foundation::operation_registry_t::callback_t callback);
+      foundation::operation_registry_t::callback_t callback,
+      std::uint64_t target_lifecycle_generation = 0,
+      infrastructure_submit_t submit = {});
     static void observe_request (std::shared_ptr<foundation::operation_registry_t> operations,
                                  foundation::call_id_t operation,
                                  std::uint64_t correlation,
@@ -697,11 +723,11 @@ class raw_mesh_node_owner_t
     void submit_pending_hellos_on_lane ();
     // The one admission of a HELLO, ADMIT or UPDATE received on a selected route.
     raw_mesh_pump_result_t
-    admit_descriptor_record (const std::vector<std::uint8_t> &source_routing_id,
-                             std::uint64_t route_generation,
-                             protocol::command kind,
-                             std::span<const std::uint8_t> bytes,
-                             service_liveness_registry_t::clock_t::time_point now);
+    dispatch_admission_record (const std::vector<std::uint8_t> &source_routing_id,
+                               std::uint64_t route_generation,
+                               protocol::command kind,
+                               std::span<const std::uint8_t> bytes,
+                               service_liveness_registry_t::clock_t::time_point now);
     bool route_current_locked (const std::vector<std::uint8_t> &node_routing_id,
                                std::uint64_t route_generation) const;
     void
@@ -718,11 +744,14 @@ class raw_mesh_node_owner_t
     // itself is admitted through _lane.
     mutable std::mutex _lifecycle_mutex;
     std::shared_ptr<std::mutex> _socket_mutex = std::make_shared<std::mutex> ();
+    // True only while this owner created the Core context and has not ended it.
+    bool _owns_context;
     std::shared_ptr<zlink::context_t> _context;
     std::unique_ptr<zlink::router_socket_t> _router;
     application_job_queue_t::receive_flow_registration_t _receive_flow_registration;
     std::unique_ptr<zlink::poller_t> _ingress_poller;
     std::shared_ptr<detail::backend::raw_route_port_t> _port;
+    std::atomic<std::uint64_t> _activity_sequence{0};
     service_liveness_registry_t _liveness;
     service_topology_registry_t _topology;
     service_mailbox_t _mailbox;

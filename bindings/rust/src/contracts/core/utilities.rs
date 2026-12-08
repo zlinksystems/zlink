@@ -1,131 +1,67 @@
-use crate::error::{ConfigError, ConfigResult};
-use crate::ffi;
-use std::ffi::c_void;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::ptr;
+use crate::ConfigError;
+use crate::internal::{AtomicCounterStorage, CoreUtilities, StopwatchStorage, ThreadStorage};
 
 /// A high-resolution elapsed-time stopwatch.
 pub struct Stopwatch {
-    handle: *mut c_void,
+    inner: StopwatchStorage,
 }
 
 impl Stopwatch {
     pub fn start() -> Result<Self, ConfigError> {
-        let handle = unsafe { ffi::zlink_stopwatch_start() };
-        if handle.is_null() {
-            return Err(ConfigError::new(ConfigResult::InvalidHandle, unsafe {
-                ffi::zlink_errno()
-            }));
-        }
-        Ok(Self { handle })
+        Ok(Self {
+            inner: StopwatchStorage::start()?,
+        })
     }
 
     pub fn intermediate(&self) -> u64 {
-        if self.handle.is_null() {
-            return 0;
-        }
-        unsafe { ffi::zlink_stopwatch_intermediate(self.handle) as u64 }
+        self.inner.intermediate()
     }
 
     pub fn stop(&mut self) -> u64 {
-        if self.handle.is_null() {
-            return 0;
-        }
-        let handle = self.handle;
-        self.handle = ptr::null_mut();
-        unsafe { ffi::zlink_stopwatch_stop(handle) as u64 }
+        self.inner.stop()
     }
 
     pub fn close(&mut self) {
-        let _ = self.stop();
-    }
-}
-
-impl Drop for Stopwatch {
-    fn drop(&mut self) {
-        self.close();
+        self.inner.close();
     }
 }
 
 /// A thread-safe integer counter.
 pub struct AtomicCounter {
-    handle: *mut c_void,
+    inner: AtomicCounterStorage,
 }
 
 impl AtomicCounter {
     pub fn new() -> Result<Self, ConfigError> {
-        let handle = unsafe { ffi::zlink_atomic_counter_new() };
-        if handle.is_null() {
-            return Err(ConfigError::new(ConfigResult::InvalidHandle, unsafe {
-                ffi::zlink_errno()
-            }));
-        }
-        Ok(Self { handle })
+        Ok(Self {
+            inner: AtomicCounterStorage::new()?,
+        })
     }
 
     pub fn set(&self, value: i32) {
-        if self.handle.is_null() {
-            return;
-        }
-        unsafe { ffi::zlink_atomic_counter_set(self.handle, value) };
+        self.inner.set(value);
     }
 
     pub fn increment(&self) -> i32 {
-        if self.handle.is_null() {
-            return 0;
-        }
-        unsafe { ffi::zlink_atomic_counter_inc(self.handle) }
+        self.inner.increment()
     }
 
     pub fn decrement(&self) -> i32 {
-        if self.handle.is_null() {
-            return 0;
-        }
-        unsafe { ffi::zlink_atomic_counter_dec(self.handle) }
+        self.inner.decrement()
     }
 
     pub fn value(&self) -> i32 {
-        if self.handle.is_null() {
-            return 0;
-        }
-        unsafe { ffi::zlink_atomic_counter_value(self.handle) }
+        self.inner.value()
     }
 
     pub fn close(&mut self) {
-        if self.handle.is_null() {
-            return;
-        }
-        let mut handle = self.handle;
-        self.handle = ptr::null_mut();
-        unsafe { ffi::zlink_atomic_counter_destroy(&mut handle) };
-    }
-}
-
-impl Drop for AtomicCounter {
-    fn drop(&mut self) {
-        self.close();
-    }
-}
-
-struct ThreadState {
-    task: Option<Box<dyn FnOnce() + Send + 'static>>,
-    panic: Option<Box<dyn std::any::Any + Send + 'static>>,
-}
-
-extern "C" fn thread_entry(userdata: *mut c_void) {
-    let state = unsafe { &mut *(userdata as *mut ThreadState) };
-    let task = state.task.take();
-    if let Some(task) = task {
-        if let Err(panic) = catch_unwind(AssertUnwindSafe(task)) {
-            state.panic = Some(panic);
-        }
+        self.inner.close();
     }
 }
 
 /// A running background thread created by the zlink runtime.
 pub struct Thread {
-    handle: *mut c_void,
-    state: *mut ThreadState,
+    inner: ThreadStorage,
 }
 
 impl Thread {
@@ -133,52 +69,46 @@ impl Thread {
     where
         F: FnOnce() + Send + 'static,
     {
-        let state = Box::into_raw(Box::new(ThreadState {
-            task: Some(Box::new(task)),
-            panic: None,
-        }));
-        let handle = unsafe { ffi::zlink_thread_start(Some(thread_entry), state.cast()) };
-        if handle.is_null() {
-            unsafe {
-                drop(Box::from_raw(state));
-            }
-            return Err(ConfigError::new(ConfigResult::InvalidHandle, unsafe {
-                ffi::zlink_errno()
-            }));
-        }
-        Ok(Self { handle, state })
+        Ok(Self {
+            inner: ThreadStorage::start(task)?,
+        })
     }
 
     pub fn join(&mut self) {
-        if self.handle.is_null() {
-            return;
-        }
-        let handle = self.handle;
-        self.handle = ptr::null_mut();
-        unsafe { ffi::zlink_thread_join(handle) };
-        let state = unsafe { Box::from_raw(self.state) };
-        self.state = ptr::null_mut();
-        if let Some(panic) = state.panic {
-            resume_unwind(panic);
-        }
+        self.inner.join();
     }
 
     pub fn close(&mut self) {
-        if self.handle.is_null() {
-            return;
-        }
-        let _ = catch_unwind(AssertUnwindSafe(|| self.join()));
+        self.inner.close();
     }
 }
 
-impl Drop for Thread {
-    fn drop(&mut self) {
-        self.close();
-        if !self.state.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.state));
-            }
-            self.state = ptr::null_mut();
-        }
-    }
+/// Runs a blocking proxy between two sockets.
+pub fn proxy(
+    frontend: &dyn crate::Pollable,
+    backend: &dyn crate::Pollable,
+    capture: Option<&dyn crate::Pollable>,
+) -> Result<(), crate::ConfigError> {
+    CoreUtilities::proxy(frontend, backend, capture)
+}
+
+/// Suspends the calling thread for whole seconds.
+pub fn sleep(seconds: i32) {
+    CoreUtilities::sleep(seconds);
+}
+
+/// Returns the linked Core version as major, minor and patch numbers.
+pub fn version() -> (i32, i32, i32) {
+    CoreUtilities::version()
+}
+
+/// Reports whether Core supports the named capability. A name containing a NUL
+/// byte cannot name any capability, so it reports `false`.
+pub fn has(capability: &str) -> bool {
+    CoreUtilities::has(capability)
+}
+
+/// Returns Core's message for the given errno.
+pub fn strerror(errnum: i32) -> &'static str {
+    CoreUtilities::strerror(errnum)
 }

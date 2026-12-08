@@ -1,3 +1,5 @@
+include("${CMAKE_CURRENT_LIST_DIR}/consumer_helpers.cmake")
+
 if(NOT DEFINED ZLINK_FRAMEWORK_CPP_BUILD_DIR)
   message(FATAL_ERROR "ZLINK_FRAMEWORK_CPP_BUILD_DIR is required")
 endif()
@@ -342,11 +344,7 @@ main ()
 }
 ]=])
 
-# execute_process expands its COMMAND list unquoted, so a list element that
-# itself contains ";" is flattened into separate arguments and all but the
-# first prefix path entry is lost. Escape the separators so CMAKE_PREFIX_PATH
-# arrives as one argument holding the whole list.
-string(REPLACE ";" "\;" consumer_prefix_path
+zlink_framework_cpp_escape_list_argument(consumer_prefix_path
   "${consumer_install_prefix};${ZLINK_FRAMEWORK_CPP_DEPENDENCY_PREFIX_PATH}")
 set(consumer_configure_command
   "${CMAKE_COMMAND}" -S "${consumer_source_dir}" -B "${consumer_build_dir}"
@@ -406,3 +404,10 @@ execute_process(
 if(NOT run_result EQUAL 0)
   message(FATAL_ERROR "installed C++ framework consumer run failed")
 endif()
+
+set(ZLINK_TYPED_JSON_PREFIX_PATH
+  "${consumer_install_prefix};${ZLINK_FRAMEWORK_CPP_DEPENDENCY_PREFIX_PATH}")
+set(ZLINK_TYPED_JSON_BUILD_DIR "${consumer_run_dir}/typed-json")
+set(ZLINK_TYPED_JSON_CONFIGURATION "${ZLINK_FRAMEWORK_CPP_CONFIGURATION}")
+set(ZLINK_TYPED_JSON_ENGINE framework)
+include("${CMAKE_CURRENT_LIST_DIR}/typed_json_consumer.cmake")

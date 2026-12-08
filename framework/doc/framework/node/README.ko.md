@@ -1,5 +1,7 @@
 # ZLink Framework for Node.js -- 문서
 
+> 빌드와 시험은 `framework/runtime/wire/` 아래의 생성 wire 모듈을 읽는다. `npm run build` 전에 `bash scripts/wire/fetch-wire.sh`를 한 번 실행한다([wire 모듈](../../../../doc/building/wire-module.ko.md)). 경로 계산은 `framework/languages/node/scripts/wire-paths.js` 한 곳에서 한다.
+
 > 이 묶음은 `Node.js`, `NestJS`용 ZLink Framework 정식 문서다. 이 디렉토리에는
 > `internals/`(구현·검증 기준)를 두고, 공개 계약은
 > [중앙 Node.js spec](../common/spec/server/languages/node/README.ko.md)에 둔다. 공통 의미는

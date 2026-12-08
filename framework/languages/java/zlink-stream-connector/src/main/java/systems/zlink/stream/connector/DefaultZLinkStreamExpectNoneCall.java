@@ -42,9 +42,11 @@ final class DefaultZLinkStreamExpectNoneCall implements ZLinkStreamExpectNoneCal
         }
         if (connector instanceof DefaultZLinkStreamConnector concrete) {
             CompletableFuture<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> waiter =
-                    concrete.awaitMessage(name, ignored -> true)
-                            .toCompletableFuture()
-                            .orTimeout(window.toMillis(), TimeUnit.MILLISECONDS);
+                    ZLinkStreamExecutionResources.withTimeout(
+                            concrete,
+                            concrete.awaitMessage(name, ignored -> true).toCompletableFuture(),
+                            window.toMillis(),
+                            TimeUnit.MILLISECONDS);
             CompletableFuture<Void> result =
                     ZLinkStreamWaitFailure.withCancellation(() -> waiter.cancel(false));
             waiter.whenComplete(
@@ -88,8 +90,12 @@ final class DefaultZLinkStreamExpectNoneCall implements ZLinkStreamExpectNoneCal
                             return CompletableFuture.completedFuture(null);
                         });
         result.whenComplete((ignored, error) -> ZLinkStreamCleanup.close(subscription));
-        CompletableFuture.delayedExecutor(window.toMillis(), TimeUnit.MILLISECONDS)
-                .execute(() -> result.complete(null));
+        ZLinkStreamExecutionResources.scheduleTimeout(
+                connector,
+                result,
+                window.toMillis(),
+                TimeUnit.MILLISECONDS,
+                () -> result.complete(null));
         return result;
     }
 }

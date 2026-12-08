@@ -20,6 +20,18 @@ public final class ZLinkFrameworkErrorOrigin {
 
     private ZLinkFrameworkErrorOrigin() {}
 
+    public static ZLinkFrameworkException closingSpot() {
+        return closingSpot(ZLinkFrameworkErrorKind.NOT_FOUND);
+    }
+
+    public static ZLinkFrameworkException closingSpot(ZLinkFrameworkErrorKind kind) {
+        return framework(kind, "SPOT is closing.");
+    }
+
+    public static ZLinkFrameworkException closedSpot(ZLinkFrameworkErrorKind kind) {
+        return framework(kind, "SPOT is closed.");
+    }
+
     public static Map<String, String> frameworkMetadata() {
         return FRAMEWORK_METADATA;
     }

@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
 
 import java.util.List;
@@ -31,14 +32,23 @@ public final class ZLinkActorSerialExecutor {
 
     public CompletionStage<Void> executeActor(
             Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
-        return queue.enqueue(operation, admission);
+        return queue.enqueueWithPayloadBytes(0, operation, admission);
     }
 
     public CompletionStage<Void> executeActor(
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
-        return queue.enqueueActorWithPayloadBytes(payloadBytes, operation, admission);
+        return executeActor(payloadBytes, operation, () -> {}, admission);
+    }
+
+    public CompletionStage<Void> executeActor(
+            long payloadBytes,
+            Supplier<CompletionStage<Void>> operation,
+            Runnable release,
+            CompletableFuture<Void> admission) {
+        return ZLinkSpotCloseCallAccess.enqueueActorWithPayloadBytes(
+                queue, payloadBytes, operation, release, admission);
     }
 
     public CompletionStage<Void> executeActor(

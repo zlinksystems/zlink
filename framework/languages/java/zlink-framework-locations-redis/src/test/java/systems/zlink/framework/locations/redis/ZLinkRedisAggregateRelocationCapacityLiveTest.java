@@ -3,6 +3,8 @@ package systems.zlink.framework.locations.redis;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateCommitTestFixture.withPreparedAttempt;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -39,6 +41,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacity
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityExhausted;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
 import java.time.Duration;
@@ -63,14 +66,29 @@ final class ZLinkRedisAggregateRelocationCapacityLiveTest {
         try (var fixture = Fixture.open("relocation-capacity-counts")) {
             String moved = fixture.activeRoom("moved-room", fixture.source);
 
-            var prepared = fixture.prepare(moved);
+            var before = fixture.snapshot(moved);
+            var prepared =
+                    assertInstanceOf(
+                            ZLinkAggregatePrepared.class,
+                            fixture.repository
+                                    .prepareAggregate(
+                                            withPreparedAttempt(fixture.request(moved), before),
+                                            () -> false)
+                                    .toCompletableFuture()
+                                    .get());
             // The prepared relocation already holds the target's only room slot.
             fixture.assertExhausted(fixture.target, "target-during-prepare");
 
             assertEquals(
                     ZLinkAggregateCommitResult.COMMITTED,
                     fixture.repository
-                            .commitAggregate(prepared.fence(), () -> false)
+                            .commitAggregate(
+                                    prepared.fence(),
+                                    java.util.List.of(),
+                                    () -> false,
+                                    moved,
+                                    1,
+                                    before.storeVersion())
                             .toCompletableFuture()
                             .get());
             assertEquals(TARGET, fixture.snapshot(moved).allocation().descriptor().rid());
@@ -254,9 +272,19 @@ final class ZLinkRedisAggregateRelocationCapacityLiveTest {
                                     current.authorityOwnerGeneration(),
                                     current.storeVersion(),
                                     ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                                    new byte[] {2},
-                                    new byte[0])),
-                    new byte[32],
+                                    // The commit publishes these bytes with the target
+                                    // owner location, so they are a real source authority.
+                                    new ZLinkServiceAuthorityPayloadCodec()
+                                            .encodeUser(
+                                                    ZLinkServiceAuthorityPayloadCodec.State.READY,
+                                                    "room",
+                                                    "moved-room",
+                                                    owner.ownerId(),
+                                                    owner.leaseGeneration(),
+                                                    source.meshName(),
+                                                    source.rid(),
+                                                    source.lifecycleGeneration()),
+                                    new byte[] {'[', ']'})),
                     new ZLinkMeshNodeDescriptorKey(target.meshName(), target.rid()),
                     target.lifecycleGeneration(),
                     current.allocation().capacityBundle(),

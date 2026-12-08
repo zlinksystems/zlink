@@ -35,6 +35,7 @@ foreach(case IN ITEMS absent root_only triplet_only complete)
     "project(windows_test_path NONE)\n"
     "enable_testing()\n"
     "set(WIN32 TRUE)\n"
+    "set(ZLINK_FRAMEWORK_CPP_DIR [==[${fixture_root}/cpp]==])\n"
     "set(ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX [==[${fixture_root}/core]==])\n"
     "set(ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX [==[${fixture_root}/binding]==])\n"
     "${vcpkg_setup}${registration}\n"
@@ -58,8 +59,12 @@ foreach(case IN ITEMS absent root_only triplet_only complete)
   endif()
   list(GET test_environment 1 custom_environment)
   list(LENGTH test_environment environment_count)
-  if(NOT environment_count EQUAL 2 OR NOT custom_environment STREQUAL "PROBE=value")
+  list(GET test_environment 2 source_root_environment)
+  if(NOT environment_count EQUAL 3 OR NOT custom_environment STREQUAL "PROBE=value")
     message(FATAL_ERROR "${case}: custom test environment was not preserved")
+  endif()
+  if(NOT source_root_environment STREQUAL "ZLINK_CPP_SOURCE_ROOT=${fixture_root}/cpp")
+    message(FATAL_ERROR "${case}: unexpected ZLINK_CPP_SOURCE_ROOT: ${source_root_environment}")
   endif()
   message(STATUS "${case}: Windows test PATH passed (configure only)")
 endforeach()

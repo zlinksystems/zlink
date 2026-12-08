@@ -308,11 +308,25 @@ public sealed class ActorHandlerActivationTests : IAsyncLifetime
             .WaitAsync(TimeSpan.FromSeconds(5));
 
         using var deadline = new CancellationTokenSource();
+        var firstContext = firstState.GetOrCreateContext(() =>
+            new ZLinkActorContext(null!, firstState, "mesh", 1, null, null!)
+        );
+        var secondContext = secondState.GetOrCreateContext(() =>
+            new ZLinkActorContext(null!, secondState, "mesh", 1, null, null!)
+        );
         var reset = registry.ResetGenerationAsync(deadline.Token).AsTask();
         Assert.Throws<InvalidOperationException>(() => firstState.HandlerInstances);
         Assert.Throws<InvalidOperationException>(() => secondState.HandlerInstances);
-        Assert.Throws<ZLinkFrameworkException>(firstState.EnsureContextValid);
-        Assert.Throws<ZLinkFrameworkException>(secondState.EnsureContextValid);
+        Assert.True(firstState.ContextInvalidated);
+        Assert.True(secondState.ContextInvalidated);
+        var firstFailure = Assert.Throws<ZLinkFrameworkException>(() =>
+            firstState.EnsureContextValid(firstContext)
+        );
+        var secondFailure = Assert.Throws<ZLinkFrameworkException>(() =>
+            secondState.EnsureContextValid(secondContext)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, firstFailure.Kind);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, secondFailure.Kind);
 
         deadline.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reset);

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
@@ -19,6 +20,75 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class DrainCoordinatorTests : RegistrationValidationSupport
 {
+    [Theory]
+    [InlineData("ZLink host lifecycle changed. state=Draining", false)]
+    [InlineData("ZLink host lifecycle changed. state=Drained", false)]
+    [InlineData("ZLink host lifecycle changed. state=ForceStopping", true)]
+    [InlineData("ZLink drain execution failed before terminal teardown.", true)]
+    [InlineData("ZLink drain owner snapshot failed.", true)]
+    [InlineData("ZLink drain unfinished operation record failed.", true)]
+    [InlineData("ZLink forced drain teardown failed.", true)]
+    [InlineData("runtime drain deadline exceeded; unfinished:", true)]
+    public async Task FrameworkDiagnosticLogTests_Drain_completes_while_the_provider_is_blocked(
+        string message,
+        bool force
+    )
+    {
+        var logger = new BlockingDiagnosticLogger<ZLinkDrainCoordinator>(message);
+        var failure = new InvalidOperationException("test failure");
+        var executor = new FakeDrainExecutor
+        {
+            ForceCompletion = message.Contains("forced drain teardown", StringComparison.Ordinal)
+                ? Task.FromException(failure)
+                : null,
+        };
+        if (message.Contains("execution failed", StringComparison.Ordinal))
+            executor.Complete.SetException(failure);
+        else
+            executor.Complete.SetResult(force ? ZLinkDrainForceReason.DeadlineExceeded : null);
+        using var coordinator = new ZLinkDrainCoordinator(
+            new ZLinkDrainAdmissionGate(),
+            executor,
+            flowCaptureEnabled: () => true,
+            logger: logger,
+            snapshotUnfinished: () => throw failure,
+            traceUnfinished: _ => throw failure
+        );
+        var operation = Task.Run(async () => await coordinator.DrainAsync(TimeSpan.FromMinutes(1)));
+        var log = await logger.AssertDeliveredWhileCompletingAsync(operation);
+        Assert.Equal(force, await operation is ForceStopped);
+        if (message.Contains("failed", StringComparison.Ordinal))
+            Assert.Same(failure, log.Error);
+    }
+
+    [Fact]
+    public async Task FrameworkDiagnosticLogTests_Drain_executor_completes_while_the_provider_is_blocked()
+    {
+        var logger = new BlockingDiagnosticLogger<ZLinkFrameworkDrainExecutor>(
+            "ZLink drain operation failed"
+        );
+        var failure = new ZLinkDrainForceException(
+            ZLinkDrainForceReason.OwnerCleanupFailed,
+            [new InvalidOperationException("cleanup failure")]
+        );
+        var probe = new DrainExecutionProbe();
+        var executor = new ZLinkFrameworkDrainExecutor(
+            new AuditRuntimeFailureReporter(),
+            probe.Operations with
+            {
+                CleanupOwner = _ => ValueTask.FromException(failure),
+            },
+            new ZLinkLocationOptions(),
+            logger
+        );
+        var operation = Task.Run(async () =>
+            await executor.ExecuteAsync(TimeSpan.FromMinutes(1), default)
+        );
+        var log = await logger.AssertDeliveredWhileCompletingAsync(operation);
+        Assert.IsType<ZLinkDrainForceException>(log.Error);
+        Assert.Equal(ZLinkDrainForceReason.OwnerCleanupFailed, await operation);
+    }
+
     [Fact]
     public async Task ForceStop2646_Fallback_Uses_The_Expired_Drain_Token()
     {
@@ -135,183 +205,410 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.Equal(new Exception[] { first, second }, failure.InnerExceptions);
     }
 
-    [Fact]
-    public async Task Startup_Cancellation_Waits_For_Host_Lease_Cleanup_Beyond_Renew_Timeout()
-    {
-        var store = new StartupPendingReleaseStore();
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddZLinkFramework(options =>
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore())
-        );
-        builder.Services.AddSingleton(
-            new ZLinkLocationRuntime(
-                new ZLinkLocationOptions { OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(25) },
-                store
-            )
-        );
-        using var host = builder.Build();
-        using var cancellation = new CancellationTokenSource();
-        store.OnClaimStarted = cancellation.Cancel;
-        var start = host.StartAsync(cancellation.Token);
-        await store.ClaimStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        cancellation.Cancel();
-        store.ClaimResponse.TrySetException(new InvalidOperationException("claim response lost"));
-        try
-        {
-            await store.ReleaseStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            await Assert.ThrowsAsync<TimeoutException>(() =>
-                start.WaitAsync(TimeSpan.FromMilliseconds(80))
-            );
-            store.ReleaseAllowed.TrySetResult();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                start.WaitAsync(TimeSpan.FromSeconds(2))
-            );
-            Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
-                await store.Inner.ReadOwnerLeaseAsync(store.OwnerId!)
-            );
-            Assert.Equal(0, store.RenewCalls);
-            Assert.Equal(1, store.ReadCalls);
-            Assert.Equal(1, store.ReleaseCalls);
-        }
-        finally
-        {
-            store.ReleaseAllowed.TrySetResult();
-        }
-    }
-
-    [Fact]
-    public async Task Startup_Cancellation_Observes_Pending_Provider_Before_Reading_Lease()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Startup_Cancellation_Observes_Late_Commit_After_Renew_Deadline(bool hosted)
     {
         var store = new StartupPendingReleaseStore(commitBeforeResponse: false);
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddZLinkFramework(options =>
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore())
+        var time = new ControllableTimeProvider();
+        var options = new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout };
+        var heartbeatTimer = time.WaitForNextTimerAsync(
+            options.OwnerLeaseRenewInterval - StartupRenewTimeout
         );
-        builder.Services.AddSingleton(
-            new ZLinkLocationRuntime(
-                new ZLinkLocationOptions { OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(25) },
-                store
-            )
-        );
-        using var host = builder.Build();
+        await using var location = new ZLinkLocationRuntime(options, store, time);
+        using var host = hosted ? CreateStartupClaimHost(location) : null;
         using var cancellation = new CancellationTokenSource();
         store.OnClaimStarted = cancellation.Cancel;
-        var start = host.StartAsync(cancellation.Token);
-        await store.ClaimStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        cancellation.Cancel();
+        var start = host is null
+            ? location.StartAsync(RoutingId.From("late-claim"), cancellation.Token).AsTask()
+            : host.StartAsync(cancellation.Token);
         try
         {
-            await Assert.ThrowsAsync<TimeoutException>(() =>
-                start.WaitAsync(TimeSpan.FromMilliseconds(80))
-            );
+            await store.ClaimStarted.Task.WaitAsync(StartupTestTimeout);
+            time.AdvanceMonotonic(StartupRenewTimeout);
             Assert.Equal(0, store.ReadCalls);
-            var claim = await store.Inner.ClaimOwnerLeaseAsync(
-                store.OwnerId!,
-                TimeSpan.FromSeconds(15)
-            );
-            store.ClaimResponse.TrySetResult(claim);
-            await store.ReleaseStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            await store.CommitClaimAsync();
             store.ReleaseAllowed.TrySetResult();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                start.WaitAsync(TimeSpan.FromSeconds(2))
+
+            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                start.WaitAsync(StartupTestTimeout)
             );
+            Assert.Null(failure.InnerException);
+            Assert.Equal(1, store.ReadCalls);
+            Assert.False(store.ReadBeforeClaimResponse);
+            Assert.Equal(1, store.ReleaseCalls);
+            Assert.Equal(0, store.RenewCalls);
+            Assert.False(heartbeatTimer.IsCompleted);
+            Assert.Equal(0, time.ActiveTimerCount);
             Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
                 await store.Inner.ReadOwnerLeaseAsync(store.OwnerId!)
             );
-            Assert.Equal(0, store.RenewCalls);
-            Assert.Equal(1, store.ReadCalls);
-            Assert.Equal(1, store.ReleaseCalls);
         }
         finally
         {
-            store.ClaimResponse.TrySetException(new InvalidOperationException("test cleanup"));
-            store.ReleaseAllowed.TrySetResult();
+            store.CompleteOutstandingCalls();
         }
     }
 
     [Fact]
-    public async Task Startup_Cancellation_Reports_Lease_Release_Failure_In_Host_Terminal()
+    public async Task Startup_Cancellation_After_Renew_Deadline_Releases_Committed_Claim()
     {
-        var releaseFailure = new InvalidOperationException("owner lease release failed");
+        var store = new StartupPendingReleaseStore();
+        var time = new ControllableTimeProvider();
+        await using var location = new ZLinkLocationRuntime(
+            new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout },
+            store,
+            time
+        );
+        using var cancellation = new CancellationTokenSource();
+        location.OwnerLeaseRenewalFailed += cancellation.Cancel;
+        var start = location
+            .StartAsync(RoutingId.From("cancelled-after-renew"), cancellation.Token)
+            .AsTask();
+        try
+        {
+            await store.ClaimStarted.Task.WaitAsync(StartupTestTimeout);
+            using var response = store.ClaimToken.Register(() =>
+                store.ClaimResponse.TrySetCanceled(store.ClaimToken)
+            );
+            store.ReleaseAllowed.TrySetResult();
+            time.AdvanceMonotonic(StartupRenewTimeout);
+
+            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                start.WaitAsync(StartupTestTimeout)
+            );
+            Assert.Null(failure.InnerException);
+            Assert.Equal(1, store.ReadCalls);
+            Assert.Equal(1, store.ReleaseCalls);
+            Assert.Equal(0, store.RenewCalls);
+            Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
+                await store.Inner.ReadOwnerLeaseAsync(store.OwnerId!)
+            );
+        }
+        finally
+        {
+            store.CompleteOutstandingCalls();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Startup_Cancellation_Host_Awaits_Release_And_Preserves_Release_Failure(
+        bool releaseFails
+    )
+    {
+        var releaseFailure = releaseFails
+            ? new InvalidOperationException("owner lease release failed")
+            : null;
         var store = new StartupPendingReleaseStore { ReleaseFailure = releaseFailure };
-        store.ReleaseAllowed.TrySetResult();
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddZLinkFramework(options =>
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore())
+        var time = new ControllableTimeProvider();
+        await using var location = new ZLinkLocationRuntime(
+            new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout },
+            store,
+            time
         );
-        builder.Services.AddSingleton(
-            new ZLinkLocationRuntime(
-                new ZLinkLocationOptions { OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(25) },
-                store
-            )
-        );
-        using var host = builder.Build();
+        using var host = CreateStartupClaimHost(location);
         using var cancellation = new CancellationTokenSource();
         store.OnClaimStarted = cancellation.Cancel;
         var start = host.StartAsync(cancellation.Token);
-        await store.ClaimStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        cancellation.Cancel();
-        store.ClaimResponse.TrySetException(new InvalidOperationException("claim response lost"));
+        try
+        {
+            await store.ClaimStarted.Task.WaitAsync(StartupTestTimeout);
+            store.ClaimResponse.TrySetException(
+                new InvalidOperationException("claim response lost")
+            );
+            await store.ReleaseStarted.Task.WaitAsync(StartupTestTimeout);
+            time.AdvanceMonotonic(StartupRenewTimeout);
+            Assert.False(start.IsCompleted);
+            store.ReleaseAllowed.TrySetResult();
 
-        var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            start.WaitAsync(TimeSpan.FromSeconds(2))
-        );
-        Assert.True(failure.CancellationToken.IsCancellationRequested);
-        Assert.Same(releaseFailure, failure.InnerException);
-        Assert.Equal(1, store.ReadCalls);
-        Assert.Equal(1, store.ReleaseCalls);
-        Assert.Equal(0, store.RenewCalls);
-        var terminal = host
-            .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-            .Status.TerminationResult;
-        Assert.NotNull(terminal);
-        Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, terminal.Value.Outcome);
+            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                start.WaitAsync(StartupTestTimeout)
+            );
+            Assert.True(failure.CancellationToken.IsCancellationRequested);
+            Assert.Same(releaseFailure, failure.InnerException);
+            Assert.Equal(1, store.ReadCalls);
+            Assert.Equal(1, store.ReleaseCalls);
+            Assert.Equal(0, store.RenewCalls);
+            if (releaseFails)
+            {
+                var terminal = host
+                    .Services.GetRequiredService<IZLinkFrameworkRuntime>()
+                    .Status.TerminationResult;
+                Assert.NotNull(terminal);
+                Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, terminal.Value.Outcome);
+            }
+            else
+            {
+                Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
+                    await store.Inner.ReadOwnerLeaseAsync(store.OwnerId!)
+                );
+            }
+        }
+        finally
+        {
+            store.CompleteOutstandingCalls();
+        }
     }
 
     [Fact]
-    public async Task Startup_Cancellation_Uses_Already_Running_Shutdown_Deadline_For_Pending_Provider()
+    public async Task Startup_Cancellation_Default_Stop_Deadline_Abandons_Pending_Claim_Once()
     {
         var store = new StartupPendingReleaseStore();
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddZLinkFramework(options =>
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore())
+        var time = new ControllableTimeProvider();
+        await using var location = new ZLinkLocationRuntime(
+            new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout },
+            store,
+            time
         );
-        builder.Services.AddSingleton(
-            new ZLinkLocationRuntime(
-                new ZLinkLocationOptions { OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(25) },
-                store
-            )
-        );
-        using var host = builder.Build();
         using var cancellation = new CancellationTokenSource();
-        var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
-        Task<ZLinkFrameworkTerminationResult>? shutdown = null;
-        // Shutdown and cancellation are requested while the claim is pending, so the
-        // 25 ms renew timeout cannot end the claim before the startup is cancelled.
-        store.OnClaimStarted = () =>
-        {
-            shutdown = runtime.ShutdownAsync(TimeSpan.FromMilliseconds(150)).AsTask();
-            cancellation.Cancel();
-        };
-        var start = host.StartAsync(cancellation.Token);
-        await store.ClaimStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        store.OnClaimStarted = cancellation.Cancel;
+        var start = location
+            .StartAsync(RoutingId.From("pending-claim"), cancellation.Token)
+            .AsTask();
         try
         {
+            await store.ClaimStarted.Task.WaitAsync(StartupTestTimeout);
+            var deadline = ZLinkFrameworkMaintenanceRuntime.DefaultDeadline;
+            var stopping = location.StopAsync().AsTask();
+            var hasDefaultDeadline = time.HasTimerDueIn(deadline);
+            time.AdvanceMonotonic(deadline);
             var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                start.WaitAsync(TimeSpan.FromSeconds(2))
+                start.WaitAsync(StartupTestTimeout)
             );
             Assert.True(failure.CancellationToken.IsCancellationRequested);
+            await stopping.WaitAsync(StartupTestTimeout);
             Assert.False(store.ClaimResponse.Task.IsCompleted);
             Assert.Equal(0, store.ReadCalls);
             Assert.Equal(0, store.ReleaseCalls);
+            Assert.Equal(0, store.OwnerSweepCalls);
             Assert.Equal(0, store.RenewCalls);
-            var result = await shutdown!.WaitAsync(TimeSpan.FromSeconds(2));
-            Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
+            Assert.True(hasDefaultDeadline);
+            Assert.IsType<ZLinkOwnerLeaseReadResult.Found>(
+                await store.Inner.ReadOwnerLeaseAsync(store.OwnerId!)
+            );
         }
         finally
         {
-            store.ClaimResponse.TrySetException(new InvalidOperationException("test cleanup"));
+            store.CompleteOutstandingCalls();
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Startup_Cancellation_Expired_Stop_Deadline_Skips_Next_Store_Request(
+        bool beforeRead
+    )
+    {
+        const string scopeName = "startup-cleanup-before-read";
+        var store = new StartupPendingReleaseStore();
+        using var cancellation = new CancellationTokenSource();
+        using var stopDeadline = new CancellationTokenSource();
+        using var meter = new MeterListener();
+        if (beforeRead)
+        {
+            // The renewal failure counter is emitted after the pending claim faults,
+            // immediately before cleanup would submit the confirmation read.
+            meter.InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Name == "zlink.location.owner_lease.renew.failures")
+                    listener.EnableMeasurementEvents(instrument);
+            };
+            meter.SetMeasurementEventCallback<long>(
+                (_, _, tags, _) =>
+                {
+                    foreach (var tag in tags)
+                        if (tag.Key == "scope_name" && Equals(tag.Value, scopeName))
+                            stopDeadline.Cancel();
+                }
+            );
+            meter.Start();
+        }
+        else
+        {
+            store.OnReadCompleted = stopDeadline.Cancel;
+        }
+
+        await using var location = new ZLinkLocationRuntime(
+            new ZLinkLocationOptions(),
+            store,
+            new ControllableTimeProvider(),
+            metricScopes: [new("mesh", scopeName)]
+        );
+        store.OnClaimStarted = cancellation.Cancel;
+        var start = location
+            .StartAsync(
+                RoutingId.From("expired-before-store"),
+                cancellation.Token,
+                stopDeadline.Token
+            )
+            .AsTask();
+        try
+        {
+            await store.ClaimStarted.Task.WaitAsync(StartupTestTimeout);
+            if (beforeRead)
+                store.ClaimResponse.TrySetException(
+                    new InvalidOperationException("claim response lost")
+                );
+            else
+                store.ReturnCommittedClaim();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                start.WaitAsync(StartupTestTimeout)
+            );
+            Assert.True(stopDeadline.IsCancellationRequested);
+            Assert.Equal(beforeRead ? 0 : 1, store.ReadCalls);
+            Assert.Equal(0, store.ReleaseCalls);
+            Assert.Equal(0, store.OwnerSweepCalls);
+            Assert.Equal(0, store.RenewCalls);
+        }
+        finally
+        {
+            store.CompleteOutstandingCalls();
+        }
+    }
+
+    [Fact]
+    public async Task Startup_Cancellation_Host_Stop_Deadline_Abandons_Pending_Claim_Once()
+    {
+        var store = new StartupPendingReleaseStore();
+        await using var location = new ZLinkLocationRuntime(
+            new ZLinkLocationOptions(),
+            store,
+            new ControllableTimeProvider()
+        );
+        using var host = CreateStartupClaimHost(location);
+        using var cancellation = new CancellationTokenSource();
+        var runtime = host.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+        Task<ZLinkFrameworkTerminationResult>? shutdown = null;
+        store.OnClaimStarted = () =>
+        {
+            shutdown = runtime.ShutdownAsync(TimeSpan.FromMilliseconds(1)).AsTask();
+            cancellation.Cancel();
+        };
+        var start = host.StartAsync(cancellation.Token);
+        try
+        {
+            await store.ClaimStarted.Task.WaitAsync(StartupTestTimeout);
+            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                start.WaitAsync(StartupTestTimeout)
+            );
+            Assert.True(failure.CancellationToken.IsCancellationRequested);
+            var result = await shutdown!.WaitAsync(StartupTestTimeout);
+            Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, result.Outcome);
+            Assert.False(store.ClaimResponse.Task.IsCompleted);
+            Assert.Equal(0, store.ReadCalls);
+            Assert.Equal(0, store.ReleaseCalls);
+            Assert.Equal(0, store.OwnerSweepCalls);
+            Assert.Equal(0, store.RenewCalls);
+            // #5996: emit location.startup_claim_cleanup_abandoned here
+        }
+        finally
+        {
+            store.CompleteOutstandingCalls();
+        }
+    }
+
+    [Fact]
+    public async Task Startup_Cancellation_Direct_Stop_Deadline_Bounds_A_Release_Already_In_Progress()
+    {
+        var store = new StartupPendingReleaseStore();
+        var time = new ControllableTimeProvider();
+        await using var location = new ZLinkLocationRuntime(
+            new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout },
+            store,
+            time
+        );
+        using var cancellation = new CancellationTokenSource();
+        using var stopDeadline = new CancellationTokenSource();
+        store.OnClaimStarted = cancellation.Cancel;
+        var start = location
+            .StartAsync(RoutingId.From("pending-release"), cancellation.Token)
+            .AsTask();
+        try
+        {
+            await store.ClaimStarted.Task.WaitAsync(StartupTestTimeout);
+            store.ReturnCommittedClaim();
+            await store.ReleaseStarted.Task.WaitAsync(StartupTestTimeout);
+            var stopping = location.StopAsync(stopDeadline.Token).AsTask();
+            time.AdvanceMonotonic(StartupRenewTimeout);
+            Assert.False(start.IsCompleted);
+            Assert.Equal(1, store.ReleaseCalls);
+            Assert.False(store.ReleaseToken.IsCancellationRequested);
+            Assert.False(store.ReleaseAllowed.Task.IsCompleted);
+            Assert.IsType<ZLinkOwnerLeaseReadResult.Found>(
+                await store.Inner.ReadOwnerLeaseAsync(store.OwnerId!)
+            );
+            stopDeadline.Cancel();
+
+            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                start.WaitAsync(StartupTestTimeout)
+            );
+            Assert.True(failure.CancellationToken.IsCancellationRequested);
+            await stopping.WaitAsync(StartupTestTimeout);
+            Assert.Contains(
+                "cleanup failed",
+                location.LastError,
+                StringComparison.OrdinalIgnoreCase
+            );
+            Assert.Equal(1, store.ReadCalls);
+            Assert.Equal(1, store.ReleaseCalls);
+            Assert.Equal(0, store.RenewCalls);
+            Assert.IsType<ZLinkOwnerLeaseReadResult.Found>(
+                await store.Inner.ReadOwnerLeaseAsync(store.OwnerId!)
+            );
+        }
+        finally
+        {
+            store.CompleteOutstandingCalls();
+        }
+    }
+
+    [Fact]
+    public async Task Startup_Cancellation_Completed_Release_Is_Not_Cleanup_Failure()
+    {
+        var store = new StartupPendingReleaseStore();
+        await using var location = new ZLinkLocationRuntime(
+            new ZLinkLocationOptions { OwnerLeaseRenewTimeout = StartupRenewTimeout },
+            store
+        );
+        using var cancellation = new CancellationTokenSource();
+        using var stopDeadline = new CancellationTokenSource();
+        store.OnClaimStarted = cancellation.Cancel;
+        store.OnReleaseCompleted = stopDeadline.Cancel;
+        var start = location
+            .StartAsync(RoutingId.From("completed-release"), cancellation.Token, stopDeadline.Token)
+            .AsTask();
+        try
+        {
+            await store.ClaimStarted.Task.WaitAsync(StartupTestTimeout);
+            store.ReturnCommittedClaim();
+            await store.ReleaseStarted.Task.WaitAsync(StartupTestTimeout);
             store.ReleaseAllowed.TrySetResult();
+
+            var failure = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                start.WaitAsync(StartupTestTimeout)
+            );
+            Assert.Null(failure.InnerException);
+            Assert.True(stopDeadline.IsCancellationRequested);
+            Assert.DoesNotContain(
+                "cleanup failed",
+                location.LastError ?? string.Empty,
+                StringComparison.OrdinalIgnoreCase
+            );
+            Assert.Equal(1, store.ReadCalls);
+            Assert.Equal(1, store.ReleaseCalls);
+            Assert.Equal(0, store.RenewCalls);
+            Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
+                await store.Inner.ReadOwnerLeaseAsync(store.OwnerId!)
+            );
+        }
+        finally
+        {
+            store.CompleteOutstandingCalls();
         }
     }
 
@@ -319,12 +616,8 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     public async Task Startup_Cancellation_Already_Requested_Starts_Host_Deadline_Without_Claim()
     {
         var store = new StartupPendingReleaseStore();
-        var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddZLinkFramework(options =>
-            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore())
-        );
-        builder.Services.AddSingleton(new ZLinkLocationRuntime(new ZLinkLocationOptions(), store));
-        using var host = builder.Build();
+        await using var location = new ZLinkLocationRuntime(new ZLinkLocationOptions(), store);
+        using var host = CreateStartupClaimHost(location);
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         var frameworkHost = host
@@ -332,12 +625,25 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
             .Single(service => service is ZLinkFrameworkHostedService);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            frameworkHost.StartAsync(cancellation.Token).WaitAsync(TimeSpan.FromSeconds(2))
+            frameworkHost.StartAsync(cancellation.Token).WaitAsync(StartupTestTimeout)
         );
         Assert.Null(store.OwnerId);
         Assert.Equal(0, store.ReadCalls);
         Assert.Equal(0, store.ReleaseCalls);
         Assert.Equal(0, store.RenewCalls);
+    }
+
+    private static readonly TimeSpan StartupRenewTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan StartupTestTimeout = TimeSpan.FromSeconds(5);
+
+    private static IHost CreateStartupClaimHost(ZLinkLocationRuntime location)
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(options =>
+            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore())
+        );
+        builder.Services.AddSingleton(location);
+        return builder.Build();
     }
 
     private sealed class StartupPendingReleaseStore(bool commitBeforeResponse = true)
@@ -353,11 +659,35 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         internal TaskCompletionSource<ZLinkOwnerLeaseClaimResult> ClaimResponse { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal string? OwnerId { get; private set; }
+        internal CancellationToken ClaimToken { get; private set; }
+        internal bool ReadBeforeClaimResponse { get; private set; }
         internal int RenewCalls { get; private set; }
         internal int ReadCalls { get; private set; }
         internal int ReleaseCalls { get; private set; }
+        internal CancellationToken ReleaseToken { get; private set; }
+        internal int OwnerSweepCalls { get; private set; }
         internal Exception? ReleaseFailure { get; set; }
         internal Action? OnClaimStarted { get; set; }
+        internal Action? OnReadCompleted { get; set; }
+        internal Action? OnReleaseCompleted { get; set; }
+        private ZLinkOwnerLeaseClaimResult? _committedClaim;
+        private TimeSpan _leaseTtl;
+
+        internal async Task CommitClaimAsync()
+        {
+            _committedClaim = await Inner.ClaimOwnerLeaseAsync(OwnerId!, _leaseTtl);
+            ReturnCommittedClaim();
+        }
+
+        internal void ReturnCommittedClaim() => ClaimResponse.TrySetResult(_committedClaim!);
+
+        internal void CompleteOutstandingCalls()
+        {
+            ClaimResponse.TrySetResult(
+                _committedClaim ?? new ZLinkOwnerLeaseClaimResult.Conflict()
+            );
+            ReleaseAllowed.TrySetResult();
+        }
 
         public override async ValueTask<ZLinkOwnerLeaseClaimResult> ClaimOwnerLeaseAsync(
             string ownerId,
@@ -366,29 +696,50 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         )
         {
             OwnerId = ownerId;
+            ClaimToken = cancellationToken;
+            _leaseTtl = leaseTtl;
             if (commitBeforeResponse)
-                _ = await Inner.ClaimOwnerLeaseAsync(ownerId, leaseTtl);
+                _committedClaim = await Inner.ClaimOwnerLeaseAsync(ownerId, leaseTtl);
             OnClaimStarted?.Invoke();
             ClaimStarted.TrySetResult();
             return await ClaimResponse.Task;
         }
 
-        public override ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseAsync(
+        public override async ValueTask<ZLinkOwnerLeaseReadResult> ReadOwnerLeaseAsync(
             string ownerId,
             CancellationToken cancellationToken = default
         )
         {
             ReadCalls++;
-            return Inner.ReadOwnerLeaseAsync(ownerId, cancellationToken);
+            ReadBeforeClaimResponse |= !ClaimResponse.Task.IsCompleted;
+            var result = await Inner.ReadOwnerLeaseAsync(ownerId, cancellationToken);
+            OnReadCompleted?.Invoke();
+            return result;
         }
 
-        public override async ValueTask<ZLinkOwnerLeaseReleaseResult> ReleaseOwnerLeaseAsync(
+        public override ValueTask<ZLinkOwnerLeaseReleaseResult> ReleaseOwnerLeaseAsync(
             ZLinkLocationOwnerToken token,
             CancellationToken cancellationToken = default
         )
         {
             ReleaseCalls++;
+            ReleaseToken = cancellationToken;
             ReleaseStarted.TrySetResult();
+            var release = CompleteReleaseAsync(token);
+            if (OnReleaseCompleted is { } completed)
+                _ = release.ContinueWith(
+                    _ => completed(),
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default
+                );
+            return new ValueTask<ZLinkOwnerLeaseReleaseResult>(release);
+        }
+
+        private async Task<ZLinkOwnerLeaseReleaseResult> CompleteReleaseAsync(
+            ZLinkLocationOwnerToken token
+        )
+        {
             await ReleaseAllowed.Task;
             if (ReleaseFailure is not null)
                 throw ReleaseFailure;
@@ -398,7 +749,11 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         public override ValueTask<long> RemoveAllByOwnerAsync(
             ZLinkLocationOwnerToken owner,
             CancellationToken cancellationToken = default
-        ) => Inner.RemoveAllByOwnerAsync(owner, cancellationToken);
+        )
+        {
+            OwnerSweepCalls++;
+            return Inner.RemoveAllByOwnerAsync(owner, cancellationToken);
+        }
 
         public override ValueTask<ZLinkOwnerLeaseRenewResult> RenewOwnerLeaseAsync(
             ZLinkLocationOwnerToken token,
@@ -1430,6 +1785,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.DoesNotContain("drain-spots", probe.Events);
         Assert.Equal(1, probe.Events.Count(static item => item == "cleanup-owner"));
         Assert.Equal("stop-location", probe.Events[^1]);
+        MessageFlowDeliveryTests.WaitForDelivery();
         var failure = Assert.IsType<ZLinkDrainForceException>(Assert.Single(logger.Failures));
         Assert.Equal(ZLinkDrainForceReason.DrainingStatePublishFailed, failure.Reason);
         if (throws)
@@ -1537,6 +1893,7 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
         Assert.True(probe.Events.IndexOf("drain-spots") < probe.Events.IndexOf("cleanup-owner"));
         Assert.Equal(1, probe.Events.Count(static item => item == "stop-runtime"));
         Assert.Equal("stop-location", probe.Events[^1]);
+        MessageFlowDeliveryTests.WaitForDelivery();
         var failure = Assert.IsType<ZLinkDrainForceException>(Assert.Single(logger.Failures));
         Assert.Equal(ZLinkDrainForceReason.OwnerCleanupFailed, failure.Reason);
         Assert.Same(storeFailure, failure.InnerException);

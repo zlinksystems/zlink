@@ -1,3 +1,4 @@
+#include "bench_zlink_multi.hpp"
 #include "perf_common.hpp"
 #include "perf_common_multi.hpp"
 #include "perf_multi_client_helpers.hpp"
@@ -38,7 +39,8 @@ int recv_one_pubsub_message (void *socket,
     zlink_msg_t *parts = NULL;
     size_t part_count = 0;
     const int rc =
-      zlink_std_compat_subscribe (socket, &parts, &part_count, ZLINK_DONTWAIT, NULL, &topic_len);
+      zlink_std_compat_subscribe (socket, NULL, &parts, &part_count, NULL, &topic_len,
+                                 ZLINK_DONTWAIT);
     if (rc != 0) {
         const int err = zlink_errno ();
         if (err == EAGAIN || err == EINTR)
@@ -129,7 +131,7 @@ bool run_recv_duration (const std::vector<void *> &sockets,
     double lat_sum = 0.0;
     long lat_count = 0;
     bench_latency_sampler_t lat_samples;
-    const double prelude_seconds = static_cast<double> (std::max (0, settings.warmup_seconds));
+    const double prelude_seconds = static_cast<double> (resolve_comparison_warmup_seconds ());
     const auto start_wait_deadline =
       std::chrono::steady_clock::now ()
       + std::chrono::duration_cast<std::chrono::steady_clock::duration> (
@@ -259,7 +261,7 @@ inline bool create_client_sockets (ctx_guard_t &ctx,
 
         apply_benchmark_socket_options (sock, settings.hwm, transport);
         static const char k_subscribe_all[] = "";
-        if (!zlink_set_subscription (sock, k_subscribe_all)
+        if (zlink_set_subscription (sock, k_subscribe_all) != ZLINK_CONFIG_OK
             || !setup_tls_client (sock, transport)) {
             if (bench_debug_enabled ()) {
                 std::cerr << "[multi-pubsub-client] subscribe/tls failed slot=" << i
@@ -301,8 +303,8 @@ inline bool run_single_size_case (const std::vector<void *> &sockets,
         return false;
     }
 
-    print_client_result_lines (k_pattern, lib_name, transport, msg_size, throughput, latency,
-                               metrics);
+    print_client_result_lines (k_pattern, lib_name, transport, msg_size, throughput, latency);
+    print_comparison_client_resources (lib_name, k_pattern, transport, msg_size, metrics);
 
     return true;
 }

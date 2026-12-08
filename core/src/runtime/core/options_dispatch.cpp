@@ -9,7 +9,7 @@
 
 int zlink::options_t::setsockopt (int option_, const void *optval_, size_t optvallen_)
 {
-    const bool is_int = (optvallen_ == sizeof (int));
+    const bool is_int = optval_ && optvallen_ == sizeof (int);
     int value = 0;
     if (is_int)
         memcpy (&value, optval_, sizeof (int));

@@ -1,7 +1,6 @@
 #include "perf_common.hpp"
 #include "perf_common_multi.hpp"
 #include "bench_multi_resource.hpp"
-#include "../../../../perf/multi/common/perf_multi_stream_session.hpp"
 
 #include <csignal>
 #include <cstring>
@@ -11,16 +10,10 @@
 #include <thread>
 #include <vector>
 
-#ifndef ZLINK_SOCKET_STREAM
-#define ZLINK_SOCKET_STREAM ((zlink_socket_type_t) 0x1008)
-#endif
-
 namespace
 {
 
 static const char *k_pattern = "MULTI_STREAM";
-static const char k_stop_token[] = "__zlink_perf_stop__";
-static perf_multi_stream::session_t g_stream_session;
 
 inline void on_signal (int)
 {
@@ -74,6 +67,39 @@ inline void start_control_stdin_watcher ()
         perf_stop_requested ().store (true, std::memory_order_release);
     });
     stdin_watcher.detach ();
+}
+
+int run_server_event_loop (void *server)
+{
+    // ZMQ_STREAM delivers raw TCP chunks. Echo each chunk to its source
+    // and let the existing client assemble packets from the byte stream.
+    zmq_pollitem_t item = {server, 0, ZMQ_POLLIN, 0};
+    while (!perf_stop_requested ().load (std::memory_order_acquire)) {
+        const int ready = zmq_poll (&item, 1, perf_aux_poll_wait_ms ());
+        if (ready < 0 && zmq_errno () != EINTR)
+            return 1;
+        if (ready <= 0)
+            continue;
+
+        zlink_routing_id_t source = {};
+        zlink_msg_t *parts = NULL;
+        size_t count = 0;
+        if (zlink_std_compat_recv (server, &source, &parts, &count, ZMQ_DONTWAIT) != 0) {
+            if (zmq_errno () == EAGAIN || zmq_errno () == EINTR)
+                continue;
+            return 1;
+        }
+
+        const bool valid = source.size != 0 && count == 1;
+        const int result = valid && zmq_msg_size (&parts[0]) != 0
+                             ? zlink_std_compat_send_rid (server, &source, parts, count, 0)
+                             : 0;
+        const int error = zmq_errno ();
+        zlink_multipart_close (parts, count);
+        if (!valid || (result != 0 && error != EHOSTUNREACH))
+            return 1;
+    }
+    return 0;
 }
 
 inline void print_server_metrics (const std::string &lib_name,
@@ -168,16 +194,12 @@ int main (int argc, char **argv)
     }
 
     perf_stop_requested ().store (false, std::memory_order_release);
-    perf_multi_stream::reset_session (&g_stream_session, server);
     install_signal_handlers ();
     start_control_stdin_watcher ();
 
     std::cout << "READY," << endpoint << std::endl;
 
-    const int rc = perf_multi_stream::run_server_event_loop (&g_stream_session, server,
-                                                             k_stop_token, NULL, NULL);
-
-    perf_multi_stream::clear_session (&g_stream_session);
+    const int rc = run_server_event_loop (server);
 
     const bench_multi_resource_metrics_t metrics = bench_multi_finish_resource_probe (cpu_start);
     print_server_metrics (lib_name, transport, sizes, metrics);

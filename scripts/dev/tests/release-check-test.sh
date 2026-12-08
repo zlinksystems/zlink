@@ -124,9 +124,21 @@ set -euo pipefail
 printf '%s %s\n' "${0##*/}" "$*" >>"$TEST_ROOT/network-calls.log"
 exit 99
 EOF
-    chmod +x "$TEST_ROOT/fake-bin/python3" "$TEST_ROOT/fake-bin/network-command"
+    cat >"$TEST_ROOT/fake-bin/node" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"$TEST_ROOT/node-calls.log"
+if [[ "$1" == scripts/sync-unity-webgl-package.mjs && "$2" == --check ]]; then
+    cmp -s "$TEST_ROOT/repo/framework/languages/unity/jspre.expected" \
+        "$TEST_ROOT/repo/framework/languages/unity/jspre.actual"
+else
+    exit 1
+fi
+EOF
+    chmod +x "$TEST_ROOT/fake-bin/python3" "$TEST_ROOT/fake-bin/network-command" \
+        "$TEST_ROOT/fake-bin/node"
     local command
-    for command in curl gh npm dotnet gradle conan; do
+    for command in curl gh dotnet gradle conan; do
         ln -s network-command "$TEST_ROOT/fake-bin/$command"
     done
 }
@@ -143,7 +155,9 @@ make_fixture() {
         "$TEST_ROOT/repo/bindings/java/codec/zlink-ext-netty" \
         "$TEST_ROOT/repo/bindings/node" \
         "$TEST_ROOT/repo/framework/languages/dotnet/src" \
-        "$TEST_ROOT/repo/framework/languages/java/scripts"
+        "$TEST_ROOT/repo/framework/languages/java/scripts" \
+        "$TEST_ROOT/repo/framework/languages/unity" \
+        "$TEST_ROOT/repo/plugins/network-sync/server/Server"
     cp "$SOURCE_ROOT/scripts/dev/release-check.sh" "$RELEASE_CHECK"
     chmod +x "$RELEASE_CHECK"
     # check_version_sync()는 이 스크립트로 fixture의 scripts/를 검사한다(#816).
@@ -170,6 +184,12 @@ EOF
     done
 
     write_node_package bindings/node/package.json @zlink-systems/zlink bindings/node
+    printf '1.2.3\n' >"$TEST_ROOT/repo/framework/languages/unity/jspre.expected"
+    cp "$TEST_ROOT/repo/framework/languages/unity/jspre.expected" \
+        "$TEST_ROOT/repo/framework/languages/unity/jspre.actual"
+    mkdir -p "$TEST_ROOT/repo/framework/languages/node/packages/stream-connector/dist/browser"
+    printf 'fixture browser bundle\n' \
+        >"$TEST_ROOT/repo/framework/languages/node/packages/stream-connector/dist/browser/index.global.js"
     for package in stream-wire stream-connector framework framework-codec-protobuf \
         framework-codec-msgpack framework-locations-etcd framework-locations-redis http-client nestjs; do
         write_node_package \
@@ -204,6 +224,8 @@ EOF
     printf '<Project><ItemGroup><None Include="$(MSBuildThisFileDirectory)../../LICENSE" Pack="true" PackagePath="" Visible="false" /></ItemGroup></Project>\n' \
         >"$TEST_ROOT/repo/framework/languages/dotnet/Directory.Build.targets"
     printf 'Elastic License 2.0\n' >"$TEST_ROOT/repo/framework/LICENSE"
+    printf '<Project><PropertyGroup><PackageId>Zlink.NetworkSync.Server</PackageId><Description>network sync</Description></PropertyGroup></Project>\n' \
+        >"$TEST_ROOT/repo/plugins/network-sync/server/Server/Zlink.NetworkSync.Server.csproj"
     for project in Systems.Zlink.Stream.Connector Zlink.Framework.AspNetCore \
         Zlink.Framework.Codecs.MessagePack Zlink.Framework.Codecs.Protobuf \
         Zlink.Framework.Contracts Zlink.Framework.Locations.Etcd Zlink.Framework.Locations.Redis \
@@ -314,9 +336,29 @@ done
 [[ ! -e "$TEST_ROOT/network-calls.log" ]] || fail '검사 중 네트워크 명령을 호출함'
 pass 'Core와 언어별 binding/framework 버전·노트·메타데이터·배포 표를 오프라인으로 검사한다'
 
+bundle="$TEST_ROOT/repo/framework/languages/node/packages/stream-connector/dist/browser/index.global.js"
+rm "$bundle"
+assert_failure 'Unity WebGL browser 번들 누락 검출 실패' 1 release_check framework node 1.2.3
+assert_file_contains "$TEST_ROOT/last.out" 'Unity WebGL jspre 검사 불가: browser IIFE 번들 없음; 준비: cd framework/languages/node && npm ci && node scripts/esbuild-bundle.mjs'
+assert_failure 'dry-run Unity WebGL browser 번들 누락 검출 실패' 1 release_check --dry-run framework node 1.2.3
+assert_file_contains "$TEST_ROOT/last.out" 'Unity WebGL jspre 검사 불가: browser IIFE 번들 없음; 준비: cd framework/languages/node && npm ci && node scripts/esbuild-bundle.mjs'
+[[ $(wc -l <"$TEST_ROOT/node-calls.log") -eq 1 ]] || fail '번들이 없는데 WebGL --check를 호출함'
+printf 'fixture browser bundle\n' >"$bundle"
+printf '1.2.2\n' >"$TEST_ROOT/repo/framework/languages/unity/jspre.actual"
+assert_failure '오래된 Unity WebGL jspre 검출 실패' 1 release_check framework node 1.2.3
+assert_file_contains "$TEST_ROOT/last.out" '^\| 버전 \| framework/node \| FAIL \| Unity WebGL jspre --check:'
+cp "$TEST_ROOT/repo/framework/languages/unity/jspre.expected" \
+    "$TEST_ROOT/repo/framework/languages/unity/jspre.actual"
+assert_success '일치하는 Unity WebGL jspre 검사 실패' release_check framework node 1.2.3
+assert_file_contains "$TEST_ROOT/last.out" '^\| 버전 \| framework/node \| PASS \| Unity WebGL jspre --check \|$'
+assert_success '다른 대상 검사 실패' release_check bindings node 1.2.3
+[[ $(wc -l <"$TEST_ROOT/node-calls.log") -eq 3 ]] || fail 'Framework Node 외의 대상에서 WebGL --check를 호출함'
+[[ ! -e "$TEST_ROOT/network-calls.log" ]] || fail 'WebGL 검사 중 네트워크 명령을 호출함'
+pass 'Framework Node에서만 준비된 번들의 WebGL jspre 일치 여부를 읽기 전용으로 검사한다'
+
 assert_success 'dry-run 검사 실패' release_check framework --dry-run dotnet 1.2.3
 assert_file_contains "$TEST_ROOT/last.out" '^dry-run: 읽기 전용 검사를 동일하게 수행'
-assert_file_contains "$TEST_ROOT/last.out" '^\| 1 \| framework-dotnet/v1.2.3 \| nuget.org \(10개\) \|$'
+assert_file_contains "$TEST_ROOT/last.out" '^\| 1 \| framework-dotnet/v1.2.3 \| nuget.org \|$'
 pass '전역 --dry-run도 같은 읽기 전용 검사와 배포 대상 표를 제공한다'
 
 assert_failure '인자 누락 거부 실패' 2 release_check bindings
@@ -417,6 +459,7 @@ EOF
 fw_archive="$TEST_ROOT/repo/dist/package-source/zlink-framework-cpp-1.2.3.tar.gz"
 
 assert_success 'framework cpp 쓰기 실패' release_check_write --write framework cpp 1.2.3
+assert_file_contains "$TEST_ROOT/last.out" '^쓰기 완료: framework/cpp 1\.2\.3$'
 [[ -f "$fw_archive" ]] || fail 'producer 산출물이 dist/package-source에 없음'
 fw_sha256=$(sha256sum "$fw_archive" | awk '{print $1}')
 fw_sha512=$(sha512sum "$fw_archive" | awk '{print $1}')
@@ -480,6 +523,8 @@ sed -i 's/1\.2\.3/1.2.2/g' \
 before_portfile=$(cat "$TEST_ROOT/repo/vcpkg/ports/zlink-framework/portfile.cmake")
 assert_success 'framework cpp dry-run 쓰기 실패' release_check_write --write --dry-run framework cpp 1.2.3
 assert_file_contains "$TEST_ROOT/last.out" '^dry-run: 갱신 예정: vcpkg/ports/zlink-framework/portfile\.cmake$'
+assert_file_contains "$TEST_ROOT/last.out" '^검사 완료\(쓰지 않음\): framework/cpp 1\.2\.3$'
+if grep -q '쓰기 완료' "$TEST_ROOT/last.out"; then fail '--dry-run인데 쓰기 완료라고 출력함'; fi
 after_portfile=$(cat "$TEST_ROOT/repo/vcpkg/ports/zlink-framework/portfile.cmake")
 [[ "$before_portfile" == "$after_portfile" ]] || fail '--dry-run인데 portfile.cmake가 실제로 바뀜'
 pass '--write --dry-run은 갱신 내용을 계산해 보여주기만 하고 파일은 바꾸지 않는다'

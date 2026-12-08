@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
+import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -18,7 +19,19 @@ record ZLinkBoundSessionSendOptions(
         String defaultPacketName,
         Map<String, String> metadata,
         Optional<String> packetName,
-        ZLinkStreamCodec codec) {
+        ZLinkStreamCodec codec,
+        int unreliableChannel) {
+    ZLinkBoundSessionSendOptions(
+            String defaultPacketName, Map<String, String> metadata,
+            Optional<String> packetName, ZLinkStreamCodec codec) {
+        this(defaultPacketName, metadata, packetName, codec, -1);
+    }
+
+    ZLinkBoundSessionSendOptions withUnreliableChannel(int channel) {
+        ZLinkOneWayCalls.validateUnreliableChannel(channel);
+        return new ZLinkBoundSessionSendOptions(defaultPacketName, metadata, packetName, codec, channel);
+    }
+
     static ZLinkBoundSessionSendOptions create(String defaultPacketName, ZLinkStreamCodec codec) {
         return new ZLinkBoundSessionSendOptions(
                 defaultPacketName, Map.of(), Optional.empty(), codec);
@@ -39,14 +52,14 @@ record ZLinkBoundSessionSendOptions(
             throw new IllegalArgumentException("packetName is required");
         }
         return new ZLinkBoundSessionSendOptions(
-                defaultPacketName, metadata, Optional.of(packetName), codec);
+                defaultPacketName, metadata, Optional.of(packetName), codec, unreliableChannel);
     }
 
     ZLinkBoundSessionSendOptions withMetadata(String key, String value) {
         Map<String, String> next = new HashMap<>(metadata);
         next.put(key, value);
         return new ZLinkBoundSessionSendOptions(
-                defaultPacketName, Map.copyOf(next), packetName, codec);
+                defaultPacketName, Map.copyOf(next), packetName, codec, unreliableChannel);
     }
 
     ZLinkStreamHeader header() {

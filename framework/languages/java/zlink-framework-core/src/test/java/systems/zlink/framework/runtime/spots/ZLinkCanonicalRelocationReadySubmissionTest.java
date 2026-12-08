@@ -6,7 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -23,6 +24,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
@@ -90,8 +92,10 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
             java.time.Instant.parse("2100-01-01T00:00:00Z");
     private static final ZLinkStoreCancellation OPEN = () -> false;
 
-    @Test
-    void readySubmissionFailureRetainsStageAndExactPrepareRetriesReady() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void readySubmissionFailureRetainsStageAndExactPrepareRetriesReady(boolean corruptCommit)
+            throws Exception {
         RoutingId sourceRid = RoutingId.from("source-node");
         RoutingId targetRid = RoutingId.from("target-node");
         String actorId = "actor-ready-race";
@@ -157,17 +161,24 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                 12);
 
         AtomicInteger commits = new AtomicInteger();
-        AtomicInteger aggregateAborts = new AtomicInteger();
+        AtomicInteger authorityAborts = new AtomicInteger();
         ZLinkLocationRepository observedLocations =
                 (ZLinkLocationRepository)
                         Proxy.newProxyInstance(
                                 ZLinkLocationRepository.class.getClassLoader(),
                                 new Class<?>[] {ZLinkLocationRepository.class},
                                 (proxy, method, args) -> {
-                                    if (method.getName().equals("commitAggregate")) {
-                                        commits.incrementAndGet();
-                                    } else if (method.getName().equals("abortAggregate")) {
-                                        aggregateAborts.incrementAndGet();
+                                    if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                            .isStandaloneCommit(method, args)) {
+                                        if (commits.incrementAndGet() == 1 && corruptCommit) {
+                                            return CompletableFuture.failedFuture(
+                                                    new ZLinkFrameworkException(
+                                                            ZLinkFrameworkErrorKind.DATA_LOST,
+                                                            "Location Store capacity record is inconsistent"));
+                                        }
+                                    } else if (ZLinkAggregateRelocationCoordinatorTestAccess
+                                            .isStandaloneAbort(method, args)) {
+                                        authorityAborts.incrementAndGet();
                                     }
                                     try {
                                         return method.invoke(locations, args);
@@ -177,6 +188,8 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                 });
         var coordinator = new ZLinkAggregateRelocationCoordinator(observedLocations);
         UUID relocationId = UUID.randomUUID();
+        ZLinkSealedActorInventoryFixture.seal(
+                coordinator, relocationId, authorityKey, sourceSnapshot, targetAuthority, OPEN);
         byte[] root =
                 ZLinkCanonicalActorRelocationEnvelope.encode(
                         relocationId,
@@ -399,7 +412,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                 "a retryable READY conflict retains the hidden Restore stage");
         assertEquals(
                 0,
-                aggregateAborts.get(),
+                authorityAborts.get(),
                 "the exact immutable Prepare fence remains retryable rather than terminal ABORTED");
         assertEquals(1, target.get().attemptCountsForTest().targets());
         assertEquals(0, retainedExpiry.size(), "the target must not choose a Restore expiry");
@@ -472,14 +485,26 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
         assertEquals(0, targetEndpoint.published.get(), "dispatch stays closed without CUTOVER");
         assertEquals(
                 1, target.get().attemptCountsForTest().targets(), "the target keeps its staging");
-        //  The source resends the retained CUTOVER; its verification alone enables the CAS.
-        target.get()
-                .apply(
-                        sourceRid,
-                        ServiceWireConstants.COMMAND_RELOCATION_CUTOVER,
-                        rejectedCutover.get())
-                .toCompletableFuture()
-                .join();
+        // A verified CUTOVER allows the target to submit its first commit.
+        var cutoverResult =
+                target.get()
+                        .apply(
+                                sourceRid,
+                                ServiceWireConstants.COMMAND_RELOCATION_CUTOVER,
+                                rejectedCutover.get())
+                        .toCompletableFuture();
+        if (corruptCommit) {
+            var failure =
+                    assertThrows(
+                            ExecutionException.class, () -> cutoverResult.get(3, TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DATA_LOST,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            assertEquals(1, commits.get());
+            assertEquals(0, targetEndpoint.published.get());
+            return;
+        }
+        cutoverResult.join();
         assertEquals(1, commits.get());
         assertEquals(1, targetEndpoint.published.get());
         assertEquals(
@@ -858,7 +883,17 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
         }
 
         @Override
-        public CompletionStage<Void> publish(ZLinkSpotRetireControl.StageRequest request) {
+        public ZLinkTargetRelocationReplies prepareCompletions(
+                ZLinkSpotRetireControl.StageRequest request,
+                List<byte[]> verifiedBatch,
+                java.util.function.Consumer<Runnable> resubmit) {
+            return ZLinkSpotRuntimeTestAccess.noAcceptedRelocationRequests(request, resubmit);
+        }
+
+        @Override
+        public CompletionStage<Void> publish(
+                ZLinkSpotRetireControl.StageRequest request,
+                ZLinkTargetRelocationReplies completions) {
             published.incrementAndGet();
             return CompletableFuture.completedFuture(null);
         }

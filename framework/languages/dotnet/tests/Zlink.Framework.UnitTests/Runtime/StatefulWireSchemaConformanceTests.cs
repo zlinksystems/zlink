@@ -14,10 +14,9 @@ public sealed class StatefulWireSchemaConformanceTests
     [InlineData(25)]
     public void Runtime_decodes_shared_schema_headers_and_rejects_private_layouts(int commandId)
     {
-        var root = Common.FrameworkTestEnvironment.GetFrameworkRoot();
         using var fixture = JsonDocument.Parse(
             File.ReadAllText(
-                Path.GetFullPath("../../runtime/protocol/golden/stateful-message-v1.json", root)
+                Common.FrameworkTestEnvironment.GetWirePath("golden/stateful-message-v1.json")
             )
         );
         foreach (var vector in fixture.RootElement.GetProperty("valid").EnumerateArray())
@@ -114,10 +113,9 @@ public sealed class StatefulWireSchemaConformanceTests
     [Fact]
     public void Runtime_validates_stateful_header_boundaries()
     {
-        var root = Common.FrameworkTestEnvironment.GetFrameworkRoot();
         using var fixture = JsonDocument.Parse(
             File.ReadAllText(
-                Path.GetFullPath("../../runtime/protocol/golden/stateful-message-v1.json", root)
+                Common.FrameworkTestEnvironment.GetWirePath("golden/stateful-message-v1.json")
             )
         );
         foreach (var vector in fixture.RootElement.GetProperty("valid").EnumerateArray())

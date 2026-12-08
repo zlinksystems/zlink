@@ -51,6 +51,7 @@ async function fixture({ ready = false, target = 'target', absent = false, recor
     }
   };
   const runtime = new ZLinkHostServiceRelocationRuntime({
+    spotManager: () => undefined,
     registration,
     messageFlow: () => ({ begin: () => ({ trace: (event) => records.push(event) }) }),
     boundSessionRelocation: {

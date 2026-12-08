@@ -284,7 +284,7 @@ Pending activation 제한은 object population limit이 아니라 동시에 진�
 admission 제한이며 active·reserved population count를 바꾸지 않는다. 세는 작업, 세는 구간, 기본값과 허용 범위는
 [MeshNode §5.1](../03-spot-actor/03-mesh-node.ko.md#51-weight와-capacity)이 정한다.
 
-하나의 object를 만들거나 relocation할 때 필요한 모든 capacity는 하나의 typed bundle로 예약한다.
+하나의 object를 만들 때 필요한 모든 capacity는 하나의 typed bundle로 예약한다. 하나의 object를 relocation할 때는 같은 bundle을 owner 변경 CAS에서 target 남은 공간으로 확인하고 차감한다.
 Actor bundle에는 Actor slot 하나가 들어간다. Spot bundle에는 Spot 전체 slot 하나와, stable type limit을
 설정했다면 Entry·User·Instance 중 어떤 종류의 Spot인지 나타내는 값인
 [Spot kind](02-glossary.ko.md#spot-kind)·stable type slot 하나가 함께 들어간다. User Spot
@@ -408,7 +408,7 @@ request timeout budget은 [Submit과 완료 §9](../01-execution/01-submit-and-c
 않고 이미 완료되었거나 resolved된 언어별 awaitable을 반환한다.
 
 Metadata는 Framework가 검증한 immutable [snapshot](02-glossary.ko.md#snapshot)으로 handler에 전달한다. 같은 key를 여러 번 설정하면
-마지막 값이 사용된다. metadata 전체의 UTF-8 encoded 크기는 1024 bytes를 넘을 수 없다. reply는 request
+마지막 값이 사용된다. metadata 전체 크기는 1024 bytes를 넘을 수 없으며, 크기는 [Wire protocol §4](../02-channel-transport/06-wire-protocol.ko.md#decode-검증과-크기-상한)의 한 가지 계산(entry마다 `ChannelHeader` field 13 encoding 길이의 합)으로 잰다. reply는 request
 metadata를 자동 복사하지 않는다.
 
 ## 8. Logical Multicast 완료
@@ -742,8 +742,8 @@ Entry Spot ID를 유지하고 replacement lifecycle에서는 새 Entry Spot ID�
 Spot ID와 lifecycle generation의 관계를 게시하며 Actor placement와 Entry Spot join은 이 mapping을
 사용한다. Spot ID 문자열을 parsing하여 node 관계를 추론하지 않는다.
 
-Entry Spot ID가 global Spot ID authority와 충돌하면 새 UUID나 reservation을 만들지 않고 startup을 즉시
-`AlreadyExists`로 끝낸다. Caller가 User·Instance Spot ID로
+Entry Spot ID는 Framework가 lifecycle마다 새 UUID v4로 발급하므로 Store에서 충돌을 판정하지 않는다
+([Transport RID와 Spot ID 정책 §6.3](../02-channel-transport/04-network-listener-identity.ko.md#63-entry-spot-id)). Caller가 User·Instance Spot ID로
 `<prefix>-entry-<lowercase-canonical-uuid-v4>` 예약 형식을 지정하면 Store operation이나 factory를 시작하기
 전에 startup configuration error로 거부한다. Instance Spot은 actor-free lifecycle을 사용하며 Actor handler,
 Actor membership과 Logical Multicast subscription을 등록할 수 없다.
@@ -882,7 +882,7 @@ string으로 encode한다. Ref는 runtime resource나 local object를 소유하�
 relocation route switch 뒤 같은 ActorId·ObjectGeneration과 target MeshName·NodeRid를 담은 새 immutable
 ActorRef snapshot을 반환하며, 이전에 반환된 ref 값은 변경하지 않는다. 일반 message는 global ID로
 current authority를 찾으며 ref의 location을 target으로 고정하지 않는다. Destroy와 Close는 특정 incarnation을 가리키는 ref를
-받는다. 같은 incarnation이 없으면 `false`, generation이 다르면 `InvalidOperation`, relocation seal 중이면
+받는다. 같은 incarnation이 없으면 `false`, destroy가 진행 중이면 그 terminal에 합류, generation이 다르면 `InvalidOperation`, relocation seal 중이면
 `Unavailable`로 끝나며 current ref를 다시 찾아 다른 incarnation을 종료하지 않는다.
 
 Manager `Find`는 global ID의 current Ready ref를 반환한다. Actor가 현재 속한 User Spot을 조회하는 operation도

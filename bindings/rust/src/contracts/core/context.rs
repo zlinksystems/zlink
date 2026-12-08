@@ -1,11 +1,9 @@
-use std::time::Duration;
-
-use crate::error::{CloseError, ConfigError};
 use crate::internal::ContextStorage;
-use crate::socket_contracts::{
-    DealerSocket, PairSocket, PubSocket, RouterSocket, StreamSocket, SubSocket, XPubSocket,
-    XSubSocket,
+use crate::{
+    CloseError, ConfigError, DealerSocket, PairSocket, PubSocket, RouterSocket, StreamSocket,
+    SubSocket, XPubSocket, XSubSocket,
 };
+use std::time::Duration;
 
 /// Selects an automatic high-water-mark sizing profile that trades memory,
 /// latency, and throughput.
@@ -115,50 +113,103 @@ pub struct Context {
     pub(crate) inner: Box<ContextStorage>,
 }
 
+/// Typed facade over context options.
+pub struct ContextOptions<'a> {
+    pub(crate) context: &'a ContextStorage,
+}
+
 impl Context {
     /// Create a new context with default settings.
     pub fn new() -> Result<Self, ConfigError> {
-        crate::ctx::context_new()
+        ContextStorage::new_context()
     }
 
     /// Create a PAIR socket.
+    pub fn create_pair_socket(&self) -> Result<PairSocket, ConfigError> {
+        PairSocket::new(self)
+    }
+
+    /// Use [`Self::create_pair_socket`] for new code.
+    #[deprecated(note = "use create_pair_socket")]
     pub fn pair_socket(&self) -> Result<PairSocket, ConfigError> {
-        crate::ctx::context_pair_socket(self)
+        self.create_pair_socket()
     }
 
     /// Create a PUB socket.
+    pub fn create_pub_socket(&self) -> Result<PubSocket, ConfigError> {
+        PubSocket::new(self)
+    }
+
+    /// Use [`Self::create_pub_socket`] for new code.
+    #[deprecated(note = "use create_pub_socket")]
     pub fn pub_socket(&self) -> Result<PubSocket, ConfigError> {
-        crate::ctx::context_pub_socket(self)
+        self.create_pub_socket()
     }
 
     /// Create a SUB socket.
+    pub fn create_sub_socket(&self) -> Result<SubSocket, ConfigError> {
+        SubSocket::new(self)
+    }
+
+    /// Use [`Self::create_sub_socket`] for new code.
+    #[deprecated(note = "use create_sub_socket")]
     pub fn sub_socket(&self) -> Result<SubSocket, ConfigError> {
-        crate::ctx::context_sub_socket(self)
+        self.create_sub_socket()
     }
 
     /// Create a DEALER socket.
+    pub fn create_dealer_socket(&self) -> Result<DealerSocket, ConfigError> {
+        DealerSocket::new(self)
+    }
+
+    /// Use [`Self::create_dealer_socket`] for new code.
+    #[deprecated(note = "use create_dealer_socket")]
     pub fn dealer_socket(&self) -> Result<DealerSocket, ConfigError> {
-        crate::ctx::context_dealer_socket(self)
+        self.create_dealer_socket()
     }
 
     /// Create a ROUTER socket.
+    pub fn create_router_socket(&self) -> Result<RouterSocket, ConfigError> {
+        RouterSocket::new(self)
+    }
+
+    /// Use [`Self::create_router_socket`] for new code.
+    #[deprecated(note = "use create_router_socket")]
     pub fn router_socket(&self) -> Result<RouterSocket, ConfigError> {
-        crate::ctx::context_router_socket(self)
+        self.create_router_socket()
     }
 
     /// Create an XPUB socket.
+    pub fn create_xpub_socket(&self) -> Result<XPubSocket, ConfigError> {
+        XPubSocket::new(self)
+    }
+
+    /// Use [`Self::create_xpub_socket`] for new code.
+    #[deprecated(note = "use create_xpub_socket")]
     pub fn xpub_socket(&self) -> Result<XPubSocket, ConfigError> {
-        crate::ctx::context_xpub_socket(self)
+        self.create_xpub_socket()
     }
 
     /// Create an XSUB socket.
+    pub fn create_xsub_socket(&self) -> Result<XSubSocket, ConfigError> {
+        XSubSocket::new(self)
+    }
+
+    /// Use [`Self::create_xsub_socket`] for new code.
+    #[deprecated(note = "use create_xsub_socket")]
     pub fn xsub_socket(&self) -> Result<XSubSocket, ConfigError> {
-        crate::ctx::context_xsub_socket(self)
+        self.create_xsub_socket()
     }
 
     /// Create a STREAM socket.
+    pub fn create_stream_socket(&self) -> Result<StreamSocket, ConfigError> {
+        StreamSocket::new(self)
+    }
+
+    /// Use [`Self::create_stream_socket`] for new code.
+    #[deprecated(note = "use create_stream_socket")]
     pub fn stream_socket(&self) -> Result<StreamSocket, ConfigError> {
-        crate::ctx::context_stream_socket(self)
+        self.create_stream_socket()
     }
 
     /// Interrupt all blocking calls on sockets of this context with ETERM.
@@ -185,11 +236,6 @@ impl Context {
     pub fn options(&self) -> ContextOptions<'_> {
         ContextOptions::new(self.inner.as_ref())
     }
-}
-
-/// Typed facade over context options.
-pub struct ContextOptions<'a> {
-    context: &'a ContextStorage,
 }
 
 impl<'a> ContextOptions<'a> {

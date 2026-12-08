@@ -1,6 +1,7 @@
 import {
   type Type,
   type ZLinkActor,
+  type ZLinkConnectTokenVerificationOptions,
   type ZLinkActorFactory,
   type ZLinkActorFactoryBuilder,
   type ZLinkActorRelocationAdapter,
@@ -187,13 +188,9 @@ abstract class ZLinkNestOptionsBuilder implements ZLinkNestFrameworkOptionsBuild
   }
 
   addLocationStore(store: ZLinkLocationStore): this {
-    this.state.additionalOptions = {
-      ...this.state.additionalOptions,
-      locations: {
-        ...(this.state.additionalOptions.locations ?? {}),
-        storeInstance: store
-      }
-    };
+    const locations = { ...(this.state.additionalOptions.locations ?? {}) };
+    framework.registerLocationStore(locations, store);
+    this.state.additionalOptions = { ...this.state.additionalOptions, locations };
     return this;
   }
 
@@ -676,6 +673,47 @@ class DefaultZLinkNestStreamNodeBuilder
     private readonly streamOptions: Mutable<ZLinkStreamNodeOptions>
   ) {
     super(state);
+  }
+
+  setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this {
+    this.streamOptions.connectTokenVerification = options;
+    return this;
+  }
+
+  setAuthenticationAdmission(
+    packetName: string,
+    maxConcurrentAuthentications?: number,
+    authenticationRetryDelayMs?: number
+  ): this {
+    this.streamOptions.authenticationPacketName = packetName;
+    this.streamOptions.maxConcurrentAuthentications = maxConcurrentAuthentications;
+    this.streamOptions.authenticationRetryDelayMs = authenticationRetryDelayMs;
+    return this;
+  }
+
+  setAdmissionQueueEnabled(enabled: boolean): this {
+    this.streamOptions.admissionQueueEnabled = enabled;
+    return this;
+  }
+
+  setAdmissionQueueKey(key: string): this {
+    this.streamOptions.admissionQueueKey = key;
+    return this;
+  }
+
+  setAdmissionQueuePreviousKey(key: string): this {
+    this.streamOptions.admissionQueuePreviousKey = key;
+    return this;
+  }
+
+  setAdmissionQueueMeshName(meshName: string): this {
+    this.streamOptions.admissionQueueMeshName = meshName;
+    return this;
+  }
+
+  setAdmissionGlobalLimit(limit: number): this {
+    this.streamOptions.admissionGlobalLimit = limit;
+    return this;
   }
 
   setHeartbeat(intervalMs: number, timeoutMs: number): this {

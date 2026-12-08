@@ -384,6 +384,14 @@ twice is `InvalidOperation`.
 One end-to-end [deadline](../00-foundation/02-glossary.en.md#deadline) is fixed when
 terminal submit starts. This deadline applies across resolve, reservation,
 factory execution, and the whole Ready barrier.
+If the creation terminal (including the Store response to the Ready commit) is not
+settled by the deadline, the caller ends with `DeadlineExceeded` at the deadline and
+does not wait for the Store response. If a commit sent before the deadline is accepted
+after it, that caller's result does not change, and the authority and terminal record
+in the Store are neither rolled back nor rewritten. The Store authority decides whether
+the Actor was actually created, and later `Find` and create calls read the Store to
+find out (the same rule as a timeout not undoing remote work in
+[Submit and completion §9](../01-execution/01-submit-and-completion.en.md#9-request-completion--the-completion-race-and-timeout-budget)).
 
 The following .NET excerpt shows how the fluent call splits required and
 optional values.
@@ -506,8 +514,9 @@ An Actor record whose owner has ended (for example, by a forced termination) fol
 
 `GetOrCreate` returns the current incarnation as `Existing`, with no new
 reservation or callback execution, if a Ready Actor of the same type exists.
-If an Actor of the same type is Creating, it re-checks authority with bounded
-backoff until that state ends. Even if multiple processes concurrently call
+If an Actor of the same type is Creating or being destroyed, it re-checks authority with bounded
+backoff until that state ends. Once the destroy ends and the authority is gone, it competes to create a
+new incarnation within the remaining deadline. Even if multiple processes concurrently call
 `GetOrCreate` for the same ActorId, only the caller whose Location Store
 [reservation](../00-foundation/02-glossary.en.md#reservation-id) CAS succeeds owns
 the creation execution.
@@ -549,7 +558,11 @@ a successful destroy.
 
 The framework proceeds with destroy in the following order.
 
-1. Closes new payload admission.
+1. Closes new payload admission and changes the Actor authority record in the Location
+   Store to `Closing`. This change is a single CAS that preserves the current
+   `objectGeneration` and owner. Other nodes observe through this state that a destroy is
+   in progress (the `GetOrCreate` wait is in [§6.5](#65-the-difference-between-create-and-getorcreate); the `Create` result is
+   the `Closing` row of the result table in [Location runtime §7](../05-location-relocation/01-location-runtime.en.md#7-creating-an-actor-or-user-spot)).
 2. Cleans up in-progress lifecycle work.
 3. Removes the session binding.
 4. Removes location ownership and the registry entry.
@@ -557,11 +570,50 @@ The framework proceeds with destroy in the following order.
 | State | Destroy result |
 |---|---|
 | That incarnation no longer exists. | Returns idempotent `false`. |
+| A destroy of that incarnation is in progress. | When called on the owner node, joins the in-progress destroy's terminal and receives the same result. When called on another node, follows the result-observation table below. |
 | A different generation of the same ActorId exists. | Ends with `InvalidOperation`. |
 | The Actor is sealed for a move. | Ends with `Unavailable`. |
 
 The framework doesn't re-find the current `ActorRef` and terminate a new
 incarnation.
+
+**When an Actor calls destroy on itself from its own handler turn, the call returns once that
+incarnation's termination is accepted (the step 1 `Closing` CAS succeeded).** The owner runs steps 2
+through 4 after that turn ends. This keeps the turn from waiting on its own termination. The owner
+settles success or failure of steps 2 through 4 on that incarnation's destroy terminal, and later
+destroy calls for the same incarnation join that terminal and receive its result, as the table above
+states. If a remaining step fails, the authority stays `Closing` and takes no new work, and releasing
+the record follows [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas).
+
+**If the step 1 `Closing` CAS fails, that destroy ends with that failure and the incarnation returns
+to its state before the destroy.** The authority stays `Ready` and the Actor keeps taking new work. The
+admission and teardown marking this attempt closed are rolled back, and a later destroy call for the same
+incarnation doesn't join this failure; it starts a new attempt from step 1. Calls that joined before the
+attempt was rolled back receive the same failure.
+
+Only the Actor's owner node runs a destroy. When destroy is called on a node that isn't the owner,
+that node sends command 27 `actorDestroy`
+([wire command table](../02-channel-transport/06-wire-protocol.en.md#3-command-space)) to the owner the
+authority record names. This command is an infrastructure command with no reply. Its body is `correlation` and the actor
+route fence carrying the `ActorRef`'s ActorId, generation, and owner fence (`actorDestroy` in the normative schema). The owner starts the destroy above for the received incarnation, or
+joins the destroy of the same incarnation if one is in progress. A different generation or a sealed
+Actor is handled as in the table above.
+
+The calling node doesn't wait for a reply from the owner; it observes the terminal through the authority
+in the Location Store. The result is decided by the authority read before sending the command and the
+observation after it.
+
+| Observation | Result |
+|---|---|
+| The authority read before sending already has a different generation. | Doesn't send the command; ends with `InvalidOperation`. |
+| The authority read before sending is sealed. | Doesn't send the command; ends with `Unavailable`. |
+| After sending, the authority of that generation is gone or changes to a larger generation. | Ends with `true`. Generations never go back, so the destroy of that incarnation has finished. |
+| The authority of that generation remains until the deadline. | Ends with the call's existing deadline result. The reason for an owner's destroy failure isn't relayed because there's no reply. |
+
+The calling node doesn't delete the authority of an Actor whose owner is alive — the owner is the single
+owner of the destroy steps. An Actor record with no owner, or whose owner lease has ended, follows the
+release rule of [Location runtime §6.1](../05-location-relocation/01-location-runtime.en.md#61-read-and-cas).
+That rule also releases a record whose owner ended after the destroy reached `Closing`.
 
 ## 7. Session Binding
 
@@ -702,7 +754,10 @@ Gate, Yield, Actor-claim, and self-request observations reference
   `OperationId` receives the same semantic result as the first attempt
   (`Created`, `Rejected`, `Failed` and the optional reply) within 5 minutes
   after the original deadline, and after that is re-created through a new
-  reservation when no Ready authority exists.
+  reservation when no Ready authority exists. When the first caller ended with
+  `DeadlineExceeded` at the deadline and the terminal was accepted afterwards, the
+  resend receives the stored terminal's result, which can differ from the first
+  result (`DeadlineExceeded` is not a terminal record).
 - After `Rejected` or `Failed`, `Find` doesn't find the Actor and the reserved
   capacity is returned.
 - A durable lifecycle operation (Actor create/join, session bind) follows the

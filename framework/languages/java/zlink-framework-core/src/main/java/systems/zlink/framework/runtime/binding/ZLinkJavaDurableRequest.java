@@ -6,16 +6,18 @@ import systems.zlink.contracts.sockets.ConnectionAttemptState;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerAdmissionExpectation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerRouteObservation;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry.Operation;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.BiConsumer;
@@ -41,17 +43,28 @@ public final class ZLinkJavaDurableRequest<T> {
                 BiConsumer<T, Throwable> terminal);
     }
 
+    @FunctionalInterface
+    interface ProgressSubmit<T> {
+        CompletionStage<?> apply(
+                List<byte[]> frames,
+                Duration remaining,
+                CompletableFuture<Void> admission,
+                BiConsumer<T, Throwable> terminal,
+                ZLinkServiceRequestProgress progress);
+    }
+
     private static final CompletionStage<Void> SUBMITTING = CompletableFuture.completedStage(null);
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaDurableRequest.class.getName());
     private final Supplier<List<byte[]>> prepare;
-    private final Submit<T> submit;
+    private final ProgressSubmit<T> submit;
     private final Supplier<PeerRouteObservation> route;
     private final Function<Runnable, CompletionStage<Void>> owner;
     private final ZLinkServiceOperationRegistry operations;
-    private final UUID id;
+    private final Operation<?> caller;
     private final BiConsumer<T, Throwable> terminal;
     private final CompletableFuture<Void> admission;
     private final Supplier<List<ConnectionAttempt>> connections;
+    private final ZLinkTelemetryOwner.Host telemetryHost;
     private Map<Long, Long> baseline;
     private PeerAdmissionExpectation baselineExpectation;
     private CompletionStage<?> pending;
@@ -60,14 +73,16 @@ public final class ZLinkJavaDurableRequest<T> {
 
     private ZLinkJavaDurableRequest(
             Supplier<List<byte[]>> prepare,
-            Submit<T> submit,
+            ProgressSubmit<T> submit,
             Supplier<PeerRouteObservation> route,
             Function<Runnable, CompletionStage<Void>> owner,
             ZLinkServiceOperationRegistry operations,
-            UUID id,
+            Operation<?> caller,
             BiConsumer<T, Throwable> terminal,
             CompletableFuture<Void> admission,
-            Supplier<List<ConnectionAttempt>> connections) {
+            Supplier<List<ConnectionAttempt>> connections,
+            ZLinkTelemetryOwner.Host telemetryHost) {
+        this.telemetryHost = telemetryHost;
         this.connections = connections;
         this.admission = admission;
         this.prepare = prepare;
@@ -75,7 +90,7 @@ public final class ZLinkJavaDurableRequest<T> {
         this.route = route;
         this.owner = owner;
         this.operations = operations;
-        this.id = id;
+        this.caller = caller;
         this.terminal = terminal;
     }
 
@@ -129,8 +144,33 @@ public final class ZLinkJavaDurableRequest<T> {
             ZLinkServiceOperationRegistry operations,
             CompletableFuture<Void> requestAdmission,
             Supplier<List<ConnectionAttempt>> connections) {
-        UUID id = ZLinkServiceOperationIds.next();
-        var caller = operations.<T>prepareOperation(id);
+        return request(
+                prepare,
+                (frames, remaining, admission, terminal, progress) ->
+                        submit.apply(frames, remaining, admission, terminal),
+                route,
+                observe,
+                owner,
+                timeout,
+                operations,
+                requestAdmission,
+                connections,
+                ZLinkServiceOperationRegistry.prepareOperation(ZLinkServiceOperationIds.next()),
+                null);
+    }
+
+    static <T> CompletionStage<T> request(
+            Supplier<List<byte[]>> prepare,
+            ProgressSubmit<T> submit,
+            Supplier<PeerRouteObservation> route,
+            BiFunction<Runnable, Runnable, AutoCloseable> observe,
+            Function<Runnable, CompletionStage<Void>> owner,
+            Duration timeout,
+            ZLinkServiceOperationRegistry operations,
+            CompletableFuture<Void> requestAdmission,
+            Supplier<List<ConnectionAttempt>> connections,
+            Operation<T> caller,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         if (requestAdmission != null)
             caller.whenComplete(
                     (reply, failure) -> {
@@ -138,10 +178,10 @@ public final class ZLinkJavaDurableRequest<T> {
                         else requestAdmission.completeExceptionally(failure);
                     });
         operations.<T>submitTerminal(
-                id,
+                caller.id(),
                 timeout,
                 terminal -> {
-                    start(
+                    attempt(
                             prepare,
                             submit,
                             route,
@@ -149,10 +189,11 @@ public final class ZLinkJavaDurableRequest<T> {
                             observe,
                             owner,
                             operations,
-                            id,
+                            caller,
                             terminal,
                             requestAdmission,
-                            caller);
+                            () -> {},
+                            telemetryHost);
                     return null;
                 },
                 ignored -> {},
@@ -160,51 +201,25 @@ public final class ZLinkJavaDurableRequest<T> {
         return caller;
     }
 
-    static <T> CompletionStage<?> start(
-            Supplier<List<byte[]>> prepare,
-            Submit<T> submit,
-            Supplier<PeerRouteObservation> route,
-            Supplier<List<ConnectionAttempt>> connections,
-            BiFunction<Runnable, Runnable, AutoCloseable> observe,
-            Function<Runnable, CompletionStage<Void>> owner,
-            ZLinkServiceOperationRegistry operations,
-            UUID id,
-            BiConsumer<T, Throwable> terminal,
-            CompletableFuture<Void> admission,
-            CompletionStage<?> caller) {
-        return attempt(
-                prepare,
-                submit,
-                route,
-                connections,
-                observe,
-                owner,
-                operations,
-                id,
-                terminal,
-                admission,
-                caller,
-                () -> {});
-    }
-
     static <T> CompletionStage<?> attempt(
             Supplier<List<byte[]>> prepare,
-            Submit<T> submit,
+            ProgressSubmit<T> submit,
             Supplier<PeerRouteObservation> route,
             Supplier<List<ConnectionAttempt>> connections,
             BiFunction<Runnable, Runnable, AutoCloseable> observe,
             Function<Runnable, CompletionStage<Void>> owner,
             ZLinkServiceOperationRegistry operations,
-            UUID id,
+            Operation<?> caller,
             BiConsumer<T, Throwable> terminal,
             CompletableFuture<Void> admission,
-            CompletionStage<?> caller,
-            Runnable abandon) {
+            Runnable abandon,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         // A new request reads the observer's published route without entering its lane.
         // Only requests that need to wait allocate an observer and capture failure history.
         if (route.get().ready()) {
-            if (submit(prepare, submit, operations, id, terminal, admission) != null) return caller;
-            if (!operations.isPending(id)) {
+            if (submit(prepare, submit, operations, caller, terminal, admission) != null)
+                return caller;
+            if (!operations.isPending(caller.id())) {
                 abandon.run();
                 return caller;
             }
@@ -217,26 +232,26 @@ public final class ZLinkJavaDurableRequest<T> {
                 observe,
                 owner,
                 operations,
-                id,
+                caller,
                 terminal,
                 admission,
-                caller,
-                abandon);
+                abandon,
+                telemetryHost);
     }
 
     private static <T> CompletionStage<?> waitForAdmission(
             Supplier<List<byte[]>> prepare,
-            Submit<T> submit,
+            ProgressSubmit<T> submit,
             Supplier<PeerRouteObservation> route,
             Supplier<List<ConnectionAttempt>> connections,
             BiFunction<Runnable, Runnable, AutoCloseable> observe,
             Function<Runnable, CompletionStage<Void>> owner,
             ZLinkServiceOperationRegistry operations,
-            UUID id,
+            Operation<?> caller,
             BiConsumer<T, Throwable> terminal,
             CompletableFuture<Void> admission,
-            CompletionStage<?> caller,
-            Runnable abandon) {
+            Runnable abandon,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         var request =
                 new ZLinkJavaDurableRequest<>(
                         prepare,
@@ -244,22 +259,23 @@ public final class ZLinkJavaDurableRequest<T> {
                         route,
                         owner,
                         operations,
-                        id,
+                        caller,
                         terminal,
                         admission,
-                        connections);
+                        connections,
+                        telemetryHost);
         request.abandon = abandon;
         caller.whenComplete((reply, failure) -> request.post(request::release));
         request.post(
                 () -> {
-                    if (!operations.isPending(id)) return;
+                    if (!operations.isPending(caller.id())) return;
                     request.attempt();
-                    if (!operations.isPending(id) || request.pending != null) return;
+                    if (!operations.isPending(caller.id()) || request.pending != null) return;
                     request.observation =
                             observe.apply(
                                     () -> request.post(request::attempt),
                                     () -> request.post(request::endTarget));
-                    if (!operations.isPending(id)) request.release();
+                    if (!operations.isPending(caller.id())) request.release();
                     else request.attempt();
                 });
         return caller;
@@ -270,15 +286,16 @@ public final class ZLinkJavaDurableRequest<T> {
             owner.apply(action)
                     .whenComplete(
                             (ignored, failure) -> {
-                                if (failure != null) operations.completeExceptionally(id, failure);
+                                if (failure != null)
+                                    operations.completeExceptionally(caller.id(), failure);
                             });
         } catch (RuntimeException failure) {
-            operations.completeExceptionally(id, failure);
+            operations.completeExceptionally(caller.id(), failure);
         }
     }
 
     private void attempt() {
-        if (!operations.isPending(id) || pending != null) return;
+        if (!operations.isPending(caller.id()) || pending != null) return;
         var currentRoute = route.get();
         var current =
                 baseline == null && currentRoute.ready()
@@ -338,24 +355,26 @@ public final class ZLinkJavaDurableRequest<T> {
         }
         // Mark the operation before submit: a synchronous terminal must not abandon its frames.
         pending = SUBMITTING;
-        pending = submit(prepare, submit, operations, id, terminal, admission);
-        if (pending == null && !operations.isPending(id)) release();
+        pending = submit(prepare, submit, operations, caller, terminal, admission);
+        if (pending == null && !operations.isPending(caller.id())) release();
     }
 
     private static <T> CompletionStage<?> submit(
             Supplier<List<byte[]>> prepare,
-            Submit<T> submit,
+            ProgressSubmit<T> submit,
             ZLinkServiceOperationRegistry operations,
-            UUID id,
+            Operation<?> caller,
             BiConsumer<T, Throwable> terminal,
             CompletableFuture<Void> admission) {
-        Duration remaining = operations.remainingTimeout(id);
-        if (remaining.isZero() || !operations.isPending(id)) return null;
+        Duration remaining = operations.remainingTimeout(caller.id());
+        if (remaining.isZero() || !operations.isPending(caller.id())) return null;
+        var progress = caller.requestProgress();
+        progress.peerAdmitted();
         try {
             List<byte[]> frames = prepare.get();
             if (frames == null) return null;
-            remaining = operations.remainingTimeout(id);
-            if (remaining.isZero() || !operations.isPending(id)) return null;
+            remaining = operations.remainingTimeout(caller.id());
+            if (remaining.isZero() || !operations.isPending(caller.id())) return null;
             // §5: after this binding operation starts, route changes cannot resubmit it.
             return Objects.requireNonNull(
                     submit.apply(
@@ -365,7 +384,8 @@ public final class ZLinkJavaDurableRequest<T> {
                             (reply, failure) ->
                                     terminal.accept(
                                             reply,
-                                            failure == null ? null : terminalFailure(failure))),
+                                            failure == null ? null : terminalFailure(failure)),
+                            progress),
                     "binding request");
         } catch (RuntimeException failure) {
             terminal.accept(null, terminalFailure(failure));
@@ -400,7 +420,12 @@ public final class ZLinkJavaDurableRequest<T> {
             try {
                 observation.close();
             } catch (Exception failure) {
-                LOGGER.log(Level.WARNING, "durable request observer cleanup failed", failure);
+                ZLinkTelemetryOwner.log(
+                        telemetryHost,
+                        LOGGER,
+                        Level.WARNING,
+                        () -> "durable request observer cleanup failed",
+                        failure);
             }
             observation = null;
         }

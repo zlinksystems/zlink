@@ -4,10 +4,10 @@ import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 
 import java.util.Objects;
 
-final class ZLinkOpaqueRecordKey {
+public final class ZLinkOpaqueRecordKey {
     private ZLinkOpaqueRecordKey() {}
 
-    static ZLinkStoreKey of(String record, String... segments) {
+    public static ZLinkStoreKey of(String record, String... segments) {
         StringBuilder preimage = new StringBuilder(requireSegment(record, "record"));
         for (int index = 0; index < segments.length; index++) {
             preimage.append('\0')

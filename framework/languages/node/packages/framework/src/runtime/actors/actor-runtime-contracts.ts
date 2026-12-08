@@ -11,9 +11,17 @@ import type {
   ZLinkMessageSerializer
 } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
-import type { ZLinkBackendMeshNode, ZLinkMeshCompletionTable } from '../backend';
+import type {
+  ZLinkBackendActorRef,
+  ZLinkBackendMeshNode,
+  ZLinkMeshCompletionTable
+} from '../backend';
 import type { ZLinkLocationLifecycle } from '../locations';
-import type { ZLinkActorRuntimeState } from './actor-runtime-state';
+import type {
+  ZLinkActorDestroyOperation,
+  ZLinkActorRuntimeState,
+  ZLinkRemoteBoundSessionTarget
+} from './actor-runtime-state';
 import type { ZLinkActorTransferRegistry } from './actor-transfer-registry';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { ZLinkActivationAdmission } from '../activation-admission';
@@ -41,6 +49,10 @@ export interface ZLinkActorManagerOptions {
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly nativeActorNode?: ZLinkBackendMeshNode;
   readonly nativeActorNodeProvider?: () => ZLinkBackendMeshNode | undefined;
+  readonly projectBoundSession?: (
+    actor: ZLinkBackendActorRef,
+    meshName: string | undefined
+  ) => ZLinkRemoteBoundSessionTarget | null | undefined;
   readonly nativeActorCompletionTableProvider?: () => ZLinkMeshCompletionTable | undefined;
   readonly actorCreatedNodeRidProvider?: () => RoutingId | undefined;
   readonly actorRefResolver?: ZLinkActorRuntimeLocationLookup;
@@ -51,11 +63,12 @@ export interface ZLinkActorManagerOptions {
     signal?: AbortSignal
   ) => Promise<ZLinkActorCreateResponse | undefined>;
   readonly discardActorActivation?: (actor: ZLinkActor, error: unknown) => void;
-  readonly actorDestroyedCleanup?: (actorId: string) => void;
+  readonly actorDestroyedCleanup?: (actorId: string) => void | Promise<void>;
   readonly terminateActorActivation?: (
     actor: ZLinkActor,
+    publishClosing: () => Promise<void>,
     terminal: () => Promise<void>
-  ) => Promise<void>;
+  ) => ZLinkActorDestroyOperation;
   readonly publishActorAuthority?: (
     actorType: string,
     actorRef: ActorRef,
@@ -70,6 +83,7 @@ export interface ZLinkActorManagerOptions {
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;
   readonly admission?: ZLinkRuntimeAdmissionGate;
   readonly activationAdmission?: ZLinkActivationAdmission;
+  readonly remoteDestroy?: (actor: ActorRef, signal?: AbortSignal) => Promise<boolean>;
   readonly placementCreate?: (
     actorId: string,
     actorType: string,
@@ -103,6 +117,7 @@ export interface ZLinkActorJoinCoordinator {
    */
   beginDeferredJoin?(actor: ZLinkActor, state: ZLinkActorRuntimeState): void;
   abortDeferredJoin?(actor: ZLinkActor, state: ZLinkActorRuntimeState): Promise<void>;
+  onAcceptedJoinCompletionFailure?(actor: ZLinkActor, error: unknown): void;
   joinSpot(
     actor: ZLinkActor,
     state: ZLinkActorRuntimeState,

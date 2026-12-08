@@ -1,10 +1,13 @@
 package systems.zlink.framework.runtime.internal.locations;
 
 import systems.zlink.framework.locations.*;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -53,6 +56,11 @@ public interface ZLinkLocationRepository {
 
     CompletionStage<ZLinkLocationPage<ZLinkFanoutPublisherDescriptor>> listFanoutPublishers(
             String channelName, ZLinkPageRequest page);
+
+    /** Completes any persistent format conversion required before startup writes. */
+    default CompletionStage<Void> convertStoreFormat(ZLinkStoreCancellation cancellation) {
+        return CompletableFuture.completedFuture(null);
+    }
 
     CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(String ownerId, Duration leaseTtl);
 
@@ -157,10 +165,80 @@ public interface ZLinkLocationRepository {
             ZLinkAggregatePrepareRequest request, ZLinkStoreCancellation cancellation);
 
     CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
-            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation);
+            ZLinkAggregateFence fence,
+            List<ZLinkRelocationReplyRow> acceptedReplies,
+            ZLinkStoreCancellation cancellation,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion);
+
+    default CompletionStage<ZLinkRelocationReplyRow> updateRelocationReply(
+            ZLinkRelocationReplyRow update, ZLinkStoreCancellation cancellation) {
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException("relocation reply rows are not supported"));
+    }
+
+    default CompletionStage<Optional<ZLinkRelocationReplyRow>> readRelocationReply(
+            UUID relocationId,
+            ZLinkRelocationReplyRow.Source source,
+            String operationId,
+            ZLinkStoreCancellation cancellation) {
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException("relocation reply rows are not supported"));
+    }
+
+    default CompletionStage<List<ZLinkRelocationReplyRow.Stored>> readActiveRelocationReplies(
+            UUID relocationId, ZLinkStoreCancellation cancellation) {
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException("relocation reply scan is not supported"));
+    }
+
+    default CompletionStage<List<ZLinkRelocationReplyRow>> readPendingRelocationReplies(
+            UUID relocationId, ZLinkStoreCancellation cancellation) {
+        return readActiveRelocationReplies(relocationId, cancellation)
+                .thenApply(
+                        rows ->
+                                rows.stream()
+                                        .map(ZLinkRelocationReplyRow.Stored::row)
+                                        .filter(row -> row.state() == State.PENDING)
+                                        .toList());
+    }
 
     CompletionStage<ZLinkAggregateAbortResult> abortAggregate(
             ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation);
+
+    default CompletionStage<byte[]> sealAggregateInventory(
+            ZLinkAggregateFence fence,
+            List<ZLinkAggregateParticipant> participants,
+            ZLinkStoreCancellation cancellation) {
+        if (this instanceof systems.zlink.framework.locationprovider.ZLinkLocationStore provider) {
+            return new ZLinkAggregateInventoryStore(provider)
+                    .store(fence, participants, cancellation::isCancellationRequested);
+        }
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException("aggregate inventory is not supported"));
+    }
+
+    default CompletionStage<List<ZLinkAggregateInventoryStore.StoredParticipant>>
+            readAggregateInventory(
+                    ZLinkAggregateFence fence, byte[] digest, ZLinkStoreCancellation cancellation) {
+        if (this instanceof systems.zlink.framework.locationprovider.ZLinkLocationStore provider) {
+            return new ZLinkAggregateInventoryStore(provider)
+                    .load(fence, -1, digest, cancellation::isCancellationRequested);
+        }
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException("aggregate inventory is not supported"));
+    }
+
+    default CompletionStage<Void> deleteAggregateInventory(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        if (this instanceof systems.zlink.framework.locationprovider.ZLinkLocationStore provider) {
+            return new ZLinkAggregateInventoryStore(provider)
+                    .delete(fence, cancellation::isCancellationRequested);
+        }
+        return CompletableFuture.failedFuture(
+                new UnsupportedOperationException("aggregate inventory is not supported"));
+    }
 
     /** Reads the private committed aggregate marker, if one exists. */
     default CompletionStage<Optional<ZLinkAggregateProgressSnapshot>> readAggregateProgress(

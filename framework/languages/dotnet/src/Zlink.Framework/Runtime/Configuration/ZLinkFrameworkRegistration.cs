@@ -49,6 +49,8 @@ internal sealed class ZLinkFrameworkRegistration
     public Dictionary<string, ZLinkChannelRegistration> Channels { get; } =
         new(StringComparer.Ordinal);
 
+    internal ZLinkAdmissionQueueConfiguration? AdmissionQueue { get; set; }
+
     public Dictionary<string, ZLinkStreamNodeRegistration> StreamNodes { get; } =
         new(StringComparer.Ordinal);
 
@@ -313,8 +315,40 @@ internal sealed class ZLinkChannelSubscriberCapabilityRegistration
     public ZLinkEndpointConnections ManualConnections { get; } = new();
 }
 
+internal sealed record ZLinkAuthenticationAdmissionOptions(
+    string? PacketName,
+    int Limit,
+    TimeSpan RetryDelay
+)
+{
+    public static ZLinkAuthenticationAdmissionOptions Default { get; } =
+        new(
+            null,
+            (int)Math.Min(int.MaxValue, 8L * Environment.ProcessorCount),
+            TimeSpan.FromMilliseconds(500)
+        );
+}
+
+internal sealed record ZLinkAdmissionQueueOptions(
+    bool Enabled = false,
+    string? Key = null,
+    string? PreviousKey = null,
+    int? GlobalLimit = null,
+    string? MeshName = null
+)
+{
+    public override string ToString() => nameof(ZLinkAdmissionQueueOptions);
+}
+
 internal sealed class ZLinkStreamNodeRegistration
 {
+    public ZLinkConnectTokenVerificationOptions ConnectTokenVerification { get; set; } = new();
+
+    public ZLinkAuthenticationAdmissionOptions AuthenticationAdmission { get; set; } =
+        ZLinkAuthenticationAdmissionOptions.Default;
+
+    public ZLinkAdmissionQueueOptions AdmissionQueue { get; set; } = new();
+
     public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(1);
     public TimeSpan HeartbeatTimeout { get; set; } = TimeSpan.FromSeconds(5);
     public TimeSpan IdleTimeout { get; set; } = TimeSpan.Zero;

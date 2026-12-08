@@ -1,3 +1,5 @@
+import { isIP } from 'node:net';
+import { ZLINK_MAX_SPOT_ID_BYTES } from '../Common/CoreTypes';
 import type {
   Type,
   ZLinkSpot,
@@ -5,9 +7,11 @@ import type {
   ZLinkStreamCompressionCodec
 } from '../../contracts';
 import { ZLinkConfigurationException } from './ConfigurationException';
+import { decodeAdmissionQueueKey } from './AdmissionQueueKey';
 import { copyRouteInternalState, markRouteTransportDeclared } from './RouteChannelInternalState';
 import type {
   ZLinkChannelOptions,
+  ZLinkConnectTokenVerificationOptions,
   ZLinkFrameworkRegistration,
   ZLinkFrameworkRegistrationOptions,
   ZLinkLocationRegistration,
@@ -20,6 +24,7 @@ import type { ZLinkNetworkOptions } from './Builders';
 import { normalizeEndpoint, parseEndpointHostPort } from './EndpointNotation';
 import {
   defaultWorkerMaxThreads,
+  nodeEffectiveProcessorCount,
   DEFAULT_STREAM_NODE_MAX_MESSAGE_SIZE,
   DEFAULT_STREAM_HEARTBEAT_INTERVAL_MS,
   DEFAULT_STREAM_HEARTBEAT_TIMEOUT_MS,
@@ -101,18 +106,149 @@ export function normalizeStreamLiveness(
   return { heartbeatIntervalMs, heartbeatTimeoutMs, idleTimeoutMs };
 }
 
+export function normalizeStreamAuthenticationAdmission(options: ZLinkStreamNodeOptions): {
+  readonly authenticationPacketName?: string;
+  readonly maxConcurrentAuthentications: number;
+  readonly authenticationRetryDelayMs: number;
+  readonly admissionQueueEnabled: boolean;
+  readonly admissionQueueKey?: string;
+  readonly admissionQueuePreviousKey?: string;
+  readonly admissionQueueMeshName?: string;
+  readonly admissionGlobalLimit?: number;
+} {
+  const authenticationPacketName = options.authenticationPacketName;
+  if (
+    authenticationPacketName !== undefined &&
+    (typeof authenticationPacketName !== 'string' || authenticationPacketName.trim().length === 0)
+  ) {
+    throw new ZLinkConfigurationException('STREAM authentication packet name is empty.');
+  }
+  const admissionQueueEnabled = options.admissionQueueEnabled;
+  if (admissionQueueEnabled !== undefined && typeof admissionQueueEnabled !== 'boolean') {
+    throw new ZLinkConfigurationException('STREAM admissionQueueEnabled must be a boolean.');
+  }
+  const enabled = admissionQueueEnabled === true;
+  const admissionQueueKey = enabled ? options.admissionQueueKey : undefined;
+  const admissionQueuePreviousKey = enabled ? options.admissionQueuePreviousKey : undefined;
+  const admissionQueueMeshName = enabled ? options.admissionQueueMeshName : undefined;
+  const admissionGlobalLimit = enabled ? options.admissionGlobalLimit : undefined;
+  if (enabled) {
+    if (authenticationPacketName === undefined) {
+      throw new ZLinkConfigurationException(
+        'STREAM authenticationPacketName is required when the admission queue is enabled.'
+      );
+    }
+    decodeAdmissionQueueKey(admissionQueueKey, 'admissionQueueKey');
+    if (admissionQueuePreviousKey !== undefined) {
+      decodeAdmissionQueueKey(admissionQueuePreviousKey, 'admissionQueuePreviousKey');
+    }
+  }
+  const upperBound = 2_147_483_647;
+  for (const [key, value] of [
+    ['maxConcurrentAuthentications', options.maxConcurrentAuthentications],
+    ['authenticationRetryDelayMs', options.authenticationRetryDelayMs],
+    ['admissionGlobalLimit', admissionGlobalLimit]
+  ] as const) {
+    if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > upperBound)) {
+      throw new ZLinkConfigurationException(`STREAM ${key} must be an integer in 1..2147483647.`);
+    }
+  }
+  return {
+    authenticationPacketName,
+    maxConcurrentAuthentications:
+      options.maxConcurrentAuthentications ??
+      Math.min(Number(nodeEffectiveProcessorCount()) * 8, upperBound),
+    authenticationRetryDelayMs: options.authenticationRetryDelayMs ?? 500,
+    admissionQueueEnabled: enabled,
+    admissionQueueKey,
+    admissionQueuePreviousKey,
+    admissionQueueMeshName,
+    admissionGlobalLimit
+  };
+}
+
+function normalizeConnectTokenVerification(
+  stream: ZLinkStreamNodeOptions
+): ZLinkConnectTokenVerificationOptions | undefined {
+  const options = stream.connectTokenVerification;
+  if (options?.enabled !== true) return undefined;
+
+  const { key, previousKey, protocolId, spotAddress } = options;
+  if (
+    !(key instanceof Uint8Array) ||
+    key.length !== 32 ||
+    (previousKey !== undefined &&
+      (!(previousKey instanceof Uint8Array) || previousKey.length !== 32)) ||
+    typeof protocolId !== 'bigint' ||
+    BigInt.asUintN(64, protocolId) !== protocolId ||
+    typeof spotAddress !== 'string' ||
+    !isCanonicalSpotAddress(spotAddress)
+  ) {
+    throw new ZLinkConfigurationException('Invalid STREAM connect token verification settings.');
+  }
+  if (stream.authenticationPacketName === undefined) {
+    throw new ZLinkConfigurationException(
+      'STREAM authenticationPacketName is required for connect token verification.'
+    );
+  }
+  return {
+    enabled: true,
+    key: Uint8Array.from(key),
+    previousKey: previousKey === undefined ? undefined : Uint8Array.from(previousKey),
+    protocolId,
+    spotAddress
+  };
+}
+
+function isCanonicalSpotAddress(address: string): boolean {
+  const parts = /^(\[[^\]]+\]|[^:]+):([1-9][0-9]{0,4})$/.exec(address);
+  if (parts === null || parts[0] !== address || Number(parts[2]) > 65535) return false;
+  const host = parts[1]!;
+  if (!host.startsWith('[')) return isIP(host) === 4;
+  const ip = host.slice(1, -1);
+  if (isIP(ip) !== 6 || ip.includes('%')) return false;
+  if (ip.startsWith('::ffff:') && isIP(ip.slice(7)) === 4) return true;
+  const canonical = new URL(`http://${host}`).hostname;
+  return !canonical.startsWith('[::ffff:') && canonical === host;
+}
+
 export function toStreamNodeMap(
   streamNodes: ZLinkFrameworkRegistrationOptions['streamNodes'],
   network: ZLinkNetworkOptions
 ): Map<string, ZLinkStreamNodeOptions> {
+  let hostAdmission: ReturnType<typeof normalizeStreamAuthenticationAdmission> | undefined;
   return new Map(
     Object.entries(streamNodes ?? {}).map(([name, streamNode]) => {
       const normalized = normalizeListener(streamNode, network);
+      const admission = normalizeStreamAuthenticationAdmission(streamNode);
+      const connectTokenVerification = normalizeConnectTokenVerification(streamNode);
+      if (admission.admissionQueueEnabled && (name.length === 0 || Buffer.byteLength(name) > 255)) {
+        throw new ZLinkConfigurationException(
+          'STREAM registration name must be 1 to 255 UTF-8 bytes when admission queue is enabled.'
+        );
+      }
+      hostAdmission ??= admission;
+      if (
+        hostAdmission.authenticationPacketName !== admission.authenticationPacketName ||
+        hostAdmission.maxConcurrentAuthentications !== admission.maxConcurrentAuthentications ||
+        hostAdmission.authenticationRetryDelayMs !== admission.authenticationRetryDelayMs ||
+        hostAdmission.admissionQueueEnabled !== admission.admissionQueueEnabled ||
+        hostAdmission.admissionQueueKey !== admission.admissionQueueKey ||
+        hostAdmission.admissionQueuePreviousKey !== admission.admissionQueuePreviousKey ||
+        hostAdmission.admissionQueueMeshName !== admission.admissionQueueMeshName ||
+        hostAdmission.admissionGlobalLimit !== admission.admissionGlobalLimit
+      ) {
+        throw new ZLinkConfigurationException(
+          'STREAM authentication admission settings must match across the host.'
+        );
+      }
       return [
         name,
         {
           ...normalized,
           ...normalizeStreamLiveness(streamNode),
+          ...admission,
+          ...(connectTokenVerification === undefined ? {} : { connectTokenVerification }),
           maxMessageSize: streamNode.maxMessageSize ?? DEFAULT_STREAM_NODE_MAX_MESSAGE_SIZE
         }
       ];
@@ -456,4 +592,46 @@ export function normalizeLocationRegistration(
     relocationStoreInstance: value?.relocationStoreInstance,
     options: value?.options === undefined ? {} : { ...value.options }
   };
+}
+
+export function resolveSpotNodeObjectRole(
+  spotNode: ZLinkSpotNodeOptions
+): 'none' | 'client' | 'server' {
+  if (spotNode.objectRole !== undefined) return spotNode.objectRole;
+  const hasLegacyObjectFactories =
+    (spotNode.spotFactories?.length ?? 0) > 0 ||
+    Object.keys(spotNode.instanceSpotFactories ?? {}).length > 0 ||
+    (spotNode.actorFactories instanceof Map
+      ? spotNode.actorFactories.size
+      : Object.keys(spotNode.actorFactories ?? {}).length) > 0;
+  return hasLegacyObjectFactories ? 'server' : 'none';
+}
+
+export const admissionQueueSpotType = '$zlink.AdmissionQueue';
+
+export function selectAdmissionQueueMesh(
+  stream: ZLinkStreamNodeOptions | undefined,
+  meshes: ReadonlyMap<string, ZLinkSpotNodeOptions>
+): { readonly meshName: string; readonly spotId: string } | undefined {
+  if (stream?.admissionQueueEnabled !== true) return undefined;
+  if (meshes.size === 0) {
+    throw new ZLinkConfigurationException('STREAM admission queue requires a MeshNode.');
+  }
+  const meshName =
+    stream.admissionQueueMeshName ?? (meshes.size === 1 ? meshes.keys().next().value : undefined);
+  if (meshName === undefined) {
+    throw new ZLinkConfigurationException(
+      'Mesh selection is required for the STREAM admission queue.'
+    );
+  }
+  if (!meshes.has(meshName)) {
+    throw new ZLinkConfigurationException(
+      'STREAM admissionQueueMeshName must select a registered MeshNode.'
+    );
+  }
+  const spotId = `$zlink.admission-queue/${meshName}`;
+  if (Buffer.byteLength(spotId) > ZLINK_MAX_SPOT_ID_BYTES) {
+    throw new ZLinkConfigurationException('STREAM admission queue SpotId is too long.');
+  }
+  return { meshName, spotId };
 }

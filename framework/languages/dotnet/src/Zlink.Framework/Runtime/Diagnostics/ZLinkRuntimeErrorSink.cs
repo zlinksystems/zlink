@@ -40,6 +40,12 @@ internal sealed class ZLinkRuntimeErrorSink : IZLinkRuntimeFailureReporter, IDis
         NotifyUnhandledCallbackException(exception);
     }
 
+    internal Action<Exception>? CaptureUnhandledCallbackReporter()
+    {
+        var callback = _unhandledCallbackException;
+        return callback is null ? null : exception => Notify(callback, exception);
+    }
+
     /// <summary>
     /// Binds runtime task failure reporting to the current generation's subscribers, so a
     /// report that follows this generation's cleanup still reaches them.
@@ -50,11 +56,7 @@ internal sealed class ZLinkRuntimeErrorSink : IZLinkRuntimeFailureReporter, IDis
         return (taskName, exception) =>
         {
             ZLinkFrameworkDebugLog.TaskFailure(taskName, exception);
-            try
-            {
-                callback?.Invoke(exception);
-            }
-            catch { }
+            Notify(callback, exception);
         };
     }
 
@@ -69,11 +71,7 @@ internal sealed class ZLinkRuntimeErrorSink : IZLinkRuntimeFailureReporter, IDis
                 _processFailure(exception);
             }
             catch { }
-            try
-            {
-                callback?.Invoke(exception);
-            }
-            catch { }
+            Notify(callback, exception);
         };
     }
 
@@ -87,9 +85,14 @@ internal sealed class ZLinkRuntimeErrorSink : IZLinkRuntimeFailureReporter, IDis
     {
         if (Volatile.Read(ref _disposed) != 0)
             return;
+        Notify(_unhandledCallbackException, exception);
+    }
+
+    private static void Notify(Action<Exception>? callback, Exception exception)
+    {
         try
         {
-            _unhandledCallbackException?.Invoke(exception);
+            callback?.Invoke(exception);
         }
         catch { }
     }

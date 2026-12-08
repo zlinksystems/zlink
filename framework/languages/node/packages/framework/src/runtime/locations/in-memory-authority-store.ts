@@ -1,3 +1,19 @@
+import {
+  adjustCapacity,
+  capacityAvailable,
+  capacityKey,
+  emptyCapacityRecord,
+  projectCapacity,
+  type CapacityRecord
+} from './placement-capacity';
+import { isDeepStrictEqual } from 'node:util';
+import {
+  commitAuthorityRelocation,
+  encodeAuthorityAggregate,
+  replaceAuthorityRelocationAttempt,
+  standaloneActorOwnerChange
+} from './authority-relocation-record';
+import { selectRelocationRepresentativeAuthorityKey } from './authority-key-codec';
 import { sameAuthorityIncarnation, type ZLinkDiscardedAuthorityFence } from './lifecycle-runtime';
 import { routingIdsEqual } from '../routing-id';
 import {
@@ -31,6 +47,7 @@ import type {
   ZLinkAuthorityStoreVersion,
   ZLinkCapacityVector,
   ZLinkLocationOwnerToken,
+  ZLinkMeshNodeDescriptor,
   ZLinkMeshNodeDescriptorKey,
   ZLinkObjectAbortRequest,
   ZLinkObjectAbortResult,
@@ -48,10 +65,8 @@ import type {
   ZLinkPlacementAllocation
 } from './internal-location-contracts';
 import { encodeAuthorityKey } from './authority-key-codec';
-import {
-  ZLinkOwnerLeaseReleaseDelay,
-  ownerLeaseReleaseDelayScope
-} from './owner-lease-release-delay';
+import { requireDisabledCreationPolicy } from './ended-authority-creation-policy';
+import { ZLinkOwnerLeaseReleaseDelay } from './owner-lease-release-delay';
 import { creationTerminalPreimage } from './opaque-record-key';
 import {
   ServiceRelocationAuthorityPayloadCodec,
@@ -59,6 +74,7 @@ import {
 } from '../foundation/service-relocation-runtime';
 import { decodeServiceReadySpotAuthority } from '../foundation/service-authority-payload-codec';
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
+import { projectRelocationAuthorityPayload } from './authority-payload-projection';
 import { ZLinkSpotKind } from '../../contracts';
 
 const MAX_GENERATION = 0x7fff_ffff_ffff_ffffn;
@@ -68,6 +84,7 @@ const MAX_U64 = UINT64_MAX;
 const relocationAuthorityCodec = new ServiceRelocationAuthorityPayloadCodec();
 
 export interface ZLinkInMemoryAuthorityValidation {
+  readMeshNode?(key: ZLinkMeshNodeDescriptorKey): ZLinkMeshNodeDescriptor | undefined;
   isOwnerLive(owner: ZLinkLocationOwnerToken): boolean;
   isTargetLive(
     descriptor: ZLinkMeshNodeDescriptorKey,
@@ -75,13 +92,6 @@ export interface ZLinkInMemoryAuthorityValidation {
     owner: ZLinkLocationOwnerToken,
     generationTransition?: 'preserve'
   ): boolean;
-  placementCapacityAvailable?(
-    descriptor: ZLinkMeshNodeDescriptorKey,
-    requested: ZLinkCapacityVector,
-    currentReserved: ZLinkCapacityVector,
-    currentActive: ZLinkCapacityVector
-  ): boolean;
-  identityClaimed?(authorityKey: string): boolean;
 }
 
 interface AuthorityRow {
@@ -119,8 +129,7 @@ export class ZLinkInMemoryAuthorityStore {
   >();
   private readonly operationTerminals = new Map<string, ZLinkCreationTerminalRecord>();
   private readonly aggregates = new Map<string, AggregateRecord>();
-  private readonly activeCapacity = new Map<string, number>();
-  private readonly pendingCapacity = new Map<string, number>();
+  private readonly capacities = new Map<string, CapacityRecord>();
   private storeVersion = 0n;
   private objectGeneration = 0n;
   private ownerGeneration = 0n;
@@ -140,12 +149,7 @@ export class ZLinkInMemoryAuthorityStore {
   ): Promise<ZLinkAuthorityReadResult> {
     signal?.throwIfAborted();
     const value = requireText(key.value, 'authority key');
-    const releaseDelayScope = ownerLeaseReleaseDelayScope.authority(value);
-    const releaseDelayObservation = this.ownerLeaseReleaseDelay.observation(releaseDelayScope);
-    const result = this.read(value);
-    if (result.kind === 'missing')
-      this.ownerLeaseReleaseDelay.clearIfUnchanged(releaseDelayScope, releaseDelayObservation);
-    return result;
+    return this.read(value);
   }
 
   async compareExchangeAuthority(
@@ -163,13 +167,6 @@ export class ZLinkInMemoryAuthorityStore {
       row.snapshot.allocation.state !== 'active' ||
       row.snapshot.storeVersion.value !== expectedStoreVersion.value
     ) {
-      if (row === undefined) {
-        const releaseDelayScope = ownerLeaseReleaseDelayScope.authority(keyValue);
-        this.ownerLeaseReleaseDelay.clearIfUnchanged(
-          releaseDelayScope,
-          this.ownerLeaseReleaseDelay.observation(releaseDelayScope)
-        );
-      }
       return { kind: 'conflict', current: this.read(keyValue) };
     }
 
@@ -179,17 +176,16 @@ export class ZLinkInMemoryAuthorityStore {
       }
       const nextVersion = this.tryNextStoreVersion();
       if (nextVersion === undefined) return { kind: 'generationExhausted' };
-      this.adjustCapacity(this.activeCapacity, row.snapshot.allocation, -1);
+      this.adjustCapacity('active', row.snapshot.allocation, -1);
       this.rows.delete(keyValue);
       this.scanRevision++;
-      this.ownerLeaseReleaseDelay.clearAuthorityIfOwner(keyValue, {
-        ownerId: row.snapshot.ownerId,
-        leaseGeneration: row.snapshot.ownerLeaseGeneration
-      });
       return { kind: 'deleted', storeVersion: version(nextVersion), storeNow: this.now() };
     }
 
     validatePayload(mutation.payload);
+    if (mutation.kind === 'newOwner') {
+      return this.publishStandaloneActorOwner(key, row, mutation);
+    }
     if (mutation.kind === 'rebindOwnerLease') {
       const currentOwner = {
         ownerId: row.snapshot.ownerId,
@@ -212,7 +208,10 @@ export class ZLinkInMemoryAuthorityStore {
         ...row.snapshot,
         ownerLeaseGeneration: mutation.targetOwner.leaseGeneration,
         storeVersion: version(nextVersion),
-        payload: Buffer.from(mutation.payload)
+        payload: Buffer.from(mutation.payload),
+        ...(mutation.relocation === undefined
+          ? {}
+          : { relocation: structuredClone(mutation.relocation) ?? undefined })
       };
       this.scanRevision++;
       return this.stored(row.snapshot);
@@ -231,7 +230,10 @@ export class ZLinkInMemoryAuthorityStore {
       row.snapshot = {
         ...row.snapshot,
         storeVersion: version(nextVersion),
-        payload: Buffer.from(mutation.payload)
+        payload: Buffer.from(mutation.payload),
+        ...(mutation.relocation === undefined
+          ? {}
+          : { relocation: structuredClone(mutation.relocation) ?? undefined })
       };
       this.scanRevision++;
       return this.stored(row.snapshot);
@@ -264,8 +266,9 @@ export class ZLinkInMemoryAuthorityStore {
       if (membershipFailure !== undefined)
         return { kind: 'conflict', current: this.read(keyValue), membershipFailure };
     }
+    const reincarnating = mutation.generationTransition === 'reincarnate';
     if (
-      mutation.generationTransition === 'reincarnate' &&
+      reincarnating &&
       (this.objectGeneration >= MAX_GENERATION || this.ownerGeneration >= MAX_GENERATION)
     ) {
       return { kind: 'generationExhausted' };
@@ -274,13 +277,63 @@ export class ZLinkInMemoryAuthorityStore {
     if (nextVersion === undefined) return { kind: 'generationExhausted' };
     row.snapshot = {
       ...row.snapshot,
-      ...(mutation.generationTransition === 'reincarnate'
+      ...(reincarnating
         ? {
             objectGeneration: ++this.objectGeneration,
             authorityOwnerGeneration: ++this.ownerGeneration
           }
         : {}),
       storeVersion: version(nextVersion),
+      payload: Buffer.from(mutation.payload),
+      ...(mutation.relocation === undefined
+        ? {}
+        : { relocation: structuredClone(mutation.relocation) ?? undefined })
+    };
+    this.scanRevision++;
+    return this.stored(row.snapshot);
+  }
+
+  private publishStandaloneActorOwner(
+    key: ZLinkAuthorityKey,
+    row: AuthorityRow,
+    mutation: Extract<ZLinkAuthorityMutation, { kind: 'newOwner' }>
+  ): ZLinkAuthorityCompareExchangeResult {
+    const current = this.read(key.value);
+    if (this.hasPreparedAggregate(key.value)) return { kind: 'conflict', current };
+    const change = standaloneActorOwnerChange(key, row.snapshot, mutation);
+    if (change === undefined || !this.validation.isOwnerLive(change.owner)) {
+      return { kind: 'conflict', current };
+    }
+    const { actor, owner, allocation, relocation } = change;
+    const source = row.snapshot.allocation;
+    const sameCapacity =
+      capacityKey(source.descriptor.meshName, String(source.descriptor.rid)).value ===
+      capacityKey(allocation.descriptor.meshName, String(allocation.descriptor.rid)).value;
+    if (!sameCapacity && !this.hasPlacementCapacity(allocation))
+      return { kind: 'conflict', current };
+    if (actor.currentSpotKind === ZLinkSpotKind.User) {
+      const membershipFailure = this.userSpotMembershipFailure(
+        actor.currentSpotId,
+        actor.currentSpotGeneration
+      );
+      if (membershipFailure !== undefined) return { kind: 'conflict', current, membershipFailure };
+    }
+    if (this.ownerGeneration >= MAX_GENERATION) return { kind: 'generationExhausted' };
+    const nextVersion = this.tryNextStoreVersion();
+    if (nextVersion === undefined) return { kind: 'generationExhausted' };
+
+    if (!sameCapacity) {
+      this.adjustCapacity('active', source, -1);
+      this.adjustCapacity('active', allocation, 1);
+    }
+    row.snapshot = {
+      ...row.snapshot,
+      ownerId: owner.ownerId,
+      ownerLeaseGeneration: owner.leaseGeneration,
+      allocation,
+      relocation,
+      storeVersion: version(nextVersion),
+      authorityOwnerGeneration: ++this.ownerGeneration,
       payload: Buffer.from(mutation.payload)
     };
     this.scanRevision++;
@@ -330,9 +383,9 @@ export class ZLinkInMemoryAuthorityStore {
       )
         continue;
       if (row.snapshot.allocation.state === 'active') {
-        this.adjustCapacity(this.activeCapacity, row.snapshot.allocation, -1);
+        this.adjustCapacity('active', row.snapshot.allocation, -1);
       } else {
-        this.adjustCapacity(this.pendingCapacity, row.snapshot.allocation, -1);
+        this.adjustCapacity('pending', row.snapshot.allocation, -1);
       }
       this.rows.delete(key);
       removed += 1;
@@ -363,20 +416,25 @@ export class ZLinkInMemoryAuthorityStore {
     return this.userSpotMembershipFailure(spotId, objectGeneration) === undefined;
   }
 
+  private hasPreparedAggregate(key: string): boolean {
+    for (const { state, request } of this.aggregates.values()) {
+      if (
+        state === 'prepared' &&
+        request.participants.some(({ authorityKey }) => authorityKey.value === key)
+      )
+        return true;
+    }
+    return false;
+  }
+
   private userSpotMembershipFailure(
     spotId: string,
     objectGeneration: bigint
   ): ZLinkFrameworkErrorKind.NotFound | ZLinkFrameworkErrorKind.Unavailable | undefined {
-    const row = this.rows.get(encodeAuthorityKey('user_spot', spotId).value);
+    const key = encodeAuthorityKey('user_spot', spotId).value;
+    const row = this.rows.get(key);
     if (row === undefined) return ZLinkFrameworkErrorKind.NotFound;
-    return ![...this.aggregates.values()].some(
-      (aggregate) =>
-        aggregate.state === 'prepared' &&
-        aggregate.request.participants.some(
-          (participant) =>
-            participant.authorityKey.value === encodeAuthorityKey('user_spot', spotId).value
-        )
-    ) &&
+    return !this.hasPreparedAggregate(key) &&
       row.snapshot.allocation.objectKind === 'user_spot' &&
       row.snapshot.allocation.state === 'active' &&
       row.snapshot.objectGeneration === objectGeneration &&
@@ -394,26 +452,30 @@ export class ZLinkInMemoryAuthorityStore {
     const discarded =
       request !== undefined && 'discarded' in request ? request.discarded : undefined;
     const creation = request !== undefined && 'key' in request ? request : undefined;
-    const releaseDelayScope = ownerLeaseReleaseDelayScope.authority(key.value);
     const current = this.rows.get(key.value);
-    if (current === undefined) {
-      this.ownerLeaseReleaseDelay.clearAuthority(key.value);
-      return false;
-    }
+    if (current === undefined) return false;
     if (
       discarded !== undefined &&
       !sameAuthorityIncarnation(this.read(key.value) as ZLinkAuthoritySnapshot, discarded)
     )
       return true;
+    const actor =
+      current.snapshot.allocation.objectKind === 'actor'
+        ? decodeActorAuthorityPayload(
+            serviceRelocationAuthorityApplicationPayload(current.snapshot.payload)
+          )
+        : undefined;
+    const actorClosing = actor?.state === 'closing';
     if (
       current.snapshot.storeVersion.value !== expectedStoreVersion ||
       (current.snapshot.allocation.state === 'active'
-        ? request === undefined
+        ? request === undefined && !actorClosing
         : current.creation === undefined)
     )
       return false;
     let members: string[] = [];
-    let endedSpotId: string | undefined;
+    let factoryKey: ZLinkMeshNodeDescriptorKey | undefined;
+    let factoryDescriptor: ZLinkMeshNodeDescriptor | undefined;
     if (current.snapshot.allocation.state === 'active') {
       let unavailable = false;
       for (const aggregate of this.aggregates.values()) {
@@ -425,7 +487,9 @@ export class ZLinkInMemoryAuthorityStore {
         )
           unavailable = true;
       }
-      unavailable ||= relocationAuthorityCodec.read(current.snapshot.payload) !== undefined;
+      unavailable ||=
+        current.snapshot.relocation !== undefined ||
+        relocationAuthorityCodec.read(current.snapshot.payload) !== undefined;
       const owner = {
         ownerId: current.snapshot.ownerId,
         leaseGeneration: current.snapshot.ownerLeaseGeneration
@@ -442,45 +506,42 @@ export class ZLinkInMemoryAuthorityStore {
           spot.spotId !== creation.key.globalId ||
           spot.activationRecovery !== undefined;
       }
-      const actor =
-        current.snapshot.allocation.objectKind === 'actor'
-          ? decodeActorAuthorityPayload(
-              serviceRelocationAuthorityApplicationPayload(current.snapshot.payload)
-            )
-          : undefined;
       const releaseCandidate =
         !unavailable &&
         (discarded !== undefined ||
-          (creation?.actorRelocationPolicy === 'disabled' &&
+          (request === undefined && actorClosing) ||
+          (creation !== undefined &&
             creation.key.kind === current.snapshot.allocation.objectKind &&
             creation.intent.stableType === current.snapshot.allocation.stableType &&
-            (spot !== undefined || actor?.state === 'ready')));
+            (spot !== undefined || actor?.state === 'ready' || actorClosing)));
       const ownerLive = this.validation.isOwnerLive(owner);
-      const releaseAllowed = releaseCandidate
-        ? this.ownerLeaseReleaseDelay.allows(releaseDelayScope, owner, ownerLive)
-        : (this.ownerLeaseReleaseDelay.clearAuthority(key.value), false);
       if (ownerLive) return false;
-      if (discarded !== undefined && unavailable) return false;
-      if (
-        unavailable ||
-        (discarded === undefined && creation?.actorRelocationPolicy !== 'disabled')
-      )
+      if (!releaseCandidate && creation === undefined) return false;
+      if (!releaseCandidate)
         throw new ZLinkFrameworkException(
           ZLinkFrameworkErrorKind.Unavailable,
           'Object owner lease is unavailable.'
         );
-      if (discarded === undefined && spot?.kind === 'user_spot') {
-        endedSpotId = spot.spotId;
-        members = this.endedSpotMembers(key.value, current.snapshot, spot.spotId);
+      if (creation !== undefined && !actorClosing) {
+        factoryKey = { meshName: creation.target.meshName, rid: creation.target.nodeRid };
+        factoryDescriptor = this.validation.readMeshNode?.(factoryKey);
+        requireDisabledCreationPolicy(
+          current.snapshot.allocation,
+          creation.target.nodeLifecycleGeneration,
+          factoryDescriptor
+        );
       }
-      if (discarded !== undefined && releaseCandidate && !releaseAllowed) return false;
-      if (releaseCandidate && !releaseAllowed)
+      const releaseAllowed = actorClosing || this.ownerLeaseReleaseDelay.allowsAuthority(owner);
+      if (discarded === undefined && spot?.kind === 'user_spot') {
+        members = this.endedSpotMembers(key.value, current.snapshot, spot.spotId, factoryKey);
+      }
+      if (discarded !== undefined && !releaseAllowed) return false;
+      if (!releaseAllowed)
         throw new ZLinkFrameworkException(
           ZLinkFrameworkErrorKind.Unavailable,
           'Object owner lease release is waiting for the invalid lease delay.'
         );
     } else {
-      this.ownerLeaseReleaseDelay.clearAuthority(key.value);
       if (
         this.validation.isTargetLive(
           current.snapshot.allocation.descriptor,
@@ -493,34 +554,23 @@ export class ZLinkInMemoryAuthorityStore {
       )
         return false;
     }
+    // Descriptor writes replace the row object, which is the in-memory version fence.
+    if (
+      factoryKey !== undefined &&
+      this.validation.readMeshNode?.(factoryKey) !== factoryDescriptor
+    )
+      return false;
     this.adjustCapacity(
-      current.snapshot.allocation.state === 'active' ? this.activeCapacity : this.pendingCapacity,
+      current.snapshot.allocation.state === 'active' ? 'active' : 'pending',
       current.snapshot.allocation,
       -1
     );
     this.rows.delete(key.value);
     for (const memberKey of members) {
       const member = this.rows.get(memberKey)!;
-      this.adjustCapacity(this.activeCapacity, member.snapshot.allocation, -1);
-      const memberOwner = {
-        ownerId: member.snapshot.ownerId,
-        leaseGeneration: member.snapshot.ownerLeaseGeneration
-      };
-      this.ownerLeaseReleaseDelay.clearAuthorityIfOwner(memberKey, memberOwner);
-      if (endedSpotId !== undefined) {
-        this.ownerLeaseReleaseDelay.clearUserSpotMemberIfOwner(
-          endedSpotId,
-          current.snapshot.objectGeneration,
-          memberKey,
-          memberOwner
-        );
-      }
+      this.adjustCapacity('active', member.snapshot.allocation, -1);
       this.rows.delete(memberKey);
     }
-    this.ownerLeaseReleaseDelay.clearAuthorityIfOwner(key.value, {
-      ownerId: current.snapshot.ownerId,
-      leaseGeneration: current.snapshot.ownerLeaseGeneration
-    });
     if (current.snapshot.allocation.state === 'reserved' && current.creation !== undefined)
       this.creationTerminals.set(current.creation.reservationId, 'aborted');
     this.scanRevision++;
@@ -533,30 +583,26 @@ export class ZLinkInMemoryAuthorityStore {
    * with an invalid owner lease. The release must fit one provider batch; its key set mirrors
    * the provider repository batch (authorities, owner leases, descriptor and capacity records).
    */
-  private endedSpotMembers(spotKey: string, spot: StoredSnapshot, spotId: string): string[] {
+  private endedSpotMembers(
+    spotKey: string,
+    spot: StoredSnapshot,
+    spotId: string,
+    factoryKey?: ZLinkMeshNodeDescriptorKey
+  ): string[] {
     const descriptorKey = (descriptor: ZLinkMeshNodeDescriptorKey) =>
       `${descriptor.meshName}\0${String(descriptor.rid)}`;
-    const memberScopePrefix = ownerLeaseReleaseDelayScope.userSpotMembers(
-      spotId,
-      spot.objectGeneration
-    );
     const batchKeys = new Set<string>([
       `authority:${spotKey}`,
       `owner:${spot.ownerId}`,
       `descriptor:${descriptorKey(spot.allocation.descriptor)}`,
-      `capacity:${descriptorKey(spot.allocation.descriptor)}`
+      capacityKey(spot.allocation.descriptor.meshName, String(spot.allocation.descriptor.rid)).value
     ]);
+    if (factoryKey !== undefined) batchKeys.add(`descriptor:${descriptorKey(factoryKey)}`);
     const members: string[] = [];
-    const observedMemberScopes = new Set<string>();
     let memberReleasePending = false;
     let unavailableMember = false;
     for (const [memberKey, row] of this.rows) {
       if (row.snapshot.allocation.objectKind !== 'actor') continue;
-      const memberScope = ownerLeaseReleaseDelayScope.userSpotMember(
-        spotId,
-        spot.objectGeneration,
-        memberKey
-      );
       const actor = decodeActorAuthorityPayload(
         serviceRelocationAuthorityApplicationPayload(row.snapshot.payload)
       );
@@ -566,20 +612,13 @@ export class ZLinkInMemoryAuthorityStore {
         actor.currentSpotGeneration !== spot.objectGeneration
       )
         continue;
-      observedMemberScopes.add(memberScope);
       if (
         row.snapshot.allocation.state !== 'active' ||
-        [...this.aggregates.values()].some(
-          (aggregate) =>
-            aggregate.state === 'prepared' &&
-            aggregate.request.participants.some(
-              (participant) => participant.authorityKey.value === memberKey
-            )
-        ) ||
+        this.hasPreparedAggregate(memberKey) ||
+        row.snapshot.relocation !== undefined ||
         relocationAuthorityCodec.read(row.snapshot.payload) !== undefined ||
         actor.state !== 'ready'
       ) {
-        this.ownerLeaseReleaseDelay.clear(memberScope);
         unavailableMember = true;
         continue;
       }
@@ -587,21 +626,19 @@ export class ZLinkInMemoryAuthorityStore {
         ownerId: row.snapshot.ownerId,
         leaseGeneration: row.snapshot.ownerLeaseGeneration
       };
-      const memberOwnerLive = this.validation.isOwnerLive(memberOwner);
-      if (!this.ownerLeaseReleaseDelay.allows(memberScope, memberOwner, memberOwnerLive)) {
-        memberReleasePending = true;
-        continue;
-      }
-      if (memberOwnerLive) {
+      if (
+        this.validation.isOwnerLive(memberOwner) ||
+        !this.ownerLeaseReleaseDelay.allowsAuthority(memberOwner)
+      ) {
         memberReleasePending = true;
         continue;
       }
       members.push(memberKey);
       batchKeys.add(`authority:${memberKey}`);
       batchKeys.add(`owner:${row.snapshot.ownerId}`);
-      batchKeys.add(`capacity:${descriptorKey(row.snapshot.allocation.descriptor)}`);
+      const { meshName, rid } = row.snapshot.allocation.descriptor;
+      batchKeys.add(capacityKey(meshName, String(rid)).value);
     }
-    this.ownerLeaseReleaseDelay.clearExcept(memberScopePrefix, observedMemberScopes);
     if (unavailableMember)
       throw new ZLinkFrameworkException(
         ZLinkFrameworkErrorKind.Unavailable,
@@ -627,13 +664,7 @@ export class ZLinkInMemoryAuthorityStore {
     signal?.throwIfAborted();
     validateReserve(request);
     const key = creationKey(request.key);
-    if (this.validation.identityClaimed?.(key) === true) {
-      return { kind: 'conflict', current: { kind: 'missing', storeNow: this.now() } };
-    }
     const current = this.rows.get(key);
-    if (current === undefined) {
-      this.ownerLeaseReleaseDelay.clearAuthority(key);
-    }
     if (current !== undefined) {
       if (
         current.snapshot.allocation.objectKind !== request.key.kind ||
@@ -666,7 +697,7 @@ export class ZLinkInMemoryAuthorityStore {
       descriptorLifecycleGeneration: target.lifecycleGeneration,
       capacity: cloneCapacity(request.capacity)
     };
-    if (!this.hasPendingCapacity(allocation)) {
+    if (!this.hasPlacementCapacity(allocation)) {
       return { kind: 'placementCapacityExhausted' };
     }
     if (
@@ -699,7 +730,7 @@ export class ZLinkInMemoryAuthorityStore {
         target
       }
     });
-    this.adjustCapacity(this.pendingCapacity, allocation, 1);
+    this.adjustCapacity('pending', allocation, 1);
     this.scanRevision++;
     return { kind: 'reserved', reservationId, creating: this.snapshot(snapshot) };
   }
@@ -736,9 +767,9 @@ export class ZLinkInMemoryAuthorityStore {
     const nextVersion = this.tryNextStoreVersion();
     if (nextVersion === undefined) return { kind: 'generationExhausted' };
     const pending = row.snapshot.allocation;
-    this.adjustCapacity(this.pendingCapacity, pending, -1);
+    this.adjustCapacity('pending', pending, -1);
     const active = { ...pending, state: 'active' as const };
-    this.adjustCapacity(this.activeCapacity, active, 1);
+    this.adjustCapacity('active', active, 1);
     const { pendingCreation: _, ...creating } = row.snapshot;
     row.snapshot = {
       ...creating,
@@ -820,11 +851,11 @@ export class ZLinkInMemoryAuthorityStore {
     const nextVersion = this.tryNextStoreVersion();
     if (nextVersion === undefined) return { kind: 'generationExhausted' };
     const pending = row.snapshot.allocation;
-    this.adjustCapacity(this.pendingCapacity, pending, -1);
+    this.adjustCapacity('pending', pending, -1);
     let ready: ZLinkAuthoritySnapshot | undefined;
     if (request.completion.kind === 'created') {
       const active = { ...pending, state: 'active' as const };
-      this.adjustCapacity(this.activeCapacity, active, 1);
+      this.adjustCapacity('active', active, 1);
       const { pendingCreation: _, ...creating } = row.snapshot;
       row.snapshot = {
         ...creating,
@@ -893,11 +924,24 @@ export class ZLinkInMemoryAuthorityStore {
     ) {
       return { kind: 'stale' };
     }
-    this.adjustCapacity(this.pendingCapacity, row.snapshot.allocation, -1);
+    this.adjustCapacity('pending', row.snapshot.allocation, -1);
     this.rows.delete(key);
     this.creationTerminals.set(request.reservationId, 'aborted');
     this.scanRevision++;
     return { kind: 'aborted' };
+  }
+
+  aggregateState(fence: ZLinkAggregateFence): 'prepared' | 'committed' | 'aborted' | undefined {
+    return this.aggregates.get(
+      aggregateRecordKey(fence.aggregateId.value, fence.aggregateGeneration)
+    )?.state;
+  }
+
+  deleteTerminalAggregate(fence: ZLinkAggregateFence, state: 'committed' | 'aborted'): void {
+    const key = aggregateRecordKey(fence.aggregateId.value, fence.aggregateGeneration);
+    if (this.aggregates.get(key)?.state !== state) return;
+    this.aggregates.delete(key);
+    this.scanRevision++;
   }
 
   async prepareAggregate(
@@ -906,10 +950,46 @@ export class ZLinkInMemoryAuthorityStore {
   ): Promise<ZLinkAggregatePrepareResult> {
     signal?.throwIfAborted();
     validateAggregateRequest(request);
+    if (
+      request.participants.some(({ relocation }) => relocation !== undefined) &&
+      request.representativeAuthorityKey?.value !==
+        selectRelocationRepresentativeAuthorityKey(
+          request.participants.map(({ authorityKey }) => authorityKey)
+        ).value
+    )
+      return { kind: 'conflict' };
     const aggregateKey = aggregateRecordKey(request.aggregateId.value, request.aggregateGeneration);
     const existing = this.aggregates.get(aggregateKey);
     if (existing !== undefined) {
       if (existing.state === 'prepared' && sameAggregateRequest(existing.request, request)) {
+        if (request.participants.every(({ relocation }) => relocation === undefined)) {
+          return { kind: 'alreadyPrepared', fence: existing.fence };
+        }
+        if (request.representativeAuthorityKey === undefined) return { kind: 'conflict' };
+        const representative = request.participants.find(
+          ({ authorityKey }) => authorityKey.value === request.representativeAuthorityKey!.value
+        );
+        if (representative === undefined) return { kind: 'conflict' };
+        const representativeRow = this.rows.get(representative.authorityKey.value);
+        if (representativeRow === undefined) return { kind: 'conflict' };
+        const currentRelocation = representativeRow.snapshot.relocation;
+        const replacement = replaceAuthorityRelocationAttempt(
+          currentRelocation,
+          representative.relocation
+        );
+        if (replacement !== undefined && replacement !== currentRelocation) {
+          if (this.storeVersion >= MAX_GENERATION) return { kind: 'generationExhausted' };
+          representativeRow.snapshot = {
+            ...representativeRow.snapshot,
+            storeVersion: version(++this.storeVersion),
+            relocation: replacement
+          };
+        } else if (
+          replacement === undefined &&
+          !(currentRelocation === undefined && representative.relocation === undefined)
+        ) {
+          return { kind: 'conflict' };
+        }
         return { kind: 'alreadyPrepared', fence: existing.fence };
       }
       return existing.state === 'committed' ? { kind: 'stale' } : { kind: 'conflict' };
@@ -924,7 +1004,7 @@ export class ZLinkInMemoryAuthorityStore {
       return { kind: 'conflict' };
     }
     const target = aggregateTargetAllocation(request);
-    if (!this.hasPendingCapacity(target)) {
+    if (!this.hasPlacementCapacity(target)) {
       return { kind: 'conflict' };
     }
     let sourceCapacity: ZLinkCapacityVector = { actors: 0, spots: 0 };
@@ -948,7 +1028,13 @@ export class ZLinkInMemoryAuthorityStore {
       aggregateId: request.aggregateId,
       aggregateGeneration: request.aggregateGeneration
     };
-    this.adjustCapacity(this.pendingCapacity, target, 1);
+    this.adjustCapacity('pending', target, 1);
+    for (const participant of request.participants) {
+      if (participant.relocation !== undefined) {
+        const row = this.rows.get(participant.authorityKey.value)!;
+        row.snapshot = { ...row.snapshot, relocation: structuredClone(participant.relocation) };
+      }
+    }
     this.aggregates.set(aggregateKey, {
       request: cloneAggregateRequest(request),
       fence,
@@ -959,7 +1045,9 @@ export class ZLinkInMemoryAuthorityStore {
 
   async commitAggregate(
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    targetAttemptGeneration?: bigint,
+    representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult> {
     signal?.throwIfAborted();
     const key = aggregateRecordKey(fence.aggregateId.value, fence.aggregateGeneration);
@@ -967,19 +1055,39 @@ export class ZLinkInMemoryAuthorityStore {
     if (aggregate === undefined) return { kind: 'stale' };
     if (aggregate.state === 'committed') return { kind: 'alreadyCommitted' };
     if (aggregate.state !== 'prepared') return { kind: 'stale' };
+    if (
+      aggregate.request.participants.some(
+        ({ relocation }) => relocation?.relocationId === fence.aggregateId.value
+      ) &&
+      (targetAttemptGeneration === undefined || representativeAuthorityKey === undefined)
+    )
+      return { kind: 'stale' };
+    if (
+      representativeAuthorityKey !== undefined &&
+      representativeAuthorityKey.value !==
+        selectRelocationRepresentativeAuthorityKey(
+          aggregate.request.participants.map(({ authorityKey }) => authorityKey)
+        ).value
+    )
+      return { kind: 'stale' };
     let versionsNeeded = 0n;
     let ownersNeeded = 0n;
     const rows: Array<{
       readonly participant: ZLinkAggregatePrepareRequest['participants'][number];
       readonly row: AuthorityRow;
       readonly changesOwner: boolean;
+      readonly relocation: StoredSnapshot['relocation'];
     }> = [];
     for (const participant of aggregate.request.participants) {
       const row = this.rows.get(participant.authorityKey.value);
+      const isRepresentative = participant.authorityKey.value === representativeAuthorityKey?.value;
+      const representativeAttemptChanged =
+        isRepresentative && row?.snapshot.relocation?.relocationId === fence.aggregateId.value;
       if (
         row === undefined ||
         row.snapshot.allocation.state !== 'active' ||
-        row.snapshot.storeVersion.value !== participant.expectedStoreVersion.value
+        (!representativeAttemptChanged &&
+          row.snapshot.storeVersion.value !== participant.expectedStoreVersion.value)
       ) {
         return { kind: 'stale' };
       }
@@ -1008,21 +1116,32 @@ export class ZLinkInMemoryAuthorityStore {
         }
       }
       if (participant.ownerTransition === 'newOwner') {
-        if (
-          !this.validation.isTargetLive(
-            aggregate.request.targetDescriptor,
-            aggregate.request.targetDescriptorLifecycleGeneration,
-            aggregate.request.targetOwner
-          )
-        ) {
-          return { kind: 'stale' };
-        }
+        if (!this.validation.isOwnerLive(aggregate.request.targetOwner)) return { kind: 'stale' };
         ownersNeeded++;
       } else if (!this.isOwnerLive(row.snapshot)) {
         return { kind: 'stale' };
       }
       versionsNeeded++;
-      rows.push({ participant, row, changesOwner: participant.ownerTransition === 'newOwner' });
+      const committedRelocation = commitAuthorityRelocation(
+        row.snapshot.relocation,
+        fence.aggregateId.value,
+        participant.authorityKey.value === representativeAuthorityKey?.value
+          ? targetAttemptGeneration
+          : undefined
+      );
+      if (
+        participant.authorityKey.value === representativeAuthorityKey?.value &&
+        row.snapshot.relocation !== undefined &&
+        (targetAttemptGeneration === undefined || committedRelocation === undefined)
+      ) {
+        return { kind: 'stale' };
+      }
+      rows.push({
+        participant,
+        row,
+        changesOwner: participant.ownerTransition === 'newOwner',
+        relocation: committedRelocation ?? row.snapshot.relocation
+      });
     }
     if (
       this.storeVersion + versionsNeeded > MAX_GENERATION ||
@@ -1030,36 +1149,47 @@ export class ZLinkInMemoryAuthorityStore {
     ) {
       return { kind: 'generationExhausted' };
     }
-    for (const entry of rows) {
-      const nextVersion = ++this.storeVersion;
-      if (!entry.changesOwner) {
-        entry.row.snapshot = {
-          ...entry.row.snapshot,
-          storeVersion: version(nextVersion),
-          payload: Buffer.from(entry.participant.authorityPayload)
-        };
-      } else {
-        const owner = aggregate.request.targetOwner;
-        this.adjustCapacity(this.activeCapacity, entry.row.snapshot.allocation, -1);
-        entry.row.snapshot = {
-          storeVersion: version(nextVersion),
-          payload: Buffer.from(entry.participant.authorityPayload),
+    const projectedRows = rows.map(({ participant, ...entry }) => ({
+      ...entry,
+      payload: Buffer.from(
+        projectRelocationAuthorityPayload(participant.authorityPayload, {
+          owner: aggregate.request.targetOwner,
+          descriptor: aggregate.request.targetDescriptor,
+          nodeGeneration: aggregate.request.targetDescriptorLifecycleGeneration,
           objectGeneration: entry.row.snapshot.objectGeneration,
-          authorityOwnerGeneration: ++this.ownerGeneration,
-          ownerId: owner.ownerId,
-          ownerLeaseGeneration: owner.leaseGeneration,
-          allocation: {
-            ...entry.row.snapshot.allocation,
-            descriptor: { ...aggregate.request.targetDescriptor },
-            descriptorLifecycleGeneration: aggregate.request.targetDescriptorLifecycleGeneration,
-            capacity: cloneCapacity(entry.row.snapshot.allocation.capacity)
-          }
-        };
+          ownerTransition: participant.ownerTransition
+        })
+      )
+    }));
+    for (const { row, changesOwner, relocation, payload } of projectedRows) {
+      const snapshot = {
+        ...row.snapshot,
+        storeVersion: version(++this.storeVersion),
+        relocation,
+        payload
+      };
+      if (!changesOwner) {
+        row.snapshot = snapshot;
+        continue;
       }
+      const owner = aggregate.request.targetOwner;
+      this.adjustCapacity('active', snapshot.allocation, -1);
+      row.snapshot = {
+        ...snapshot,
+        authorityOwnerGeneration: ++this.ownerGeneration,
+        ownerId: owner.ownerId,
+        ownerLeaseGeneration: owner.leaseGeneration,
+        allocation: {
+          ...snapshot.allocation,
+          descriptor: { ...aggregate.request.targetDescriptor },
+          descriptorLifecycleGeneration: aggregate.request.targetDescriptorLifecycleGeneration,
+          capacity: cloneCapacity(snapshot.allocation.capacity)
+        }
+      };
     }
     const aggregateTarget = aggregateTargetAllocation(aggregate.request);
-    this.adjustCapacity(this.pendingCapacity, aggregateTarget, -1);
-    this.adjustCapacity(this.activeCapacity, aggregateTarget, 1);
+    this.adjustCapacity('pending', aggregateTarget, -1);
+    this.adjustCapacity('active', aggregateTarget, 1);
     aggregate.state = 'committed';
     this.scanRevision++;
     return { kind: 'committed' };
@@ -1075,7 +1205,7 @@ export class ZLinkInMemoryAuthorityStore {
     if (aggregate === undefined) return { kind: 'stale' };
     if (aggregate.state === 'aborted') return { kind: 'alreadyAborted' };
     if (aggregate.state !== 'prepared') return { kind: 'stale' };
-    this.adjustCapacity(this.pendingCapacity, aggregateTargetAllocation(aggregate.request), -1);
+    this.adjustCapacity('pending', aggregateTargetAllocation(aggregate.request), -1);
     aggregate.state = 'aborted';
     return { kind: 'aborted' };
   }
@@ -1092,6 +1222,9 @@ export class ZLinkInMemoryAuthorityStore {
       kind: 'snapshot',
       ...snapshot,
       payload: Buffer.from(snapshot.payload),
+      ...(snapshot.relocation === undefined
+        ? {}
+        : { relocation: structuredClone(snapshot.relocation) }),
       allocation: cloneAllocation(snapshot.allocation),
       ...(snapshot.pendingCreation === undefined
         ? {}
@@ -1119,78 +1252,50 @@ export class ZLinkInMemoryAuthorityStore {
     );
   }
 
-  private hasPendingCapacity(allocation: ZLinkPlacementAllocation): boolean {
-    return (
-      this.validation.placementCapacityAvailable?.(
-        allocation.descriptor,
-        allocation.capacity,
-        this.capacityVectorUsage(this.pendingCapacity, allocation),
-        this.capacityVectorUsage(this.activeCapacity, allocation)
-      ) ?? true
+  private hasPlacementCapacity(allocation: ZLinkPlacementAllocation): boolean {
+    if (this.validation.readMeshNode === undefined) return true;
+    const descriptor = this.validation.readMeshNode(allocation.descriptor);
+    if (descriptor === undefined) return false;
+    return capacityAvailable(
+      descriptor,
+      allocation.capacity,
+      this.readCapacity(allocation.descriptor)
     );
   }
 
+  private readCapacity(descriptor: ZLinkMeshNodeDescriptorKey): CapacityRecord {
+    const key = capacityKey(descriptor.meshName, String(descriptor.rid)).value;
+    return this.capacities.get(key) ?? emptyCapacityRecord();
+  }
+
   private adjustCapacity(
-    values: Map<string, number>,
+    bucket: keyof CapacityRecord,
     allocation: ZLinkPlacementAllocation,
-    multiplier: 1 | -1
+    direction: 1 | -1
   ): void {
-    for (const entry of capacityEntries(
-      allocation.descriptor,
-      allocation.descriptorLifecycleGeneration,
-      allocation.capacity
-    )) {
-      this.adjust(values, entry.key, entry.count * multiplier);
+    const { meshName, rid } = allocation.descriptor;
+    const key = capacityKey(meshName, String(rid)).value;
+    const current = this.capacities.get(key) ?? emptyCapacityRecord();
+    const usage = adjustCapacity(current[bucket], allocation.capacity, direction);
+    const next = { ...current, [bucket]: usage };
+    if (
+      next.active.actors === 0 &&
+      next.active.spots === 0 &&
+      next.pending.actors === 0 &&
+      next.pending.spots === 0 &&
+      Object.keys(next.active.spotTypes).length === 0 &&
+      Object.keys(next.pending.spotTypes).length === 0
+    ) {
+      this.capacities.delete(key);
+    } else {
+      this.capacities.set(key, next);
     }
   }
 
-  private capacityVectorUsage(
-    values: Map<string, number>,
-    allocation: ZLinkPlacementAllocation
-  ): ZLinkCapacityVector {
-    const descriptor = allocation.descriptor;
-    const lifecycle = allocation.descriptorLifecycleGeneration;
-    const spotType = allocation.capacity.spotType;
-    return {
-      actors: values.get(capacityKey(descriptor, lifecycle, 'actor', '')) ?? 0,
-      spots: values.get(capacityKey(descriptor, lifecycle, 'spot', '')) ?? 0,
-      ...(spotType === undefined
-        ? {}
-        : {
-            spotType: {
-              ...spotType,
-              count:
-                values.get(
-                  capacityKey(descriptor, lifecycle, spotType.objectKind, spotType.stableType)
-                ) ?? 0
-            }
-          })
-    };
-  }
-
-  private adjust(values: Map<string, number>, key: string, delta: number): void {
-    const next = (values.get(key) ?? 0) + delta;
-    if (next < 0) throw new Error('In-memory placement capacity counter underflow.');
-    if (next === 0) values.delete(key);
-    else values.set(key, next);
-  }
-
-  capacityUsage(
-    descriptor: ZLinkMeshNodeDescriptorKey,
-    lifecycleGeneration: bigint,
-    objectKind: string,
-    stableType: string
-  ): { readonly active: number; readonly reserved: number } {
-    const key =
-      objectKind === 'actor'
-        ? capacityKey(descriptor, lifecycleGeneration, 'actor', '')
-        : objectKind === 'user_spot' || objectKind === 'instance_spot'
-          ? capacityKey(descriptor, lifecycleGeneration, objectKind, stableType)
-          : capacityKey(descriptor, lifecycleGeneration, 'spot', '');
-    return {
-      active: this.activeCapacity.get(key) ?? 0,
-      reserved: this.pendingCapacity.get(key) ?? 0
-    };
+  projectCapacity(
+    descriptor: ZLinkMeshNodeDescriptor
+  ): ZLinkMeshNodeDescriptor['populationCapacity'] {
+    return projectCapacity(descriptor.populationCapacity, this.readCapacity(descriptor));
   }
 
   private tryNextStoreVersion(): bigint | undefined {
@@ -1199,6 +1304,8 @@ export class ZLinkInMemoryAuthorityStore {
 }
 
 export function validateAuthorityMutation(mutation: ZLinkAuthorityMutation): void {
+  if (mutation.kind === 'newOwner') return;
+  if (mutation.relocation != null) encodeAuthorityAggregate(undefined, mutation.relocation);
   if (mutation.kind === 'delete' || mutation.kind === 'restore') return;
   if (mutation.kind === 'rebindOwnerLease') {
     if (
@@ -1216,7 +1323,7 @@ export function validateAuthorityMutation(mutation: ZLinkAuthorityMutation): voi
   const generationTransition = (mutation as { readonly generationTransition?: unknown })
     .generationTransition;
   if (generationTransition !== 'preserve' && generationTransition !== 'reincarnate') {
-    throw new TypeError('Authority owner transitions require an aggregate CAS.');
+    throw new TypeError('Authority generation transition is invalid.');
   }
 }
 
@@ -1322,10 +1429,11 @@ function validateAggregateRequest(request: ZLinkAggregatePrepareRequest): void {
   if (request.aggregateGeneration < 1n || request.participants.length < 1) {
     throw new RangeError('Aggregate generation and participant count are invalid.');
   }
-  if (request.inventoryDigest.byteLength !== SHA256_DIGEST_BYTES) {
-    throw new TypeError(`Aggregate inventory digest must contain ${SHA256_DIGEST_BYTES} bytes.`);
-  }
   validateCapacityVector(request.capacity);
+  for (const participant of request.participants) {
+    if (participant.relocation !== undefined)
+      encodeAuthorityAggregate(undefined, participant.relocation);
+  }
   const keys = request.participants.map((participant) => participant.authorityKey.value);
   const sorted = [...keys].sort();
   if (new Set(keys).size !== keys.length || keys.some((key, index) => key !== sorted[index])) {
@@ -1426,44 +1534,6 @@ function sameDescriptor(
   return left.meshName === right.meshName && routingIdsEqual(left.rid, right.rid);
 }
 
-function capacityEntries(
-  descriptor: ZLinkMeshNodeDescriptorKey,
-  lifecycle: bigint,
-  capacity: ZLinkCapacityVector
-): readonly { readonly key: string; readonly count: number }[] {
-  return [
-    ...(capacity.actors === 0
-      ? []
-      : [
-          {
-            key: capacityKey(descriptor, lifecycle, 'actor', ''),
-            count: capacity.actors
-          }
-        ]),
-    ...(capacity.spots === 0
-      ? []
-      : [
-          {
-            key: capacityKey(descriptor, lifecycle, 'spot', ''),
-            count: capacity.spots
-          }
-        ]),
-    ...(capacity.spotType === undefined
-      ? []
-      : [
-          {
-            key: capacityKey(
-              descriptor,
-              lifecycle,
-              capacity.spotType.objectKind,
-              capacity.spotType.stableType
-            ),
-            count: capacity.spotType.count
-          }
-        ])
-  ];
-}
-
 function cloneCapacity(value: ZLinkCapacityVector): ZLinkCapacityVector {
   return {
     actors: value.actors,
@@ -1480,15 +1550,6 @@ function sameCapacity(left: ZLinkCapacityVector, right: ZLinkCapacityVector): bo
     left.spotType?.stableType === right.spotType?.stableType &&
     left.spotType?.count === right.spotType?.count
   );
-}
-
-function capacityKey(
-  descriptor: ZLinkMeshNodeDescriptorKey,
-  lifecycle: bigint,
-  kind: string,
-  stableType: string
-): string {
-  return `${descriptor.meshName}\0${String(descriptor.rid)}\0${lifecycle}\0${kind}\0${stableType}`;
 }
 
 function creationKey(key: ZLinkObjectReserveRequest['key']): string {
@@ -1547,8 +1608,9 @@ function sameAggregateRequest(
   if (
     left.aggregateId.value !== right.aggregateId.value ||
     left.aggregateGeneration !== right.aggregateGeneration ||
+    left.representativeAuthorityKey?.value !== right.representativeAuthorityKey?.value ||
     !sameOwner(left.targetOwner, right.targetOwner) ||
-    !Buffer.from(left.inventoryDigest).equals(Buffer.from(right.inventoryDigest)) ||
+    left.sealedInventoryDigest !== right.sealedInventoryDigest ||
     left.participants.length !== right.participants.length ||
     !sameDescriptor(left.targetDescriptor, right.targetDescriptor) ||
     left.targetDescriptorLifecycleGeneration !== right.targetDescriptorLifecycleGeneration ||
@@ -1560,8 +1622,12 @@ function sameAggregateRequest(
     const other = right.participants[index]!;
     return (
       participant.authorityKey.value === other.authorityKey.value &&
-      participant.expectedStoreVersion.value === other.expectedStoreVersion.value &&
+      (participant.authorityKey.value === left.representativeAuthorityKey?.value ||
+        participant.expectedStoreVersion.value === other.expectedStoreVersion.value) &&
       participant.ownerTransition === other.ownerTransition &&
+      (isDeepStrictEqual(participant.relocation, other.relocation) ||
+        replaceAuthorityRelocationAttempt(participant.relocation, other.relocation) !==
+          undefined) &&
       Buffer.from(participant.authorityPayload).equals(Buffer.from(other.authorityPayload)) &&
       Buffer.from(participant.membershipMutation).equals(Buffer.from(other.membershipMutation))
     );
@@ -1577,11 +1643,12 @@ function cloneAggregateRequest(
     targetOwner: { ...request.targetOwner },
     targetDescriptor: { ...request.targetDescriptor },
     capacity: cloneCapacity(request.capacity),
-    inventoryDigest: Buffer.from(request.inventoryDigest),
     participants: request.participants.map((participant) => ({
       ...participant,
       authorityKey: { ...participant.authorityKey },
       expectedStoreVersion: { ...participant.expectedStoreVersion },
+      relocation:
+        participant.relocation === undefined ? undefined : structuredClone(participant.relocation),
       authorityPayload: Buffer.from(participant.authorityPayload),
       membershipMutation: Buffer.from(participant.membershipMutation)
     }))

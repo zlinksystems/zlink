@@ -56,7 +56,11 @@ An authentication request, its answer, and the notification the Actor pushes. Th
 
     The code in this section goes into the process that registered the stream node in
     [STREAM](23-stream.en.md). **Actor dispatch has to be turned on at that registration** for the
-    relay in this chapter to work.
+    relay in this chapter to work. A session node that only accepts STREAM connections must also
+    register an **Object Client MeshNode** in the same process (same mesh and Location Store as the
+    play node); startup validation fails without it. The registration example for the session, play,
+    and api nodes and the path for delayed responses to a session node are in
+    [Overview §5.1 Session Node](01-overview.en.md#51-session-node).
 
 ### 3.1 Binding
 
@@ -65,6 +69,22 @@ When the client names its id, the Actor for that id is found or created and boun
 ```kotlin
 --8<-- "framework/languages/java/tutorial/kotlin/Server/src/main/kotlin/systems/zlink/tutorial/server/sessions/SessionHandlers.kt:session-actor-bind"
 ```
+
+Override `onSessionBoundSuspending` on the Actor to receive notification after a bind is committed.
+
+```kotlin
+override suspend fun onSessionBoundSuspending(
+    incoming: ZLinkSessionBindingIdentity,
+    cancellation: ZLinkActorCallbackCancellation,
+) {
+    // Update application state using the committed binding.
+}
+```
+
+The default implementation does nothing. An overridden callback runs once in Actor handler order
+after the bind commits. Exceptions and timeouts preserve the successful bind. The callback checks
+`cancellation.isCancellationRequested` for cancellation requests. The Framework reports failures
+and timeouts as runtime task exceptions.
 
 **A client that returns with the same id binds to the Actor that is already there.** That is why creating and finding are one call.
 
@@ -98,6 +118,10 @@ An Actor knows the connection bound to it. This is not a reply but **a notificat
     push ends with `InvalidOperation` at the call's terminal, and the failure is observed through each
     language's asynchronous completion mechanism. The code above has already completed the rename
     before pushing, so it discards **only that failure**.
+
+### 3.4 Bind notification
+
+The Kotlin bind notification `onSessionBoundSuspending` is shown in the example in [§3.1](#31-binding).
 
 ## 4. The Attaching Side — a Client Outside the Mesh
 

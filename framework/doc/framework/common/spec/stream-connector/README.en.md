@@ -24,6 +24,7 @@ server session a connector connects to is owned by
 | C++ | [03 Stream Connector](languages/cpp/03-stream-connector.en.md) defines the exact public interface of plain C++, Unreal, Godot, and Cocos/Axmol. |
 | `.NET` | [03 Stream Connector](languages/dotnet/03-stream-connector.en.md) defines the exact public interface of .NET, Unity, and Godot. |
 | Java | [03 Stream Connector](languages/java/03-stream-connector.en.md) defines Java's exact public interface. |
+| Kotlin | [03 Stream Connector](languages/java/03-stream-connector.en.md) is the shared Java/Kotlin document and defines the exact public interface of Kotlin's coroutine wrapper and `Flow` surface. |
 | TypeScript | [languages/typescript](languages/typescript/README.en.md) defines the browser connector's exact public interface. |
 
 The browser connector and Node.js Framework are different packages.

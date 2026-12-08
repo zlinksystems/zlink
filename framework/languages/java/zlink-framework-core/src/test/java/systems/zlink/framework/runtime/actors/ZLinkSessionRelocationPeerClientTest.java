@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
@@ -67,6 +68,31 @@ final class ZLinkSessionRelocationPeerClientTest {
                                 .toCompletableFuture()
                                 .join());
         assertEquals(1, sends.get());
+    }
+
+    @Test
+    void command42SubmitFailureIsReturnedWithoutRetry() {
+        AtomicInteger submissions = new AtomicInteger();
+        var rejection = new IllegalStateException("disconnected");
+        ZLinkInternalMeshNode node =
+                proxy(
+                        (method, arguments) -> {
+                            assertEquals("requestSessionRelocationSeal", method);
+                            submissions.incrementAndGet();
+                            return CompletableFuture.failedFuture(rejection);
+                        });
+
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                new ZLinkSessionRelocationPeerClient(node)
+                                        .sealRouteUntilAck(seal(), Duration.ofSeconds(2))
+                                        .toCompletableFuture()
+                                        .join());
+
+        assertSame(rejection, failure.getCause());
+        assertEquals(1, submissions.get());
     }
 
     @Test

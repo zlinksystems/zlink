@@ -29,6 +29,12 @@
 namespace zlink::framework::runtime::stateful
 {
 
+bool frozen_matches_relocation_participant (const protocol::frozen_record_t &frozen,
+                                            const protocol::relocation_object_t &participant);
+void report_instance_spot_follow_drop (mesh::raw_mesh_node_owner_t &transport,
+                                       const protocol::instance_spot_activation_header_t &header,
+                                       const zlink::message_t &payload);
+
 struct accepted_record_authority_query_t
 {
     object_ref_t target;
@@ -47,12 +53,14 @@ struct accepted_record_authority_query_t
     // Packet address fence; target remains the exact native mailbox owner.
     std::uint64_t requested_authority_owner_generation = 0;
     std::uint64_t requested_object_generation = 0;
+    bool direct_actor_message = false;
 };
 
 struct accepted_record_authority_t
 {
     protocol::request_source_fence_t source;
     std::uint64_t target_owner_lease_generation = 0;
+    std::shared_ptr<const committed_target_ingress_t> committed_target;
 };
 
 using accepted_record_authority_resolver_t =
@@ -120,10 +128,12 @@ class raw_stateful_dispatch_t
     // it, or an original a relocation cut already took before its owner's seal bound.
     using ingress_original_t =
       std::variant<mesh::service_mailbox_t::claim_handle_t, mesh::service_mailbox_record_t>;
-    task_t<stateful_error_t> ingest_claimed (object_ref_t owner,
-                                             ingress_original_t original,
-                                             std::optional<retained_relocation_source_t> retained,
-                                             std::optional<claimed_ingress_t> prepared = {});
+    task_t<stateful_error_t>
+    ingest_claimed (object_ref_t owner,
+                    ingress_original_t original,
+                    std::optional<retained_relocation_source_t> retained,
+                    std::optional<claimed_ingress_t> prepared = std::nullopt,
+                    object_ref_t *accepted_owner = nullptr);
     task_t<std::pair<stateful_error_t, std::optional<accepted_record_authority_t>>>
     accepted_actor_authority (object_ref_t owner,
                               protocol::actor_message_header_t header,
@@ -168,7 +178,8 @@ class raw_stateful_dispatch_t
       std::shared_ptr<runtime::serial_application_record_t> application_record,
       ingress_original_t original,
       std::optional<mesh::service_mailbox_record_t> &taken,
-      std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal);
+      std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
+      const committed_target_ingress_t *committed_target = nullptr);
     task_t<stateful_error_t>
     complete_async (const stateful_delivery_t &delivery,
                     std::optional<protocol::application_payload_t> reply = std::nullopt);
@@ -184,7 +195,8 @@ class raw_stateful_dispatch_t
     task_t<stateful_error_t> stage_relocated (
       const object_ref_t &owner,
       turn_record_t turn,
-      std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal);
+      std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
+      const relocation_restore_identity_t *temporary = nullptr);
     task_t<bool>
     complete_relocated_source_async (const object_ref_t &owner,
                                      std::uint64_t sequence,
@@ -250,7 +262,7 @@ class raw_stateful_dispatch_t
         bool inserted_sequence = false;
         bool trace_admitted = false;
         std::optional<protocol::application_payload_t> admitted_application;
-        protocol::frozen_record_kind_t admitted_kind{};
+        bool admitted_request = false;
         protocol::wire_operation_id_t admitted_operation{};
         // The pending entry of a taken original this admission did not accept.
         std::optional<pending_delivery_t> rejected;
@@ -266,12 +278,14 @@ class raw_stateful_dispatch_t
                                  stateful_error_t collision_error,
                                  ingress_admission_t &admission);
     template <class Take>
-    task_t<stateful_error_t> commit_accepted_ingress (const object_ref_t &owner,
-                                                      turn_record_t turn,
-                                                      pending_delivery_t pending,
-                                                      Take take,
-                                                      stateful_error_t collision_error,
-                                                      ingress_admission_t &admission);
+    task_t<stateful_error_t>
+    commit_accepted_ingress (const object_ref_t &owner,
+                             turn_record_t turn,
+                             pending_delivery_t pending,
+                             Take take,
+                             stateful_error_t collision_error,
+                             ingress_admission_t &admission,
+                             const committed_target_ingress_t *committed_target);
     stateful_error_t register_accepted_ingress (const object_ref_t &owner,
                                                 turn_record_t &turn,
                                                 pending_delivery_t &pending,
@@ -301,7 +315,6 @@ enum class raw_relocation_replay_result_t
     not_registered,
     stale_fence,
     sequence_gap,
-    conflicting_duplicate,
     restore_failed,
     transport_failed,
     terminal_received,
@@ -323,21 +336,12 @@ struct raw_relocation_target_registration_t
     std::function<void (const protocol::relocation_data_t &)> rollback;
 };
 
-struct raw_relocation_terminal_source_registration_t
+enum class raw_relocation_delivery_t
 {
-    protocol::relocation_id_t relocation;
-    protocol::relocation_coordinator_fence_t coordinator;
-    protocol::wire_operation_id_t operation;
-    protocol::request_source_fence_t request_source;
-    std::vector<std::uint8_t> target_node_routing_id;
-    std::uint64_t target_node_generation = 0;
-    std::uint64_t target_attempt_generation = 0;
-    std::uint64_t participant_id = 0;
-    std::uint64_t sequence = 0;
-    std::uint64_t reply_route_id = 0;
-    std::function<bool (const protocol::reply_relay_t &,
-                        const std::optional<protocol::application_payload_t> &)>
-      complete;
+    ready,
+    retry,
+    source_lease_expired,
+    already_confirmed
 };
 
 struct raw_relocation_terminal_target_registration_t
@@ -347,6 +351,9 @@ struct raw_relocation_terminal_target_registration_t
     std::optional<protocol::application_payload_t> application_reply;
     std::function<bool (protocol::reply_relay_ack_status_t)> persist_ack;
     std::function<bool ()> persist_source_lease_expiry;
+    std::function<raw_relocation_delivery_t (protocol::reply_relay_t &,
+                                             std::optional<protocol::application_payload_t> &)>
+      prepare_delivery;
 };
 
 class raw_relocation_replay_coordinator_t
@@ -355,8 +362,7 @@ class raw_relocation_replay_coordinator_t
     using clock_t = std::chrono::steady_clock;
     explicit raw_relocation_replay_coordinator_t (
       mesh::raw_mesh_node_owner_t &transport,
-      std::chrono::milliseconds relay_retry_interval = std::chrono::seconds (1),
-      std::chrono::milliseconds terminal_tombstone_retention = std::chrono::hours (24));
+      std::chrono::milliseconds relay_retry_interval = std::chrono::seconds (1));
 
     /* Flow-capture provider (flow-correlation §4): gates whether replayed
      * reply payloads validate/materialize wire flow fields as flow values.
@@ -370,18 +376,12 @@ class raw_relocation_replay_coordinator_t
     bool unregister_target (const protocol::relocation_id_t &relocation,
                             std::uint64_t target_attempt_generation,
                             const protocol::relocation_object_t &object);
-    bool register_terminal_source (raw_relocation_terminal_source_registration_t registration);
-    bool owns_request_source (const protocol::request_source_fence_t &source) const;
-    task_t<void> unregister_terminal_sources (const protocol::relocation_id_t &relocation);
-    bool unregister_terminal_source (const protocol::relocation_id_t &,
-                                     const protocol::wire_operation_id_t &);
     bool register_terminal_target (raw_relocation_terminal_target_registration_t registration);
-    // True when a relay retry or a tombstone reap may be due at now. The
+    // True when a relay retry may be due at now. The
     // coordinator keeps an early bound of its next due instant (spec 08
     // section 4.2), so a rotation with nothing due enters no lane.
     bool due (clock_t::time_point now) const noexcept;
     task_t<std::size_t> retry_terminal_relays (clock_t::time_point now);
-    std::size_t reap_terminal_tombstones (clock_t::time_point now);
     std::optional<clock_t::time_point> next_activity () const;
     bool
     confirm_terminal_source_lease_expired (const protocol::relocation_id_t &relocation,
@@ -423,13 +423,11 @@ class raw_relocation_replay_coordinator_t
         protocol::wire_operation_id_t operation;
         bool operator< (const terminal_key_t &other) const noexcept;
     };
-    struct terminal_source_state_t
+    struct terminal_target_key_t
     {
-        raw_relocation_terminal_source_registration_t registration;
-        bool completing = false;
-        bool completed = false;
-        std::array<std::byte, 32> digest{};
-        clock_t::time_point completed_at{};
+        terminal_key_t request;
+        protocol::request_source_fence_t source;
+        bool operator< (const terminal_target_key_t &other) const noexcept;
     };
     struct terminal_target_state_t
     {
@@ -438,6 +436,8 @@ class raw_relocation_replay_coordinator_t
         clock_t::time_point next_retry{};
         bool acknowledging = false;
     };
+    using terminal_targets_t = std::map<terminal_target_key_t, terminal_target_state_t>;
+    void erase_terminal_target_on_lane (terminal_targets_t::iterator target);
 
     static key_t key (const protocol::relocation_id_t &relocation,
                       std::uint64_t target_attempt_generation,
@@ -464,12 +464,10 @@ class raw_relocation_replay_coordinator_t
     std::mutex _activity_wait_mutex;
     std::condition_variable _activity_changed;
     std::map<key_t, target_state_t> _targets;
-    std::map<terminal_key_t, terminal_source_state_t> _terminal_sources;
-    std::map<terminal_key_t, terminal_target_state_t> _terminal_targets;
+    terminal_targets_t _terminal_targets;
     std::size_t _terminal_retained_bytes = 0;
     std::chrono::milliseconds _relay_retry_interval;
-    std::chrono::milliseconds _terminal_tombstone_retention;
-    // Earliest instant a retry or reap can be due, written on the lane by the
+    // Earliest instant a retry can be due, written on the lane by the
     // scan; a lane turn that can make work due earlier resets it to due_now.
     static constexpr clock_t::rep due_now = std::numeric_limits<clock_t::rep>::min ();
     static constexpr clock_t::rep never_due = std::numeric_limits<clock_t::rep>::max ();

@@ -11,7 +11,6 @@ import systems.zlink.contracts.sockets.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
@@ -26,16 +25,17 @@ final class PerfTransport {
             ctx.options().ioThreads(config.ioThreads());
         }
         ctx.options().blocky(benchCtxBlocky());
-        ctx.options().autoHwmEnabled(benchCtxAutoHwmEnabled());
-        ctx.options().coreHwmProfile(benchCtxAutoHwmProfile());
+        if ("single".equals(config.suite())) {
+            ctx.options().autoHwmEnabled(false);
+        } else {
+            ctx.options().autoHwmEnabled(benchCtxAutoHwmEnabled());
+            ctx.options().coreHwmProfile(benchCtxAutoHwmProfile());
+        }
         return ctx;
     }
 
-    static boolean manualSocketOverridesEnabled(String suite) {
-        String suiteEnv = "multi".equals(suite)
-            ? "PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES"
-            : "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES";
-        return PerfUtil.intEnv(suiteEnv, 0) > 0
+    private static boolean multiManualSocketOverridesEnabled() {
+        return PerfUtil.intEnv("PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES", 0) > 0
             || PerfUtil.intEnv("PERF_ALLOW_MANUAL_SOCKET_OVERRIDES", 0) > 0;
     }
 
@@ -89,19 +89,17 @@ final class PerfTransport {
         if ("tcp".equals(config.transport())) {
             socket.options().tcpNoDelay(true);
         }
-        if ("multi".equals(config.suite())) {
-            if (manualSocketOverridesEnabled(config.suite())) {
-                applyManualSocketSizing(socket, config);
-            }
-        } else {
-            if (manualSocketOverridesEnabled(config.suite())) {
-                applyManualSocketSizing(socket, config);
-            }
+        if ("single".equals(config.suite())) {
+            socket.options().sendHwm(config.sendHwm());
+            socket.options().recvHwm(config.recvHwm());
+            applyManualSocketBuffers(socket, config);
+        } else if (multiManualSocketOverridesEnabled()) {
+            applyManualSocketSizing(socket, config);
         }
         if (config.sendTimeoutMs() >= 0) {
             socket.options().sendTimeout(Duration.ofMillis(config.sendTimeoutMs()));
         }
-        if (config.recvTimeoutMs() >= 0) {
+        if (!"single".equals(config.suite()) && config.recvTimeoutMs() >= 0) {
             socket.options().recvTimeout(Duration.ofMillis(config.recvTimeoutMs()));
         }
     }
@@ -113,6 +111,10 @@ final class PerfTransport {
         if (config.recvHwm() != 0L) {
             socket.options().recvHwm(config.recvHwm());
         }
+        applyManualSocketBuffers(socket, config);
+    }
+
+    private static void applyManualSocketBuffers(Socket socket, PerfUtil.Config config) {
         if (config.sendBuffer() > 0) {
             socket.options().sendBuffer(config.sendBuffer());
         }
@@ -128,18 +130,6 @@ final class PerfTransport {
     static void await(CountDownLatch latch, String label, Duration timeout) {
         try {
             if (!latch.await(timeout.toMillis(), TimeUnit.MILLISECONDS)) {
-                throw new IllegalStateException(label + " timed out");
-            }
-        } catch (InterruptedException ex) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException(label + " interrupted", ex);
-        }
-    }
-
-    static void join(Thread thread, String label, Duration timeout) {
-        try {
-            thread.join(timeout.toMillis());
-            if (thread.isAlive()) {
                 throw new IllegalStateException(label + " timed out");
             }
         } catch (InterruptedException ex) {
@@ -192,37 +182,6 @@ final class PerfTransport {
         waiter.setDaemon(true);
         waiter.start();
         return wait;
-    }
-
-    static void waitForMonitorEventWithActivity(SocketMonitor monitor,
-                                                Socket activitySocket,
-                                                MonitorEventType expectedEvent,
-                                                int expectedCount,
-                                                Duration timeout,
-                                                String label) {
-        MonitorEventWait wait = beginMonitorEventWait(monitor, expectedEvent,
-            expectedCount);
-        if (activitySocket == null) {
-            wait.await(timeout, label);
-            return;
-        } else {
-            long deadline = System.nanoTime() + Math.max(1L, timeout.toNanos());
-            try (PerfSocketPollSet pollSet = PerfSocketPollSet.fromSockets(List.of(activitySocket),
-                     systems.zlink.contracts.eventing.PollEventFlags.POLLIN)) {
-                while (wait.done.getCount() != 0 && System.nanoTime() < deadline) {
-                    long remainingMillis = Math.max(1L,
-                        (deadline - System.nanoTime()) / 1_000_000L);
-                    pollSet.poll((int) Math.min(10L, remainingMillis));
-                }
-            }
-            if (wait.done.getCount() != 0) {
-                throw new IllegalStateException(label + " timed out");
-            }
-        }
-        Throwable error = wait.failure.get();
-        if (error != null) {
-            throw new IllegalStateException(label + " failed", error);
-        }
     }
 
     private static boolean isTlsTransport(String transport) {

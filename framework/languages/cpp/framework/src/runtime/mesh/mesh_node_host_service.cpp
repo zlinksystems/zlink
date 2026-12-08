@@ -1,56 +1,40 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../utils/available_processor_count.hpp"
-
-#include "runtime/diagnostics/mesh_trace.hpp"
-
 #include "runtime/mesh/mesh_node_host_service.hpp"
-#include "runtime/configuration/service_scope.hpp"
-#include "runtime/dispatch/completion_turn.hpp"
-#include "runtime/stateful/accepted_actor_record.hpp"
-#include "runtime/dispatch/dispatch_limits.hpp"
-#include "runtime/execution/task_result.hpp"
-#include "runtime/execution/serial_application_record.hpp"
-#include "runtime/actors/actor_gateway_runtime.hpp"
-#include "runtime/actors/actor_manager_access.hpp"
-#include "runtime/locations/sha256.hpp"
-#include "runtime/locations/actor_authority_payload.hpp"
-#include "runtime/locations/relocation_authority_payload.hpp"
-#include "runtime/locations/authority_key_codec.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
 
-#include "runtime/channels/route_handler_registry.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
+#include "runtime/channels/route_handler_registry.hpp"
+#include "runtime/configuration/service_scope.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
-#include "runtime/mesh/mesh_record_dispatcher.hpp"
-#include "runtime/stateful/raw_stateful_dispatch.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
-#include "runtime/mesh/user_spot_terminal_mapping.hpp"
-#include "runtime/messaging/envelope_codec.hpp"
-#include "runtime/messaging/request_failure_mapper.hpp"
-#include "runtime/locations/pending_creation_projection.hpp"
-#include "runtime/utils/poll_interval_wait.hpp"
-#include "runtime/utils/weak_runtime_owner.hpp"
-#include "runtime/timers/async_delay.hpp"
-#include "runtime/locations/location_runtime.hpp"
+#include "runtime/dispatch/completion_turn.hpp"
+#include "runtime/dispatch/dispatch_limits.hpp"
+#include "runtime/execution/serial_application_record.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/locations/live_location_reader.hpp"
+#include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
-#include "runtime/locations/source_creation_cleanup.hpp"
+#include "runtime/mesh/mesh_metadata_codec.hpp"
+#include "runtime/mesh/mesh_record_dispatcher.hpp"
+#include "runtime/mesh/receive_management_test_probe.hpp"
+#include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/messaging/envelope_codec.hpp"
+#include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
-
-#include <service_wire_codec.hpp>
+#include "runtime/stateful/accepted_actor_record.hpp"
+#include "runtime/stateful/raw_stateful_dispatch.hpp"
+#include "runtime/utils/available_processor_count.hpp"
+#include "runtime/utils/weak_runtime_owner.hpp"
 
 #include <algorithm>
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
-#include <cstring>
 #include <functional>
 #include <iostream>
-#include <thread>
 #include <limits>
-#include <set>
 #include <string_view>
 #include <tuple>
 #include <utility>
@@ -58,22 +42,14 @@
 namespace zlink::framework::runtime
 {
 
+using mesh_node_host_service_detail::execute_actor_create_operation_target;
+using mesh_node_host_service_detail::mesh_new_claim_intent;
+using mesh_node_host_service_detail::reject_application_request;
+using mesh_node_host_service_detail::terminal_callback_guard_t;
+using mesh_node_host_service_detail::trace_mesh_application;
+
 namespace
 {
-location_write_intent_t mesh_new_claim_intent (
-  const std::vector<std::shared_ptr<detail::mesh_node_builder_state_t>> &registrations,
-  const mesh_node_descriptor_t &descriptor)
-{
-    return std::any_of (registrations.begin (), registrations.end (),
-                        [&descriptor] (const auto &registration) {
-                            return registration->mesh_name == descriptor.mesh_name
-                                   && registration->routing_id == descriptor.rid
-                                   && !registration->automatic_routing_id_prefix;
-                        })
-             ? location_write_intent_t::fixed_rid_new_claim
-             : location_write_intent_t::new_claim;
-}
-
 bool requires_location_owner_state (const mesh::service_mailbox_record_t &record)
 {
     if (record.application) {
@@ -93,106 +69,7 @@ bool requires_location_owner_state (const mesh::service_mailbox_record_t &record
     }
 }
 
-bool is_application_request (host::record_kind_t kind)
-{
-    using kind_t = host::record_kind_t;
-    return kind == kind_t::node_request || kind == kind_t::channel_request
-           || kind == kind_t::spot_request || kind == kind_t::actor_request;
-}
-
-dispatch_error_surface_t application_dispatch_surface (host::record_kind_t kind)
-{
-    using kind_t = host::record_kind_t;
-    return kind == kind_t::actor_send || kind == kind_t::actor_request
-             ? dispatch_error_surface_t::spot_actor
-           : kind == kind_t::spot_send || kind == kind_t::spot_request
-             ? dispatch_error_surface_t::spot_route
-           : kind == kind_t::node_send || kind == kind_t::node_request
-             ? dispatch_error_surface_t::node
-             : dispatch_error_surface_t::route_mesh_channel;
-}
-}
-
-template <bool BorrowHeader>
-result_t<std::optional<messaging::envelope_header_t>>
-decode_mesh_record_header_impl (const host::receive_record_t &record,
-                                std::vector<zlink::message_t> &parts,
-                                bool capture_flow,
-                                const dispatch_options_t &dispatch_options)
-{
-    using kind_t = host::record_kind_t;
-    using header_result_t = result_t<std::optional<messaging::envelope_header_t>>;
-    switch (record.kind) {
-        case kind_t::spot_send:
-        case kind_t::spot_request:
-        case kind_t::node_send:
-        case kind_t::node_request:
-        case kind_t::channel_send:
-        case kind_t::channel_request:
-        case kind_t::actor_send:
-        case kind_t::actor_request:
-            break;
-        default:
-            return header_result_t::success (std::nullopt);
-    }
-    messaging::message_parts_t encoded (std::move (parts));
-    std::optional<messaging::envelope_header_t> rejected_header;
-    const bool actor = record.kind == kind_t::actor_send || record.kind == kind_t::actor_request;
-    auto decoded =
-      actor ? detail::decode_actor_packet_header (encoded,
-                                                  record.kind == kind_t::actor_send
-                                                    ? detail::stream_message_kind_t::send
-                                                    : detail::stream_message_kind_t::request,
-                                                  capture_flow)
-      : BorrowHeader
-        ? messaging::envelope_codec_t{}.decode_header_view (encoded, capture_flow, &rejected_header)
-        : messaging::envelope_codec_t{}.decode_header (encoded, capture_flow, &rejected_header);
-    parts = std::move (encoded).take_items ();
-    if (decoded)
-        return header_result_t::success (std::move (decoded.value ()));
-
-    const bool request = is_application_request (record.kind);
-    const bool can_correlate = rejected_header && rejected_header->can_correlate_reply ();
-    auto submitted = zlink::submit_result_t::terminated;
-    if (record.kind == kind_t::actor_request) {
-        detail::channel_reply_writer_t replies;
-        auto reply = detail::encode_actor_reply (
-          replies.create_error_header (detail::actor_message_channel_name, {}, *decoded.error ()),
-          zlink::message_t{});
-        submitted = host::reply (record.reply_token, reply.items ());
-    } else if (request && can_correlate) {
-        detail::channel_reply_writer_t replies;
-        auto reply = replies.reply_raw_envelope (
-          replies.create_error_header (rejected_header->channel_name, *rejected_header,
-                                       *decoded.error ()),
-          zlink::message_t::from (""));
-        submitted = host::reply (record.reply_token, reply.items ());
-    }
-    detail::dispatch_error_reporter_t (dispatch_options).report_lazy ([&] {
-        message_dispatch_error_event_t event{
-          application_dispatch_surface (record.kind),
-          request ? dispatch_message_kind_t::request : dispatch_message_kind_t::send,
-          dispatch_error_reason_t::invalid_frame,
-          submitted == zlink::submit_result_t::ok ? dispatch_error_action_t::reply_error
-                                                  : dispatch_error_action_t::drop};
-        event.channel_name = record.channel_name;
-        event.source_rid = record.source_node_rid.to_string ();
-        event.exception = decoded.exception ();
-        if (rejected_header) {
-            if (!rejected_header->message_name.empty ())
-                event.packet_name = rejected_header->message_name;
-            if (!rejected_header->channel_name.empty ())
-                event.channel_name = rejected_header->channel_name;
-            if (can_correlate)
-                event.correlation_id = rejected_header->correlation_id;
-            event.flow_id = rejected_header->flow_id;
-            event.flow_origin = rejected_header->flow_origin;
-        }
-        return event;
-    });
-    return detail::propagate_failure<std::optional<messaging::envelope_header_t>> (
-      decoded, "MeshNode envelope header decode failed");
-}
+} // namespace
 
 struct mesh_node_host_service_t::actor_destroy_callback_gate_t
 {
@@ -225,24 +102,6 @@ struct mesh_node_host_service_t::actor_destroy_callback_gate_t
         changed.wait (lock, [this] { return active == 0; });
     }
 };
-
-result_t<std::optional<messaging::envelope_header_t>>
-decode_mesh_record_header (const host::receive_record_t &record,
-                           std::vector<zlink::message_t> &parts,
-                           bool capture_flow,
-                           const dispatch_options_t &dispatch_options)
-{
-    return decode_mesh_record_header_impl<false> (record, parts, capture_flow, dispatch_options);
-}
-
-result_t<std::optional<messaging::envelope_header_t>>
-decode_mesh_record_header_view (const host::receive_record_t &record,
-                                std::vector<zlink::message_t> &parts,
-                                bool capture_flow,
-                                const dispatch_options_t &dispatch_options)
-{
-    return decode_mesh_record_header_impl<true> (record, parts, capture_flow, dispatch_options);
-}
 
 application_dispatch_terminal_owner_t::application_dispatch_terminal_owner_t (
   std::shared_ptr<detail::mesh_node_runtime_t> node,
@@ -316,441 +175,6 @@ void application_dispatch_terminal_owner_t::invoke (const Callback &callback) no
 
 namespace
 {
-constexpr auto creation_authority_poll_interval = std::chrono::milliseconds (10);
-
-namespace terminal_codec = zlink::framework::runtime::protocol::generated::detail;
-
-std::atomic_uint64_t next_user_spot_operation{1};
-
-class terminal_callback_guard_t final
-{
-  public:
-    explicit terminal_callback_guard_t (host::mailbox_callback_t release) :
-        _release (std::move (release))
-    {
-    }
-
-    ~terminal_callback_guard_t () noexcept
-    {
-        if (_release) {
-            try {
-                _release ();
-            }
-            catch (...) {
-            }
-        }
-    }
-
-    terminal_callback_guard_t (const terminal_callback_guard_t &) = delete;
-    terminal_callback_guard_t &operator= (const terminal_callback_guard_t &) = delete;
-
-    void dismiss () noexcept { _release = {}; }
-
-  private:
-    host::mailbox_callback_t _release;
-};
-
-/* The reservation's immutable creation intent is an Application payload
- * envelope (packet name + content type + serialized body), not the bare
- * serialized request.  .NET, Java and Node all write and read it that way, and
- * Node fences the packet name on read, so a bare body is refused by every
- * decoding target (#549). */
-constexpr std::string_view framework_creation_packet_name = "ZLinkFrameworkCreationRequest";
-
-std::vector<std::byte> encode_actor_creation_intent (const std::string &content_type,
-                                                     std::vector<std::uint8_t> body)
-{
-    const auto encoded = protocol::encode_application_payload (protocol::application_payload_t{
-      std::string (framework_creation_packet_name),
-      content_type.empty () ? std::string (messaging::envelope_codec_t::default_content_type)
-                            : content_type,
-      std::move (body)});
-    std::vector<std::byte> result;
-    result.reserve (encoded.size ());
-    for (const auto value : encoded)
-        result.push_back (static_cast<std::byte> (value));
-    return result;
-}
-
-std::optional<std::vector<std::byte>>
-decode_actor_creation_intent (const std::vector<std::byte> &stored)
-{
-    try {
-        std::vector<std::uint8_t> bytes;
-        bytes.reserve (stored.size ());
-        for (const auto value : stored)
-            bytes.push_back (std::to_integer<std::uint8_t> (value));
-        const auto application = protocol::decode_application_payload (bytes);
-        if (application.packet_name () != framework_creation_packet_name)
-            return std::nullopt;
-        const auto body = application.payload_bytes ();
-        std::vector<std::byte> result;
-        result.reserve (body.size ());
-        for (const auto value : body)
-            result.push_back (static_cast<std::byte> (value));
-        return result;
-    }
-    catch (...) {
-        return std::nullopt;
-    }
-}
-
-std::optional<std::vector<std::byte>>
-read_actor_creation_request (const std::shared_ptr<location_repository_t> &store,
-                             const protocol::actor_create_header_t &request)
-{
-    if (!store)
-        return std::nullopt;
-    const auto read = infrastructure_result ([&] {
-                          return store->read_authority (actor_authority_key (request.actor_id));
-                      }).value ();
-    const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-    if (!snapshot || snapshot->allocation.object_kind != placement_object_kind_t::actor
-        || snapshot->allocation.state != placement_allocation_state_t::reserved
-        || snapshot->allocation.stable_type != request.stable_type
-        || snapshot->object_generation != request.reservation.object_generation
-        || snapshot->authority_owner_generation != request.reservation.authority_owner_generation
-        || snapshot->allocation.target.node_lifecycle_generation
-             != request.reservation.target_node_generation
-        || snapshot->allocation.target.owner.owner_id != request.reservation.target_owner_id
-        || snapshot->allocation.target.owner.lease_generation
-             != request.reservation.target_owner_lease_generation
-        || snapshot->allocation.capacity_bundle.actor_slots
-             != request.reservation.pending_capacity_delta
-        || snapshot->allocation.capacity_bundle.spot_slots != 0 || !snapshot->pending_creation
-        || snapshot->pending_creation->reservation_id != request.reservation.reservation_id)
-        return std::nullopt;
-    const auto target_rid = zlink::routing_id_t::from (request.reservation.target_node_routing_id);
-    if (snapshot->allocation.target.node_rid.value () != target_rid.to_string ())
-        return std::nullopt;
-    const auto payload = decode_inline_creation_content (
-      snapshot->pending_creation->request_content_reference,
-      snapshot->pending_creation->request_sha256, snapshot->pending_creation->request_encoded_size);
-    if (!payload)
-        return std::nullopt;
-    return decode_actor_creation_intent (*payload);
-}
-
-bool capacity_available (const capacity_usage_t &usage)
-{
-    return usage.limit == 0
-           || usage.active + usage.reserved < static_cast<std::uint64_t> (usage.limit);
-}
-
-bool placement_capacity_available (const mesh_node_descriptor_t &descriptor,
-                                   placement_object_kind_t kind,
-                                   const std::string &stable_type)
-{
-    if (kind == placement_object_kind_t::actor)
-        return capacity_available (descriptor.capacity.actors);
-    if (!capacity_available (descriptor.capacity.spots))
-        return false;
-    const auto typed = std::find_if (
-      descriptor.capacity.spot_types.begin (), descriptor.capacity.spot_types.end (),
-      [&] (const spot_type_capacity_t &candidate) {
-          return candidate.object_kind == kind && candidate.stable_type == stable_type;
-      });
-    return typed == descriptor.capacity.spot_types.end () || capacity_available (typed->usage);
-}
-
-std::vector<std::byte>
-actor_terminal_envelope (terminal_codec::request_terminal_result_t terminal_result,
-                         terminal_codec::framework_error_code_t failure_code,
-                         std::optional<terminal_codec::actor_create_result_t> creation_result,
-                         const std::optional<actor_ref_t> &actor,
-                         const std::optional<protocol::application_payload_t> &reply)
-{
-    terminal_codec::creation_operation_terminal_v1_t terminal{
-      .terminalResult = terminal_result,
-      .failureCode = failure_code,
-      .hasCreation =
-        creation_result ? terminal_codec::bool8_t::true_ : terminal_codec::bool8_t::false_,
-      .hasApplicationPayload =
-        reply ? terminal_codec::bool8_t::true_ : terminal_codec::bool8_t::false_};
-    if (creation_result) {
-        if ((*creation_result == terminal_codec::actor_create_result_t::existing
-             || *creation_result == terminal_codec::actor_create_result_t::created)
-            && !actor)
-            throw std::invalid_argument ("creation terminal actor is required");
-        terminal_codec::actor_create_terminal_t creation;
-        creation.createResult = *creation_result;
-        if (*creation_result == terminal_codec::actor_create_result_t::existing) {
-            creation.tag = terminal_codec::actor_create_terminal_t::tag_t::case_0;
-            creation.value.emplace<terminal_codec::actor_create_terminal_t::case_0_t> (
-              terminal_codec::actor_create_terminal_t::case_0_t{
-                {terminal_codec::text8_t{std::string (actor->actor_id ().value ())},
-                 terminal_codec::nonzero_u64_t{actor->object_generation ()}}});
-        } else if (*creation_result == terminal_codec::actor_create_result_t::created) {
-            creation.tag = terminal_codec::actor_create_terminal_t::tag_t::case_1;
-            creation.value.emplace<terminal_codec::actor_create_terminal_t::case_1_t> (
-              terminal_codec::actor_create_terminal_t::case_1_t{
-                {terminal_codec::text8_t{std::string (actor->actor_id ().value ())},
-                 terminal_codec::nonzero_u64_t{actor->object_generation ()}}});
-        } else {
-            creation.tag = terminal_codec::actor_create_terminal_t::tag_t::case_2;
-            creation.value.emplace<terminal_codec::actor_create_terminal_t::case_2_t> ();
-        }
-        terminal.creation = std::move (creation);
-    }
-    if (reply) {
-        terminal.applicationPayload = terminal_codec::application_payload_envelope_v1_t{
-          terminal_codec::packet_name_t{reply->packet_name ()},
-          terminal_codec::content_type_t{reply->content_type ()},
-          terminal_codec::application_payload_bytes_t{reply->payload_bytes ()}};
-    }
-    const terminal_codec::codec_context_t context{1024 * 1024, 1024 * 1024};
-    terminal_codec::writer_t writer;
-    if (terminal_codec::encode_value_creation_operation_terminal_v1 (writer, terminal, context)
-        != terminal_codec::error_code::ok)
-        throw std::invalid_argument ("creation terminal schema encoding failed");
-    std::vector<std::byte> result;
-    result.reserve (writer.data.size ());
-    for (const auto byte : writer.data)
-        result.push_back (static_cast<std::byte> (byte));
-    return result;
-}
-
-actor_create_result_t actor_result_from_terminal (const creation_terminal_record_t &terminal,
-                                                  const node_rid_t &target_node_rid,
-                                                  const std::string &stable_type,
-                                                  auto &&wrap_message)
-{
-    std::vector<std::uint8_t> bytes;
-    bytes.reserve (terminal.terminal_envelope.size ());
-    for (const auto byte : terminal.terminal_envelope)
-        bytes.push_back (std::to_integer<std::uint8_t> (byte));
-    const terminal_codec::codec_context_t context{1024 * 1024, 1024 * 1024};
-    terminal_codec::reader_t reader{bytes};
-    terminal_codec::creation_operation_terminal_v1_t decoded;
-    if (terminal_codec::decode_value_creation_operation_terminal_v1 (reader, decoded, context)
-          != terminal_codec::error_code::ok
-        || !reader.empty ())
-        throw std::invalid_argument ("creation terminal schema decoding failed");
-    if (decoded.terminalResult != terminal_codec::request_terminal_result_t::ok)
-        throw framework_exception_t (framework_error_kind_t::internal_failure,
-                                     "Actor creation operation previously failed");
-    if (!decoded.creation)
-        throw std::invalid_argument ("creation terminal schema has no creation result");
-    std::optional<message_t> reply;
-    if (decoded.applicationPayload) {
-        reply = wrap_message (zlink::message_t::from (decoded.applicationPayload->payload.value));
-    }
-    const auto &creation = *decoded.creation;
-    if (creation.createResult == terminal_codec::actor_create_result_t::existing) {
-        const auto &actor =
-          std::get<terminal_codec::actor_create_terminal_t::case_0_t> (creation.value).actor;
-        return actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
-          target_node_rid, stable_type, actor.actorId.value, actor.objectGeneration.value)};
-    }
-    if (creation.createResult == terminal_codec::actor_create_result_t::created) {
-        const auto &actor =
-          std::get<terminal_codec::actor_create_terminal_t::case_1_t> (creation.value).actor;
-        return actor_create_created_t{
-          ::zlink::framework::detail::actor_ref_access_t::make (
-            target_node_rid, stable_type, actor.actorId.value, actor.objectGeneration.value),
-          std::move (reply)};
-    }
-    if (creation.createResult == terminal_codec::actor_create_result_t::rejected)
-        return actor_create_rejected_t{std::move (reply)};
-    throw std::invalid_argument ("creation terminal schema has an invalid creation result");
-}
-
-/* The Location Store reservation record keeps the Application's creation
- * intent (requestContentReference/requestSha256/requestEncodedSize) and the
- * Framework's Actor authority payload in two separate slots.  Both the
- * Creating reservation and the Ready completion write the same canonical
- * authority body for the chosen placement target; only the state differs.
- * The target decodes this slot before it materializes the Actor, so the
- * Application request must never be written here (#549). */
-task_t<object_complete_creation_result_t>
-complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,
-                         std::shared_ptr<location_repository_t> store,
-                         object_complete_creation_request_t request,
-                         std::string stable_type)
-{
-    const auto fence = request.fence;
-    const auto key = request.key;
-    std::function<task_t<void> (std::optional<authority_snapshot_t>)> confirm;
-    if (node && std::holds_alternative<object_creation_completed_t> (request.completion))
-        confirm = co_await node->prepare_store_ready (
-          {stateful::object_kind_t::actor, key.global_id, fence.object_generation,
-           fence.authority_owner_generation, fence.target.mesh_name,
-           std::string (fence.target.node_rid.value ())});
-    auto result = co_await store->complete_creation (std::move (request));
-    bool ready = false;
-    if (const auto *completed = std::get_if<object_creation_completed_result_t> (&result))
-        ready = completed->ready.has_value ();
-    else if (const auto *already =
-               std::get_if<object_creation_already_completed_result_t> (&result)) {
-        const auto terminal =
-          actor_result_from_terminal (already->terminal, fence.target.node_rid, stable_type,
-                                      [] (zlink::message_t) { return message_t{}; });
-        const auto *created = std::get_if<actor_create_created_t> (&terminal);
-        ready = created && created->actor.object_generation () == fence.object_generation
-                && already->ready.has_value ();
-    }
-    if (ready && confirm)
-        co_await confirm (std::get_if<object_creation_completed_result_t> (&result)
-                            ? std::get<object_creation_completed_result_t> (result).ready
-                            : std::get<object_creation_already_completed_result_t> (result).ready);
-    co_return result;
-}
-
-std::vector<std::byte> target_actor_authority_payload (actor_authority_state_t state,
-                                                       const std::string &stable_type,
-                                                       const actor_id_t &actor_id,
-                                                       const mesh_node_descriptor_t &target)
-{
-    return encode_actor_authority_payload (actor_authority_payload_t{
-      .state = state,
-      .stable_type = stable_type,
-      .actor_id = std::string (actor_id.value ()),
-      .current_spot_id = target.entry_spot_id.value_or (target.rid.to_string ()),
-      .current_spot_generation = target.lifecycle_generation,
-      .current_spot_kind = actor_authority_spot_kind_t::entry,
-      .owner_id = target.owner_id,
-      .owner_lease_generation = static_cast<std::uint64_t> (target.lease_generation),
-      .mesh_name = target.mesh_name,
-      .node_rid = actor_authority_node_rid (target.rid),
-      .node_generation = target.lifecycle_generation});
-}
-
-} // namespace
-
-task_t<std::optional<actor_create_result_t>>
-mesh_node_host_service_t::complete_remote_actor_creation (
-  std::shared_ptr<detail::mesh_node_runtime_t> source,
-  mesh_node_descriptor_t target,
-  protocol::actor_create_header_t command,
-  std::chrono::milliseconds timeout,
-  actor_id_t actor_id,
-  std::string stable_type,
-  object_creation_key_t reserve_key,
-  object_reservation_fence_t fence,
-  creation_operation_identity_t operation)
-{
-    struct remote_actor_create_completion_t
-    {
-        foundation::operation_terminal_t terminal =
-          foundation::operation_terminal_t::transport_failed;
-        protocol::actor_create_reply_t reply;
-        std::optional<protocol::application_payload_t> application_reply;
-    };
-    auto remote = std::make_shared<task_completion_source_t<remote_actor_create_completion_t>> ();
-    using remote_result_t = result_t<std::optional<actor_create_result_t>>;
-    std::optional<result_t<actor_create_result_t>> incomplete_result;
-    try {
-        const auto accepted = co_await source->native_node ().create_actor_remote (
-          target.rid, std::move (command), timeout,
-          [remote] (foundation::operation_terminal_t terminal, protocol::actor_create_reply_t reply,
-                    std::optional<protocol::application_payload_t> application_reply) mutable {
-              remote->complete (result_t<remote_actor_create_completion_t>::success (
-                {terminal, std::move (reply), std::move (application_reply)}));
-          });
-        if (!accepted) {
-            (void) co_await await_result (_location_store->abort ({reserve_key, fence}));
-            incomplete_result = result_t<actor_create_result_t>::failure (
-              framework_error_kind_t::rejected, "Actor creation operation was not admitted");
-        } else {
-            const auto completed_remote = co_await remote->task ();
-            //  Spec 32-framework-error-model:87-120 — classify the remote creation
-            //  outcome instead of collapsing every failure to InternalFailure.
-            if (completed_remote.terminal != foundation::operation_terminal_t::completed) {
-                //  Non-completed local operation terminals classify exactly like
-                //  the sibling User Spot lifecycle path (timed_out ->
-                //  DeadlineExceeded, transport_failed -> Unavailable, cancelled ->
-                //  InvalidOperation, shutdown -> ShuttingDown).
-                incomplete_result = result_t<actor_create_result_t>::failure (
-                  user_spot_terminal::map_user_spot_operation_failure (completed_remote.terminal,
-                                                                       {}, true),
-                  "Remote Actor creation transport did not complete");
-            } else if (completed_remote.reply.header.terminal_result != 0
-                       && completed_remote.reply.header.failure_code
-                            == static_cast<std::uint32_t> (
-                              protocol::framework_error_code::routeNotConnected)) {
-                //  Actor model §6.3: the target has no Entry Spot accepting the type; it ended
-                //  the creation before the factory and cancelled the reservation.
-                co_return remote_result_t::success (std::nullopt);
-            } else if (completed_remote.reply.header.terminal_result != 0) {
-                //  A carried wire terminal + fine failure code classifies via the
-                //  shared ownership-aware remote-reply mapper (spec 32:83-118,
-                //  99-108) — e.g. Busy+None -> Unavailable and workerTimedOut ->
-                //  DeadlineExceeded.
-                incomplete_result = result_t<actor_create_result_t>::failure (
-                  messaging::request_failure_mapper_t{}
-                    .reply_header_exception (completed_remote.reply.header.terminal_result,
-                                             completed_remote.reply.header.failure_code,
-                                             "Remote Actor creation")
-                    .kind (),
-                  "Remote Actor creation target rejected the operation");
-            } else if (completed_remote.reply.result == protocol::actor_create_result_t::rejected) {
-                std::optional<message_t> rejected_reply;
-                if (completed_remote.application_reply)
-                    rejected_reply = message_t::from_raw (
-                      zlink::message_t::from (completed_remote.application_reply->payload_bytes ()),
-                      _serializers);
-                co_return remote_result_t::success (
-                  actor_create_rejected_t{std::move (rejected_reply)});
-            } else if (completed_remote.reply.result == protocol::actor_create_result_t::existing) {
-                if (completed_remote.reply.actor_id == actor_id.value ()
-                    && completed_remote.reply.node_routing_id == target.rid.to_bytes ()) {
-                    co_return remote_result_t::success (
-                      actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
-                        node_rid_t::from_string (target.rid.to_string ()), stable_type,
-                        completed_remote.reply.actor_id,
-                        completed_remote.reply.object_generation)});
-                }
-                incomplete_result = result_t<actor_create_result_t>::failure (
-                  framework_error_kind_t::protocol_error,
-                  "Remote Actor creation returned a malformed existing reply");
-            } else if (completed_remote.reply.result != protocol::actor_create_result_t::created
-                       || completed_remote.reply.actor_id != actor_id.value ()
-                       || completed_remote.reply.node_routing_id != target.rid.to_bytes ()
-                       || completed_remote.reply.object_generation != fence.object_generation) {
-                //  Spec 32:91-92 — a reply that cannot be processed (unknown
-                //  result discriminator or fields disagreeing with the request)
-                //  is a ProtocolError, not InternalFailure.
-                incomplete_result = result_t<actor_create_result_t>::failure (
-                  framework_error_kind_t::protocol_error,
-                  "Remote Actor creation returned a malformed reply");
-            } else {
-                const auto created = ::zlink::framework::detail::actor_ref_access_t::make (
-                  node_rid_t::from_string (target.rid.to_string ()), stable_type,
-                  completed_remote.reply.actor_id, completed_remote.reply.object_generation);
-                std::optional<message_t> reply;
-                if (completed_remote.application_reply)
-                    reply = message_t::from_raw (
-                      zlink::message_t::from (completed_remote.application_reply->payload_bytes ()),
-                      _serializers);
-                co_return remote_result_t::success (
-                  actor_create_created_t{created, std::move (reply)});
-            }
-        }
-    }
-    catch (const framework_exception_t &error) {
-        incomplete_result = detail::result_access_t::failure<actor_create_result_t> (error);
-    }
-    catch (const std::exception &error) {
-        incomplete_result = result_t<actor_create_result_t>::failure (
-          framework_error_kind_t::internal_failure, error.what ());
-    }
-    if (const auto terminal = co_await _location_store->read_creation_terminal (operation))
-        co_return remote_result_t::success (actor_result_from_terminal (
-          *terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-          [this] (zlink::message_t raw) {
-              return message_t::from_raw (std::move (raw), _serializers);
-          }));
-    if (!incomplete_result)
-        co_return remote_result_t::failure (
-          framework_error_kind_t::internal_failure,
-          "Remote Actor creation did not produce a completed result");
-    co_return detail::propagate_failure<std::optional<actor_create_result_t>> (
-      *incomplete_result, "Remote Actor creation failed");
-}
-
-namespace
-{
-
 void trace_mesh_host_stop (const char *stage)
 {
     const char *value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
@@ -758,57 +182,11 @@ void trace_mesh_host_stop (const char *stage)
         std::cerr << "zlink-cpp-host-stop stage=mesh-host-" << stage << std::endl;
 }
 
-void trace_mesh_application (std::string_view stage,
-                             const host::receive_record_t &record,
-                             std::size_t parts,
-                             std::string_view detail = {})
-{
-    if (!::zlink::framework::detail::mesh_trace_enabled ())
-        return;
-    std::cerr << "zlink mesh-host stage=" << stage << " kind=" << static_cast<int> (record.kind)
-              << " source=" << record.source_node_rid.to_string () << " parts=" << parts;
-    if (!detail.empty ())
-        std::cerr << " detail=" << detail;
-    std::cerr << '\n';
-}
-
-void reject_application_request (const host::receive_record_t &record,
-                                 std::vector<zlink::message_t> parts,
-                                 framework_error_kind_t error_kind,
-                                 std::string message)
-{
-    if (!is_application_request (record.kind))
-        return;
-    if (record.kind == host::record_kind_t::actor_request) {
-        detail::channel_reply_writer_t replies;
-        auto reply = detail::encode_actor_reply (
-          replies.create_error_header (detail::actor_message_channel_name, {},
-                                       framework_exception_t (error_kind, std::move (message))),
-          zlink::message_t{});
-        (void) host::reply (record.reply_token, reply.items ());
-        return;
-    }
-    messaging::message_parts_t encoded (std::move (parts));
-    messaging::envelope_codec_t codec;
-    /* Error-reply construction needs channel/correlation only; a malformed
-     * observation-only flow pair must not suppress the error reply. */
-    const auto header = codec.decode_header (encoded, false);
-    if (!header)
-        return;
-    detail::channel_reply_writer_t replies;
-    auto reply = replies.reply_raw_envelope (
-      replies.create_error_header (header.value ().channel_name, header.value (),
-                                   framework_exception_t (error_kind, std::move (message))),
-      zlink::message_t::from (""));
-    (void) host::reply (record.reply_token, reply.items ());
-}
-
 handler_registry_t &empty_handler_filters ()
 {
     static handler_registry_t filters;
     return filters;
 }
-
 } // namespace
 
 mesh_node_host_service_t::mesh_node_host_service_t (
@@ -868,1241 +246,6 @@ mesh_node_host_service_t::~mesh_node_host_service_t ()
     stop ();
 }
 
-actor_manager_t mesh_node_host_service_t::actor_manager ()
-{
-    if (_nodes.empty ())
-        return actor_manager_t{};
-    return detail::actor_manager_access_t::create (
-      [this] (bool exclusive, actor_id_t actor_id, std::string stable_type,
-              std::optional<std::string> mesh_name, std::optional<message_t> request,
-              std::chrono::milliseconds timeout, creation_operation_id_t operation_id) {
-          const auto source_node =
-            mesh_name ? std::find_if (_nodes.begin (), _nodes.end (),
-                                      [&] (const auto &node) {
-                                          return node && node->mesh_name () == *mesh_name;
-                                      })
-                      : _nodes.begin ();
-          if (source_node == _nodes.end ())
-              return task_t<actor_create_result_t> (result_t<actor_create_result_t>::failure (
-                framework_error_kind_t::not_found, "The selected Actor Mesh is not registered"));
-          const auto source = (*source_node)->status ();
-          return create_actor (exclusive, std::move (actor_id), std::move (stable_type),
-                               std::move (mesh_name), std::move (request), timeout,
-                               creation_operation_identity_t{
-                                 node_rid_t::from_string (source.routing_id ().to_string ()),
-                                 source.lifecycle_generation (), operation_id});
-      },
-      [this] (actor_id_t actor_id) { return find_actor (std::move (actor_id)); },
-      [this] (actor_id_t actor_id) { return find_actor_spot (std::move (actor_id)); },
-      [this] (actor_ref_t actor) { return destroy_actor (std::move (actor)); });
-}
-
-task_t<actor_create_result_t>
-mesh_node_host_service_t::create_actor (bool exclusive,
-                                        actor_id_t actor_id,
-                                        std::string stable_type,
-                                        std::optional<std::string> mesh_name,
-                                        std::optional<message_t> request,
-                                        std::chrono::milliseconds timeout,
-                                        creation_operation_identity_t operation)
-{
-    if (!_location_store || actor_id.value ().empty () || stable_type.empty ())
-        co_return result_t<actor_create_result_t>::failure (
-          framework_error_kind_t::not_configured,
-          "Actor creation requires Location Store, ActorId and stable type");
-    if (_nodes.empty ())
-        co_return result_t<actor_create_result_t>::failure (
-          framework_error_kind_t::not_configured, "No object Client or Server Mesh is registered");
-    const auto deadline = std::chrono::steady_clock::now () + timeout;
-    const auto operation_deadline = std::chrono::system_clock::now () + timeout;
-    std::string selected_mesh;
-    if (mesh_name)
-        selected_mesh = *mesh_name;
-    else {
-        const auto identity = co_await _nodes.front ()->identity_async ();
-        selected_mesh = identity.first;
-    }
-    const auto source_node = co_await find_local_actor_node_async (operation.source_node_rid);
-    if (!source_node)
-        co_return result_t<actor_create_result_t>::failure (
-          framework_error_kind_t::unavailable, "Actor creation source MeshNode is not available");
-    const auto source_runtime = std::find (_nodes.begin (), _nodes.end (), source_node);
-
-    const auto source_rid = (*source_runtime)->native_node ().status ().routing_id ();
-    // A missing epoch excludes the whole host run; a value excludes just a replaced peer.
-    using unavailable_target_t =
-      std::tuple<std::string, std::uint64_t, std::optional<std::uint64_t>>;
-    std::set<unavailable_target_t> unavailable_targets;
-    const auto complete_existing =
-      [&] (const authority_snapshot_t &current) -> result_t<actor_create_result_t> {
-        if (current.allocation.stable_type != stable_type)
-            return result_t<actor_create_result_t>::failure (framework_error_kind_t::type_mismatch,
-                                                             "Actor stable type does not match");
-        if (exclusive)
-            return result_t<actor_create_result_t>::failure (framework_error_kind_t::already_exists,
-                                                             "Actor already exists");
-        return result_t<actor_create_result_t>::success (
-          actor_create_existing_t{::zlink::framework::detail::actor_ref_access_t::make (
-            current.allocation.target.node_rid, current.allocation.stable_type,
-            std::string (actor_id.value ()), current.object_generation)});
-    };
-    std::vector<mesh_node_descriptor_t> candidates;
-    struct refresh_actor_candidates_t
-    {
-        static task_t<std::vector<mesh_node_descriptor_t>>
-        run (mesh_node_host_service_t *self,
-             std::decay_t<decltype (selected_mesh)> selected_mesh,
-             std::decay_t<decltype (mesh_name)> mesh_name,
-             std::decay_t<decltype (stable_type)> stable_type,
-             std::decay_t<decltype (unavailable_targets)> unavailable_targets,
-             std::decay_t<decltype (source_node)> source_node,
-             std::decay_t<decltype (source_rid)> source_rid)
-        {
-            std::vector<mesh_node_descriptor_t> candidates;
-            auto listed = co_await await_result (
-              self->_services->get_required<store_location_resolvers_t> ().list_live_mesh_nodes (
-                selected_mesh));
-            if (!listed.has_value ())
-                co_return detail::propagate_failure<std::vector<mesh_node_descriptor_t>> (
-                  listed, "Actor target lookup failed");
-            for (auto &descriptor : std::move (listed).value ()) {
-                if (mesh_name && descriptor.mesh_name != *mesh_name)
-                    continue;
-                const auto capability = std::find_if (
-                  descriptor.object_capabilities.begin (), descriptor.object_capabilities.end (),
-                  [&] (const object_capability_t &value) {
-                      return value.object_kind == placement_object_kind_t::actor
-                             && value.stable_type == stable_type;
-                  });
-                //  Actor model §6.3: a new Actor is created only where an Entry Spot accepts its type.
-                if (descriptor.state != framework_runtime_state_t::serving
-                    || descriptor.object_role != object_role_t::server
-                    || descriptor.placement_weight <= 0
-                    || capability == descriptor.object_capabilities.end ()
-                    || !capability->entry_accepted)
-                    continue;
-                if (unavailable_targets.contains (
-                      {descriptor.rid.to_hex (), descriptor.lifecycle_generation, std::nullopt}))
-                    continue;
-                if (descriptor.rid == source_rid) {
-                    candidates.push_back (std::move (descriptor));
-                    continue;
-                }
-                const auto epoch = source_node->admitted_peer_epoch (
-                  descriptor.rid, descriptor.lifecycle_generation);
-                if (epoch
-                    && !unavailable_targets.contains (
-                      {descriptor.rid.to_hex (), descriptor.lifecycle_generation, *epoch}))
-                    candidates.push_back (std::move (descriptor));
-            }
-            co_return candidates;
-        }
-    };
-    auto refresh_candidates = [&] () -> task_t<std::vector<mesh_node_descriptor_t>> {
-        return refresh_actor_candidates_t::run (this, selected_mesh, mesh_name, stable_type,
-                                                unavailable_targets, source_node, source_rid);
-    };
-    candidates = co_await refresh_candidates ();
-    if (candidates.empty ()) {
-        // Entry acceptance restricts new creation; an existing Ready Actor needs no candidate.
-        if (!exclusive) {
-            live_location_reader_t reader (*_location_store);
-            const auto current =
-              co_await reader.read_authority (actor_authority_key (actor_id.value ()));
-            if (const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
-                snapshot && snapshot->allocation.state == placement_allocation_state_t::active) {
-                const auto projection =
-                  decode_actor_authority_payload (snapshot->payload, snapshot->object_generation);
-                if (projection && projection->state == actor_authority_state_t::ready) {
-                    const auto owner_available = co_await reader.owner_available (snapshot->owner);
-                    if (owner_available)
-                        co_return complete_existing (*snapshot);
-                }
-            }
-        }
-        co_return result_t<actor_create_result_t>::failure (
-          framework_error_kind_t::unavailable,
-          "No eligible Actor target has an admitted RouteMesh peer");
-    }
-    const auto choose_target = [&] {
-        const auto total_weight = std::accumulate (
-          candidates.begin (), candidates.end (), std::uint64_t{0},
-          [] (std::uint64_t total, const auto &candidate) {
-              return total + static_cast<std::uint64_t> (candidate.placement_weight);
-          });
-        auto choice = std::hash<std::string>{}(std::string (actor_id.value ())) % total_weight;
-        auto selected = candidates.front ();
-        for (const auto &candidate : candidates) {
-            const auto weight = static_cast<std::uint64_t> (candidate.placement_weight);
-            if (choice < weight) {
-                selected = candidate;
-                break;
-            }
-            choice -= weight;
-        }
-        return selected;
-    };
-    mesh_node_descriptor_t target;
-    using actor_target_selection_t =
-      std::tuple<mesh_node_descriptor_t, decltype (_nodes)::iterator, std::optional<std::uint64_t>,
-                 object_reserve_request_t>;
-    struct find_actor_target_t
-    {
-        static task_t<decltype (_nodes)::iterator> run (mesh_node_host_service_t *self,
-                                                        std::decay_t<decltype (target)> target)
-        {
-            for (auto it = self->_nodes.begin (); it != self->_nodes.end (); ++it) {
-                const auto &node = *it;
-                const auto [node_mesh, rid] = co_await node->identity_async ();
-                if (node_mesh == target.mesh_name && rid && rid->to_hex () == target.rid.to_hex ())
-                    co_return it;
-            }
-            co_return self->_nodes.end ();
-        }
-    };
-    auto target_runtime = _nodes.end ();
-    std::optional<std::uint64_t> target_peer_epoch;
-    std::vector<std::uint8_t> request_body;
-    std::string request_content_type;
-    if (request) {
-        request_body = detail::message_to_raw (*request, *_serializers).to_bytes ();
-        if (!request->_packet_name.empty ())
-            request_content_type = _serializers->content_type (request->_type);
-    }
-    const auto request_bytes =
-      encode_actor_creation_intent (request_content_type, std::move (request_body));
-    object_reserve_request_t reserve{
-      .key = {placement_object_kind_t::actor, std::string (actor_id.value ())},
-      .intent = {.stable_type = stable_type,
-                 .request_content_reference = encode_inline_creation_content (request_bytes),
-                 .request_sha256 = sha256 (request_bytes),
-                 .request_encoded_size = request_bytes.size ()},
-
-      .capacity_bundle = {.actor_slots = 1},
-      .operation_deadline = operation_deadline};
-    const auto &source_registration =
-      _registrations[static_cast<std::size_t> (std::distance (_nodes.begin (), source_runtime))];
-    if (source_registration && source_registration->spot_state) {
-        const auto factory = source_registration->spot_state->actor_factories.find (stable_type);
-        if (factory != source_registration->spot_state->actor_factories.end ())
-            reserve.relocation_policy = factory->second.relocation.kind;
-    }
-    struct select_actor_target_t
-    {
-        static task_t<actor_target_selection_t>
-        run (mesh_node_host_service_t *self,
-             std::decay_t<decltype (choose_target ())> target,
-             std::decay_t<decltype (source_node)> source_node,
-             std::decay_t<decltype (source_rid)> source_rid,
-             std::decay_t<decltype (reserve)> reserve,
-             std::decay_t<decltype (stable_type)> stable_type,
-             std::decay_t<decltype (actor_id)> actor_id)
-        {
-            auto target_runtime = co_await find_actor_target_t::run (self, target);
-            auto target_peer_epoch =
-              target.rid == source_rid
-                ? std::optional<std::uint64_t>{}
-                : source_node->admitted_peer_epoch (target.rid, target.lifecycle_generation);
-            reserve.target = {.mesh_name = target.mesh_name,
-                              .node_rid = node_rid_t::from_string (target.rid.to_string ()),
-                              .node_lifecycle_generation = target.lifecycle_generation,
-                              .owner = {target.owner_id, target.lease_generation}};
-            //  The authority payload names the placement target, so it is
-            //  rewritten with the reservation target it belongs to.
-            reserve.creating_payload = target_actor_authority_payload (
-              actor_authority_state_t::creating, stable_type, actor_id, target);
-
-            co_return std::tuple{std::move (target), target_runtime, target_peer_epoch,
-                                 std::move (reserve)};
-        }
-    };
-    const auto select_target = [&] () -> task_t<actor_target_selection_t> {
-        return select_actor_target_t::run (this, choose_target (), source_node, source_rid, reserve,
-                                           stable_type, actor_id);
-    };
-    std::tie (target, target_runtime, target_peer_epoch, reserve) = co_await select_target ();
-    if (const auto terminal = co_await _location_store->read_creation_terminal (operation))
-        co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
-          *terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-          [this] (zlink::message_t raw) {
-              return message_t::from_raw (std::move (raw), _serializers);
-          }));
-    //  Location runtime §7 and Actor model §6.3: a target that cannot take this creation (no
-    //  capacity, no longer serving, or no Entry Spot accepting the type) is excluded for its host
-    //  execution generation and another candidate is chosen. No task when none remains.
-    const auto exclude_target = [&] () -> std::optional<task_t<actor_target_selection_t>> {
-        unavailable_targets.insert (
-          {target.rid.to_hex (), target.lifecycle_generation, std::nullopt});
-        candidates.erase (std::remove_if (candidates.begin (), candidates.end (),
-                                          [&] (const auto &candidate) {
-                                              return candidate.mesh_name == target.mesh_name
-                                                     && candidate.rid == target.rid
-                                                     && candidate.lifecycle_generation
-                                                          == target.lifecycle_generation;
-                                          }),
-                          candidates.end ());
-        if (candidates.empty ())
-            return std::nullopt;
-        return select_target ();
-    };
-    while (std::chrono::steady_clock::now () < deadline) {
-        const auto reserved = co_await _location_store->reserve (reserve);
-        if (const auto *existing = std::get_if<object_already_exists_t> (&reserved)) {
-            co_return complete_existing (existing->current);
-        }
-        if (std::holds_alternative<object_type_mismatch_t> (reserved))
-            co_return result_t<actor_create_result_t>::failure (
-              framework_error_kind_t::type_mismatch, "Actor stable type does not match");
-        const auto *reserve_conflict = std::get_if<object_reserve_conflict_t> (&reserved);
-        const bool target_unavailable =
-          reserve_conflict
-          && std::holds_alternative<authority_missing_t> (reserve_conflict->current);
-        if (std::holds_alternative<object_placement_capacity_exhausted_t> (reserved)
-            || target_unavailable) {
-            auto has_next_target = exclude_target ();
-            if (!has_next_target)
-                co_return result_t<actor_create_result_t>::failure (
-                  framework_error_kind_t::unavailable, "Actor placement candidates were exhausted");
-            std::tie (target, target_runtime, target_peer_epoch, reserve) =
-              co_await *has_next_target;
-            continue;
-        }
-        if (const auto *winner = std::get_if<object_reserved_t> (&reserved)) {
-            if (target_runtime == _nodes.end ()) {
-                const auto peer_epoch =
-                  (*source_runtime)->admitted_peer_epoch (target.rid, target.lifecycle_generation);
-                if (!peer_epoch || !target_peer_epoch || *peer_epoch != *target_peer_epoch) {
-                    // The Store descriptor can outlive a replaced peer.  This
-                    // reservation has not reached transport admission, so it
-                    // is safe to abandon it and re-resolve within the original
-                    // deadline rather than letting raw submit retry its stale RID.
-                    if (target_peer_epoch) {
-                        unavailable_targets.insert (
-                          {target.rid.to_hex (), target.lifecycle_generation, *target_peer_epoch});
-                    }
-                    (void) co_await await_result (_location_store->abort (
-                      {reserve.key, winner->fence}, {}, operation_deadline));
-                    candidates = co_await refresh_candidates ();
-                    if (candidates.empty ())
-                        co_return result_t<actor_create_result_t>::failure (
-                          framework_error_kind_t::unavailable,
-                          "Actor placement target is not RouteMesh-admitted");
-                    std::tie (target, target_runtime, target_peer_epoch, reserve) =
-                      co_await select_target ();
-                    continue;
-                }
-                const auto source_status = (*source_runtime)->native_node ().status ();
-                protocol::actor_create_header_t command;
-                command.operation = {operation.operation_id.high, operation.operation_id.low};
-                command.source_node_routing_id = source_status.routing_id ().to_bytes ();
-                command.source_node_generation = source_status.lifecycle_generation ();
-                command.actor_id = std::string (actor_id.value ());
-                command.stable_type = stable_type;
-                command.reservation = {
-                  winner->fence.reservation_id,
-                  winner->fence.expected_store_version,
-                  winner->fence.object_generation,
-                  winner->fence.authority_owner_generation,
-                  target.rid.to_bytes (),
-                  target.lifecycle_generation,
-                  winner->fence.target.owner.owner_id,
-                  static_cast<std::uint64_t> (winner->fence.target.owner.lease_generation),
-                  static_cast<std::uint32_t> (winner->fence.capacity_bundle.actor_slots)};
-                command.deadline_unix_ms = static_cast<std::uint64_t> (
-                  std::chrono::duration_cast<std::chrono::milliseconds> (
-                    operation_deadline.time_since_epoch ())
-                    .count ());
-                auto remote = co_await await_result (complete_remote_actor_creation (
-                  *source_runtime, target, std::move (command), timeout, actor_id, stable_type,
-                  reserve.key, winner->fence, operation));
-                if (!remote)
-                    co_return detail::propagate_failure<actor_create_result_t> (
-                      remote, "Remote Actor creation failed");
-                if (remote.value ())
-                    co_return result_t<actor_create_result_t>::success (
-                      std::move (*remote.value ()));
-                auto has_next_target = exclude_target ();
-                if (!has_next_target)
-                    co_return result_t<actor_create_result_t>::failure (
-                      framework_error_kind_t::unavailable,
-                      "Actor placement candidates were exhausted");
-                std::tie (target, target_runtime, target_peer_epoch, reserve) =
-                  co_await *has_next_target;
-                continue;
-            }
-            //  Actor model §6.3: this local target has no Entry Spot accepting the type, so the
-            //  creation ends before the factory and another candidate is chosen.
-            if (!(co_await detail::spot_node_runtime_t (
-                    _registrations[static_cast<std::size_t> (
-                                     std::distance (_nodes.begin (), target_runtime))]
-                      ->spot_state)
-                    .entry_accepts_actor (stable_type))) {
-                const auto aborted = co_await await_result (
-                  _location_store->abort ({reserve.key, winner->fence}, {}, operation_deadline));
-                if (!aborted)
-                    co_return detail::propagate_failure<actor_create_result_t> (
-                      aborted, "Actor reservation abort failed");
-                auto has_next_target = exclude_target ();
-                if (!has_next_target)
-                    co_return result_t<actor_create_result_t>::failure (
-                      framework_error_kind_t::unavailable,
-                      "Actor placement candidates were exhausted");
-                std::tie (target, target_runtime, target_peer_epoch, reserve) =
-                  co_await *has_next_target;
-                continue;
-            }
-            std::optional<zlink::message_t> raw_request;
-            if (request)
-                raw_request = detail::message_to_raw (*request, *_serializers);
-            // MeshNode §5.1: the target MeshNode holds one activation admission for this Actor
-            // creation until Ready, rejection or failure.
-            std::shared_ptr<void> activation_admission;
-            std::optional<result_t<actor_ref_t>> factory_result;
-            try {
-                activation_admission = (*target_runtime)
-                                         ->activation_admission ()
-                                         .enter_scoped (detail::activation_admission_t::actor_key (
-                                           std::string (actor_id.value ())));
-            }
-            catch (const framework_exception_t &error) {
-                factory_result.emplace (detail::result_access_t::failure<actor_ref_t> (error));
-            }
-            if (!factory_result)
-                factory_result.emplace (co_await await_result (
-                  (*target_runtime)
-                    ->create_application_actor_async (stable_type, std::string (actor_id.value ()),
-                                                      winner->fence.object_generation,
-                                                      winner->fence.authority_owner_generation)));
-            const auto created = std::move (*factory_result);
-            if (!created) {
-                const auto failed_envelope = actor_terminal_envelope (
-                  terminal_codec::request_terminal_result_t::internalError,
-                  terminal_codec::framework_error_code_t::actorCreateFailed, std::nullopt,
-                  std::nullopt, std::nullopt);
-                const creation_terminal_publication_t failed_publication{operation, failed_envelope,
-                                                                         operation_deadline};
-                (void) co_await await_result (_location_store->complete_creation (
-                  {reserve.key, winner->fence, object_creation_failed_t{failed_publication}}));
-                co_return detail::propagate_failure<actor_create_result_t> (created,
-                                                                            "Actor factory failed");
-            }
-            // Initial Entry membership belongs to creation, without an Actor
-            // Join completion callback (membership §2).
-            const auto node = *target_runtime;
-            auto joining = std::make_shared<
-              task_completion_source_t<zlink::framework::detail::actor_join_reply_t>> ();
-            auto join_operation = std::make_shared<host::pending_operation_t> ();
-            auto submitted = node->submit_application_actor_entry_spot_join (
-              created.value (), node_rid_t::from_string (target.rid.to_string ()),
-              raw_request.value_or (zlink::message_t{}), timeout, *join_operation,
-              [joining] (result_t<zlink::framework::detail::actor_join_reply_t> reply) mutable {
-                  joining->complete (std::move (reply));
-              });
-            detail::observe_task_completion (
-              submitted,
-              [node, join_operation, joining] (const result_t<result_t<void>> &submitted) {
-                  if (!submitted)
-                      joining->complete (detail::propagate_failure<detail::actor_join_reply_t> (
-                        submitted, "Initial Entry membership submission failed"));
-                  else if (!submitted.value ())
-                      joining->complete (detail::propagate_failure<detail::actor_join_reply_t> (
-                        submitted.value (), "Initial Entry membership was not submitted"));
-              });
-            auto creation = complete_local_actor_creation (
-              joining->task (), target, created.value (), std::move (actor_id),
-              std::move (stable_type), reserve.key, winner->fence, operation, operation_deadline);
-            auto published = std::make_shared<task_completion_source_t<actor_create_result_t>> ();
-            auto terminal = published->task ();
-            detail::observe_task_completion (
-              creation, [node, actor = created.value (), published,
-                         activation_admission = std::move (activation_admission)] (
-                          const result_t<actor_create_result_t> &result) mutable {
-                  // complete_creation has published the Ready/Created terminal.
-                  // Publish the creation completion before opening Actor ingress.
-                  activation_admission.reset ();
-                  const bool ready =
-                    result && !std::holds_alternative<actor_create_rejected_t> (result.value ());
-                  if (!ready)
-                      node->settle_application_actor_creation (actor, false);
-                  published->complete (result);
-                  if (ready)
-                      node->settle_application_actor_creation (actor, true);
-              });
-            co_return co_await terminal;
-        }
-        if (const auto terminal = co_await _location_store->read_creation_terminal (operation))
-            co_return result_t<actor_create_result_t>::success (actor_result_from_terminal (
-              *terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-              [this] (zlink::message_t raw) {
-                  return message_t::from_raw (std::move (raw), _serializers);
-              }));
-        zlink::framework::runtime::wait_poll_interval (std::chrono::milliseconds (1));
-    }
-    co_return result_t<actor_create_result_t>::failure (framework_error_kind_t::deadline_exceeded,
-                                                        "Actor creation deadline elapsed");
-}
-
-/* The local Actor's entry Spot join completes through its operation
- * completion; the creation terminal is published from there, not from a
- * caller that waits for the join. */
-task_t<actor_create_result_t> mesh_node_host_service_t::complete_local_actor_creation (
-  task_t<zlink::framework::detail::actor_join_reply_t> joining,
-  mesh_node_descriptor_t target,
-  actor_ref_t created,
-  actor_id_t actor_id,
-  std::string stable_type,
-  object_creation_key_t reserve_key,
-  object_reservation_fence_t fence,
-  creation_operation_identity_t operation,
-  std::chrono::system_clock::time_point operation_deadline)
-{
-    result_t<zlink::framework::detail::actor_join_reply_t> joined =
-      result_t<zlink::framework::detail::actor_join_reply_t>::failure (
-        framework_error_kind_t::internal_failure, "Actor creation callback failed");
-    try {
-        joined = result_t<zlink::framework::detail::actor_join_reply_t>::success (
-          co_await std::move (joining));
-    }
-    catch (...) {
-        joined = detail::current_exception_result<zlink::framework::detail::actor_join_reply_t> ();
-    }
-    if (!joined) {
-        const auto failed_envelope =
-          actor_terminal_envelope (terminal_codec::request_terminal_result_t::internalError,
-                                   terminal_codec::framework_error_code_t::actorCreateFailed,
-                                   std::nullopt, std::nullopt, std::nullopt);
-        const creation_terminal_publication_t failed_publication{operation, failed_envelope,
-                                                                 operation_deadline};
-        (void) co_await await_result (_location_store->complete_creation (
-          {reserve_key, fence, object_creation_failed_t{failed_publication}}));
-        co_return detail::propagate_failure<actor_create_result_t> (
-          joined, "Actor creation callback failed");
-    }
-    const bool accepted = joined.value ().result_code == 0;
-    std::optional<message_t> reply;
-    if (!joined.value ().reply.is_empty ())
-        reply = message_t::from_raw (joined.value ().reply, _serializers);
-    std::optional<protocol::application_payload_t> terminal_reply;
-    if (!joined.value ().reply.is_empty ())
-        terminal_reply = protocol::application_payload_t{stable_type, "application/octet-stream",
-                                                         joined.value ().reply.to_bytes ()};
-    const auto envelope = actor_terminal_envelope (
-      terminal_codec::request_terminal_result_t::ok, terminal_codec::framework_error_code_t::none,
-      accepted ? terminal_codec::actor_create_result_t::created
-               : terminal_codec::actor_create_result_t::rejected,
-      accepted ? std::make_optional (created) : std::nullopt, terminal_reply);
-    const creation_terminal_publication_t publication{operation, envelope, operation_deadline};
-    object_creation_completion_t completion;
-    if (accepted)
-        completion = object_creation_completed_t{
-          target_actor_authority_payload (actor_authority_state_t::ready, stable_type, actor_id,
-                                          target),
-          publication};
-    else
-        completion = object_creation_rejected_t{publication};
-    std::shared_ptr<host::public_host_runtime_t> owner;
-    for (const auto &local : _nodes)
-        if (target.rid == local->native_node ().status ().routing_id ())
-            owner = local->native_node ().shared_from_this ();
-    const auto completed = co_await await_result (
-      complete_actor_creation (std::move (owner), _location_store,
-                               {reserve_key, fence, std::move (completion)}, stable_type));
-    if (!completed)
-        co_return detail::propagate_failure<actor_create_result_t> (
-          completed, "Actor creation completion failed");
-    if (const auto *done = std::get_if<object_creation_completed_result_t> (&completed.value ())) {
-        if (!done->ready || done->ready->allocation.state != placement_allocation_state_t::active)
-            co_return (result_t<actor_create_result_t>::failure (
-              framework_error_kind_t::unavailable, "Actor creation did not reach active state"));
-    } else if (const auto *already =
-                 std::get_if<object_creation_already_completed_result_t> (&completed.value ())) {
-        co_return (result_t<actor_create_result_t>::success (actor_result_from_terminal (
-          already->terminal, node_rid_t::from_string (target.rid.to_string ()), stable_type,
-          [this] (zlink::message_t raw) {
-              return message_t::from_raw (std::move (raw), _serializers);
-          })));
-    } else {
-        co_return (result_t<actor_create_result_t>::failure (
-          framework_error_kind_t::unavailable, "Actor creation completion was fenced"));
-    }
-    if (accepted)
-        co_return (result_t<actor_create_result_t>::success (
-          actor_create_created_t{created, std::move (reply)}));
-    co_return (
-      result_t<actor_create_result_t>::success (actor_create_rejected_t{std::move (reply)}));
-}
-
-
-task_t<std::optional<actor_ref_t>> mesh_node_host_service_t::find_actor (actor_id_t actor_id)
-{
-    if (!_location_store)
-        co_return result_t<std::optional<actor_ref_t>>::success (std::nullopt);
-    const auto current =
-      co_await _location_store->read_authority (actor_authority_key (actor_id.value ()));
-    const auto *snapshot = std::get_if<authority_snapshot_t> (&current);
-    if (!snapshot || snapshot->allocation.state != placement_allocation_state_t::active)
-        co_return result_t<std::optional<actor_ref_t>>::success (std::nullopt);
-    const auto projection =
-      decode_actor_authority_payload (snapshot->payload, snapshot->object_generation);
-    if (!projection) {
-        co_return result_t<std::optional<actor_ref_t>>::success (std::nullopt);
-    }
-    co_return result_t<std::optional<actor_ref_t>>::success (
-      ::zlink::framework::detail::actor_ref_access_t::make (
-        snapshot->allocation.target.node_rid, snapshot->allocation.stable_type,
-        std::string (actor_id.value ()), snapshot->object_generation));
-}
-
-task_t<std::optional<spot_ref_t>> mesh_node_host_service_t::find_actor_spot (actor_id_t actor_id)
-{
-    if (!_location_store)
-        co_return result_t<std::optional<spot_ref_t>>::success (std::nullopt);
-    const auto read =
-      co_await _location_store->read_authority (actor_authority_key (actor_id.value ()));
-    const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-    if (snapshot && snapshot->allocation.object_kind == placement_object_kind_t::actor
-        && snapshot->allocation.state == placement_allocation_state_t::active) {
-        const auto projection =
-          decode_actor_authority_payload (snapshot->payload, snapshot->object_generation);
-        if (projection && projection->actor.actor_id ().value () == actor_id.value ())
-            co_return result_t<std::optional<spot_ref_t>>::success (spot_ref_t{
-              projection->spot_id, projection->spot_generation,
-              snapshot->allocation.target.mesh_name, snapshot->allocation.target.node_rid});
-    }
-    co_return result_t<std::optional<spot_ref_t>>::success (std::nullopt);
-}
-
-task_t<std::shared_ptr<detail::mesh_node_runtime_t>>
-mesh_node_host_service_t::find_local_actor_node_async (node_rid_t actor_node)
-{
-    for (const auto &node : _nodes) {
-        if (!node)
-            continue;
-        const auto rid = co_await node->routing_id_async ();
-        if (rid && rid->to_string () == actor_node.value ())
-            co_return node;
-    }
-    co_return nullptr;
-}
-
-task_t<result_t<void>> mesh_node_host_service_t::finalize_local_actor_destroy (actor_ref_t actor)
-{
-    if (::zlink::framework::detail::actor_ref_access_t::empty (actor)) {
-        co_return result_t<void>::failure (framework_error_kind_t::invalid_operation,
-                                           "Actor destroy requires an exact ActorRef");
-    }
-
-    const auto node = co_await find_local_actor_node_async (actor.node_rid ());
-    const auto cleaned = co_await detail::cleanup_local_actor_resources (
-      {}, _services ? std::optional<service_provider_t>{*_services} : std::nullopt, actor);
-    if (!cleaned)
-        co_return cleaned;
-    if (node) {
-        const auto native_cleaned = co_await node->cleanup_application_actor_stateful (actor);
-        if (!native_cleaned)
-            co_return native_cleaned;
-    }
-
-    std::optional<authority_snapshot_t> removed_snapshot;
-    if (_location_store) {
-        const auto key = actor_authority_key (actor.actor_id ().value ());
-        const auto current = co_await runtime::await_result (_location_store->read_authority (key));
-        if (!current) {
-            co_return detail::propagate_failure<void> (current,
-                                                       "Actor destroy authority read failed");
-        }
-        if (const auto *snapshot = std::get_if<authority_snapshot_t> (&current.value ())) {
-            const bool exact =
-              snapshot->allocation.object_kind == placement_object_kind_t::actor
-              && snapshot->allocation.stable_type
-                   == ::zlink::framework::detail::actor_ref_access_t::actor_type (actor)
-              && snapshot->object_generation == actor.object_generation ()
-              && snapshot->allocation.target.node_rid.value () == actor.node_rid ().value ();
-            if (exact && snapshot->allocation.state == placement_allocation_state_t::active) {
-                const auto removed =
-                  co_await runtime::await_result (_location_store->compare_exchange_authority (
-                    key, snapshot->store_version, authority_delete_t{}));
-                if (!removed) {
-                    co_return detail::propagate_failure<void> (
-                      removed, "Actor destroy authority delete failed");
-                }
-                if (std::holds_alternative<authority_deleted_t> (removed.value ())) {
-                    removed_snapshot = *snapshot;
-                } else {
-                    co_return result_t<void>::failure (
-                      framework_error_kind_t::unavailable,
-                      "Actor destroy authority changed before deletion");
-                }
-            }
-        }
-    }
-
-    if (removed_snapshot && _services) {
-        if (auto actor_resolver = _services->get<actor_address_resolver_t> ()) {
-            const auto &snapshot = *removed_snapshot;
-            const auto expected = spot_address_t{
-              {},
-              zlink::routing_id_t::from (
-                std::string (snapshot.allocation.target.node_rid.value ())),
-              {},
-              0,
-              {},
-              snapshot.object_generation,
-              snapshot.authority_owner_generation,
-              location_owner_token_t{snapshot.allocation.target.owner.owner_id,
-                                     snapshot.allocation.target.owner.lease_generation},
-              snapshot.allocation.target.node_lifecycle_generation};
-            (void) co_await actor_resolver->get ().invalidate_actor_address_if_matches_async (
-              std::string (actor.actor_id ().value ()), expected);
-        }
-    }
-
-    co_return result_t<void>::success ();
-}
-
-task_t<bool> mesh_node_host_service_t::destroy_actor (actor_ref_t actor)
-{
-    try {
-        if (!_location_store || ::zlink::framework::detail::actor_ref_access_t::empty (actor)) {
-            co_return result_t<bool>::failure (
-              framework_error_kind_t::invalid_operation,
-              "Actor destroy requires a Location Store and an exact ActorRef");
-        }
-
-        const auto key = actor_authority_key (actor.actor_id ().value ());
-        const auto read = co_await _location_store->read_authority (key);
-        const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-        if (!snapshot) {
-            co_return result_t<bool>::success (false);
-        }
-        if (snapshot->allocation.object_kind != placement_object_kind_t::actor
-            || snapshot->allocation.stable_type
-                 != ::zlink::framework::detail::actor_ref_access_t::actor_type (actor)
-            || snapshot->object_generation != actor.object_generation ()
-            || snapshot->allocation.target.node_rid.value () != actor.node_rid ().value ()) {
-            co_return result_t<bool>::failure (
-              framework_error_kind_t::invalid_operation,
-              "ActorRef does not match the current actor incarnation");
-        }
-        if (snapshot->allocation.state != placement_allocation_state_t::active) {
-            co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
-                                               "Actor creation or transfer is in progress");
-        }
-
-        const auto node = co_await find_local_actor_node_async (actor.node_rid ());
-        if (node) {
-            if (co_await node->application_actor_transfer_in_progress (actor)) {
-                co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
-                                                   "Actor transfer is in progress");
-            }
-
-            /* The local Spot owns the first destructive step. Its cleanup
-             * callback runs after local state is detached and only then
-             * removes Location authority. This keeps a failed local cleanup
-             * from leaving a deleted authority with retained capacity. */
-            const auto local_destroyed = co_await node->destroy_application_actor (actor);
-            if (!local_destroyed) {
-                co_return result_t<bool>::failure (local_destroyed.error_kind (),
-                                                   local_destroyed.error ()
-                                                     ? local_destroyed.error ()->what ()
-                                                     : "Actor runtime cleanup failed");
-            }
-            /* The Spot destroy callback owns the authority and gateway
-             * finalization for a local Actor. Keep this outer operation as
-             * the result boundary so the finalizer runs exactly once. */
-            co_return result_t<bool>::success (true);
-        }
-
-        const auto removed = co_await _location_store->compare_exchange_authority (
-          key, snapshot->store_version, authority_delete_t{});
-        if (!std::holds_alternative<authority_deleted_t> (removed)) {
-            if (const auto *conflict = std::get_if<authority_conflict_t> (&removed)) {
-                if (std::holds_alternative<authority_missing_t> (conflict->current)) {
-                    co_return result_t<bool>::success (false);
-                }
-                const auto &current = std::get<authority_snapshot_t> (conflict->current);
-                if (current.object_generation != actor.object_generation ()) {
-                    co_return result_t<bool>::failure (
-                      framework_error_kind_t::invalid_operation,
-                      "Actor generation changed while destroy was pending");
-                }
-            }
-            co_return result_t<bool>::failure (framework_error_kind_t::unavailable,
-                                               "Actor authority changed while destroy was pending");
-        }
-        /* A destroy removes the current authority before the next same-Id
-         * incarnation can be created. Invalidate the resolver entry that was
-         * derived from that authority so a new incarnation cannot reuse the
-         * previous node route when its generation is reused. */
-        if (_services) {
-            if (auto actor_resolver = _services->get<actor_address_resolver_t> ()) {
-                const auto expected = spot_address_t{
-                  {},
-                  zlink::routing_id_t::from (
-                    std::string (snapshot->allocation.target.node_rid.value ())),
-                  {},
-                  0,
-                  {},
-                  snapshot->object_generation,
-                  snapshot->authority_owner_generation,
-                  location_owner_token_t{snapshot->allocation.target.owner.owner_id,
-                                         snapshot->allocation.target.owner.lease_generation},
-                  snapshot->allocation.target.node_lifecycle_generation};
-                (void) co_await actor_resolver->get ().invalidate_actor_address_if_matches_async (
-                  std::string (actor.actor_id ().value ()), expected);
-            }
-        }
-
-        const auto finalized = co_await finalize_local_actor_destroy (actor);
-        if (!finalized) {
-            co_return detail::result_access_t::failure<bool> (framework_exception_t (
-              finalized.error_kind (),
-              finalized.error () ? finalized.error ()->what () : "Actor destroy cleanup failed"));
-        }
-        co_return result_t<bool>::success (true);
-    }
-    catch (const framework_exception_t &error) {
-        co_return detail::result_access_t::failure<bool> (error);
-    }
-    catch (const std::exception &error) {
-        co_return result_t<bool>::failure (framework_error_kind_t::internal_failure, error.what ());
-    }
-}
-
-task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
-  std::shared_ptr<detail::mesh_node_runtime_t> request_source,
-  bool exclusive,
-  std::optional<spot_id_t> spot_id,
-  std::string stable_type,
-  std::optional<std::string> mesh_name,
-  std::optional<message_t> request,
-  std::chrono::milliseconds timeout)
-{
-    const auto deadline = std::chrono::steady_clock::now () + timeout;
-    if (!_location_store || stable_type.empty ())
-        co_return result_t<spot_create_result_t>::failure (
-          framework_error_kind_t::not_configured,
-          "User Spot creation requires a Location Store and stable type");
-    std::shared_ptr<detail::mesh_node_runtime_t> source;
-    if (mesh_name) {
-        const auto found = std::find_if (_nodes.begin (), _nodes.end (), [&] (const auto &node) {
-            return node && node->mesh_name () == *mesh_name;
-        });
-        if (found == _nodes.end ())
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::not_found,
-              "The selected Mesh is not registered in this process");
-        source = *found;
-    } else {
-        if (_nodes.empty ())
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::not_configured,
-              "No object Client or Server Mesh is registered");
-        if (_nodes.size () != 1)
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::invalid_operation,
-              "More than one object Mesh is registered; select one with in_mesh");
-        source = _nodes.front ();
-    }
-    if (!spot_id) {
-        spot_id = detail::new_user_spot_id ();
-    } else {
-        try {
-            detail::require_spot_id (*spot_id);
-        }
-        catch (const std::invalid_argument &error) {
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::not_configured, error.what ());
-        }
-        if (!exclusive && detail::is_framework_entry_spot_id (*spot_id)) {
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::not_configured,
-              "caller-provided SpotId uses the reserved Entry Spot format");
-        }
-    }
-    const auto selected_mesh = mesh_name.value_or (source->mesh_name ());
-    const auto read_live_descriptors = [&] () -> task_t<std::vector<mesh_node_descriptor_t>> {
-        auto listed = co_await await_result (
-          _services->get_required<store_location_resolvers_t> ().list_live_mesh_nodes (
-            selected_mesh));
-        if (!listed.has_value ())
-            co_return detail::propagate_failure<std::vector<mesh_node_descriptor_t>> (
-              listed, "User Spot target lookup failed");
-        co_return std::move (listed).value ();
-    };
-    const auto eligible_candidates = [&] (const std::vector<mesh_node_descriptor_t> &descriptors) {
-        std::vector<mesh_node_descriptor_t> candidates;
-        for (auto &descriptor : descriptors) {
-            const auto capable = std::any_of (
-              descriptor.object_capabilities.begin (), descriptor.object_capabilities.end (),
-              [&] (const object_capability_t &capability) {
-                  return capability.object_kind == placement_object_kind_t::user_spot
-                         && capability.stable_type == stable_type;
-              });
-            if (descriptor.state == framework_runtime_state_t::serving
-                && descriptor.object_role == object_role_t::server
-                && descriptor.placement_weight > 0
-                && placement_capacity_available (descriptor, placement_object_kind_t::user_spot,
-                                                 stable_type)
-                && capable)
-                candidates.push_back (std::move (descriptor));
-        }
-        return candidates;
-    };
-    const auto choose_target = [&] (const std::vector<mesh_node_descriptor_t> &candidates) {
-        const auto total_weight = std::accumulate (
-          candidates.begin (), candidates.end (), std::uint64_t{0},
-          [] (std::uint64_t total, const auto &candidate) {
-              return total + static_cast<std::uint64_t> (candidate.placement_weight);
-          });
-        auto choice = std::hash<std::string>{}(*spot_id) % total_weight;
-        auto selected = candidates.front ();
-        for (const auto &candidate : candidates) {
-            const auto weight = static_cast<std::uint64_t> (candidate.placement_weight);
-            if (choice < weight) {
-                selected = candidate;
-                break;
-            }
-            choice -= weight;
-        }
-        return selected;
-    };
-    mesh_node_descriptor_t target;
-    std::vector<std::byte> application_bytes;
-    if (request) {
-        const auto raw = detail::message_to_raw (*request, *_serializers);
-        const auto bytes = raw.bytes ();
-        if (bytes.size () > 1024u * 1024u)
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::not_configured, "User Spot creation request exceeds 1 MiB");
-        application_bytes.assign (bytes.begin (), bytes.end ());
-    }
-    const object_creation_key_t key{placement_object_kind_t::user_spot, *spot_id};
-    object_reservation_fence_t fence;
-    const std::string creating_text =
-      "zlink:user-spot:creating:v1\n" + stable_type + "\n" + *spot_id;
-    std::vector<std::byte> creating_payload;
-    creating_payload.reserve (creating_text.size ());
-    for (const auto value : creating_text)
-        creating_payload.push_back (static_cast<std::byte> (static_cast<unsigned char> (value)));
-    object_reserve_request_t reserve_request;
-    reserve_request.operation_deadline =
-      std::chrono::time_point_cast<std::chrono::system_clock::duration> (
-        std::chrono::system_clock::now () + (deadline - std::chrono::steady_clock::now ()));
-    reserve_request.key = key;
-    reserve_request.intent.stable_type = stable_type;
-    reserve_request.intent.request_content_reference =
-      encode_inline_creation_content (application_bytes);
-    reserve_request.intent.request_sha256 = sha256 (application_bytes);
-    reserve_request.intent.request_encoded_size =
-      static_cast<std::uint64_t> (application_bytes.size ());
-    reserve_request.creating_payload = creating_payload;
-    reserve_request.capacity_bundle = {
-      0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, stable_type, 1}};
-    const auto source_index =
-      std::distance (_nodes.begin (), std::find (_nodes.begin (), _nodes.end (), request_source));
-    const auto &source_registration = _registrations[static_cast<std::size_t> (source_index)];
-    if (source_registration && source_registration->spot_state
-        && source_registration->spot_state->spot_factories.contains (stable_type)
-        && std::find (source_registration->spot_state->snapshot.instance_spot_names.begin (),
-                      source_registration->spot_state->snapshot.instance_spot_names.end (),
-                      stable_type)
-             == source_registration->spot_state->snapshot.instance_spot_names.end ()) {
-        const auto policy =
-          source_registration->spot_state->spot_factory_relocations.find (stable_type);
-        reserve_request.relocation_policy =
-          policy == source_registration->spot_state->spot_factory_relocations.end ()
-            ? detail::factory_relocation_kind_t::disabled
-            : policy->second.kind;
-    }
-    object_reserve_result_t reserved;
-    live_location_reader_t authority_reader (*_location_store);
-    auto live_descriptors = co_await read_live_descriptors ();
-    while (true) {
-        if (std::chrono::steady_clock::now () >= deadline)
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::deadline_exceeded,
-              "Timed out waiting for User Spot authority");
-        auto read = co_await _location_store->read_authority (spot_authority_key (*spot_id));
-        if (auto *current = std::get_if<authority_snapshot_t> (&read)) {
-            if (exclusive)
-                co_return result_t<spot_create_result_t>::failure (
-                  framework_error_kind_t::already_exists,
-                  "Framework-generated User SpotId already has an authority claim");
-            if (current->allocation.object_kind != placement_object_kind_t::user_spot
-                || current->allocation.stable_type != stable_type)
-                co_return result_t<spot_create_result_t>::failure (
-                  framework_error_kind_t::type_mismatch, "User Spot stable type does not match");
-            const bool reservation_pending =
-              current->allocation.state == placement_allocation_state_t::reserved
-              && current->pending_creation;
-            bool owner_unavailable = false;
-            if (!reservation_pending) {
-                const bool owner_available =
-                  co_await authority_reader.owner_available (current->owner);
-                owner_unavailable = !owner_available;
-            }
-            if (reservation_pending || owner_unavailable) {
-                const auto released = co_await _location_store->release_ended_reservation (
-                  spot_authority_key (*spot_id), current->store_version, {}, reserve_request);
-                if (released)
-                    continue;
-                auto after_release =
-                  co_await _location_store->read_authority (spot_authority_key (*spot_id));
-                const auto *same = std::get_if<authority_snapshot_t> (&after_release);
-                if (!same || same->store_version != current->store_version)
-                    continue;
-                if (!(co_await authority_reader.owner_available (same->owner)))
-                    co_return result_t<spot_create_result_t>::failure (
-                      framework_error_kind_t::unavailable,
-                      "User Spot authority cannot be released after its owner ended");
-            }
-            stateful::authority_relocation_payload_codec_t::project_application_payload (*current);
-            const auto authority = decode_direct_user_spot_authority_payload (current->payload);
-            if (current->allocation.state == placement_allocation_state_t::active && authority
-                && authority->state == user_spot_authority_state_t::ready)
-                co_return result_t<spot_create_result_t>::success (
-                  {spot_ref_t{*spot_id, current->object_generation,
-                              current->allocation.target.mesh_name,
-                              current->allocation.target.node_rid},
-                   spot_create_state_t::existing, std::nullopt});
-            if (!(current->allocation.state == placement_allocation_state_t::reserved
-                  && current->pending_creation)
-                && !(current->allocation.state == placement_allocation_state_t::active && authority
-                     && authority->state == user_spot_authority_state_t::closing))
-                co_return result_t<spot_create_result_t>::failure (
-                  framework_error_kind_t::unavailable, "User Spot creation authority changed");
-            co_await detail::delay (
-              _services->get_required<detail::delay_owner_t> (),
-              std::min (creation_authority_poll_interval,
-                        std::chrono::duration_cast<std::chrono::milliseconds> (
-                          deadline - std::chrono::steady_clock::now ())));
-            continue;
-        }
-        const auto candidates = eligible_candidates (live_descriptors);
-        if (candidates.empty ()) {
-            // A winner may have committed between the Missing observation and
-            // placement lookup. Only the outer observation classifies it.
-            auto raced = co_await _location_store->read_authority (spot_authority_key (*spot_id));
-            if (!std::holds_alternative<authority_missing_t> (raced))
-                continue;
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::unavailable, "No eligible User Spot target is ready");
-        }
-        target = choose_target (candidates);
-        reserve_request.target = {selected_mesh,
-                                  node_rid_t::from_string (target.rid.to_string ()),
-                                  target.lifecycle_generation,
-                                  {target.owner_id, target.lease_generation}};
-        reserved = co_await _location_store->reserve (reserve_request);
-        if (exclusive
-            && (std::holds_alternative<object_already_exists_t> (reserved)
-                || std::holds_alternative<object_reserve_conflict_t> (reserved)))
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::already_exists,
-              "Framework-generated User SpotId already has an authority claim");
-        if (std::holds_alternative<object_placement_capacity_exhausted_t> (reserved)) {
-            live_descriptors = co_await read_live_descriptors ();
-            continue;
-        }
-        if (std::holds_alternative<object_already_exists_t> (reserved)
-            || std::holds_alternative<object_reserve_conflict_t> (reserved))
-            continue;
-        break;
-    }
-    if (const auto *mismatch = std::get_if<object_type_mismatch_t> (&reserved)) {
-        if (exclusive && mismatch->current.allocation.state == placement_allocation_state_t::active)
-            co_return result_t<spot_create_result_t>::failure (
-              framework_error_kind_t::already_exists,
-              "Framework-generated User SpotId already exists");
-        co_return result_t<spot_create_result_t>::failure (framework_error_kind_t::type_mismatch,
-                                                           "User Spot stable type does not match");
-    }
-    if (const auto *created = std::get_if<object_reserved_t> (&reserved)) {
-        fence = created->fence;
-    } else {
-        co_return result_t<spot_create_result_t>::failure (framework_error_kind_t::internal_failure,
-                                                           "User Spot reservation failed");
-    }
-    timeout = std::chrono::duration_cast<std::chrono::milliseconds> (
-      deadline - std::chrono::steady_clock::now ());
-    if (timeout <= std::chrono::milliseconds::zero ()) {
-        (void) co_await await_result (_location_store->abort ({key, fence}));
-        co_return result_t<spot_create_result_t>::failure (
-          framework_error_kind_t::deadline_exceeded, "User Spot creation deadline elapsed");
-    }
-    const auto source_status = source->native_node ().status ();
-    protocol::user_spot_create_header_t command{
-      0,
-      {source_status.lifecycle_generation (),
-       next_user_spot_operation.fetch_add (1, std::memory_order_relaxed)},
-      source_status.routing_id ().to_bytes (),
-      source_status.lifecycle_generation (),
-      *spot_id,
-      stable_type,
-      {fence.reservation_id, fence.expected_store_version, fence.object_generation,
-       fence.authority_owner_generation, target.rid.to_bytes (), target.lifecycle_generation,
-       fence.target.owner.owner_id,
-       static_cast<std::uint64_t> (fence.target.owner.lease_generation),
-       fence.capacity_bundle.spot_slots},
-      static_cast<std::uint64_t> (std::chrono::duration_cast<std::chrono::milliseconds> (
-                                    reserve_request.operation_deadline.time_since_epoch ())
-                                    .count ())};
-    auto completion = std::make_shared<task_completion_source_t<spot_create_result_t>> ();
-    auto output = completion->task ();
-    auto on_complete = [completion, target, serializers = _serializers, store = _location_store,
-                        key,
-                        fence] (foundation::operation_terminal_t terminal,
-                                result_t<protocol::user_spot_create_reply_t> outcome,
-                                std::optional<protocol::application_payload_t> application_reply) {
-        if (!outcome) {
-            (void) cleanup_source_created_reservation (store, key, fence, true);
-            completion->complete (detail::propagate_failure<spot_create_result_t> (
-              outcome, "User Spot creation failed"));
-            return;
-        }
-        const auto &reply = outcome.value ();
-        if (terminal != foundation::operation_terminal_t::completed
-            || reply.header.terminal_result != 0) {
-            if (terminal == foundation::operation_terminal_t::completed)
-                (void) cleanup_source_created_reservation (store, key, fence, true);
-            //  Spec 16 §9 / 26 — preserve the mapped kind and the exact
-            //  operation/wire terminal in the message instead of
-            //  collapsing every failure into one opaque string.
-            const auto mapped_kind =
-              user_spot_terminal::map_user_spot_operation_failure (terminal, reply.header, true);
-            completion->complete (result_t<spot_create_result_t>::failure (
-              mapped_kind, "Remote User Spot creation failed (kind="
-                             + std::to_string (static_cast<int> (mapped_kind))
-                             + ", operationTerminal=" + std::to_string (static_cast<int> (terminal))
-                             + ", terminalResult=" + std::to_string (reply.header.terminal_result)
-                             + ", failureCode=" + std::to_string (reply.header.failure_code)
-                             + ")"));
-            return;
-        }
-        if (reply.result == protocol::user_spot_create_result_t::rejected)
-            (void) cleanup_source_created_reservation (store, key, fence, true);
-        std::optional<message_t> decoded_reply;
-        if (application_reply)
-            decoded_reply = message_t::from_raw (
-              zlink::message_t::from (application_reply->payload_bytes ()), serializers);
-        completion->complete (result_t<spot_create_result_t>::success (
-          {{spot_id_t (reply.spot_id), reply.object_generation, target.mesh_name,
-            node_rid_t::from_string (target.rid.to_string ())},
-           reply.result == protocol::user_spot_create_result_t::existing
-             ? spot_create_state_t::existing
-           : reply.result == protocol::user_spot_create_result_t::created
-             ? spot_create_state_t::created
-             : spot_create_state_t::rejected,
-           std::move (decoded_reply)}));
-    };
-    try {
-        auto accepted = source->native_node ().create_user_spot_remote (target.rid, command,
-                                                                        timeout, on_complete);
-        detail::observe_task_completion (accepted, [completion, store = _location_store, key,
-                                                    fence] (const result_t<bool> &result) mutable {
-            if (result && result.value ())
-                return;
-            (void) cleanup_source_created_reservation (store, key, fence, true);
-            completion->complete (result_t<spot_create_result_t>::failure (
-              result ? framework_error_kind_t::rejected : result.error_kind (),
-              result && !result.value ()
-                ? "User Spot create operation was not admitted"
-                : (result.error () ? result.error ()->what ()
-                                   : "User Spot create submission failed")));
-        });
-    }
-    catch (const framework_exception_t &error) {
-        (void) cleanup_source_created_reservation (_location_store, key, fence, true);
-        completion->complete (detail::result_access_t::failure<spot_create_result_t> (error));
-    }
-    catch (const std::exception &error) {
-        (void) cleanup_source_created_reservation (_location_store, key, fence, true);
-        completion->complete (result_t<spot_create_result_t>::failure (
-          framework_error_kind_t::internal_failure, error.what ()));
-    }
-    co_return co_await await_result (std::move (output));
-}
-
-task_t<std::optional<spot_ref_t>> mesh_node_host_service_t::find_user_spot (spot_id_t spot_id)
-{
-    if (!_location_store)
-        co_return result_t<std::optional<spot_ref_t>>::failure (
-          framework_error_kind_t::not_configured, "Spot manager requires a Location Store");
-    const auto read = co_await _location_store->read_authority (spot_authority_key (spot_id));
-    const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-    if (!snapshot || snapshot->allocation.object_kind != placement_object_kind_t::user_spot
-        || snapshot->allocation.state != placement_allocation_state_t::active)
-        co_return result_t<std::optional<spot_ref_t>>::success (std::nullopt);
-    co_return result_t<std::optional<spot_ref_t>>::success (
-      spot_ref_t{std::move (spot_id), snapshot->object_generation,
-                 snapshot->allocation.target.mesh_name, snapshot->allocation.target.node_rid});
-}
-
-task_t<bool>
-mesh_node_host_service_t::close_user_spot (std::shared_ptr<detail::mesh_node_runtime_t>,
-                                           spot_ref_t spot,
-                                           std::chrono::steady_clock::time_point deadline,
-                                           std::uint64_t wire_deadline)
-{
-    if (!_location_store)
-        co_return result_t<bool>::failure (framework_error_kind_t::not_configured,
-                                           "Spot manager requires a Location Store");
-    const auto source_node = std::find_if (_nodes.begin (), _nodes.end (), [&] (const auto &node) {
-        return node && node->mesh_name () == spot.mesh_name ();
-    });
-    if (source_node == _nodes.end ())
-        co_return result_t<bool>::failure (framework_error_kind_t::not_found,
-                                           "The SpotRef Mesh is not registered in this process");
-    const auto source = *source_node;
-    const auto read =
-      co_await _location_store->read_authority (spot_authority_key (spot.spot_id ()));
-    const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
-    // Without an authority no owner can hold this incarnation. Otherwise the
-    // row only addresses the owner, which classifies the request (§7.1).
-    if (!snapshot)
-        co_return result_t<bool>::success (false);
-    const auto source_status = source->native_node ().status ();
-    protocol::user_spot_close_header_t command{
-      0,
-      {source_status.lifecycle_generation (),
-       next_user_spot_operation.fetch_add (1, std::memory_order_relaxed)},
-      source_status.routing_id ().to_bytes (),
-      source_status.lifecycle_generation (),
-      {spot.spot_id (), spot.object_generation (),
-       zlink::routing_id_t::from (std::string (snapshot->allocation.target.node_rid.value ()))
-         .to_bytes (),
-       snapshot->allocation.target.node_lifecycle_generation, snapshot->authority_owner_generation,
-       snapshot->store_version},
-      wire_deadline};
-    auto completion = std::make_shared<task_completion_source_t<bool>> ();
-    auto output = completion->task ();
-    auto accepted = source->native_node ().close_user_spot_remote (
-      zlink::routing_id_t::from (std::string (snapshot->allocation.target.node_rid.value ())),
-      std::move (command), deadline,
-      [completion] (foundation::operation_terminal_t terminal,
-                    protocol::user_spot_close_reply_t reply) {
-          if (terminal != foundation::operation_terminal_t::completed
-              || reply.header.terminal_result != 0) {
-              completion->complete (result_t<bool>::failure (
-                user_spot_terminal::map_user_spot_operation_failure (terminal, reply.header, false),
-                "Remote User Spot close failed"));
-              return;
-          }
-          completion->complete (result_t<bool>::success (reply.closed));
-      });
-    detail::observe_task_completion (accepted, [completion] (const result_t<bool> &result) mutable {
-        if (result && result.value ())
-            return;
-        completion->complete (result_t<bool>::failure (
-          result ? framework_error_kind_t::rejected : result.error_kind (),
-          result && !result.value ()
-            ? "User Spot close operation was not admitted"
-            : (result.error () ? result.error ()->what () : "User Spot close submission failed")));
-    });
-    co_return co_await output;
-}
-
 using receive_activity_t = std::pair<bool, std::optional<std::chrono::steady_clock::time_point>>;
 
 task_t<receive_activity_t>
@@ -2110,6 +253,10 @@ next_receive_activity_async (std::shared_ptr<detail::mesh_node_runtime_t> node,
                              std::shared_ptr<detail::spot_node_builder_state_t> spot_state,
                              bool include_next_activity)
 {
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+    if (mesh::receive_management_test_probe)
+        mesh::receive_management_test_probe->started ();
+#endif
     detail::spot_node_runtime_t maintenance (std::move (spot_state));
     const auto management_next =
       co_await maintenance.advance_management_async (include_next_activity);
@@ -2118,6 +265,10 @@ next_receive_activity_async (std::shared_ptr<detail::mesh_node_runtime_t> node,
     auto [local_pending, next] = co_await node->native_node ().next_dispatch_activity_async ();
     if (management_next && (!next || *management_next < *next))
         next = management_next;
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+    if (mesh::receive_management_test_probe)
+        co_await mesh::receive_management_test_probe->calculated (next);
+#endif
     co_return receive_activity_t{local_pending, next};
 }
 
@@ -2150,7 +301,10 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
         node (std::move (node)),
         registration (std::move (registration)),
         receive_permit (std::move (receive_permit)),
-        supply (host._application_jobs, [node = this->node] { node->signal_dispatch_activity (); })
+        supply (host._application_jobs, [weak = this->node->native_node ().weak_from_this ()] {
+            if (const auto native = weak.lock ())
+                native->transport ().wake_activity_waiter ();
+        })
     {
     }
 
@@ -2176,18 +330,23 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
     void rotate ()
     {
         auto &application_permit = *receive_permit;
-        auto &mailbox = node->native_node ().transport ().mailbox ();
+        auto &native_node = node->native_node ();
+        auto &transport = native_node.transport ();
+        auto &mailbox = transport.mailbox ();
         const auto observe_management = [&] {
             pending_management->armed = std::make_shared<std::atomic_bool> (false);
             detail::observe_task_completion (
-              pending_management->activity,
-              [node = node, armed = pending_management->armed] (const auto &) {
-                  if (armed->exchange (false, std::memory_order_acq_rel))
-                      node->signal_dispatch_activity ();
+              pending_management->activity, [weak = native_node.weak_from_this (),
+                                             armed = pending_management->armed] (const auto &) {
+                  if (!armed->exchange (false, std::memory_order_acq_rel))
+                      return;
+                  if (const auto native = weak.lock ())
+                      native->transport ().wake_activity_waiter ();
               });
         };
         const auto start_management = [&] (bool include_next_activity) {
             pending_management.emplace (pending_management_t{
+              transport.activity_sequence (),
               next_receive_activity_async (node, registration->spot_state, include_next_activity),
               {},
               !include_next_activity});
@@ -2274,7 +433,7 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                       bool handled = false;
                       try {
                           run_direct ([&] {
-                              const auto header = decode_mesh_record_header_view (
+                              const auto header = decode_mesh_record_header (
                                 record, parts,
                                 detail::message_flow_tracer_t (host._dispatch_options)
                                   .flow_tracing (),
@@ -2323,7 +482,7 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                       return;
                   }
                   run_direct ([&] {
-                      auto decoded_header = decode_mesh_record_header_view (
+                      auto decoded_header = decode_mesh_record_header (
                         record, parts,
                         detail::message_flow_tracer_t (host._dispatch_options).flow_tracing (),
                         host._dispatch_options);
@@ -2363,6 +522,7 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
         receive_turn.dismiss ();
         application_permit.reset ();
         application_permit_budget.release_without_handler ();
+        readiness.reset ();
         if (count != 0 && pending_management) {
             if (pending_management->armed)
                 pending_management->armed->store (false, std::memory_order_release);
@@ -2377,11 +537,6 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
         bool local_pending = count != 0;
         std::optional<std::chrono::steady_clock::time_point> next_activity;
         if (count == 0) {
-            if (pending_management->stale && pending_management->activity.await_ready ()) {
-                (void) detail::task_result_access_t::read (pending_management->activity).value ();
-                pending_management.reset ();
-                start_management (true);
-            }
             if (!pending_management->armed)
                 observe_management ();
             if (!pending_management->activity.await_ready ()) {
@@ -2391,23 +546,33 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                 pending_management->armed->store (false, std::memory_order_release);
                 const auto activity =
                   detail::task_result_access_t::read (pending_management->activity).value ();
+                const bool stale =
+                  pending_management->stale
+                  || pending_management->activity_sequence != transport.activity_sequence ();
                 pending_management.reset ();
+                // A wake may already have been consumed while management was in flight.
+                if (stale)
+                    return;
                 local_pending = activity.first && accept_application_receive;
                 next_activity = activity.second;
             }
         }
-        readiness.reset ();
         // A pump may consume the wake for supply delivered after this turn's
         // take. Recheck its owner state before waiting for the next rotation.
         if (!local_pending && !ready_batch && !host._stop.load (std::memory_order_acquire)
             && !supply.has_supply ()) {
-            readiness = node->native_node ().wait_for_hosted_dispatch_activity (
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+            if (mesh::receive_management_test_probe)
+                mesh::receive_management_test_probe->waiting (next_activity);
+#endif
+            readiness = native_node.wait_for_hosted_dispatch_activity (
               std::chrono::milliseconds (-1), accept_application_receive, next_activity);
         }
     }
 
     struct pending_management_t
     {
+        std::uint64_t activity_sequence;
         task_t<receive_activity_t> activity;
         std::shared_ptr<std::atomic_bool> armed;
         bool stale = false;
@@ -2421,248 +586,6 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
     application_supply_slot_t supply;
     std::optional<pending_management_t> pending_management;
 };
-namespace
-{
-
-void execute_actor_create_operation_target (
-  std::shared_ptr<detail::mesh_node_runtime_t> node,
-  std::shared_ptr<location_repository_t> store,
-  std::shared_ptr<detail::mesh_node_builder_state_t> registration,
-  const protocol::actor_create_header_t &request,
-  host::actor_create_operation_target_completion_t completion)
-{
-    const auto failed = [request] {
-        host::actor_create_operation_result_t result;
-        result.reply.header = {
-          request.correlation, 105u,
-          static_cast<std::uint32_t> (protocol::framework_error_code::actorCreateFailed)};
-        return result;
-    };
-    const auto status = node->status ();
-    if (request.reservation.target_node_routing_id != status.routing_id ().to_bytes ()
-        || request.reservation.target_node_generation != status.lifecycle_generation ()) {
-        completion (failed ());
-        return;
-    }
-    auto accepting = detail::spot_node_runtime_t (registration->spot_state)
-                       .entry_accepts_actor (request.stable_type);
-    detail::observe_task_completion (accepting, [request, node, store, status, completion,
-                                                 failed] (const result_t<bool> &accepting) {
-        if (!accepting) {
-            completion (failed ());
-            return;
-        }
-        mesh_node_descriptor_t target;
-        target.mesh_name = node->mesh_name ();
-        target.rid = status.routing_id ();
-        target.lifecycle_generation = status.lifecycle_generation ();
-        target.owner_id = request.reservation.target_owner_id;
-        target.lease_generation =
-          static_cast<std::int64_t> (request.reservation.target_owner_lease_generation);
-        const object_reservation_fence_t fence{
-          request.reservation.reservation_id,
-          request.reservation.expected_store_version,
-          request.reservation.object_generation,
-          request.reservation.authority_owner_generation,
-          {target.mesh_name,
-           node_rid_t::from_string (status.routing_id ().to_string ()),
-           target.lifecycle_generation,
-           {target.owner_id, target.lease_generation}},
-          {.actor_slots = request.reservation.pending_capacity_delta}};
-        //  Actor model §6.3: without an Entry Spot accepting the type, the target ends
-        //  the creation before the factory. It cancels the exact reservation, records
-        //  no terminal and answers routeNotConnected, so the requester excludes this
-        //  host execution generation.
-        if (!accepting.value ()) {
-            auto aborted =
-              store->abort ({{placement_object_kind_t::actor, request.actor_id}, fence});
-            detail::observe_task_completion (
-              aborted, [completion, failed, correlation = request.correlation] (
-                         const result_t<object_abort_result_t> &aborted) {
-                  if (!aborted) {
-                      completion (failed ());
-                      return;
-                  }
-                  host::actor_create_operation_result_t result;
-                  result.reply.header = {
-                    correlation,
-                    static_cast<std::uint32_t> (
-                      terminal_codec::request_terminal_result_t::internalError),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected)};
-                  completion (std::move (result));
-              });
-            return;
-        }
-        const auto publish =
-          [request, store, target, node,
-           fence] (std::optional<terminal_codec::actor_create_result_t> creation_result,
-                   std::optional<actor_ref_t> actor,
-                   const std::optional<protocol::application_payload_t> &application_reply,
-                   std::function<void (bool)> done) {
-              const auto envelope = actor_terminal_envelope (
-                creation_result ? terminal_codec::request_terminal_result_t::ok
-                                : terminal_codec::request_terminal_result_t::internalError,
-                creation_result ? terminal_codec::framework_error_code_t::none
-                                : terminal_codec::framework_error_code_t::actorCreateFailed,
-                creation_result, actor, application_reply);
-              const auto deadline = std::chrono::system_clock::time_point (
-                std::chrono::milliseconds (request.deadline_unix_ms));
-              const creation_operation_identity_t operation{
-                node_rid_t::from_string (
-                  zlink::routing_id_t::from (request.source_node_routing_id).to_string ()),
-                request.source_node_generation,
-                {request.operation.high, request.operation.low}};
-              const creation_terminal_publication_t terminal{operation, envelope, deadline};
-              object_creation_completion_t target_completion;
-              if (creation_result == terminal_codec::actor_create_result_t::created) {
-                  target_completion = object_creation_completed_t{
-                    target_actor_authority_payload (actor_authority_state_t::ready,
-                                                    request.stable_type,
-                                                    actor_id_t (request.actor_id), target),
-                    terminal};
-              } else if (creation_result == terminal_codec::actor_create_result_t::rejected) {
-                  target_completion = object_creation_rejected_t{terminal};
-              } else {
-                  target_completion = object_creation_failed_t{terminal};
-              }
-              auto published =
-                complete_actor_creation (node->native_node ().shared_from_this (), store,
-                                         {{placement_object_kind_t::actor, request.actor_id},
-                                          fence,
-                                          std::move (target_completion)},
-                                         request.stable_type);
-              detail::observe_task_completion (
-                published, [done = std::move (done)] (
-                             const result_t<object_complete_creation_result_t> &result) {
-                    done (
-                      result
-                      && (std::holds_alternative<object_creation_completed_result_t> (
-                            result.value ())
-                          || std::holds_alternative<object_creation_already_completed_result_t> (
-                            result.value ())));
-                });
-          };
-        const auto now = std::chrono::system_clock::now ();
-        const auto deadline = std::chrono::system_clock::time_point (
-          std::chrono::milliseconds (request.deadline_unix_ms));
-        const auto finish_failed = [publish, completion, failed] {
-            publish (std::nullopt, std::nullopt, std::nullopt,
-                     [completion, failed] (bool) { completion (failed ()); });
-        };
-        if (deadline <= now) {
-            finish_failed ();
-            return;
-        }
-        const auto timeout = std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now);
-        const auto creation_bytes = read_actor_creation_request (store, request);
-        if (!creation_bytes) {
-            finish_failed ();
-            return;
-        }
-        auto creation_request =
-          std::make_shared<const zlink::message_t> (zlink::message_t::from (*creation_bytes));
-        // MeshNode §5.1: admission remains held through terminal publication.
-        std::shared_ptr<void> activation_admission;
-        try {
-            activation_admission = node->activation_admission ().enter_scoped (
-              detail::activation_admission_t::actor_key (request.actor_id));
-        }
-        catch (const framework_exception_t &) {
-            finish_failed ();
-            return;
-        }
-        //  State lanes §blocking boundary (06:211-226): this callback runs on a completion
-        //  worker, so the creation continues when its task completes instead of blocking it.
-        auto creating = node->create_application_actor_async (
-          request.stable_type, request.actor_id, request.reservation.object_generation,
-          request.reservation.authority_owner_generation);
-        detail::observe_task_completion (
-          creating, [node, request, status, completion, failed, publish, activation_admission,
-                     creation_request = std::move (creation_request),
-                     timeout] (const result_t<actor_ref_t> &created) mutable {
-              if (!created) {
-                  publish (std::nullopt, std::nullopt, std::nullopt,
-                           [completion, failed, activation_admission] (bool) mutable {
-                               activation_admission.reset ();
-                               completion (failed ());
-                           });
-                  return;
-              }
-              const auto actor = created.value ();
-              auto finish_creation = [node, actor, completion, activation_admission] (
-                                       host::actor_create_operation_result_t result,
-                                       bool ready) mutable {
-                  activation_admission.reset ();
-                  if (!ready)
-                      node->settle_application_actor_creation (actor, false);
-                  completion (std::move (result));
-                  if (ready)
-                      node->settle_application_actor_creation (actor, true);
-              };
-              auto join_operation = std::make_shared<host::pending_operation_t> ();
-              auto joined = node->submit_application_actor_entry_spot_join (
-                actor, node_rid_t::from_string (status.routing_id ().to_string ()),
-                *creation_request, timeout, *join_operation,
-                [request, actor, finish_creation,
-                 publish] (result_t<detail::actor_join_reply_t> joined) mutable {
-                    host::actor_create_operation_result_t result;
-                    result.reply.header = {request.correlation, 105u,
-                                           static_cast<std::uint32_t> (
-                                             protocol::framework_error_code::actorCreateFailed)};
-                    if (!joined) {
-                        publish (std::nullopt, std::nullopt, std::nullopt,
-                                 [finish_creation, result = std::move (result)] (bool) mutable {
-                                     finish_creation (std::move (result), false);
-                                 });
-                        return;
-                    }
-                    std::optional<protocol::application_payload_t> application_reply;
-                    if (!joined.value ().reply.is_empty ()) {
-                        application_reply = protocol::application_payload_t{
-                          request.stable_type, "application/octet-stream",
-                          joined.value ().reply.to_bytes ()};
-                        result.application_reply = application_reply;
-                    }
-                    result.reply.header = {request.correlation, 0u, 0u};
-                    const auto accepted = joined.value ().result_code == 0;
-                    result.reply.result = accepted ? protocol::actor_create_result_t::created
-                                                   : protocol::actor_create_result_t::rejected;
-                    result.reply.node_routing_id =
-                      zlink::routing_id_t::from (std::string (actor.node_rid ().value ()))
-                        .to_bytes ();
-                    result.reply.actor_id = std::string (actor.actor_id ().value ());
-                    result.reply.object_generation = actor.object_generation ();
-                    const auto creation_result =
-                      accepted ? terminal_codec::actor_create_result_t::created
-                               : terminal_codec::actor_create_result_t::rejected;
-                    publish (creation_result, accepted ? std::make_optional (actor) : std::nullopt,
-                             application_reply,
-                             [request, result = std::move (result), finish_creation,
-                              accepted] (bool published) mutable {
-                                 if (!published) {
-                                     result.reply.header = {
-                                       request.correlation, 105u,
-                                       static_cast<std::uint32_t> (
-                                         protocol::framework_error_code::actorCreateFailed)};
-                                     result.application_reply.reset ();
-                                 }
-                                 finish_creation (std::move (result), published && accepted);
-                             });
-                });
-              detail::observe_task_completion (
-                joined, [node, join_operation, publish, finish_creation,
-                         failed] (const result_t<result_t<void>> &submitted) {
-                    if (!submitted || !submitted.value ())
-                        publish (std::nullopt, std::nullopt, std::nullopt,
-                                 [finish_creation, failed] (bool) mutable {
-                                     finish_creation (failed (), false);
-                                 });
-                });
-          });
-    });
-}
-
-} // namespace
 
 task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
 {
@@ -2677,6 +600,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
             actor_gateway->get ().bind_serializers (*_serializers);
         }
         _stop.store (false, std::memory_order_release);
+        _descriptor_stop = std::stop_source{};
         _actor_destroy_gate = std::make_shared<actor_destroy_callback_gate_t> ();
         const auto locations = services.get<location_runtime_t> ();
         _location_runtime = locations ? &locations->get () : nullptr;
@@ -2690,30 +614,33 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                 continue;
             const auto gate = _actor_destroy_gate;
             detail::spot_node_runtime_t spot_runtime (registration->spot_state);
-            struct destroy_actor_cleanup_t
+            struct destroy_actor_authority_t
             {
-                static task_t<result_t<void>> run (mesh_node_host_service_t *self,
-                                                   std::decay_t<decltype (gate)> gate,
-                                                   actor_ref_t actor)
+                static task_t<void> run (mesh_node_host_service_t *self,
+                                         std::decay_t<decltype (gate)> gate,
+                                         actor_ref_t actor,
+                                         bool closing,
+                                         std::string expected_store_version)
                 {
                     if (!gate->try_enter ())
-                        co_return result_t<void>::failure (
-                          framework_error_kind_t::shutting_down,
-                          "Actor destroy cleanup was rejected during Mesh shutdown");
-                    try {
-                        auto result = co_await self->finalize_local_actor_destroy (actor);
-                        gate->leave ();
-                        co_return result;
-                    }
-                    catch (...) {
-                        gate->leave ();
-                        throw;
-                    }
+                        throw framework_exception_t (framework_error_kind_t::shutting_down,
+                                                     "Actor destroy interrupted by Mesh shutdown");
+                    struct leave_t
+                    {
+                        std::shared_ptr<actor_destroy_callback_gate_t> held;
+                        ~leave_t () { held->leave (); }
+                    } leave{gate};
+                    co_await self->update_actor_destroy_authority (
+                      std::move (actor), closing, std::move (expected_store_version));
                 }
             };
             spot_runtime.on_destroy_actor (
-              [this, gate] (actor_ref_t actor) -> task_t<result_t<void>> {
-                  return destroy_actor_cleanup_t::run (this, gate, std::move (actor));
+              [this, gate] (actor_ref_t actor, std::string expected_store_version) {
+                  return destroy_actor_authority_t::run (this, gate, std::move (actor), true,
+                                                         std::move (expected_store_version));
+              },
+              [this, gate] (actor_ref_t actor) {
+                  return destroy_actor_authority_t::run (this, gate, std::move (actor), false, {});
               });
             if (actor_gateway) {
                 spot_runtime.on_actor_ref_updated (
@@ -2946,12 +873,19 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                               result_t<host::instance_spot_activation_result_t>::success (
                                 std::move (result)));
                         };
+                        auto decoded_application = messaging::decode_instance_spot_application (
+                          application,
+                          request.request ? messaging::message_kind_t::request
+                                          : messaging::message_kind_t::command,
+                          detail::message_flow_tracer_t (_dispatch_options).flow_tracing ());
                         std::map<std::string, std::string> decoded;
-                        if (metadata
-                            && !detail::mesh_metadata_codec_t::decode (*metadata, decoded)) {
-                            done ({107,
+                        if (!decoded_application
+                            || (metadata
+                                && !detail::mesh_metadata_codec_t::decode (*metadata, decoded))) {
+                            done ({static_cast<std::uint32_t> (
+                                     protocol::request_terminal_result::protocolError),
                                    static_cast<std::uint32_t> (
-                                     protocol::framework_error_code::requestFailed),
+                                     protocol::framework_error_code::requestProtocolError),
                                    std::nullopt});
                             return output;
                         }
@@ -2965,47 +899,56 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                     return missing (*terminal);
                                 });
                         }
+                        auto &decoded_header = decoded_application.value ().header;
+                        auto flow_id =
+                          decoded_header.flow_id
+                            ? std::make_optional (std::string (*decoded_header.flow_id))
+                            : std::nullopt;
+                        std::optional<flow_value_t> terminal_flow;
                         auto running = std::make_shared<task_t<zlink::message_t>> (
                           detail::spot_node_runtime_t (registration->spot_state)
                             .dispatch_instance_activation (
-                              spot_id_t (request.target.spot_id), application.packet_name (),
-                              application.content_type (), application.payload_bytes (),
-                              std::move (decoded), request.request,
-                              std::to_string (request.operation.high) + ":"
-                                + std::to_string (request.operation.low),
-                              services, *_serializers, std::move (accept_activation),
-                              application.flow_id, application.flow_origin, terminal.get (),
-                              original));
+                              spot_id_t (request.target.spot_id),
+                              std::string (decoded_header.message_name),
+                              std::string (decoded_header.content_type),
+                              std::move (decoded_application.value ().body), std::move (decoded),
+                              request, services, *_serializers, std::move (accept_activation),
+                              std::move (flow_id), decoded_header.flow_origin, terminal.get (),
+                              original, decoded_header.flow_id ? nullptr : &terminal_flow));
                         detail::observe_task_completion (
-                          *running, [this, running, original_command, terminal,
-                                     done] (const result_t<zlink::message_t> &reply) {
+                          *running, [running, is_request = request.request,
+                                     decoded_header = std::move (decoded_header), terminal,
+                                     terminal_flow = std::move (terminal_flow),
+                                     done] (const result_t<zlink::message_t> &reply) mutable {
                               if (!reply) {
                                   const auto failure =
                                     messaging::request_failure_mapper_t{}.target_failure_reply (
-                                      *reply.error ());
-                                  if (!failure) {
-                                      done ({105,
-                                             static_cast<std::uint32_t> (
-                                               protocol::framework_error_code::requestFailed),
-                                             std::nullopt, std::move (*terminal)});
-                                      return;
-                                  }
-                                  done ({failure->terminal_result, failure->failure_code,
-                                         std::nullopt, std::move (*terminal)});
+                                      reply.exception ());
+                                  const auto wire =
+                                    failure.value_or (messaging::request_wire_failure_t{
+                                      105, static_cast<std::uint32_t> (
+                                             protocol::framework_error_code::requestFailed)});
+                                  const auto *error = reply.error ();
+                                  auto handler_error =
+                                    error
+                                        && detail::error_origin (*error)
+                                             == detail::error_origin_t::application
+                                      ? reply.exception ()
+                                      : std::exception_ptr{};
+                                  done ({wire.terminal_result, wire.failure_code, std::nullopt,
+                                         std::move (*terminal), std::move (handler_error),
+                                         std::move (terminal_flow)});
                                   return;
                               }
                               std::optional<protocol::application_payload_t> response;
-                              if (original_command->activation.request) {
-                                  response = protocol::application_payload_t{
-                                    original_command->application_payload.packet_name (),
-                                    "application/octet-stream", reply.value ().to_bytes ()};
-                                  if (detail::message_flow_tracer_t (_dispatch_options)
-                                        .flow_tracing ()) {
-                                      response->flow_id =
-                                        original_command->application_payload.flow_id;
-                                      response->flow_origin =
-                                        original_command->application_payload.flow_origin;
-                                  }
+                              if (is_request) {
+                                  auto reply_header =
+                                    detail::channel_reply_writer_t{}.create_reply_header (
+                                      messaging::message_kind_t::response, {}, decoded_header);
+                                  reply_header.flow_id = decoded_header.flow_id;
+                                  reply_header.flow_origin = decoded_header.flow_origin;
+                                  response = messaging::encode_instance_spot_application (
+                                    reply_header, reply.value ().copy ());
                               }
                               done ({0, 0, std::move (response), std::move (*terminal)});
                           });
@@ -3196,10 +1139,13 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                     .materialize_relocation_state (frozen, target, target_spot, cancellation);
               },
               [weak_registration = std::weak_ptr (registration)] (
-                const std::vector<stateful::object_ref_t> &targets) {
+                const std::vector<stateful::object_ref_t> &targets,
+                const std::function<void ()> &before_actor_join_completion,
+                const std::function<void ()> &actor_join_dispatch_open) {
                   const auto registration = detail::lock_runtime_owner (weak_registration);
                   return detail::spot_node_runtime_t (registration->spot_state)
-                    .commit_relocation_materialization (targets);
+                    .commit_relocation_materialization (targets, before_actor_join_completion,
+                                                        actor_join_dispatch_open);
               },
               [weak_registration = std::weak_ptr (registration)] (
                 const std::vector<stateful::object_ref_t> &targets) {
@@ -3210,6 +1156,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
         }
         _published_mesh_nodes.clear ();
         _published_mesh_descriptors.clear ();
+        _changed_mesh_descriptors.clear ();
         for (std::size_t index = 0; _location_runtime && index < _nodes.size (); ++index) {
             const auto &node = _nodes[index];
             const auto &registration = _registrations[index];
@@ -3330,33 +1277,39 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                 if (written)
                     _published_mesh_nodes.push_back ({descriptor.mesh_name, descriptor.rid});
             }
-            _published_mesh_descriptors.push_back (descriptor);
+            _published_mesh_descriptors.push_back (std::move (descriptor));
+        }
+        for (std::size_t index = 0; index < _published_mesh_descriptors.size (); ++index) {
+            const auto &node = _nodes[index];
             node->bind_descriptor_publisher (
               [this, index] (const std::map<std::string, int> &channel_weights,
                              int placement_weight, std::uint64_t descriptor_revision) {
-                  std::lock_guard lock (_descriptor_publish_mutex);
-                  const auto owner = current_location_owner ();
-                  if (!_location_store || !owner || index >= _published_mesh_descriptors.size ())
-                      throw framework_exception_t (
-                        framework_error_kind_t::protocol_error,
-                        "MeshNode Location descriptor publisher is not active");
-                  auto descriptor = _published_mesh_descriptors[index];
-                  descriptor.owner_id = owner->owner_id;
-                  descriptor.lease_generation = owner->lease_generation;
-                  descriptor.channel_weights = channel_weights;
-                  descriptor.placement_weight = placement_weight;
-                  descriptor.descriptor_revision = descriptor_revision;
-                  const auto written =
-                    _location_store->update_mesh_node (descriptor, location_write_intent_t::renew)
-                      .result ()
-                      .value ();
-                  if (written.status != location_write_status_t::stored)
-                      throw framework_exception_t (
-                        framework_error_kind_t::protocol_error,
-                        "MeshNode Location descriptor update was fenced");
-                  _published_mesh_descriptors[index] = std::move (descriptor);
+                  {
+                      std::lock_guard lock (_descriptor_publish_mutex);
+                      if (!_location_store || !_location_runtime
+                          || index >= _published_mesh_descriptors.size ())
+                          throw framework_exception_t (
+                            framework_error_kind_t::protocol_error,
+                            "MeshNode Location descriptor publisher is not active");
+                      auto &descriptor = _published_mesh_descriptors[index];
+                      // Every change takes a revision above the cached one, so a publication in
+                      // flight sees the change at completion and leaves it recorded.
+                      if (descriptor.descriptor_revision
+                          == std::numeric_limits<std::uint64_t>::max ())
+                          throw framework_exception_t (framework_error_kind_t::internal_failure,
+                                                       "MeshNode descriptor revision is exhausted");
+                      descriptor.channel_weights = channel_weights;
+                      descriptor.placement_weight = placement_weight;
+                      descriptor.descriptor_revision =
+                        std::max (descriptor.descriptor_revision + 1, descriptor_revision);
+                      _changed_mesh_descriptors.insert (descriptor.mesh_name);
+                  }
+                  request_descriptor_publication ();
               });
         }
+        if (_location_runtime)
+            co_await _location_runtime->set_descriptor_renewal (
+              [this] { request_descriptor_publication (); });
         for (std::size_t index = 0; index < _nodes.size (); ++index) {
             const auto node = _nodes[index];
             const auto registration = _registrations[index];
@@ -3479,6 +1432,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
 
 void mesh_node_host_service_t::request_stop () noexcept
 {
+    _descriptor_stop.request_stop ();
     seal_application_dispatch ();
     if (_application_jobs)
         _application_jobs->stop ();
@@ -3515,195 +1469,6 @@ bool mesh_node_host_service_t::wait_for_accepted_callbacks_until (
     return settled ();
 }
 
-void mesh_node_host_service_t::visit_relocation_nodes (
-  const std::function<void (const std::shared_ptr<detail::mesh_node_runtime_t> &)> &visitor) const
-{
-    if (!visitor)
-        return;
-    for (const auto &node : _nodes)
-        visitor (node);
-}
-
-bool mesh_node_host_service_t::publish_descriptor_state (framework_runtime_state_t state) noexcept
-{
-    try {
-        if (state == framework_runtime_state_t::draining) {
-            for (const auto &node : _nodes) {
-                node->request_stop ();
-                node->native_node ().transport ().publish_draining ().result ().value ();
-            }
-        }
-        // Native publication belongs to the raw owner. Take the Store publication
-        // mutex only after that executor completes, before reading any descriptor
-        // state, so recovery can progress while native draining is pending.
-        std::lock_guard lock (_descriptor_publish_mutex);
-        const auto owner = current_location_owner ();
-        if (!_location_store || !owner)
-            return _published_mesh_descriptors.empty ();
-        for (std::size_t index = 0; index < _published_mesh_descriptors.size ();) {
-            auto current = _published_mesh_descriptors[index];
-            location_page_request_t page;
-            bool found = false;
-            do {
-                auto listed = infrastructure_result ([&] {
-                                  return _location_store->list_mesh_nodes (current.mesh_name, page);
-                              }).value ();
-                const auto stored = std::find_if (
-                  listed.items.begin (), listed.items.end (),
-                  [&] (const mesh_node_descriptor_t &candidate) {
-                      return candidate.rid.to_hex () == current.rid.to_hex ()
-                             && candidate.lifecycle_generation == current.lifecycle_generation;
-                  });
-                if (stored != listed.items.end ()) {
-                    current = *stored;
-                    found = true;
-                    break;
-                }
-                page.continuation_token = std::move (listed.continuation_token);
-            } while (page.continuation_token);
-            if (!found) {
-                /* A draining host may already have lost its descriptor when
-                 * an earlier lease cleanup fenced the row. Shutdown is
-                 * idempotent in that state; relocation still requires the
-                 * descriptor to be present so it keeps the store failure
-                 * signal. */
-                if (state == framework_runtime_state_t::draining) {
-                    _published_mesh_descriptors.erase (_published_mesh_descriptors.begin ()
-                                                       + index);
-                    std::erase_if (_published_mesh_nodes, [&current] (const auto &key) {
-                        return key.mesh_name == current.mesh_name && key.rid == current.rid;
-                    });
-                    continue;
-                }
-                return false;
-            }
-            if (current.state == state) {
-                _published_mesh_descriptors[index] = std::move (current);
-                ++index;
-                continue;
-            }
-            if (current.descriptor_revision == std::numeric_limits<std::uint64_t>::max ()) {
-                return false;
-            }
-            current.state = state;
-            current.owner_id = owner->owner_id;
-            current.lease_generation = owner->lease_generation;
-            ++current.descriptor_revision;
-            const auto written = infrastructure_result ([&] {
-                                     return _location_store->update_mesh_node (
-                                       current, location_write_intent_t::renew);
-                                 }).value ();
-            if (written.status != location_write_status_t::stored) {
-                return false;
-            }
-            _published_mesh_descriptors[index] = std::move (current);
-            ++index;
-        }
-        return true;
-    }
-    catch (...) {
-        return false;
-    }
-}
-
-task_t<bool> mesh_node_host_service_t::republish_after_store_recovery (
-  location_write_intent_t intent,
-  std::stop_token cancellation,
-  std::chrono::steady_clock::time_point deadline)
-{
-    const auto owner = current_location_owner ();
-    std::vector<mesh_node_descriptor_t> descriptors;
-    {
-        std::lock_guard lock (_descriptor_publish_mutex);
-        if (!_location_store || !owner)
-            co_return _published_mesh_descriptors.empty ();
-        descriptors = _published_mesh_descriptors;
-    }
-    std::vector<task_t<bool>> publications;
-    for (const auto &original : descriptors) {
-        if (cancellation.stop_requested ())
-            co_return false;
-        auto descriptor = original;
-        const auto key = mesh_node_descriptor_key_t{descriptor.mesh_name, descriptor.rid};
-        bool first_publication;
-        {
-            std::lock_guard lock (_descriptor_publish_mutex);
-            first_publication =
-              std::find_if (_published_mesh_nodes.begin (), _published_mesh_nodes.end (),
-                            [&key] (const auto &published) {
-                                return published.mesh_name == key.mesh_name
-                                       && published.rid == key.rid;
-                            })
-              == _published_mesh_nodes.end ();
-        }
-        if (!first_publication && descriptor.owner_id == owner->owner_id
-            && descriptor.lease_generation == owner->lease_generation)
-            continue;
-        // First publication retries still require a newly observed lease renewal.
-        if (first_publication && intent == location_write_intent_t::renew)
-            co_return false;
-        descriptor.owner_id = owner->owner_id;
-        descriptor.lease_generation = owner->lease_generation;
-        if (!first_publication
-            && descriptor.descriptor_revision == std::numeric_limits<std::uint64_t>::max ())
-            co_return false;
-        if (!first_publication)
-            ++descriptor.descriptor_revision;
-        auto publication = _location_runtime->descriptor_write_confirmed (
-          [store = _location_store, descriptor, first_publication,
-           write_intent = first_publication ? mesh_new_claim_intent (_registrations, descriptor)
-                                            : location_write_intent_t::renew] {
-              return continue_task<location_write_result_t> (
-                store->update_mesh_node (descriptor, write_intent),
-                [first_publication] (location_write_result_t result) {
-                    if (!first_publication
-                        && result.status == location_write_status_t::ignored_stale)
-                        result.status = location_write_status_t::rejected_conflict;
-                    return task_t<location_write_result_t> (
-                      result_t<location_write_result_t>::success (std::move (result)));
-                });
-          },
-          _location_runtime->execution_clock (), cancellation, deadline);
-        publications.push_back (continue_task<bool> (
-          std::move (publication), [this, original, descriptor = std::move (descriptor), key,
-                                    first_publication, cancellation] (bool written) mutable {
-              if (!written || cancellation.stop_requested ())
-                  return task_t<bool> (result_t<bool>::success (false));
-              std::lock_guard lock (_descriptor_publish_mutex);
-              const auto current =
-                std::find_if (_published_mesh_descriptors.begin (),
-                              _published_mesh_descriptors.end (), [&key] (const auto &value) {
-                                  return value.mesh_name == key.mesh_name && value.rid == key.rid;
-                              });
-              // A concurrent state/weight publication owns its newer descriptor.
-              if (current == _published_mesh_descriptors.end ()
-                  || current->descriptor_revision != original.descriptor_revision
-                  || current->owner_id != original.owner_id
-                  || current->lease_generation != original.lease_generation)
-                  return task_t<bool> (result_t<bool>::success (false));
-              *current = std::move (descriptor);
-              if (first_publication)
-                  _published_mesh_nodes.push_back (key);
-              return task_t<bool> (result_t<bool>::success (true));
-          }));
-    }
-    auto published = result_t<bool>::success (true);
-    for (auto &publication : publications) {
-        const auto result = co_await await_result (std::move (publication));
-        if (!result)
-            published =
-              detail::propagate_failure<bool> (result, "Mesh descriptor publication failed");
-        else if (published)
-            published = result_t<bool>::success (published.value () && result.value ());
-    }
-    // The callback owns every descriptor continuation, including after a rejection.
-    if (!published.value () || cancellation.stop_requested ())
-        co_return false;
-    _accept_application_dispatch.store (true, std::memory_order_release);
-    _dispatch_gate_changed.notify_all ();
-    co_return true;
-}
-
 void mesh_node_host_service_t::stop () noexcept
 {
     if (_actor_destroy_gate)
@@ -3722,6 +1487,19 @@ void mesh_node_host_service_t::stop () noexcept
     _completion_dispatcher.reset ();
     for (auto &node : _nodes)
         _runtime_failures->capture ([&] { node->bind_descriptor_publisher ({}); });
+    if (_location_runtime)
+        _runtime_failures->capture ([&] {
+            infrastructure_result ([&] {
+                return _location_runtime->set_descriptor_renewal ({});
+            }).value ();
+        });
+    std::shared_ptr<task_completion_source_t<bool>> publication;
+    {
+        std::lock_guard lock (_descriptor_publish_mutex);
+        publication = _descriptor_publication;
+    }
+    if (publication)
+        _runtime_failures->capture ([&] { publication->task ().result (); });
     if (_location_store)
         for (const auto &descriptor : _published_mesh_descriptors) {
             if (descriptor.owner_id.empty ())
@@ -3746,9 +1524,13 @@ void mesh_node_host_service_t::stop () noexcept
                 }).value ();
             });
         }
-    _published_mesh_nodes.clear ();
-    _published_mesh_descriptors.clear ();
-    _location_runtime = nullptr;
+    {
+        std::lock_guard lock (_descriptor_publish_mutex);
+        _published_mesh_nodes.clear ();
+        _published_mesh_descriptors.clear ();
+        _changed_mesh_descriptors.clear ();
+        _location_runtime = nullptr;
+    }
     for (auto &node : _nodes) {
         _runtime_failures->capture ([&] { node->stop (); });
         if (_listener_statuses)
@@ -3758,113 +1540,18 @@ void mesh_node_host_service_t::stop () noexcept
     }
 }
 
-std::optional<location_owner_token_t> mesh_node_host_service_t::current_location_owner () const
+void mesh_node_host_service_t::visit_relocation_nodes (
+  const std::function<void (const std::shared_ptr<detail::mesh_node_runtime_t> &)> &visitor) const
 {
-    if (!_location_runtime)
-        return std::nullopt;
-    return _location_runtime->current_owner_token ();
+    if (!visitor)
+        return;
+    for (const auto &node : _nodes)
+        visitor (node);
 }
 
 std::vector<std::shared_ptr<detail::mesh_node_runtime_t>> mesh_node_host_service_t::nodes () const
 {
     return _nodes;
-}
-
-void mesh_node_host_service_t::dispatch_application (
-  const std::shared_ptr<detail::mesh_node_runtime_t> &node,
-  const std::shared_ptr<detail::mesh_node_builder_state_t> &registration,
-  const host::ready_record_t &owner,
-  const host::receive_record_t &record,
-  std::vector<zlink::message_t> parts,
-  bool reject_only,
-  service_provider_t *services,
-  serializer_registry_t *serializers,
-  const handler_registry_t *filters,
-  const detail::retained_dispatch_options_t &dispatch_options,
-  serial_execution_queue_t::async_completion_t application_completed,
-  offload_executor_t *executor,
-  application_job_queue_t::permit_t application_permit)
-{
-    const bool admitted = static_cast<bool> (application_permit);
-    if (record.retain_mailbox_reservation)
-        record.retain_mailbox_reservation ();
-    application_dispatch_terminal_owner_t terminal (
-      node, record.complete_stateful_dispatch, record.release_mailbox_reservation,
-      handler_entry_t (record.before_application_handler, std::move (application_permit)));
-    try {
-        // A draining runtime admits no new application work, whatever the target
-        // authority state is (Spot address messaging §9).
-        if (reject_only
-            || (!admitted && !record.before_application_handler
-                && (!record.application_record || !record.application_record->saved_work ()))) {
-            reject_application_request (record, std::move (parts),
-                                        framework_error_kind_t::shutting_down,
-                                        "MeshNode is draining and rejects new application work");
-            if (application_completed)
-                application_completed ([] {});
-            return;
-        }
-        detail::spot_node_runtime_t application_spot_runtime (registration->spot_state);
-        bool terminal_deferred = false;
-        auto decoded_header = decode_mesh_record_header_view (
-          record, parts, detail::message_flow_tracer_t (dispatch_options).flow_tracing (),
-          dispatch_options);
-        if (!decoded_header) {
-            terminal.settle ();
-            if (application_completed)
-                application_completed ([] {});
-            return;
-        }
-        handler_entry_t before;
-        if (owner.owner_kind == host::owner_kind_t::spot
-            || owner.owner_kind == host::owner_kind_t::actor)
-            before = terminal.take_application_entry ();
-        const auto handled = application_spot_runtime.dispatch_mesh_record (
-          owner, record, parts, decoded_header.value (), *services, *serializers, {},
-          &terminal_deferred, std::move (before), application_completed, &terminal);
-        trace_mesh_application ("framework-dispatch", record, parts.size (),
-                                handled ? "handled" : "not-handled");
-        if (!handled && decoded_header.value ()
-            && (owner.owner_kind == host::owner_kind_t::node
-                || owner.owner_kind == host::owner_kind_t::channel)) {
-            // Callers always pass an empty application_completed for node and channel owners.
-            // The native claim still owns settlement. Transfer its existing release
-            // callback to the bounded pipeline handoff, leaving physical work retained.
-            terminal_callback_guard_t prefix (terminal.take_mailbox_reservation ());
-            detail::mesh_record_dispatcher_t dispatcher (*services, *serializers,
-                                                         registration->handlers, *filters,
-                                                         dispatch_options, {}, registration);
-            auto invocation_terminal = std::move (terminal);
-            terminal_deferred = true;
-            auto pending =
-              dispatcher.dispatch (record, std::move (parts), std::move (*decoded_header.value ()),
-                                   std::move (invocation_terminal), executor);
-            trace_mesh_application ("route-dispatch", record, 0,
-                                    pending.await_ready () ? "ready" : "pending");
-        }
-        if (!terminal_deferred) {
-            terminal.settle ();
-            if (application_completed)
-                application_completed ([] {});
-        }
-    }
-    catch (...) {
-        const auto error = std::current_exception ();
-        detail::dispatch_error_reporter_t (dispatch_options).report_lazy ([&] {
-            return message_dispatch_error_event_t{
-              .surface = application_dispatch_surface (record.kind),
-              .message_kind = is_application_request (record.kind)
-                                ? dispatch_message_kind_t::request
-                                : dispatch_message_kind_t::send,
-              .reason = dispatch_error_reason_t::handler_exception,
-              .action = dispatch_error_action_t::drop,
-              .source_rid = record.source_node_rid.to_string (),
-              .exception = error};
-        });
-        terminal.settle ();
-        if (application_completed)
-            application_completed ([] {});
-    }
 }
 
 task_t<void> mesh_node_host_service_t::drain_application_owner (

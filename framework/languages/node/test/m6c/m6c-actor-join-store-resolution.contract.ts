@@ -9,7 +9,7 @@ import { ZLinkRemoteActorJoinReceiver } from '../../packages/framework/src/runti
 import {
   decodeActorJoin28,
   encodeActorJoin28
-} from '../../../../runtime/protocol/generated/node/service_wire_pilot_codec.generated';
+} from '../../../../runtime/wire/generated/node/service_wire_pilot_codec.generated';
 
 const actorId = 'store-resolved-actor';
 const actorGeneration = 17n;

@@ -299,40 +299,10 @@ inline napi_value create_routing_id_value_reusing (
 enum message_snapshot_flags_t
 {
     MESSAGE_SNAPSHOT_DEFAULT = 0,
-    MESSAGE_SNAPSHOT_ALWAYS_REF_COUNT = 1 << 0,
-    MESSAGE_SNAPSHOT_ALWAYS_PROPERTIES = 1 << 1
+    MESSAGE_SNAPSHOT_ALWAYS_REF_COUNT = 1 << 0
 };
 
-// The Core raw API exposes no message property API, so the binding derives its
-// synthetic routed identity properties itself and avoids repeated native
-// property probes on every data-only receive.
-inline napi_value create_message_properties_snapshot (napi_env env,
-                                                      const zlink_routing_id_t *routing_id,
-                                                      zlink_msg_t *msg,
-                                                      bool force)
-{
-    (void) msg;
-    const bool has_routing_id_bytes = routing_id && routing_id->size > 0;
-
-    if (!has_routing_id_bytes && !force)
-        return NULL;
-
-    napi_value props;
-    napi_create_object (env, &props);
-
-    if (has_routing_id_bytes) {
-        napi_value out;
-        napi_create_string_utf8 (env, reinterpret_cast<const char *> (routing_id->data),
-                                 routing_id->size, &out);
-        napi_set_named_property (env, props, "Routing-Id", out);
-        napi_set_named_property (env, props, "Identity", out);
-    }
-
-    return props;
-}
-
 inline napi_value create_message_snapshot_value (napi_env env,
-                                                 const zlink_routing_id_t *routing_id,
                                                  zlink_msg_t *msg,
                                                  napi_value allocator,
                                                  int flags = MESSAGE_SNAPSHOT_DEFAULT)
@@ -362,9 +332,5 @@ inline napi_value create_message_snapshot_value (napi_env env,
         napi_create_int32 (env, refcnt, &ref_count);
         napi_set_named_property (env, obj, "refCount", ref_count);
     }
-    napi_value props = create_message_properties_snapshot (
-      env, routing_id, msg, (flags & MESSAGE_SNAPSHOT_ALWAYS_PROPERTIES) != 0);
-    if (props)
-        napi_set_named_property (env, obj, "properties", props);
     return obj;
 }

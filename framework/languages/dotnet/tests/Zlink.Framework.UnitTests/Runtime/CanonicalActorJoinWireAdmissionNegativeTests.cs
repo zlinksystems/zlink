@@ -10,6 +10,36 @@ namespace Zlink.Framework.UnitTests;
 public sealed class CanonicalActorJoinWireAdmissionNegativeTests
 {
     [Fact]
+    public async Task Canonical_entry_join_admits_the_live_descriptor_fence()
+    {
+        await using var fixture = await WireAdmissionFixture.CreateAsync();
+        var request = await fixture.CreateEntryRequestAsync();
+        var reply = await fixture.Runtime.AdmitCanonicalActorJoinAsync(
+            request.TargetSpotId,
+            request,
+            payload: null
+        );
+        Assert.True(reply.Accepted);
+    }
+
+    [Fact]
+    public async Task Canonical_entry_join_rejects_a_stale_descriptor_lease()
+    {
+        await using var fixture = await WireAdmissionFixture.CreateAsync();
+        var request = await fixture.CreateEntryRequestAsync();
+        var stale = request with
+        {
+            TargetOwnerLeaseGeneration = request.TargetOwnerLeaseGeneration + 1,
+        };
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            fixture
+                .Runtime.AdmitCanonicalActorJoinAsync(stale.TargetSpotId, stale, payload: null)
+                .AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, error.Kind);
+    }
+
+    [Fact]
     public async Task Canonical_actor_join_unavailable_preserves_public_error_kind()
     {
         await using var fixture = await WireAdmissionFixture.CreateAsync(onJoin: () =>
@@ -353,6 +383,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 SpotNodeName = MeshName,
                 ObjectRole = ZLinkMeshNodeObjectRole.Server,
                 ObjectRoleSelected = true,
+                EntrySpotType = typeof(AdmissionEntrySpot),
                 Router = new ZLinkSpotRouterCapabilityRegistration
                 {
                     BindEndpoint = "tcp://127.0.0.1:0",
@@ -510,6 +541,27 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             );
         }
 
+        internal async Task<ActorJoinRequest> CreateEntryRequestAsync()
+        {
+            var store = Runtime.Registration.Locations.ResolveStore()!;
+            var descriptor = (await store.ListAllMeshNodesAsync(MeshName, default)).Single(item =>
+                item.Rid == _targetRid
+            );
+            Assert.NotNull(descriptor.EntrySpotId);
+            var authority = await store.ReadAuthorityAsync(
+                ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(descriptor.EntrySpotId)
+            );
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(authority);
+            return CreateRequest() with
+            {
+                Entry = true,
+                TargetSpotId = descriptor.EntrySpotId,
+                TargetSpotGeneration = descriptor.LifecycleGeneration,
+                TargetAuthorityOwnerGeneration = descriptor.LifecycleGeneration,
+                TargetOwnerLeaseGeneration = checked((ulong)descriptor.LeaseGeneration),
+            };
+        }
+
         internal async Task<IReadOnlyList<Message>> SendAsync(
             ActorJoinRequest request,
             byte[]? head = null
@@ -639,6 +691,11 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 await Task.Delay(10);
             }
         }
+    }
+
+    private sealed class AdmissionEntrySpot(IZLinkEntrySpotContext context) : IZLinkEntrySpot
+    {
+        public IZLinkEntrySpotContext Context { get; } = context;
     }
 
     private sealed class AdmissionSpot(

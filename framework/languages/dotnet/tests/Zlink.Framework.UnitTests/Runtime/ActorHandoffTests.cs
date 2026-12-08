@@ -500,12 +500,13 @@ public sealed class ActorHandoffTests : IAsyncLifetime
     [InlineData("abort")]
     [InlineData("reset")]
     [InlineData("shutdown")]
-    public void SourceMembershipLeave_AbandonedReceiptCannotReleaseTheNextHandoff(string exit)
+    public void AbandoningSourceHandoffReleasesItsMembershipNoticeOnce(string exit)
     {
         var handoff = new ZLinkActorHandoffState("actor-1", TimeProvider.System);
         handoff.BeginCapture();
-        handoff.SealCapture(new DisposeSpy(() => { }), "previous");
-        var previous = Assert.IsAssignableFrom<Task>(handoff.SourceMembershipLeaveCompletion);
+        var previousReleases = 0;
+        var currentReleases = 0;
+        handoff.SealCapture(new DisposeSpy(() => { }), () => previousReleases++);
         switch (exit)
         {
             case "abort":
@@ -518,23 +519,14 @@ public sealed class ActorHandoffTests : IAsyncLifetime
                 handoff.AbortRuntimeGeneration(new IOException("source stopped"));
                 break;
         }
-        Assert.True(previous.IsCanceled);
-        Assert.Null(handoff.SourceMembershipLeaveCompletion);
+        Assert.Equal(1, previousReleases);
 
         handoff.BeginCapture();
-        handoff.SealCapture(new DisposeSpy(() => { }), "current");
-        var current = Assert.IsAssignableFrom<Task>(handoff.SourceMembershipLeaveCompletion);
-        Assert.Null(handoff.TryBeginSourceMembershipLeave("previous"));
-        Assert.False(current.IsCompleted);
-        var notification = Assert.IsType<TaskCompletionSource>(
-            handoff.TryBeginSourceMembershipLeave("current")
-        );
-        Assert.Null(handoff.TryBeginSourceMembershipLeave("current"));
-        Assert.False(current.IsCompleted);
-        notification.SetResult();
-        Assert.True(current.IsCompletedSuccessfully);
+        handoff.SealCapture(new DisposeSpy(() => { }), () => currentReleases++);
+        Assert.Equal(0, currentReleases);
         _ = handoff.AbortCapture();
-        Assert.Null(handoff.SourceMembershipLeaveCompletion);
+        Assert.Equal(1, previousReleases);
+        Assert.Equal(1, currentReleases);
     }
 
     [Fact]
@@ -716,6 +708,45 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         Assert.Equal(source, captured.RequestSource);
         Assert.Equal((ulong)23, captured.RelocationReplyRouteId);
         Assert.Equal("request", DecodeBody(captured));
+    }
+
+    [Fact]
+    public async Task DeferredJoinFromCapturedDispatchWaitsForPublicationWithoutWaitingForItsReply()
+    {
+        var handoff = new ZLinkActorHandoffState("actor-1", TimeProvider.System);
+        Assert.True(handoff.Import(CommitRequest("handoff-1", []), out _));
+        _ = handoff.PrepareImportedReplay([]);
+        using var body = Message.From("captured-request");
+        using var frame = Frame(body, ActorRef("node-b", 1), "session-1");
+        Assert.Equal(ZLinkActorHandoffCaptureResult.Captured, handoff.TryCapture(frame));
+
+        var applicationReply = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var dispatch = handoff.TargetActivation;
+        var replay = handoff.AdmitDurablePrefix(
+            "handoff-1",
+            captured =>
+            {
+                using (ExecutionContext.SuppressFlow())
+                    return Task.Run(async () =>
+                    {
+                        await dispatch;
+                        handoff.ClaimDurableFrame(captured);
+                        await applicationReply.Task;
+                    });
+            }
+        );
+        handoff.OpenTransferredActorDispatch("handoff-1");
+        var joinWait = Assert.IsAssignableFrom<Task>(handoff.BeginDeferredJoinCapture());
+        Assert.False(joinWait.IsCompleted);
+        Assert.False(replay.IsCompleted);
+
+        handoff.Complete("handoff-1");
+        await joinWait.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(replay.IsCompleted);
+        applicationReply.SetResult();
+        await replay.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
     [Fact]
@@ -2592,7 +2623,11 @@ public sealed class ActorHandoffTests : IAsyncLifetime
     public async Task CanonicalAdmission_Retry_Reuses_Decision_When_Local_Deadline_Changes()
     {
         var time = new ManualTimeProvider();
-        var admissions = new ZLinkActorHandoffAdmissions(time);
+        var preparationTimeout = TimeSpan.FromSeconds(30);
+        var admissions = new ZLinkActorHandoffAdmissions(
+            time,
+            preparationTimeout: preparationTimeout
+        );
         var sourceNode = RoutingId.From("canonical-admission-source");
         var targetNode = RoutingId.From("canonical-admission-target");
         var canonical = new ZLinkCanonicalActorJoinAdmission(
@@ -2614,7 +2649,7 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         var first = AdmissionRequest(time, "handoff-canonical-retry") with
         {
             DeadlineUnixTimeMilliseconds = (
-                time.GetUtcNow() + TimeSpan.FromSeconds(30)
+                time.GetUtcNow() + preparationTimeout
             ).ToUnixTimeMilliseconds(),
             ActorGeneration = 7,
             ActorAuthorityOwnerGeneration = 13,
@@ -2855,6 +2890,91 @@ public sealed class ActorHandoffTests : IAsyncLifetime
 
         await admissions.CompleteAsync(request.HandoffId);
         await drainSafe.WaitAsync(TimeSpan.FromSeconds(1));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Accepted_handoff_without_prepare_drains_on_shutdown_or_expiry(bool shutdown)
+    {
+        var time = new ControllableTimeProvider();
+        var admissions = new ZLinkActorHandoffAdmissions(time);
+        var prewarm = new ZLinkActorJoinPrewarmRegistry();
+        var request = AdmissionRequest(time, "handoff-without-prepare") with
+        {
+            ActorGeneration = 1,
+        };
+        const string target = "target-spot";
+        var validity =
+            DateTimeOffset.FromUnixTimeMilliseconds(request.DeadlineUnixTimeMilliseconds)
+            - time.GetUtcNow();
+        var parkedFailures = 0;
+
+        await admissions.RegisterAsync(
+            request,
+            target,
+            new ZLinkRemoteActorAdmissionReply(
+                true,
+                "application/json",
+                [],
+                request.DeadlineUnixTimeMilliseconds
+            )
+        );
+        prewarm.Register(request.HandoffId, request.ActorId, request.ActorGeneration);
+        Assert.Equal(
+            ZLinkActorJoinPrewarmRegistry.IngressRoute.Parked,
+            prewarm.ParkOrDeliver(
+                request.ActorId,
+                request.ActorGeneration,
+                () =>
+                    new ZLinkActorHandoffFrame(
+                        ZLinkApplicationJobOrigin.Remote,
+                        [],
+                        0,
+                        [],
+                        [],
+                        1,
+                        0,
+                        [],
+                        [],
+                        0
+                    ),
+                onFailed: () => parkedFailures++
+            )
+        );
+
+        var drainSafe = admissions.WaitUntilDrainSafeAsync(CancellationToken.None);
+        Assert.False((await admissions.SnapshotDrainAsync()).IsSafe);
+        Assert.False(drainSafe.IsCompleted);
+        Assert.True((await admissions.TryGetReplyAsync(request, target))?.Accepted);
+        Assert.True(time.HasTimerDueIn(validity));
+
+        try
+        {
+            if (shutdown)
+            {
+                var discardedHandoffs = await admissions.DiscardUnclaimedForShutdownAsync();
+                foreach (var handoffId in discardedHandoffs)
+                    prewarm.Release(handoffId);
+                Assert.True((await admissions.SnapshotDrainAsync()).IsSafe);
+                await drainSafe.WaitAsync(TimeSpan.FromSeconds(1));
+                Assert.Null(await admissions.TryGetReplyAsync(request, target));
+                Assert.True(prewarm.IsEmpty);
+                Assert.Equal(1, parkedFailures);
+            }
+
+            time.Advance(validity);
+            await drainSafe.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.True((await admissions.SnapshotDrainAsync()).IsSafe);
+            Assert.Null(await admissions.TryGetReplyAsync(request, target));
+        }
+        finally
+        {
+            await admissions.ResetGenerationAsync();
+            prewarm.Release(request.HandoffId);
+        }
+
+        Assert.Equal(1, parkedFailures);
     }
 
     [Fact]

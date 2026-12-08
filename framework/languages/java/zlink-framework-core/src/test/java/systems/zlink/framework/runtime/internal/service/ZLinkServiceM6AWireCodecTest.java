@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -69,6 +70,27 @@ final class ZLinkServiceM6AWireCodecTest {
         storage.put(3, (byte) 0);
         assertThrows(IllegalArgumentException.class, () -> codec.decodeReplyHeader(received));
         assertEquals(position, received.position());
+    }
+
+    @Test
+    void nativeRequestAndReplyHeadersPreserveWireBytes() {
+        long correlation = Long.MIN_VALUE;
+        int flags = ServiceWireConstants.FLAG_METADATA;
+        codec.prepareChannelNames(List.of("한글"));
+        try (Message node = codec.encodeNodeRequestMessage(correlation, flags);
+                Message channel = codec.encodeChannelRequestMessage(correlation, "한글", flags);
+                Message reply = codec.encodeReplyMessage(correlation, 0, 0)) {
+            assertArrayEquals(
+                    codec.encodeNodeRequestHeader(correlation, flags), node.toByteArray());
+            assertArrayEquals(
+                    codec.encodeChannelRequestHeader(correlation, "한글", flags),
+                    channel.toByteArray());
+            assertArrayEquals(codec.encodeReplyHeader(correlation, 0, 0), reply.toByteArray());
+        }
+        assertThrows(
+                IllegalArgumentException.class, () -> codec.encodeNodeRequestMessage(0, flags));
+        assertThrows(
+                IllegalArgumentException.class, () -> codec.encodeReplyMessage(correlation, 0, 1));
     }
 
     @Test
@@ -709,14 +731,6 @@ final class ZLinkServiceM6AWireCodecTest {
     }
 
     private static Path sharedMultipartFixturePath() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/protocol/golden/framework-multipart-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared framework multipart fixture was not found");
+        return ZLinkWireFiles.golden("framework-multipart-v1.json");
     }
 }

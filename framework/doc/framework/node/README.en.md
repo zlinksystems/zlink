@@ -1,5 +1,7 @@
 # ZLink Framework for Node.js -- Documentation
 
+> Build and tests read the generated wire module under `framework/runtime/wire/`; run `bash scripts/wire/fetch-wire.sh` once before `npm run build` (see [wire module](../../../../doc/building/wire-module.md)). Paths are computed in one place, `framework/languages/node/scripts/wire-paths.js`.
+
 > This set is the formal ZLink Framework documentation for `Node.js` and `NestJS`. This
 > directory holds `internals/` (implementation and verification criteria), and the public
 > contract lives in the [central Node.js spec](../common/spec/server/languages/node/README.en.md).

@@ -132,6 +132,9 @@ interface ZlinkStreamConnector {
   ): Disposable;
 
   onRequestSending(handler: (context: ZlinkStreamRequestSendingContext) => void): Disposable;
+  onAdmissionWaiting(handler: (context: ZlinkStreamAdmissionWaitingContext, signal?: AbortSignal) => Promise<void> | void): Disposable;
+  onAdmissionQueued(handler: (signal?: AbortSignal) => Promise<void> | void): Disposable;
+  onAdmissionPosition(handler: (position: number, estimatedWaitMs: number, signal?: AbortSignal) => Promise<void> | void): Disposable;
   onReplyReceived(
     handler: (context: ZlinkStreamReplyReceivedContext, signal?: AbortSignal) => Promise<void> | void
   ): Disposable;
@@ -229,6 +232,12 @@ interface ZlinkStreamMessage<TPayload = unknown> {
   readonly actorId?: string;                   // 상대 bound Actor. slot 없는 frame은 undefined(공통 스펙 §5.6)
 }
 
+interface ZlinkStreamAdmissionWaitingContext {
+  readonly requestPacketName: string;
+  readonly actorId?: string;
+  readonly retryAfterMs: number;
+}
+
 interface ZlinkStreamRequestSendingContext {
   readonly requestPacketName: string;
   readonly actorId?: string;
@@ -276,7 +285,7 @@ enum ZlinkStreamErrorCode {
   Disconnected = 'disconnected', ConfigurationError = 'configurationError',
   ValidationFailed = 'validationFailed', RequestTimeout = 'requestTimeout',
   ConnectTimeout = 'connectTimeout', FrameDecodeFailed = 'frameDecodeFailed',
-  FrameTooLarge = 'frameTooLarge', SendFailed = 'sendFailed',
+  SendFailed = 'sendFailed',
   CompressionFailed = 'compressionFailed', DecompressionFailed = 'decompressionFailed',
   TlsValidationFailed = 'tlsValidationFailed',
   UserCallbackFailed = 'userCallbackFailed',
@@ -327,11 +336,10 @@ interface ZlinkStreamConnectorOptions {
   readonly transportFactory?: ZlinkStreamTransportFactory;
   readonly connectTimeoutMs?: number;
   readonly requestTimeoutMs?: number;
+  readonly maxAdmissionWaitMs?: number;
   readonly waitTimeoutMs?: number;
   readonly heartbeat?: ZlinkStreamHeartbeatOptions;
   readonly reconnect?: ZlinkStreamReconnectOptions;
-  readonly maxSendPayloadSize?: number;
-  readonly maxReceivePayloadSize?: number;
   readonly dispatchMode?: ZlinkStreamDispatchMode;
   readonly compression?: ZlinkStreamCompression;
   readonly compressionCodec?: ZlinkStreamCompressionCodec;
@@ -359,7 +367,7 @@ interface ZlinkStreamPayloadCodec {
 }
 interface ZlinkStreamCompressionCodec {
   compress(payload: Uint8Array): Uint8Array;
-  decompress(payload: Uint8Array, maxDecompressedSize: number): Uint8Array;
+  decompress(payload: Uint8Array): Uint8Array;
 }
 interface ZlinkStreamConnection {
   write(frame: Uint8Array, signal?: AbortSignal): Promise<void>;
@@ -375,11 +383,10 @@ interface RequiredZlinkStreamConnectorOptions {
   readonly transport: ZlinkStreamTransport;
   readonly connectTimeoutMs: number;
   readonly requestTimeoutMs: number;
+  readonly maxAdmissionWaitMs?: number;
   readonly waitTimeoutMs: number;
   readonly heartbeat: Required<ZlinkStreamHeartbeatOptions>;
   readonly reconnect: Required<ZlinkStreamReconnectOptions>;
-  readonly maxSendPayloadSize: number;
-  readonly maxReceivePayloadSize: number;
   readonly dispatchMode: ZlinkStreamDispatchMode;
   readonly compression: ZlinkStreamCompression;
   readonly compressionCodec?: ZlinkStreamCompressionCodec;
@@ -471,3 +478,5 @@ TypeScript는 읽기 속성 쪽을 택한다. 아직 끊긴 적이 없으면 `un
 <!-- framework-adapter-nav:bottom:start -->
 [문서 목록](../../../../../../README.ko.md)
 <!-- framework-adapter-nav:bottom:end -->
+
+입장 대기와 기본 마감은 [공통 스펙 §5.8](../../32-stream-connector.ko.md#58-입장-대기와-자동-재시도)이 정한다.

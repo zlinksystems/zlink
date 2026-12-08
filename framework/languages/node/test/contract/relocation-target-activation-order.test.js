@@ -1,8 +1,9 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
 const {
-  ZLinkHostServiceRelocationRuntime
-} = require('../../packages/framework/dist/internal');
+  encodeAuthorityKey
+} = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 
 function target() {
   const runtime = new ZLinkHostServiceRelocationRuntime({});
@@ -23,7 +24,11 @@ function target() {
     releaseActivation() {},
     releaseJoinAdmission() {},
     offer: { reservation: {}, prepareFingerprint: 'same' },
-    staging: { hidden: new Map(), envelope: { participants: [] } },
+    staging: {
+      primaryAuthorityKey: encodeAuthorityKey('actor', 'actor'),
+      hidden: new Map(),
+      envelope: { participants: [] }
+    },
     owner: {
       async normalize() {},
       async publish() {},
@@ -55,54 +60,103 @@ test('the previous target move submits command 44 before its first handler start
   assert.ok(events.indexOf('committed') < events.indexOf('handler'));
 });
 
-test('target normalization precedes Join completion and cannot overwrite the next root', async () => {
+test('terminal cleanup follows Join completion and cannot overwrite the next root', async () => {
   const { runtime, stage, events } = target();
+  const key = encodeAuthorityKey('actor', 'next-root');
+  stage.staging.primaryAuthorityKey = key;
   let root = 'first-root';
-  runtime.clearTargetRelocationPublication = async (_stage, authority) => {
-    assert.equal(root, 'first-root', 'normalization must use the previous committed root');
-    events.push('normalized');
-    root = 'steady';
-    return authority;
-  };
+  let version = '1';
+  let attempts = 0;
+  runtime.commitTargetReservation = async () => ({
+    storeVersion: { value: version },
+    payload: Buffer.from(root),
+    allocation: { objectKind: 'actor' }
+  });
+  runtime.options.locationStore = () => ({
+    async compareExchangeAuthority(actual, expected) {
+      attempts++;
+      events.push('normalized');
+      assert.equal(actual.value, key.value);
+      assert.equal(expected.value, '1', 'cleanup must retain its original authority fence');
+      assert.equal(version, '2');
+      return { kind: 'conflict' };
+    }
+  });
+  delete runtime.clearTargetRelocationPublication;
+  runtime.codec.read = () => ({ reference: 'first-root' });
+  runtime.codec.clear = () => Buffer.alloc(0);
   runtime.finalizeActorJoinProfiles = async () => {
-    assert.ok(events.includes('normalized'), 'normalization must precede OnJoinCompleted');
+    assert.equal(attempts, 0, 'terminal cleanup must follow OnJoinCompleted');
     root = 'second-root';
+    version = '2';
+    events.push('completion');
   };
   await finalize(runtime, stage);
   await finalize(runtime, stage);
   assert.equal(root, 'second-root');
-  assert.equal(events.filter((event) => event === 'normalized').length, 1);
+  assert.equal(attempts, 1);
+  assert.ok(events.indexOf('handler') < events.indexOf('normalized'));
 });
 
-test('request terminal relay uses the normalized authority StoreVersion', async () => {
-  const { runtime, stage } = target();
+test('request terminal relay uses the activated authority before terminal cleanup', async () => {
+  const { runtime, stage, events } = target();
   const packet = { index: 0, returnResponse: true, source: { replyRouteId: '1' } };
   const hidden = { actor: { context: { actorId: 'actor' } }, replayPackets: [packet] };
-  stage.staging.hidden.set('actor', hidden);
-  stage.staging.envelope.participants.push({ key: 'actor' });
-  stage.finalize = Promise.resolve();
-  runtime.clearTargetRelocationPublication = async () => ({
-    storeVersion: { value: 'normalized-v2' }
-  });
+  const key = encodeAuthorityKey('actor', 'actor');
+  stage.staging.hidden.set(key.value, hidden);
+  stage.staging.envelope.participants.push({ key: key.value });
+  const relocationId = '11111111-1111-1111-1111-111111111111';
+  const targetOwner = { ownerId: 'target-owner', ownerLeaseGeneration: 1n };
+  let current = {
+    kind: 'snapshot',
+    ...targetOwner,
+    storeVersion: { value: '1:committed' },
+    relocation: { relocationId, phase: 'committed' }
+  };
+  const store = {
+    async readAuthority() {
+      return current;
+    },
+    async compareExchangeAuthority(_key, expected, mutation) {
+      assert.equal(expected.value, current.storeVersion.value);
+      current = {
+        ...current,
+        relocation: mutation.relocation,
+        storeVersion: { value: `${expected.value}:${mutation.relocation.phase}` }
+      };
+      return { ...current, kind: 'stored' };
+    }
+  };
+  stage.offer.prepare = { target: targetOwner };
+  stage.staging.envelope.aggregateId = relocationId;
+  stage.staging.primaryAuthorityKey = key;
+  runtime.options.locationStore = () => store;
+  runtime.commitTargetReservation = async () => current;
+  runtime.clearTargetRelocationPublication = async () => {
+    events.push('normalized');
+    return { storeVersion: { value: 'normalized-v2' } };
+  };
   runtime.targetReplyRelayCoordinator = (_mesh, _stage, authority) => ({
     expectedAuthorityStoreVersion: authority.storeVersion.value
   });
   const observed = [];
-  runtime.relayTerminalReply = async (_mesh, _stage, coordinator) =>
+  runtime.relayTerminalReply = async (_mesh, _stage, coordinator) => {
+    events.push('relay');
     observed.push(coordinator.expectedAuthorityStoreVersion);
+  };
   stage.owner.normalize = async () => {
+    await hidden.replayStart;
     await hidden.onReplayResult(packet, { index: 0, ok: true, response: 'reply' });
   };
   await finalize(runtime, stage);
-  assert.deepEqual(observed, ['normalized-v2']);
+  assert.deepEqual(observed, ['1:committed:activating:activated']);
+  assert.ok(events.indexOf('handler') < events.indexOf('relay'));
+  assert.ok(events.indexOf('handler') < events.indexOf('normalized'));
 });
 
 for (const primary of [false, true]) {
   for (const stored of [false, true]) {
     test(`Actor publication cleanup observes only successful CAS results (primary=${primary}, stored=${stored})`, async () => {
-      const {
-        encodeAuthorityKey
-      } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
       const key = encodeAuthorityKey('actor', 'returning-actor');
       const observations = [];
       const current = {

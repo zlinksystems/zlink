@@ -8,10 +8,12 @@
 #include "runtime/foundation/operation_registry.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
+#include "runtime/spots/spot_runtime_internal.hpp"
 #include "runtime/spots/spot_route_internal_dispatcher.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 #include "runtime/channels/route_packet_dispatcher.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
+#include "../support/actor_transfer_coordinator_test_access.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/manual_internal_scheduler.hpp"
 #include "../support/scope_exit.hpp"
@@ -40,6 +42,9 @@
 #include <vector>
 #if defined(__linux__)
 #include <sched.h>
+#ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
+#include <sys/prctl.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -58,14 +63,6 @@ struct state_lane_test_access_t
     }
 };
 } // namespace zlink::framework::runtime
-
-namespace zlink::framework::detail
-{
-struct actor_transfer_coordinator_test_access_t
-{
-    static runtime::state_lane_t &lane (actor_transfer_coordinator_t &owner) { return owner._lane; }
-};
-} // namespace zlink::framework::detail
 
 namespace
 {
@@ -108,6 +105,33 @@ static_assert (std::is_same_v<decltype (std::declval<state_lane_t &> ().run (voi
 static_assert (std::is_same_v<decltype (std::declval<state_lane_t &> ().run (reference_work_t{})),
                               std::future<int &>>);
 
+TEST (ZLinkStateLane, DiscardWithoutRecoveryPreservesApproval)
+{
+    using namespace zlink::framework;
+
+    const auto state = test::runtime_failure_fixture<detail::spot_node_builder_state_t> (
+      "discard-uninstalled-recovery");
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("join-second"),
+                                                         "member", "member", 7);
+    const std::string key = "member:member";
+    ASSERT_TRUE (state->actor_transfer_coordinator
+                   ->try_add_admission (
+                     "uninstalled",
+                     detail::pending_actor_admission_t{.actor_key = key,
+                                                       .source_actor = actor,
+                                                       .target_spot_id = "entry",
+                                                       .deadline = std::chrono::steady_clock::now ()
+                                                                   + std::chrono::seconds (5)})
+                   .has_value ());
+    const runtime::stateful::object_ref_t target{
+      runtime::stateful::object_kind_t::actor, "member", 7, 1, {}, "join-first"};
+    ASSERT_TRUE (detail::spot_node_runtime_t (state)
+                   .discard_actor_join_recovery_async ("member", target, "uninstalled")
+                   .result ());
+    EXPECT_TRUE (state->actor_transfer_coordinator->admission ("uninstalled"));
+    EXPECT_FALSE (state->actor_transfer_coordinator->phase (key));
+}
+
 #if defined(__linux__)
 // Fix the overlap through the existing admission callback, rather than posting
 // synthetic work to the coordinator lane. The production discard turn must
@@ -143,12 +167,15 @@ TEST (ZLinkStateLaneDeathTest, ActorJoinRecoveryDiscardDoesNotStarveSingleWorker
             node_rid_t::from_string (zlink::routing_id_t::from ("source").to_string ()), "member",
             "member", 1);
           const auto deadline = std::chrono::steady_clock::now () + 5s;
-          if (!coordinator->try_add_admission (
-                "handoff", detail::pending_actor_admission_t{.actor_key = "member:member",
-                                                             .source_actor = actor,
-                                                             .source_spot_id = spot_id_t ("source"),
-                                                             .target_spot_id = spot_id_t ("target"),
-                                                             .deadline = deadline}))
+          if (!coordinator
+                 ->try_add_admission (
+                   "handoff",
+                   detail::pending_actor_admission_t{.actor_key = "member:member",
+                                                     .source_actor = actor,
+                                                     .source_spot_id = spot_id_t ("source"),
+                                                     .target_spot_id = spot_id_t ("target"),
+                                                     .deadline = deadline})
+                 .has_value ())
               std::_Exit (13);
           node->actor_join_relocation_recoveries.emplace (
             "member:member", detail::spot_node_builder_state_t::actor_join_relocation_recovery_t{
@@ -184,7 +211,8 @@ TEST (ZLinkStateLaneDeathTest, ActorJoinRecoveryDiscardDoesNotStarveSingleWorker
               detail::spot_node_runtime_t (node)
                 .discard_actor_join_recovery_async (
                   "member",
-                  {runtime::stateful::object_kind_t::actor, "member", 1, 1, "mesh", "node"})
+                  {runtime::stateful::object_kind_t::actor, "member", 1, 1, "mesh", "node"},
+                  "handoff")
                 .result ()
                 .value ();
               finished.set_value ();
@@ -237,40 +265,19 @@ TEST (ZLinkStateLaneDeathTest, ActorJoinRecoveryDiscardDoesNotStarveSingleWorker
 }
 #endif
 
-TEST (ZLinkStateLane, ActorLeaveInternalSendYieldsCallerLaneWhileCoordinatorIsContended)
+TEST (ZLinkStateLane, ActorLeftYieldsCallerLaneWhileCoordinatorIsContended)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
     using namespace std::chrono_literals;
     auto node = test::runtime_failure_fixture<spot_node_builder_state_t> ("leave-node");
     spot_node_runtime_t owner (node);
-    serializer_registry_t serializers;
-    service_provider_t services;
-    route_handler_registry_t handlers;
-    spot_route_internal_dispatcher_t internal (owner, actor_gateway_runtime_t{}, route_client_t{},
-                                               serializers);
-    route_packet_dispatcher_t dispatcher ("node", services, serializers, handlers, internal);
     const auto sender = zlink::routing_id_t::from ("target-node");
-    const spot_actor_leave_route_command_t command{.transfer_id = "handoff",
-                                                   .actor_node_rid =
-                                                     std::string (owner.node_rid ().value ()),
-                                                   .actor_type = "member",
-                                                   .actor_id = "member",
-                                                   .actor_generation = 1,
-                                                   .source_spot_id = "source",
-                                                   .source_spot_generation = 1,
-                                                   .target_spot_id = "target",
-                                                   .target_node_rid = sender.to_string (),
-                                                   .target_node_generation = 1,
-                                                   .target_authority_owner_generation = 2,
-                                                   .target_owner_lease_generation = 1};
-    runtime::messaging::envelope_header_t header;
-    header.kind = runtime::messaging::message_kind_t::command;
-    header.channel_name = "node";
-    header.message_name = spot_actor_leave_route_command_t::packet_name;
-    route_received_packet_t received{
-      sender, std::nullopt,
-      runtime::messaging::envelope_codec_t{}.encode_parts (header, command, serializers)};
+    node->actor_types_by_id.emplace ("member", "member");
+    node->actor_spot_ids.emplace ("member:member", spot_id_t ("source"));
+    ASSERT_TRUE (
+      node->actor_transfer_coordinator->try_begin_source_remote ("member:member", "handoff", 1));
+    const runtime::protocol::actor_left_command_t command{"member", 1, "source", 1, 2};
     offload_executor_t caller (1);
     state_lane_t caller_lane (caller);
     auto &coordinator_lane =
@@ -291,10 +298,10 @@ TEST (ZLinkStateLane, ActorLeaveInternalSendYieldsCallerLaneWhileCoordinatorIsCo
         coordinator_owner.join ();
         caller.drain ();
     });
-    std::promise<task_t<std::optional<route_dispatch_reply_t>>> submitted;
+    std::promise<task_t<void>> submitted;
     auto started = submitted.get_future ();
-    ASSERT_TRUE (
-      caller_lane.try_post ([&] { submitted.set_value (dispatcher.dispatch (received, header)); }));
+    ASSERT_TRUE (caller_lane.try_post (
+      [&] { submitted.set_value (owner.receive_actor_left (command, sender.to_bytes (), 1)); }));
     ASSERT_EQ (std::future_status::ready, started.wait_for (5s));
     auto pending = started.get ();
     ASSERT_FALSE (pending.await_ready ());
@@ -307,7 +314,103 @@ TEST (ZLinkStateLane, ActorLeaveInternalSendYieldsCallerLaneWhileCoordinatorIsCo
     release.set_value ();
     const auto result = pending.result ();
     ASSERT_TRUE (result);
-    EXPECT_FALSE (result.value ().has_value ());
+    EXPECT_EQ (1u,
+               node->lane.run ([&] { return node->pending_remote_actor_leaves.size (); }).get ());
+}
+
+TEST (ZLinkStateLane, ActorLeftDoesNotRetainAClosedMoveBetweenLaneTurns)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    using namespace std::chrono_literals;
+    auto node = test::runtime_failure_fixture<spot_node_builder_state_t> ("leave-node");
+    const std::string key = "member:member";
+    node->actor_types_by_id.emplace ("member", "member");
+    node->actor_spot_ids.emplace (key, spot_id_t ("source"));
+    auto &moves = *node->actor_transfer_coordinator;
+    ASSERT_TRUE (moves.try_begin_source_remote (key, "handoff", 1));
+    auto &coordinator_lane = actor_transfer_coordinator_test_access_t::lane (moves);
+    std::promise<void> coordinator_entered, release_coordinator;
+    auto coordinator_release = release_coordinator.get_future ().share ();
+    std::thread coordinator_owner ([&] {
+        coordinator_lane.run_sync ([&] {
+            coordinator_entered.set_value ();
+            coordinator_release.wait ();
+        });
+    });
+    scope_exit_t finish_coordinator ([&] {
+        release_coordinator.set_value ();
+        coordinator_owner.join ();
+    });
+    ASSERT_EQ (std::future_status::ready, coordinator_entered.get_future ().wait_for (5s));
+
+    const auto sender = zlink::routing_id_t::from ("target-node");
+    spot_node_runtime_t owner (node);
+    auto receive = owner.receive_actor_left ({"member", 1, "source", 1, 2}, sender.to_bytes (), 1);
+    ASSERT_EQ (1u, runtime::state_lane_test_access_t::pending_work (coordinator_lane));
+
+    std::promise<void> spot_entered, release_spot;
+    auto spot_release = release_spot.get_future ().share ();
+    std::thread spot_owner ([&] {
+        node->lane.run_sync ([&] {
+            spot_entered.set_value ();
+            spot_release.wait ();
+        });
+    });
+    scope_exit_t finish_spot ([&] {
+        release_spot.set_value ();
+        spot_owner.join ();
+    });
+    ASSERT_EQ (std::future_status::ready, spot_entered.get_future ().wait_for (5s));
+
+    std::thread cancel ([&] { (void) moves.cancel_move (key); });
+    scope_exit_t join_cancel ([&] {
+        finish_coordinator.run ();
+        cancel.join ();
+    });
+    const auto queued_by = std::chrono::steady_clock::now () + 5s;
+    while (runtime::state_lane_test_access_t::pending_work (coordinator_lane) < 2
+           && std::chrono::steady_clock::now () < queued_by)
+        std::this_thread::yield ();
+    ASSERT_EQ (2u, runtime::state_lane_test_access_t::pending_work (coordinator_lane));
+    join_cancel.run ();
+    finish_spot.run ();
+    const auto delivered = receive.result_for (5s);
+    ASSERT_TRUE (delivered && *delivered);
+    EXPECT_EQ (0u,
+               node->lane.run ([&] { return node->pending_remote_actor_leaves.size (); }).get ());
+}
+
+TEST (ZLinkStateLane, RouteErasureDoesNotWaitForTheCoordinatorLane)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+    using namespace std::chrono_literals;
+    auto node = test::runtime_failure_fixture<spot_node_builder_state_t> ("return-node");
+    const std::string key = "member:member";
+    node->actor_spot_ids.emplace (key, spot_id_t ("previous-spot"));
+    auto &moves = *node->actor_transfer_coordinator;
+    auto &coordinator_lane = actor_transfer_coordinator_test_access_t::lane (moves);
+    std::promise<void> entered, release;
+    auto released = release.get_future ().share ();
+    ASSERT_TRUE (coordinator_lane.try_post ([&] {
+        entered.set_value ();
+        released.wait ();
+    }));
+    scope_exit_t drain ([&] {
+        release.set_value ();
+        (void) moves.phase (key);
+    });
+    ASSERT_EQ (std::future_status::ready, entered.get_future ().wait_for (5s));
+
+    auto erased = node->lane.run_task ([node, key] {
+        erase_actor_route_unlocked (*node, key);
+        return !node->actor_spot_ids.contains (key);
+    });
+    const auto result = erased.result_for (5s);
+    ASSERT_TRUE (result && *result);
+    EXPECT_TRUE (result->value ());
+    EXPECT_EQ (1u, runtime::state_lane_test_access_t::pending_work (coordinator_lane));
 }
 
 TEST (ZLinkStateLane, AbortedActorMaterializationCleansStateAfterRecoveryReplacement)
@@ -660,6 +763,149 @@ TEST (ZLinkStateLane, SynchronousTurnQueuesAfterAcceptedPredecessors)
     EXPECT_LE (allocations, 4u);
 }
 
+TEST (ZLinkStateLane, SynchronousResultQueuesOnTheExistingDrain)
+{
+    using namespace zlink::framework;
+    test::manual_internal_scheduler_t executor;
+    state_lane_t lane (executor);
+    std::vector<int> order;
+    ASSERT_TRUE (lane.try_post ([&] { order.push_back (0); }));
+    auto predecessor = lane.run ([&] { order.push_back (1); });
+    std::thread::id caller_id;
+    std::thread::id work_id;
+    int result = 0;
+    std::thread caller ([&] {
+        caller_id = std::this_thread::get_id ();
+        result = lane.run_sync_result ([&] {
+            work_id = std::this_thread::get_id ();
+            order.push_back (2);
+            return 42;
+        });
+    });
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (2);
+    while (runtime::state_lane_test_access_t::pending_work (lane) < 3
+           && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    ASSERT_EQ (3u, runtime::state_lane_test_access_t::pending_work (lane));
+    ASSERT_TRUE (lane.try_post ([&] { order.push_back (3); }));
+    executor.run_all ();
+    caller.join ();
+    predecessor.get ();
+    EXPECT_EQ (42, result);
+    EXPECT_NE (caller_id, work_id);
+    EXPECT_EQ (std::this_thread::get_id (), work_id);
+    EXPECT_EQ ((std::vector<int>{0, 1, 2, 3}), order);
+}
+
+TEST (ZLinkStateLane, ContendedSynchronousResultsKeepFifoResultsAndAcceptedWorkDuringClose)
+{
+    using namespace zlink::framework;
+    using namespace std::chrono_literals;
+    constexpr int caller_count = 4;
+    struct caller_error_t
+    {
+        int caller;
+    };
+
+    offload_executor_t executor (1);
+    state_lane_t lane (executor);
+    std::promise<void> drain_entered;
+    std::promise<void> release_drain;
+    auto drain_released = release_drain.get_future ();
+    std::thread::id drain_thread;
+    ASSERT_TRUE (lane.try_post ([&] {
+        drain_thread = std::this_thread::get_id ();
+        drain_entered.set_value ();
+        drain_released.wait ();
+    }));
+    ASSERT_EQ (std::future_status::ready, drain_entered.get_future ().wait_for (2s));
+
+    std::mutex submit_mutex;
+    std::condition_variable submit_changed;
+    bool start_callers = false;
+    int next_to_submit = 0;
+    std::array<int, caller_count> values{};
+    std::array<int, caller_count> errors{};
+    std::array<bool, caller_count> reentrant_rejected{};
+    std::array<std::thread::id, caller_count> caller_threads{};
+    std::array<std::thread::id, caller_count> work_threads{};
+    std::vector<int> order;
+    std::vector<std::thread> callers;
+    callers.reserve (caller_count);
+    for (int caller = 0; caller < caller_count; ++caller) {
+        callers.emplace_back ([&, caller] {
+            int ticket;
+            {
+                std::unique_lock lock (submit_mutex);
+                submit_changed.wait (lock, [&] { return start_callers; });
+                ticket = caller;
+                submit_changed.wait (lock, [&] { return next_to_submit == ticket; });
+            }
+            caller_threads[caller] = std::this_thread::get_id ();
+            try {
+                values[caller] = lane.run_sync_result ([&, caller] {
+                    work_threads[caller] = std::this_thread::get_id ();
+                    order.push_back (caller);
+                    if (caller == 0) {
+                        try {
+                            lane.run_sync_result ([] {});
+                        }
+                        catch (const std::logic_error &) {
+                            reentrant_rejected[caller] = true;
+                        }
+                    }
+                    if (caller == 2)
+                        throw caller_error_t{caller};
+                    return caller * 10;
+                });
+            }
+            catch (const caller_error_t &error) {
+                errors[caller] = error.caller + 1;
+            }
+        });
+    }
+    {
+        std::lock_guard lock (submit_mutex);
+        start_callers = true;
+    }
+    submit_changed.notify_all ();
+
+    for (int accepted = 1; accepted <= caller_count; ++accepted) {
+        const auto deadline = std::chrono::steady_clock::now () + 2s;
+        while (runtime::state_lane_test_access_t::pending_work (lane)
+                 < static_cast<std::size_t> (accepted)
+               && std::chrono::steady_clock::now () < deadline)
+            std::this_thread::yield ();
+        ASSERT_EQ (static_cast<std::size_t> (accepted),
+                   runtime::state_lane_test_access_t::pending_work (lane));
+        {
+            std::lock_guard lock (submit_mutex);
+            next_to_submit = accepted;
+        }
+        submit_changed.notify_all ();
+    }
+
+    auto closed = lane.close_async ();
+    EXPECT_THROW (lane.run_sync_result ([] {}), std::runtime_error);
+    release_drain.set_value ();
+    for (auto &caller : callers)
+        caller.join ();
+    closed.result ().value ();
+
+    EXPECT_EQ ((std::vector<int>{0, 1, 2, 3}), order);
+    for (int caller = 0; caller < caller_count; ++caller) {
+        EXPECT_EQ (drain_thread, work_threads[caller]);
+        EXPECT_NE (caller_threads[caller], work_threads[caller]);
+        if (caller == 2) {
+            EXPECT_EQ (3, errors[caller]);
+        } else {
+            EXPECT_EQ (0, errors[caller]);
+            EXPECT_EQ (caller * 10, values[caller]);
+        }
+    }
+    EXPECT_TRUE (reentrant_rejected[0]);
+}
+
 TEST (ZLinkStateLane, WaitingSynchronousCallerDrainsAcceptedWorkDuringClose)
 {
     using namespace zlink::framework;
@@ -871,7 +1117,6 @@ TEST (ZLinkStateLaneDeathTest, CleanupContinuationReleasesWorkerForPendingLaneAn
             test::reserve_single_infrastructure_worker (*runtime::infrastructure_executor ());
           spot_node_runtime_t spots (node);
           node->spot_factories.emplace ("attachment", std::type_index (typeid (void)));
-          std::atomic<int> settled{0};
           node->pending_remote_actor_leaves.push_back (
             spot_node_builder_state_t::pending_remote_actor_leave_t{
               .transfer_id = "abandoned-transfer",
@@ -879,8 +1124,7 @@ TEST (ZLinkStateLaneDeathTest, CleanupContinuationReleasesWorkerForPendingLaneAn
                                                         "player", "actor", 1),
               .source_spot_id = spot_id_t ("source"),
               .target_spot_id = spot_id_t ("target"),
-              .target_fence = {},
-              .transfer_owner_reservation = [&] { ++settled; }});
+              .target_fence = {}});
           std::promise<void> snapshot_taken;
           auto snapshot = snapshot_taken.get_future ();
           std::promise<void> attachment_started;
@@ -913,7 +1157,9 @@ TEST (ZLinkStateLaneDeathTest, CleanupContinuationReleasesWorkerForPendingLaneAn
               std::fputs ("cleanup/attachment blocked on the state lane\n", stderr);
               std::_Exit (5);
           }
-          if (cleanup.get () != 1 || settled != 1)
+          if (cleanup.get () != 1
+              || !node->lane.run ([&] { return node->pending_remote_actor_leaves.empty (); })
+                    .get ())
               std::_Exit (6);
           if (attachment.get ().state != spot_create_state_t::created)
               std::_Exit (7);
@@ -1193,8 +1439,9 @@ TEST (ZLinkStateLane, ActorMailboxTasksRetainSubmittedHandleStateAndActorId)
         actor_id.assign ("other");
     });
     EXPECT_TRUE (lookup_result.get ());
-    EXPECT_TRUE (ready_result.get ());
+    ASSERT_TRUE (scheduler->wait_for_pending_work (1, std::chrono::seconds (5)));
     scheduler->run_all ();
+    EXPECT_TRUE (ready_result.get ());
     EXPECT_EQ (1, takes->load ());
     expected_queue.reset ();
     node->lane.run ([&] { node->spot_contexts_by_id.clear (); }).get ();
@@ -1217,6 +1464,9 @@ TEST (ZLinkStateLane, ActorReadyRevalidationFailureReachesRuntimeCollector)
     node->actor_spot_ids.emplace ("player:actor", spot->spot_id);
     node->spot_contexts_by_id.emplace (spot->spot_id, spot_context_access_t::create (spot));
     auto serial = node->lane.run ([&] { return spot->ensure_spot_serial_executor (); }).get ();
+    auto queue =
+      node->lane.run ([&] { return serial->actor_executor ("player:actor")->queue (); }).get ();
+    auto root = serial->spot_queue ();
     scheduler->run_all ();
     spot_node_runtime_t spots (node);
     auto takes = std::make_shared<std::atomic<unsigned>> (0);
@@ -1225,17 +1475,15 @@ TEST (ZLinkStateLane, ActorReadyRevalidationFailureReachesRuntimeCollector)
           ++*takes;
           return std::nullopt;
       });
-    ASSERT_TRUE (ready.result ().value ());
     EXPECT_EQ (0u, takes->load ());
-    auto queue =
-      node->lane.run ([&] { return serial->actor_executor ("player:actor")->queue (); }).get ();
-    auto root = serial->spot_queue ();
+    ASSERT_TRUE (scheduler->wait_for_pending_work (1, std::chrono::seconds (5)));
 
     // Publication succeeds before the lane closes. The queued actor-ready
     // control must report its failed membership revalidation without terminating.
     node->lane.close ();
     EXPECT_TRUE (scheduler->run_one ());
     scheduler->run_all ();
+    ASSERT_TRUE (ready.result ().value ());
     EXPECT_EQ (0u, takes->load ());
     try {
         node->runtime_failures ()->rethrow_if_failed ();
@@ -1642,6 +1890,25 @@ TEST (ZLinkStateLane, QueuedCompletionReleasesTheOnlyWorkerBeforeDependentLaneWa
 }
 
 #ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
+void disable_core_dump_for_expected_abort ()
+{
+#if defined(__linux__)
+    // A piped core handler can hold the child after it has emitted the diagnostic.
+    if (prctl (PR_SET_DUMPABLE, 0L, 0L, 0L, 0L) != 0) {
+        std::perror ("PR_SET_DUMPABLE");
+        std::_Exit (EXIT_FAILURE);
+    }
+#endif
+}
+
+#define ASSERT_WAIT_GUARD_DEATH(statement, diagnostic)                                             \
+    ASSERT_DEATH (                                                                                 \
+      {                                                                                            \
+          disable_core_dump_for_expected_abort ();                                                 \
+          statement;                                                                               \
+      },                                                                                           \
+      diagnostic)
+
 // The worker is outside every lane scope while its target drain is queued
 // behind it. Only executor identity can diagnose this pending dependency.
 template <typename Wait> void same_executor_pending_wait (Wait wait)
@@ -1671,29 +1938,29 @@ template <typename Wait> void same_executor_pending_wait (Wait wait)
 
 TEST (ZLinkStateLane, DebugWaitRejectsSameExecutorPendingGetOutsideLane)
 {
-    ASSERT_DEATH (same_executor_pending_wait ([] (auto &future) { future.get (); }),
-                  "infrastructure wait guard: state-lane/get");
+    ASSERT_WAIT_GUARD_DEATH (same_executor_pending_wait ([] (auto &future) { future.get (); }),
+                             "infrastructure wait guard: state-lane/get");
 }
 
 TEST (ZLinkStateLane, DebugWaitRejectsSameExecutorPendingWaitOutsideLane)
 {
-    ASSERT_DEATH (same_executor_pending_wait ([] (auto &future) { future.wait (); }),
-                  "infrastructure wait guard: state-lane/wait");
+    ASSERT_WAIT_GUARD_DEATH (same_executor_pending_wait ([] (auto &future) { future.wait (); }),
+                             "infrastructure wait guard: state-lane/wait");
 }
 
 TEST (ZLinkStateLane, DebugWaitRejectsSameExecutorPendingWaitForOutsideLane)
 {
-    ASSERT_DEATH (same_executor_pending_wait (
-                    [] (auto &future) { future.wait_for (std::chrono::seconds (1)); }),
-                  "infrastructure wait guard: state-lane/wait_for");
+    ASSERT_WAIT_GUARD_DEATH (same_executor_pending_wait (
+                               [] (auto &future) { future.wait_for (std::chrono::seconds (1)); }),
+                             "infrastructure wait guard: state-lane/wait_for");
 }
 
 TEST (ZLinkStateLane, DebugWaitRejectsSameExecutorPendingWaitUntilOutsideLane)
 {
-    ASSERT_DEATH (same_executor_pending_wait ([] (auto &future) {
-                      future.wait_until (std::chrono::steady_clock::time_point::max ());
-                  }),
-                  "infrastructure wait guard: state-lane/wait_until");
+    ASSERT_WAIT_GUARD_DEATH (same_executor_pending_wait ([] (auto &future) {
+                                 future.wait_until (std::chrono::steady_clock::time_point::max ());
+                             }),
+                             "infrastructure wait guard: state-lane/wait_until");
 }
 
 TEST (ZLinkStateLane, DebugWaitAllowsSameExecutorZeroDurationPoll)
@@ -1845,7 +2112,7 @@ TEST (ZLinkStateLane, DebugWaitPreservesReadyVoidReferenceAndMoveResults)
 
 TEST (ZLinkStateLane, DebugWaitRejectsSameExecutorPendingBoxedGet)
 {
-    ASSERT_DEATH (
+    ASSERT_WAIT_GUARD_DEATH (
       {
           using namespace zlink::framework::runtime::state_lane_internal;
           offload_executor_t executor (1);
@@ -1865,7 +2132,7 @@ TEST (ZLinkStateLane, DebugWaitRejectsSameExecutorPendingBoxedGet)
 
 TEST (ZLinkStateLane, DebugWaitRejectsPendingCompletionFromCurrentLane)
 {
-    ASSERT_DEATH (
+    ASSERT_WAIT_GUARD_DEATH (
       {
           offload_executor_t executor (1);
           state_lane_t lane (executor);
@@ -1883,7 +2150,7 @@ TEST (ZLinkStateLane, DebugWaitRejectsPendingCompletionFromCurrentLane)
 
 TEST (ZLinkStateLane, DebugCloseRejectsPendingDrainOnItsOnlyWorker)
 {
-    ASSERT_DEATH (
+    ASSERT_WAIT_GUARD_DEATH (
       {
           offload_executor_t executor (1);
           state_lane_t lane (executor);
@@ -1900,7 +2167,7 @@ TEST (ZLinkStateLane, DebugCloseRejectsPendingDrainOnItsOnlyWorker)
 
 TEST (ZLinkStateLane, DebugDestructorRejectsPendingDrainOnItsOnlyWorker)
 {
-    ASSERT_DEATH (
+    ASSERT_WAIT_GUARD_DEATH (
       {
           offload_executor_t executor (1);
           std::promise<void> done;
@@ -2014,15 +2281,17 @@ void contended_run_sync_from_worker (bool same_executor)
 #ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
 TEST (ZLinkStateLaneDeathTest, ContendedRunSyncDiagnosesTargetExecutorWorker)
 {
-    ASSERT_DEATH (contended_run_sync_from_worker (true),
-                  "infrastructure wait guard: state-lane/run_sync");
+    ASSERT_WAIT_GUARD_DEATH (contended_run_sync_from_worker (true),
+                             "infrastructure wait guard: state-lane/run_sync");
 }
 
 TEST (ZLinkStateLaneDeathTest, ContendedRunSyncDiagnosesDifferentExecutorLane)
 {
-    ASSERT_DEATH (contended_run_sync_from_worker (false),
-                  "infrastructure wait guard: state-lane/run_sync");
+    ASSERT_WAIT_GUARD_DEATH (contended_run_sync_from_worker (false),
+                             "infrastructure wait guard: state-lane/run_sync");
 }
+
+#undef ASSERT_WAIT_GUARD_DEATH
 #else
 TEST (ZLinkStateLane, ContendedRunSyncKeepsReleaseWorkerWaitCompatibility)
 {

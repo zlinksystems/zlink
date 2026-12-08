@@ -33,7 +33,6 @@ public final class Client implements AutoCloseable {
                                 Duration.ofSeconds(MESSAGE_SECONDS),
                                 d.maxReconnectAttempts(),
                                 d.connectTimeout(),
-                                d.maxSendPayloadSize(),
                                 d.heartbeatEnabled(),
                                 d.heartbeatInterval(),
                                 d.heartbeatTimeout(),
@@ -101,8 +100,12 @@ public final class Client implements AutoCloseable {
 
     private Object moveResult(double delta, long sequence) throws Exception {
         send(new MoveRequest(delta, sequence));
-        return next(Object.class, value -> value instanceof ActionRejected
-                || value instanceof WorldState state && state.sequence() == sequence);
+        return next(
+                Object.class,
+                value ->
+                        value instanceof ActionRejected
+                                || value instanceof WorldState state
+                                        && state.sequence() == sequence);
     }
 
     WorldState state() throws Exception {

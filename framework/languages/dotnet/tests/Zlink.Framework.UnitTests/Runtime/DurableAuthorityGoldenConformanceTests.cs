@@ -5,7 +5,7 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 /// <summary>
 /// Cross-language golden conformance for the durable authority payload
-/// wire format. framework/runtime/protocol/golden/durable-authority-v1.json
+/// wire format. framework/runtime/wire/golden/durable-authority-v1.json
 /// carries an instance-spot case with an activationRecoveryState -- .NET has
 /// no production codec that materializes that union case (only
 /// ZLinkUserSpotAuthorityPayloadCodec for user spots and
@@ -20,10 +20,7 @@ public sealed class DurableAuthorityGoldenConformanceTests
     [Fact]
     public void DurableAuthorityGolden_envelope_round_trips_byte_exactly()
     {
-        var fixturePath = Path.Combine(
-            Common.FrameworkTestEnvironment.GetRepoRoot(),
-            "framework/runtime/protocol/golden/durable-authority-v1.json"
-        );
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/durable-authority-v1.json");
         using var fixture = JsonDocument.Parse(File.ReadAllText(fixturePath));
         var root = fixture.RootElement;
 

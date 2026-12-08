@@ -11,7 +11,7 @@ public sealed class test_submit_close_admission
     [InlineData("Send")]
     [InlineData("Request")]
     [InlineData("Reply")]
-    public async Task native_preparation_orders_close(string operation)
+    public async Task close_before_core_entry_is_terminated(string operation)
     {
         Assert.True(CoreTestSupport.IsNativeAvailable());
         using var context = Zlink.CreateContext();
@@ -45,9 +45,7 @@ public sealed class test_submit_close_admission
                         received.RoutingId!.Value, received.ReplyToken, parts),
                     _ => throw new ArgumentOutOfRangeException(nameof(operation))
                 };
-                if (attempt is not null && CompletionOwnerTestAccess.Property(attempt, "Failure")
-                        is Exception failure)
-                    throw failure;
+                ThrowSubmitFailure(attempt);
             }), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             Exception? closeFailure;
             try
@@ -60,16 +58,10 @@ public sealed class test_submit_close_admission
                 parts.Continue.Set();
             }
             var failure = await submit.WaitAsync(Watchdog);
-            Assert.NotNull(closeFailure);
-            if (closeFailure is not null)
-            {
-                var busy = Assert.IsType<ZlinkCloseException>(closeFailure);
-                Assert.Equal(ZlinkCloseException.ErrorCode.Busy, busy.Result);
-                Assert.Equal(CoreTestSupport.Errno("EBUSY"), busy.NativeErrno);
-            }
-            if (failure is not null)
-                Assert.Equal(ZlinkSubmitException.ErrorCode.Terminated,
-                    Assert.IsType<ZlinkSubmitException>(failure).Result);
+            Assert.Null(closeFailure);
+            var terminated = Assert.IsType<ZlinkSubmitException>(failure);
+            Assert.Equal(ZlinkSubmitException.ErrorCode.Terminated, terminated.Result);
+            Assert.Equal(CoreTestSupport.Errno("ESHUTDOWN"), terminated.NativeErrno);
             router.Dispose();
             poller.Remove(dealer);
             dealer.Dispose();
@@ -134,7 +126,7 @@ public sealed class test_submit_close_admission
     [InlineData("Send")]
     [InlineData("Request")]
     [InlineData("Reply")]
-    public void preparation_failure_releases_native_reservation(string operation)
+    public void preparation_failure_keeps_socket_closeable(string operation)
     {
         Assert.True(CoreTestSupport.IsNativeAvailable());
         using var context = Zlink.CreateContext();
@@ -154,12 +146,17 @@ public sealed class test_submit_close_admission
                     new FailingParts()),
                 _ => throw new ArgumentOutOfRangeException(nameof(operation))
             };
-            if (attempt is not null && CompletionOwnerTestAccess.Property(attempt, "Failure")
-                    is Exception failure)
-                throw failure;
+            ThrowSubmitFailure(attempt);
         });
         Assert.IsType<ArgumentException>(exception);
         socket.Dispose();
+    }
+
+    private static void ThrowSubmitFailure(object? attempt)
+    {
+        if (attempt is not null
+            && !(bool)CompletionOwnerTestAccess.Property(attempt, "Succeeded"))
+            throw (Exception)CompletionOwnerTestAccess.Invoke(attempt, "CreateFailure")!;
     }
 
     [Theory]

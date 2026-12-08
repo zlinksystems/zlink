@@ -5,11 +5,17 @@
   "language": "node",
   "run": {
     "commands": {
-      "sh": ["./run-e2e.sh --build-only", "./run-e2e.sh", "./run-e2e.sh --scenario connect"],
+      "sh": [
+        "./run-server.sh",
+        "./run-e2e.sh --build-only",
+        "./run-e2e.sh",
+        "./run-e2e.sh --scenario connect"
+      ],
       "powershell": [
-        "pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly",
-        "pwsh -NoProfile -File ./run-e2e.ps1",
-        "pwsh -NoProfile -File ./run-e2e.ps1 -Scenario connect"
+        ".\\run-server.cmd",
+        ".\\run-e2e.cmd -BuildOnly",
+        ".\\run-e2e.cmd",
+        ".\\run-e2e.cmd -Scenario connect"
       ]
     },
     "scenarios": ["connect"]
@@ -24,7 +30,7 @@
     {
       "id": "session",
       "role": "session",
-      "title": "Session",
+      "title": "Session node",
       "config": "server/config/session.json"
     },
     {

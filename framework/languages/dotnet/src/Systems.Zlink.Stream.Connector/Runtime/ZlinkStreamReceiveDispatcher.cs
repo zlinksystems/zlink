@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 namespace Systems.Zlink.Stream.Connector.Runtime;
@@ -10,9 +11,13 @@ internal sealed class ZlinkStreamReceiveDispatcher(
     ZlinkStreamFrameSender frameSender,
     ZlinkStreamConnectorCallbacks callbacks,
     ZlinkStreamActors actors,
-    Func<ZlinkStreamCloseReason, string?, CancellationToken, ValueTask> closeFromServer
+    Func<ZlinkStreamCloseReason, string?, CancellationToken, ValueTask> closeFromServer,
+    ZlinkStreamRequestClock? requestClock = null,
+    ZlinkStreamAdmissionQueue? admissionQueue = null
 )
 {
+    internal const string RetryAfterMetadataKey = "$zlink.admission.retryAfterMs";
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public async ValueTask DispatchPacketAsync(
@@ -28,7 +33,38 @@ internal sealed class ZlinkStreamReceiveDispatcher(
             return;
         }
 
+        if (
+            header.Kind == ZlinkStreamMessageKind.Send
+            && ZlinkStreamAdmissionQueue.IsPush(header.Name)
+        )
+        {
+            if (admissionQueue is { HasWaiters: true })
+            {
+                var inbound = (requestClock ?? ZlinkStreamRequestClock.System).Now;
+                ReadOnlyMemory<byte> queuePayload;
+                try
+                {
+                    queuePayload = frameSender.DecompressIfNeeded(header, frame.Payload);
+                }
+                catch (ZlinkStreamException failure)
+                    when (failure.Error.Code == ZlinkStreamErrorCode.DecompressionFailed)
+                {
+                    queuePayload = default;
+                }
+                await admissionQueue
+                    .OnSendAsync(header, queuePayload, inbound)
+                    .ConfigureAwait(false);
+            }
+            return;
+        }
+
         var actor = header.ActorSlot is { } actorSlot ? actors.Resolve(actorSlot) : null;
+
+        var receivedAt = header.Kind
+            is ZlinkStreamMessageKind.Response
+                or ZlinkStreamMessageKind.Error
+            ? (requestClock ?? ZlinkStreamRequestClock.System).Now
+            : default;
 
         if (header.Kind == ZlinkStreamMessageKind.Response)
         {
@@ -36,37 +72,52 @@ internal sealed class ZlinkStreamReceiveDispatcher(
             if (request is null)
                 return;
 
+            ReadOnlyMemory<byte> decoded;
             try
             {
-                var decoded = frameSender.DecompressIfNeeded(header, frame.Payload);
-                request.Complete(
-                    new ZlinkStreamPendingCompletion(header, frame with { Payload = decoded }, null)
-                );
+                decoded = frameSender.DecompressIfNeeded(header, frame.Payload);
             }
             catch (ZlinkStreamException failure)
             {
-                request.Complete(
-                    new ZlinkStreamPendingCompletion(
-                        header,
-                        frame,
-                        failure.Error.Code == ZlinkStreamErrorCode.DecompressionFailed
-                            ? failure.Error
-                            : new ZlinkStreamError(
-                                ZlinkStreamErrorCode.Disconnected,
-                                "Connection ended before the reply completed."
-                            )
+                await request
+                    .DispatchReplyAsync(
+                        new ZlinkStreamPendingCompletion(
+                            header,
+                            frame,
+                            failure.Error.Code == ZlinkStreamErrorCode.DecompressionFailed
+                                ? failure.Error
+                                : new ZlinkStreamError(
+                                    ZlinkStreamErrorCode.Disconnected,
+                                    "Connection ended before the reply completed."
+                                ),
+                            receivedAt
+                        )
                     )
-                );
+                    .ConfigureAwait(false);
                 if (failure.Error.Code != ZlinkStreamErrorCode.DecompressionFailed)
                     throw;
+                return;
             }
+
+            await request
+                .DispatchReplyAsync(
+                    new ZlinkStreamPendingCompletion(
+                        header,
+                        frame with
+                        {
+                            Payload = decoded,
+                        },
+                        null,
+                        receivedAt
+                    )
+                )
+                .ConfigureAwait(false);
             return;
         }
 
         // The receive path decompresses every payload here, once. A payload that does not
         // decompress fails only its packet - the pending request it answers, or else the
-        // error event - and the connection stays (stream-connector spec §9). A result over
-        // the receive limit is FrameTooLarge and ends the connection in the receive loop.
+        // error event - and the connection stays (stream-connector spec §9).
         ReadOnlyMemory<byte> payload;
         try
         {
@@ -77,7 +128,11 @@ internal sealed class ZlinkStreamReceiveDispatcher(
         {
             var request = pending.TakeReply(header);
             if (request is not null)
-                request.Complete(new ZlinkStreamPendingCompletion(header, frame, failure.Error));
+                await request
+                    .DispatchReplyAsync(
+                        new ZlinkStreamPendingCompletion(header, frame, failure.Error, receivedAt)
+                    )
+                    .ConfigureAwait(false);
             else
                 await callbacks
                     .PublishErrorAsync(failure.Error, cancellationToken)
@@ -88,10 +143,64 @@ internal sealed class ZlinkStreamReceiveDispatcher(
         frame = frame with { Payload = payload };
         if (header.Kind == ZlinkStreamMessageKind.Error)
         {
-            var error = ParseErrorPayload(frame.Payload);
+            var error = ParseErrorPayload(frame.Payload, out var remoteCode);
             var request = pending.TakeReply(header);
             if (request is not null)
-                request.Complete(new ZlinkStreamPendingCompletion(header, frame, error));
+            {
+                int? retryAfterMs = null;
+                var queueRequired = false;
+                if (remoteCode == "unavailable")
+                {
+                    var hasQueue = header.Metadata.TryGet(
+                        ZlinkStreamAdmissionQueue.RequiredKey,
+                        out var required
+                    );
+                    var hasRetry = header.Metadata.TryGet(
+                        RetryAfterMetadataKey,
+                        out var retryAfter
+                    );
+                    if (hasQueue)
+                    {
+                        if (required == "1" && !hasRetry)
+                            queueRequired = true;
+                        else
+                            error = new ZlinkStreamError(
+                                ZlinkStreamErrorCode.FrameDecodeFailed,
+                                "Invalid authentication admission queue metadata."
+                            );
+                    }
+                    else if (hasRetry)
+                    {
+                        if (
+                            int.TryParse(
+                                retryAfter,
+                                NumberStyles.None,
+                                CultureInfo.InvariantCulture,
+                                out var delay
+                            )
+                            && retryAfter == delay.ToString(CultureInfo.InvariantCulture)
+                        )
+                            retryAfterMs = delay;
+                        else
+                            error = new ZlinkStreamError(
+                                ZlinkStreamErrorCode.FrameDecodeFailed,
+                                "Invalid authentication admission retry delay."
+                            );
+                    }
+                }
+                await request
+                    .DispatchReplyAsync(
+                        new ZlinkStreamPendingCompletion(
+                            header,
+                            frame,
+                            error,
+                            receivedAt,
+                            retryAfterMs,
+                            queueRequired
+                        )
+                    )
+                    .ConfigureAwait(false);
+            }
             else
                 await callbacks.PublishErrorAsync(error, cancellationToken).ConfigureAwait(false);
             return;
@@ -130,7 +239,7 @@ internal sealed class ZlinkStreamReceiveDispatcher(
         if (header.Name == ZlinkStreamConnector.HeartbeatPingName)
         {
             await frameSender
-                .SendControlAsync(ZlinkStreamConnector.HeartbeatPongName, cancellationToken)
+                .SendHeartbeatAsync(pong: true, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -226,13 +335,18 @@ internal sealed class ZlinkStreamReceiveDispatcher(
         }
     }
 
-    private static ZlinkStreamError ParseErrorPayload(ReadOnlyMemory<byte> payload)
+    private static ZlinkStreamError ParseErrorPayload(
+        ReadOnlyMemory<byte> payload,
+        out string? code
+    )
     {
+        code = null;
         try
         {
             var dto = JsonSerializer.Deserialize<WireError>(payload.Span, JsonOptions);
             if (dto is null || string.IsNullOrWhiteSpace(dto.Code) || dto.Message is null)
                 throw new JsonException("Remote stream error code and message are required.");
+            code = dto.Code;
             return new ZlinkStreamError(
                 ZlinkStreamErrorCode.RemoteError,
                 string.IsNullOrWhiteSpace(dto.Message) ? dto.Code : $"{dto.Code}: {dto.Message}"

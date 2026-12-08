@@ -26,7 +26,17 @@ internal sealed record TestHostOptions(
     string? SpotId,
     int? PayloadBytes,
     int? PlacementWeight,
-    string? MetadataValue = null
+    string? MetadataValue = null,
+    string? OutageControlPrefix = null,
+    string? OutageRunId = null,
+    string? OutageOrder = null,
+    string? StartFilePath = null,
+    string? ActorDestroyScenario = null,
+    string? ActorDestroyRunId = null,
+    string? ActorDestroyControlPrefix = null,
+    string? AdvertiseHost = null,
+    string? PeerStreamEndpoint = null,
+    EntrySpotJoinOptions? EntrySpotJoin = null
 )
 {
     public static TestHostOptions Parse(string[] args)
@@ -60,6 +70,16 @@ internal sealed record TestHostOptions(
 
     private sealed class ParsedTestHostOptions
     {
+        public string? ActorDestroyScenario { get; set; }
+        public string? ActorDestroyRunId { get; set; }
+        public string? ActorDestroyControlPrefix { get; set; }
+        public string? AdvertiseHost { get; set; }
+        public string? OutageControlPrefix { get; set; }
+        public string? OutageRunId { get; set; }
+        public string? OutageOrder { get; set; }
+        public string? StartFilePath { get; set; }
+        public string? RestartFilePath { get; set; }
+        public string? EntryJoinValue { get; set; }
         public string? Mode { get; set; }
         public string? ReadyFilePath { get; set; }
         public string? StopFilePath { get; set; }
@@ -76,6 +96,7 @@ internal sealed record TestHostOptions(
         public string? PublishTopic { get; set; }
         public string? PublishValue { get; set; }
         public string? StreamEndpoint { get; set; }
+        public string? PeerStreamEndpoint { get; set; }
         public string? MeshName { get; set; }
         public string? NodeRid { get; set; }
         public string? BindEndpoint { get; set; }
@@ -91,6 +112,36 @@ internal sealed record TestHostOptions(
         {
             switch (argument)
             {
+                case "--advertise-host":
+                    AdvertiseHost = readValue();
+                    break;
+                case "--actor-destroy-scenario":
+                    ActorDestroyScenario = readValue();
+                    break;
+                case "--actor-destroy-run-id":
+                    ActorDestroyRunId = readValue();
+                    break;
+                case "--actor-destroy-control-prefix":
+                    ActorDestroyControlPrefix = readValue();
+                    break;
+                case "--outage-control-prefix":
+                    OutageControlPrefix = readValue();
+                    break;
+                case "--outage-run-id":
+                    OutageRunId = readValue();
+                    break;
+                case "--outage-order":
+                    OutageOrder = readValue();
+                    break;
+                case "--start-file":
+                    StartFilePath = readValue();
+                    break;
+                case "--restart-file":
+                    RestartFilePath = readValue();
+                    break;
+                case "--entry-join":
+                    EntryJoinValue = readValue();
+                    break;
                 case "--ready-file":
                     ReadyFilePath = readValue();
                     break;
@@ -132,6 +183,9 @@ internal sealed record TestHostOptions(
                     break;
                 case "--stream-endpoint":
                     StreamEndpoint = readValue();
+                    break;
+                case "--peer-stream-endpoint":
+                    PeerStreamEndpoint = readValue();
                     break;
                 case "--mesh-name":
                     MeshName = readValue();
@@ -197,8 +251,27 @@ internal sealed record TestHostOptions(
                 SpotId,
                 PayloadBytes,
                 PlacementWeight,
-                MetadataValue
+                MetadataValue,
+                OutageControlPrefix,
+                OutageRunId,
+                OutageOrder,
+                StartFilePath,
+                ActorDestroyScenario,
+                ActorDestroyRunId,
+                ActorDestroyControlPrefix,
+                AdvertiseHost,
+                PeerStreamEndpoint,
+                EntryJoinValue == "1" ? new EntrySpotJoinOptions(RestartFilePath) : null
             );
         }
     }
+}
+
+internal sealed record EntrySpotJoinOptions(string? RestartFilePath)
+{
+    public string RequireRestartFile() =>
+        RestartFilePath
+        ?? throw new InvalidOperationException("--entry-join requires --restart-file.");
+
+    public static string RestartActorId(string actorId) => actorId + "-restart";
 }

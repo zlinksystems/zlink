@@ -30,6 +30,7 @@ typedef int zlink_handler_result_t;
 typedef int zlink_close_result_t;
 typedef int zlink_bind_result_t;
 typedef int zlink_connect_result_t;
+typedef int zlink_send_complete_result_t;
 typedef int zlink_send_flags_t;
 typedef int zlink_recv_flags_t;
 typedef uint64_t zlink_socket_monitor_event_mask_t;
@@ -40,13 +41,19 @@ typedef zmq_msg_t zlink_msg_t;
 enum
 {
     ZLINK_CONFIG_OK = 0,
+    ZLINK_CONFIG_INVALID_HANDLE = 701,
     ZLINK_CONFIG_INVALID_ARGUMENT = 702,
     ZLINK_SUBMIT_OK = 0,
     ZLINK_SUBMIT_BACKPRESSURED = 1,
+    ZLINK_SUBMIT_NOT_CONNECTED = 2,
+    ZLINK_SUBMIT_INVALID_ARGUMENT = 6,
+    ZLINK_SUBMIT_INTERNAL_ERROR = 12,
     ZLINK_CLOSE_OK = 0,
     ZLINK_BIND_OK = 0,
     ZLINK_CONNECT_OK = 0,
     ZLINK_RECV_OK = 0,
+    ZLINK_RECV_NO_DATA = 201,
+    ZLINK_RECV_INTERNAL_ERROR = 206,
     ZLINK_RECV_BUFFER_TOO_SMALL = 207,
     ZLINK_HANDLER_OK = 0,
     ZLINK_SEND_FLAGS_NONE = 0,
@@ -174,6 +181,37 @@ inline void recv_tls_reset ()
 }
 }
 
+// The shared perf helpers can poll for ZLink completions, but libzmq only
+// reports socket readiness. Compatibility sends never issue a completion ID.
+enum
+{
+    ZLINK_POLLCOMPLETION = 32,
+    ZLINK_COMPLETION_WRITABLE = 3,
+    ZLINK_SEND_ADMITTED = 0,
+    ZLINK_SEND_NOT_FOUND = 801,
+    ZLINK_SEND_TIMED_OUT = 803
+};
+
+struct zlink_completion_t
+{
+    size_t struct_size;
+    int kind;
+    zlink_completion_id_t completion_id;
+    void *user_context;
+    zlink_routing_id_t peer_rid;
+    zlink_send_complete_result_t send_result;
+    int send_terminal_errno;
+};
+
+inline zlink_recv_result_t zlink_completion_recv (void *, zlink_completion_t *,
+                                                  zlink_recv_flags_t)
+{
+    errno = EAGAIN;
+    return ZLINK_RECV_NO_DATA;
+}
+
+inline void zlink_completion_close (zlink_completion_t *) {}
+
 typedef struct zlink_monitor_event_t
 {
     uint64_t event;
@@ -188,6 +226,7 @@ typedef zlink_monitor_event_t zlink_socket_monitor_event_t;
 typedef struct zlink_socket_monitor_open_options_t
 {
     zlink_socket_monitor_event_mask_t events;
+    uint64_t monitor_hwm_bytes;
 } zlink_socket_monitor_open_options_t;
 
 typedef struct zlink_monitor_status_t
@@ -198,6 +237,25 @@ typedef struct zlink_monitor_status_t
     uint32_t ready_count;
     uint64_t snd_pending_msgs;
     uint64_t rcv_pending_msgs;
+
+    // libzmq monitor events do not provide these ZLink diagnostics.
+    uint64_t snd_pending_bytes;
+    uint64_t rcv_pending_bytes;
+    uint32_t auto_hwm_enabled;
+    uint32_t auto_hwm_profile;
+    uint32_t auto_hwm_role;
+    uint32_t auto_hwm_policy_class;
+    uint64_t auto_hwm_applied_sndhwm_bytes;
+    uint64_t auto_hwm_applied_rcvhwm_bytes;
+    int32_t auto_hwm_effective_sndbuf;
+    int32_t auto_hwm_effective_rcvbuf;
+    uint64_t auto_hwm_last_recalc_ms;
+    uint32_t auto_hwm_last_recalc_reason;
+    uint32_t auto_hwm_send_blocked_ratio_ppm;
+    uint64_t auto_hwm_deferred_sndhwm_bytes;
+    uint64_t auto_hwm_deferred_rcvhwm_bytes;
+    uint32_t auto_hwm_deferred_sndhwm_valid;
+    uint32_t auto_hwm_deferred_rcvhwm_valid;
 } zlink_monitor_status_t;
 
 typedef struct zlink_poller_event_t
@@ -212,11 +270,36 @@ enum
 {
     ZLINK_IO_THREADS = 1,
     ZLINK_MAX_SOCKETS = 2,
-    ZLINK_CTX_OPT_BLOCKY = 10
+    ZLINK_CTX_OPT_BLOCKY = 10,
+    ZLINK_CTX_OPT_AUTO_HWM_ENABLE = 12,
+    ZLINK_CTX_OPT_AUTO_HWM_PROFILE = 17
 };
 
 enum
 {
+    ZLINK_AUTO_HWM_PROFILE_COMPACT = 0,
+    ZLINK_AUTO_HWM_PROFILE_LOW_LATENCY = 1,
+    ZLINK_AUTO_HWM_PROFILE_BALANCED = 2,
+    ZLINK_AUTO_HWM_PROFILE_THROUGHPUT = 3,
+    ZLINK_CTX_AUTO_HWM_ENABLE_DFLT = 0,
+    ZLINK_CTX_AUTO_HWM_PROFILE_DFLT = ZLINK_AUTO_HWM_PROFILE_BALANCED
+};
+
+enum
+{
+    ZLINK_AUTO_HWM_RECALC_REASON_INITIAL = 1,
+    ZLINK_AUTO_HWM_RECALC_REASON_ROLE_CHANGE = 2,
+    ZLINK_AUTO_HWM_RECALC_REASON_POLICY_TOGGLE = 3,
+    ZLINK_AUTO_HWM_RECALC_REASON_REFRESH = 4,
+    ZLINK_AUTO_HWM_RECALC_REASON_DEFERRED_SHRINK = 5
+};
+
+enum
+{
+    ZLINK_SOCKET_ANY = -1,
+    ZLINK_SOCKET_PAIR = ZMQ_PAIR,
+    ZLINK_SOCKET_XPUB = ZMQ_XPUB,
+    ZLINK_SOCKET_XSUB = ZMQ_XSUB,
     ZLINK_SOCKET_DEALER = ZMQ_DEALER,
     ZLINK_SOCKET_ROUTER = ZMQ_ROUTER,
     ZLINK_SOCKET_PUB = ZMQ_PUB,
@@ -280,6 +363,7 @@ enum
 
 enum
 {
+    ZLINK_SOCKET_MONITOR_EVENT_ALL = 0x7FFFFu,
     ZLINK_EVENT_CONNECTION_READY = 0x1001,
     ZLINK_EVENT_BIND_FAILED = 0x1002,
     ZLINK_EVENT_ACCEPT_FAILED = 0x1003,
@@ -372,6 +456,11 @@ inline int zlink_ctx_shutdown (void *context_)
 
 inline int zlink_ctx_set (void *context_, zlink_ctx_option_t option_, int optval_)
 {
+    if (option_ == ZLINK_CTX_OPT_AUTO_HWM_ENABLE || option_ == ZLINK_CTX_OPT_AUTO_HWM_PROFILE) {
+        errno = ENOTSUP;
+        return -1;
+    }
+
     int zmq_option = option_;
     if (option_ == ZLINK_IO_THREADS)
         zmq_option = ZMQ_IO_THREADS;
@@ -384,6 +473,12 @@ inline int zlink_ctx_set (void *context_, zlink_ctx_option_t option_, int optval
         return 0;
 #endif
     return zmq_ctx_set (context_, zmq_option, optval_);
+}
+
+inline int zlink_ctx_set_data (void *, zlink_ctx_option_t, const void *, size_t)
+{
+    errno = ENOTSUP;
+    return -1;
 }
 
 inline void *zlink_socket (void *ctx_, zlink_socket_type_t type_)
@@ -524,7 +619,7 @@ inline int zlink_poll (zlink_pollitem_t *items_,
     for (int i = 0; i < nitems_; ++i) {
         raw_items[i].socket = zlink_resolve_socket_handle (items_[i].socket);
         raw_items[i].fd = items_[i].fd;
-        raw_items[i].events = items_[i].events;
+        raw_items[i].events = static_cast<short> (items_[i].events & ~ZLINK_POLLCOMPLETION);
         raw_items[i].revents = 0;
     }
     const int rc = zmq_poll (&raw_items[0], nitems_, timeout_);
@@ -1183,7 +1278,11 @@ inline int zlink_socket_monitor_recv (void *monitor_,
                                       zlink_send_flags_t flags_)
 {
     (void) flags_;
-    return zlink_recv_monitor_event_raw (static_cast<zlink_monitor_handle_t *> (monitor_), out_);
+    const int rc =
+      zlink_recv_monitor_event_raw (static_cast<zlink_monitor_handle_t *> (monitor_), out_);
+    if (rc == 0)
+        return ZLINK_RECV_OK;
+    return zlink_errno () == EAGAIN ? ZLINK_RECV_NO_DATA : ZLINK_RECV_INTERNAL_ERROR;
 }
 
 inline int zlink_monitor_status (void *monitor_, zlink_monitor_status_t *out_)

@@ -120,10 +120,7 @@ public sealed class CanonicalAuthorityAggregateGenerationTests
 
     private static void AssertGoldenRejected(string name)
     {
-        var path = Path.Combine(
-            Common.FrameworkTestEnvironment.GetRepoRoot(),
-            "framework/runtime/protocol/golden/authority-relocation-state-v1.json"
-        );
+        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/authority-relocation-state-v1.json");
         using var fixture = JsonDocument.Parse(File.ReadAllText(path));
         var vector = fixture
             .RootElement.GetProperty("invalid")

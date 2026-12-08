@@ -49,12 +49,25 @@ public final class ZLinkPayloadEncoding {
     public static ZLinkFrameworkMultipartView encodeMessage(
             ZLinkMessageSerializer serializer, Object payload, String contentType) {
         Objects.requireNonNull(serializer, "serializer");
+        requireOpenMessage(payload);
         if (payload instanceof ZLinkMessage declared) {
             return ZLinkFrameworkMultipartView.encoded(declared.toEncodedPayload(serializer));
         }
         var selected =
                 ZLinkCodecRegistration.serializerForSendingContentType(serializer, contentType);
         return encodeSelected(selected, payload, null);
+    }
+
+    /** Rejects a caller-supplied binding message whose native handle has been closed. */
+    public static void requireOpenMessage(Object value) {
+        if (!(value instanceof systems.zlink.contracts.messaging.Message message)) return;
+        try {
+            if (message.refCount() != 0) return;
+        } catch (IllegalStateException closedHandle) {
+            // Some binding releases report a closed handle from refCount() instead of 0.
+            if (message.size() != 0) throw closedHandle;
+        }
+        throw new IllegalStateException("Message is closed.");
     }
 
     private static ZLinkFrameworkMultipartView encodeSelected(

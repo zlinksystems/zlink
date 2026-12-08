@@ -15,8 +15,11 @@ import systems.zlink.framework.runtime.actors.ZLinkStoreActorDirectory;
 import systems.zlink.framework.runtime.channels.ZLinkChannelRuntime;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
@@ -30,6 +33,7 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -63,8 +67,8 @@ final class ZLinkFrameworkActorSubsystem {
             ZLinkStoreLocationResolvers storeLocationResolvers,
             SpotTransportAddressResolver remoteAddressResolver,
             ZLinkLocationRepository locationStore,
-            Map<String, systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode>
-                    meshNodes,
+            Map<String, ZLinkInternalMeshNode> meshNodes,
+            ZLinkMeshDrainCoordinator meshDrains,
             CompletionStage<Void> runtimeReady) {
         var legacyActorNode =
                 registration.spotNodes().stream()
@@ -145,6 +149,9 @@ final class ZLinkFrameworkActorSubsystem {
                                 : null;
         if (actors != null) {
             actors.setMeshName(actorNodeName);
+            if (legacyActorNode == null && meshActorNode != null) {
+                actors.setActorRelocationPolicy(meshActorNode::isActorRelocationDisabled);
+            }
             actors.setMetadataPolicy(
                     registration.metadataPolicy().sessionToActorKeys(),
                     registration.metadataPolicy().actorToSessionKeys());
@@ -156,12 +163,12 @@ final class ZLinkFrameworkActorSubsystem {
                                     .ZLinkActorCreationCoordinator(
                                     meshActorNode.meshName(),
                                     meshNode,
+                                    channels.spotRequestOperations(),
                                     locationStore,
                                     storeLocationResolvers,
                                     actors,
                                     serializer,
                                     spots.activationAdmission(meshActorNode.meshName()),
-                                    meshActorNode::actorRelocationPolicy,
                                     meshActorNode::acceptsNewActor);
                     meshNode.setActorCreateOperationHandler(creation);
                     actors.setCreationSubmitter(creation);
@@ -197,6 +204,7 @@ final class ZLinkFrameworkActorSubsystem {
                 storeLocationResolvers,
                 remoteAddressResolver,
                 meshNodes,
+                meshDrains,
                 actors,
                 flowTracer);
         return new ZLinkFrameworkActorSubsystem(actors, actorDirectory, actorClient);
@@ -239,8 +247,8 @@ final class ZLinkFrameworkActorSubsystem {
             ZLinkLocationLifecycle locationLifecycle,
             ZLinkStoreLocationResolvers storeLocationResolvers,
             SpotTransportAddressResolver remoteAddressResolver,
-            Map<String, systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode>
-                    meshNodes,
+            Map<String, ZLinkInternalMeshNode> meshNodes,
+            ZLinkMeshDrainCoordinator meshDrains,
             ZLinkActorRuntime actors,
             ZLinkMessageFlowTracer flowTracer) {
         if (actors == null) {
@@ -277,6 +285,12 @@ final class ZLinkFrameworkActorSubsystem {
                                         @Override
                                         public boolean hasSource(String actorId) {
                                             return actors.hasMessageFollowSource(actorId);
+                                        }
+
+                                        @Override
+                                        public ZLinkServiceM6BWireCodec.ActorRouteFence sourceFence(
+                                                ZLinkBackendActorRef actor) {
+                                            return actors.messageFollowSourceFence(actor);
                                         }
 
                                         @Override
@@ -368,14 +382,24 @@ final class ZLinkFrameworkActorSubsystem {
         // Canonical service-wire actorJoin(28) is decoded by the raw mesh
         // boundary, while admission remains in the Spot runtime so it shares
         // the S3 Location Store fence/type resolution with routed joins.
-        meshNodes
-                .values()
-                .forEach(
-                        node ->
-                                node.setCanonicalActorJoinHandler(
-                                        (sourceNodeRid, join) ->
-                                                spots.admitCanonicalActorJoinForServiceWire(
-                                                        join, sourceNodeRid)));
+        meshNodes.forEach(
+                (meshName, node) ->
+                        node.setCanonicalActorJoinHandler(
+                                (sourceNodeRid, join) -> {
+                                    var claim = meshDrains.tryClaim(meshName);
+                                    if (claim == null) {
+                                        return CompletableFuture.completedFuture(
+                                                new ZLinkInternalMeshNode
+                                                        .CanonicalActorJoinResponse(
+                                                        false, 0L, List.of()));
+                                    }
+                                    return ZLinkHandlerStages.fromStageSupplier(
+                                                    () ->
+                                                            spots
+                                                                    .admitCanonicalActorJoinForServiceWire(
+                                                                            join, sourceNodeRid))
+                                            .whenComplete((ignored, failure) -> claim.close());
+                                }));
         channels.registerRouteInternalRequestHandler(
                 ZLinkActorEntrySpotRoutePackets.JOIN_ENTRY_SPOT_PACKET_NAME,
                 actors::handleEntrySpotRouteJoin);

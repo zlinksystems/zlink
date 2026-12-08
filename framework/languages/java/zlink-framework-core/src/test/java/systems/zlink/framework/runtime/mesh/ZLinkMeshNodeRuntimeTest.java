@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendContext;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
@@ -16,6 +17,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -216,7 +218,12 @@ class ZLinkMeshNodeRuntimeTest {
                         String sourceSpotId,
                         byte[] metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
-                        java.time.Duration timeout,
+                        ZLinkServiceOperationRegistry operationOwner,
+                        ZLinkServiceOperationRegistry.Operation<?> operation,
+                        java.util.function.Function<
+                                        java.util.List<systems.zlink.contracts.messaging.Message>,
+                                        ?>
+                                replyDecoder,
                         java.util.concurrent.CompletableFuture<Void> requestAdmission) {
             return systems.zlink.framework.runtime.host.ZLinkTestAdmissionFactory.acceptedRequest(
                     java.util.concurrent.CompletableFuture.failedFuture(
@@ -326,6 +333,13 @@ class ZLinkMeshNodeRuntimeTest {
                     0L,
                     0,
                     0L);
+        }
+
+        @Override
+        public RouteMeshTopology readRouteMeshTopology(
+                List<ZLinkMeshPeerSnapshot> previousPeers, List<String> channelNames) {
+            var topology = new RouteMeshTopology.Builder(previousPeers, channelNames.size());
+            return topology.finish(status().state());
         }
 
         @Override

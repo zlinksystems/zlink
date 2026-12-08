@@ -113,21 +113,11 @@ public sealed class RequestFailureMappingTests
     [Fact]
     public void Undefined_Envelope_Message_Kind_Is_A_Protocol_Error()
     {
-        var invalid = new ZLinkEnvelopeHeader(
-            (ZLinkMessageKind)99,
-            "route",
-            "Lookup",
-            ZLinkEnvelopeCodec.DefaultContentType,
-            null,
-            null,
-            null,
-            null,
-            null
-        )
-        {
-            FormatMarker = 0xF2,
-        };
-        using var encoded = ZLinkEnvelopeCodec.EncodePart(invalid);
+        using var encoded = Message.From(
+            Convert.FromHexString(
+                "08091205726f7574651a064c6f6f6b757022106170706c69636174696f6e2f6a736f6e"
+            )
+        );
 
         Assert.Throws<ZLinkEnvelopeProtocolException>(() =>
             ZLinkEnvelopeCodec.DecodeHeader(encoded)
@@ -505,7 +495,7 @@ public sealed class RequestFailureMappingTests
         using var lateReply = Message.From("late-route-cancellation-reply");
         completion.Complete(RequestResult.Ok, [lateReply]);
 
-        Assert.Throws<ObjectDisposedException>(() => lateReply.AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(lateReply));
     }
 
     [Fact]
@@ -521,7 +511,7 @@ public sealed class RequestFailureMappingTests
         using var lateReply = Message.From("late-route-timeout-reply");
         completion.Complete(RequestResult.Ok, [lateReply]);
 
-        Assert.Throws<ObjectDisposedException>(() => lateReply.AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(lateReply));
     }
 
     //  Spec 32-framework-error-model:91-92 — an Ok lifecycle record whose reply
@@ -566,7 +556,7 @@ public sealed class RequestFailureMappingTests
         Assert.Equal(RequestResult.Ok, result.Result);
         Assert.Same(winner, Assert.Single(result.Reply));
         Assert.Equal("route-winner", winner.GetString());
-        Assert.Throws<ObjectDisposedException>(() => duplicate.AsReadOnlySpan());
+        Assert.True(MessageTestAssertions.IsDisposed(duplicate));
     }
 
     //  Pins the generated schema terminal-failure-integrity predicate

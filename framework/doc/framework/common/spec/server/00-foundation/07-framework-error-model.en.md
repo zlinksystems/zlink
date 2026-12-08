@@ -51,7 +51,7 @@ does not add a kind or a retry boolean.
 ### 2.1 Wire Failure Codes and `ErrorKind`
 
 Each failure code of a Framework failure a remote node sends (a non-`none` value of `framework-error-code` in the
-[service wire schema](../../../../../../runtime/protocol/service-wire-v1.schema.json)) maps to one `ErrorKind`. Whether the code comes with a terminal
+[service wire schema](https://github.com/zlink-systems/zlink-wire/blob/v0.1.0/schema/service-wire-v1.schema.json)) maps to one `ErrorKind`. Whether the code comes with a terminal
 result (`typedFrameworkFailure`) or alone, as in a relocation failure (command 53), the receiver classifies it
 with the table below, regardless of the command or path it arrived on. To send an `ErrorKind` on the
 wire, use the failure code in that kind's row that names the cause; if there is none, use the
@@ -99,8 +99,9 @@ The normal `Send` completion boundary is defined by
 | The runtime has stopped new admission | `ShuttingDown` |
 
 Even if target activation, admission, or handler execution fails after `Send` completes, that
-failure does not change the result of the already-completed call. The Framework records it
-in metrics, logs, and the message-flow trace. The resubmission boundary is defined by
+failure does not change the result of the already-completed call. The Framework records it in the metrics that
+[runtime metrics](../06-observability/02-runtime-metrics.en.md) defines and as a `zlink.dispatch_error` that
+follows the level in [message flow tracing §4](../06-observability/03-message-flow-tracing.en.md#4-how-the-application-sets-the-recording-scope--level-and-sampling). The resubmission boundary is defined by
 [Submit and completion §5](../01-execution/01-submit-and-completion.en.md#5-backpressure-and-error-classification).
 
 ## 5. `Request` Completion and Failure
@@ -178,6 +179,12 @@ rule rejects is converted into a Framework exception.
 A public exception, error object, or typed failure does not carry a retry hint such as
 `RetryAdvice`, `isRetriable`, or `retriable`. Even for the same `ErrorKind`, the likelihood
 that the operation already ran and the impact of a duplicate can differ.
+
+There is exactly one exception. An `Unavailable` that authentication admission returned without running the handler
+carries the Error packet header metadata `$zlink.admission.retryAfterMs`, and the Stream Connector resends that request as
+the same operation ([Authentication admission §1.3](../04-session/03-authentication-admission.en.md#13-rejection-result)). This
+metadata exists only on admission rejections where the handler is guaranteed not to have run, and it never surfaces as a
+retry hint on the public error surface.
 
 To start a new operation, an Application directly checks the following.
 

@@ -1,10 +1,10 @@
 using Systems.Zlink;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Locations;
-using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Configuration.Builders;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 
@@ -226,18 +226,36 @@ public sealed class WeightContractTests
             spots: new ZLinkPopulationCapacity(9, 0, 10),
             spotType: new ZLinkSpotTypeCapacity(ZLinkPlacementObjectKind.UserSpot, "room", 9, 0, 10)
         );
-        Assert.True(ZLinkActorManagerService.IsEligibleCandidate(eligible, "player"));
+        Assert.True(
+            ZLinkStoreLocationResolvers.HasPlacementCapacity(
+                eligible,
+                ZLinkPlacementObjectKind.Actor,
+                "player"
+            )
+        );
         Assert.True(ZLinkSpotRuntimeManager.IsEligibleCandidate(eligible, "room"));
 
         var zeroWeight = eligible with { PlacementWeight = 0 };
-        Assert.False(ZLinkActorManagerService.IsEligibleCandidate(zeroWeight, "player"));
+        Assert.False(
+            ZLinkStoreLocationResolvers.HasPlacementCapacity(
+                zeroWeight,
+                ZLinkPlacementObjectKind.Actor,
+                "player"
+            )
+        );
         Assert.False(ZLinkSpotRuntimeManager.IsEligibleCandidate(zeroWeight, "room"));
 
         var actorFull = eligible with
         {
             Capacity = eligible.Capacity with { Actors = new ZLinkPopulationCapacity(9, 1, 10) },
         };
-        Assert.False(ZLinkActorManagerService.IsEligibleCandidate(actorFull, "player"));
+        Assert.False(
+            ZLinkStoreLocationResolvers.HasPlacementCapacity(
+                actorFull,
+                ZLinkPlacementObjectKind.Actor,
+                "player"
+            )
+        );
 
         var spotTypeFull = eligible with
         {
@@ -299,7 +317,12 @@ public sealed class WeightContractTests
         };
 
         var filtered = ZLinkMeshNodeTargetAvailability
-            .FilterAdmitted(local.Rid, new[] { local, current, stale }, peers)
+            .FilterAdmitted(
+                local.Rid,
+                local.LifecycleGeneration,
+                new[] { local, current, stale },
+                peers
+            )
             .Select(static candidate => candidate.Rid)
             .ToArray();
 
@@ -337,7 +360,13 @@ public sealed class WeightContractTests
         };
 
         var filtered = ZLinkMeshNodeTargetAvailability
-            .FilterAdmitted(local.Rid, new[] { local, remote }, [admitted], unavailable)
+            .FilterAdmitted(
+                local.Rid,
+                local.LifecycleGeneration,
+                new[] { local, remote },
+                [admitted],
+                unavailable
+            )
             .Select(static candidate => candidate.Rid)
             .ToArray();
 
@@ -345,7 +374,13 @@ public sealed class WeightContractTests
 
         var refreshed = admitted with { LastChangedMs = admitted.LastChangedMs + 1 };
         var reselected = ZLinkMeshNodeTargetAvailability
-            .FilterAdmitted(local.Rid, new[] { local, remote }, [refreshed], unavailable)
+            .FilterAdmitted(
+                local.Rid,
+                local.LifecycleGeneration,
+                new[] { local, remote },
+                [refreshed],
+                unavailable
+            )
             .Select(static candidate => candidate.Rid)
             .ToArray();
 
@@ -382,7 +417,8 @@ public sealed class WeightContractTests
                     "player",
                     ZLinkObjectMaintenancePolicyKind.Disabled,
                     false,
-                    0
+                    0,
+                    EntryAccepted: true
                 ),
                 new(
                     ZLinkPlacementObjectKind.UserSpot,

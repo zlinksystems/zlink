@@ -216,9 +216,11 @@ class logger_factory_t;
 
 | 정책 | 동작 |
 |---|---|
-| `drop_debug` **(기본)** | 큐가 차면 **debug 이하를 먼저 버린다.** 중요한 로그를 살린다 |
+| `drop_debug` **(기본)** | 큐가 차면 **debug 이하를 먼저 버린다.** 버릴 debug 이하 항목이 큐에 없으면, 새 record가 debug 이하일 때는 새 record를, 아니면 가장 오래된 항목을 버린다. 호출자를 막지 않는다 |
 | `drop_oldest` | 가장 오래된 항목을 버린다 |
-| `block` | **호출자를 막는다.** 로그를 잃지 않지만 지연이 전파된다 |
+| `block` | **호출자를 막는다.** 로그를 잃지 않지만 지연이 전파된다. 다만 로그를 쓰는 worker에서 다시 기록한 record(sink callback 안의 기록)는 막지 않으며, 큐가 차면 가장 오래된 항목을 버린다 |
+
+`queue_capacity`는 1 이상이어야 한다. `0`은 `use_async` 호출에서 설정 오류로 거부한다. logger 구성이 해제될 때는 큐에 남은 record를 모두 쓴 뒤 worker를 끝낸다.
 
 **`logger_t<TCategory>`는 DI로 주입받는다.** category는 타입으로 구분한다.
 

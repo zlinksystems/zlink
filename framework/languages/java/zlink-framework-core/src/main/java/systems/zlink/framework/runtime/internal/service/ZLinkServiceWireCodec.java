@@ -110,7 +110,7 @@ public final class ZLinkServiceWireCodec {
         }
     }
 
-    private static boolean isKnownCommand(int command) {
+    static boolean isKnownCommand(int command) {
         return switch (command) {
             case ServiceWireConstants.COMMAND_HELLO,
                     ServiceWireConstants.COMMAND_ADMIT,
@@ -150,7 +150,10 @@ public final class ZLinkServiceWireCodec {
                     ServiceWireConstants.COMMAND_USER_SPOT_CREATE,
                     ServiceWireConstants.COMMAND_USER_SPOT_CLOSE,
                     ServiceWireConstants.COMMAND_ACTOR_CREATE,
-                    ServiceWireConstants.COMMAND_MESSAGE_FOLLOW ->
+                    ServiceWireConstants.COMMAND_MESSAGE_FOLLOW,
+                    ServiceWireConstants.COMMAND_BOUND_SESSION_REPLACED,
+                    ServiceWireConstants.COMMAND_BOUND_SESSION_CLOSE,
+                    ServiceWireConstants.COMMAND_INSTANCE_SPOT_FOLLOW ->
                     true;
             default -> false;
         };

@@ -25,6 +25,32 @@ internal static class ZLinkAuthorityKeyCodec
     internal static string Prefix(ZLinkAuthorityKeyKind kind) =>
         kind == ZLinkAuthorityKeyKind.Actor ? ActorPrefix : SpotPrefix;
 
+    internal static int RelocationRepresentativeIndex<T>(
+        IReadOnlyList<T> participants,
+        Func<T, ZLinkAuthorityKey> key
+    )
+    {
+        var selected = 0;
+        var selectedKey = key(participants[0]).Value;
+        var selectedSpot = selectedKey.StartsWith(SpotPrefix, StringComparison.Ordinal);
+        for (var index = 1; index < participants.Count; index++)
+        {
+            var candidate = key(participants[index]).Value;
+            var candidateSpot = candidate.StartsWith(SpotPrefix, StringComparison.Ordinal);
+            if (
+                candidateSpot && !selectedSpot
+                || candidateSpot == selectedSpot
+                    && string.CompareOrdinal(candidate, selectedKey) < 0
+            )
+            {
+                selected = index;
+                selectedKey = candidate;
+                selectedSpot = candidateSpot;
+            }
+        }
+        return selected;
+    }
+
     internal static ZLinkAuthorityKey EncodeActor(string actorId) =>
         Encode(ZLinkAuthorityKeyKind.Actor, actorId, nameof(actorId));
 

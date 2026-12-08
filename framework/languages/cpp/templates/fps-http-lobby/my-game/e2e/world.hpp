@@ -3,6 +3,8 @@
 #include <random>
 #include <iostream>
 #include <cstdlib>
+#include <optional>
+#include <syncstream>
 
 namespace MyGame::E2E
 {
@@ -15,11 +17,13 @@ inline std::string unique_id ()
 }
 class World
 {
-    int run_room_capacity_ = 1;
+    std::optional<int> test_room_capacity_;
     struct Node
     {
         std::unique_ptr<Process> process;
         bool stopped = false;
+        std::string name;
+        std::string container;
     };
     std::filesystem::path root_, bin_, logs_;
     std::string project_, redis_;
@@ -59,10 +63,8 @@ class World
         config["RedisEndpoint"] = redis_;
         config["KeyPrefix"] = project_ + ":";
         config["MeshEndpoint"] = "tcp://127.0.0.1:0";
-        if (role == "match")
-            config["RoomCapacity"] = run_room_capacity_;
-        if (role == "session")
-            config["StreamEndpoint"] = "tcp://127.0.0.1:0";
+        if (role == "match" && test_room_capacity_)
+            config["RoomCapacity"] = *test_room_capacity_;
         if (role == "lobby") {
             config["HttpEndpoint"] = "http://127.0.0.1:0";
             config["SessionEndpoint"] = session_endpoint_;
@@ -74,7 +76,9 @@ class World
             output << config.dump (2);
             require (static_cast<bool> (output), "Config write failed");
         }
+        std::osyncstream (std::cout) << "[" << suffix << "] Starting" << std::endl;
         auto node = std::make_unique<Node> ();
+        node->name = suffix;
         auto executable = bin_ / ("my-game-" + role);
 #ifdef _WIN32
         executable += ".exe";
@@ -87,14 +91,17 @@ class World
             const auto runner = environment ("MY_GAME_RUNNER_CONTAINER");
             require (!image.empty () && !runner.empty (), "Missing Docker runner settings");
             run_command ({"docker", "create", "-i", "--name", container, "--label",
-                          "my-game.e2e=" + docker_project_, "--network", "container:" + runner,
+                          "my-game.e2e=" + docker_project_, "--env", "ZLINK_CPP_HOST_STOP_TRACE=1",
+                          "--network", "container:" + runner,
                           image, "/app/bin/my-game-" + role, container_config});
             containers_.push_back (container);
+            node->container = container;
             run_command ({"docker", "cp", config_path.string (), container + ":" + container_config});
             arguments = {"docker", "start", "-a", "-i", container};
         }
-        node->process = std::make_unique<Process> (
-          arguments, logs_ / (suffix + ".out.log"), logs_ / (suffix + ".err.log"));
+        node->process = std::make_unique<Process> (arguments, logs_ / (suffix + ".out.log"),
+                                                   logs_ / (suffix + ".err.log"), suffix);
+        node->process->trace ("node.started", node->container);
         auto *result = node.get ();
         nodes_.push_back (std::move (node));
         const auto line = result->process->wait_line (Control::ready);
@@ -104,21 +111,58 @@ class World
         const auto mesh = ready.at ("meshEndpoint").get<std::string> ();
         require (!mesh.empty () && !mesh.ends_with (":0"),
                  "Framework did not publish the bound mesh endpoint");
+        if (config.contains ("StreamEndpoint") && config.at ("StreamEndpoint").is_string ()) {
+            const auto stream = ready.at ("streamEndpoint").get<std::string> ();
+            require (stream.starts_with ("ws://") && !stream.ends_with (":0"),
+                     "Framework did not publish a bound WebSocket STREAM endpoint: " + stream);
+        }
+        std::osyncstream (std::cout) << "[" << result->name << "] Ready" << std::endl;
         return {result, ready};
     }
-    static void stop_node (Node &node)
+    void inspect_failed_stop (const Node &node)
+    {
+        if (node.container.empty ())
+            return;
+        const auto path = logs_ / (node.name + ".docker-inspect");
+        try {
+            Process process ({"docker", "inspect", node.container},
+                             path.string () + ".json", path.string () + ".err.log");
+            node.process->trace ("docker.inspect.exit",
+                                 std::to_string (process.wait_exit (std::chrono::seconds (3))));
+        }
+        catch (const std::exception &error) {
+            node.process->trace ("docker.inspect.failed", error.what ());
+        }
+    }
+
+    void stop_node (Node &node)
     {
         if (node.stopped)
             return;
-        node.process->command (Control::shutdown);
-        node.process->wait_line (Control::stopped, Limits::shutdown);
-        require (node.process->wait_exit () == 0, "Node shutdown exit failed");
+        std::osyncstream (std::cout) << "[" << node.name << "] Stopping" << std::endl;
+        node.process->trace ("stop_node.begin");
+        try {
+            node.process->command (Control::shutdown);
+            node.process->trace ("stop_node.command_written");
+            node.process->wait_line (Control::stopped, Limits::shutdown);
+            require (node.process->wait_exit () == 0, "Node shutdown exit failed");
+        }
+        catch (const std::exception &error) {
+            node.process->trace ("stop_node.failed", error.what ());
+            inspect_failed_stop (node);
+            throw;
+        }
+        node.process->trace ("stop_node.done");
         node.stopped = true;
+        std::osyncstream (std::cout) << "[" << node.name << "] Stopped" << std::endl;
     }
 
   public:
-    World (std::filesystem::path root, std::filesystem::path bin, int roomCapacity = 1) :
-        run_room_capacity_ (roomCapacity), root_ (std::filesystem::canonical (root)),
+    World (std::filesystem::path root,
+           std::filesystem::path bin,
+           std::optional<int> test_capacity = std::nullopt) :
+        test_room_capacity_ (test_capacity),
+        root_ (std::filesystem::canonical (root)),
         bin_ (std::filesystem::canonical (bin)),
         project_ ("my-game-" + unique_id ()),
         docker_project_ (environment ("MY_GAME_DOCKER_PROJECT"))
@@ -127,8 +171,12 @@ class World
         std::filesystem::create_directories (logs_);
         std::cout << "Logs: " << logs_.string () << std::endl;
     }
-    std::string start ()
+    std::string start (const nlohmann::json *attached = nullptr)
     {
+        if (attached) {
+            lobby_endpoint_ = nonempty (*attached, "lobbyEndpoint");
+            return nonempty (*attached, "sessionEndpoint");
+        }
         if (docker_project_.empty ()) {
             compose_started_ = true;
             run_command (compose ({"up", "--detach", "--wait", "redis"}));
@@ -144,8 +192,6 @@ class World
         matches_["matchB"] = start_node ("match-b", "match").first;
         const auto ready = start_node ("session", "session").second;
         const auto stream = ready.at ("streamEndpoint").get<std::string> ();
-        require (!stream.empty () && !stream.ends_with (":0"),
-                 "Framework did not publish stream endpoint");
         session_endpoint_ = stream;
         const auto lobby = start_node ("lobby", "lobby");
         lobby_ = lobby.first;
@@ -172,6 +218,17 @@ class World
         stop_node (*node);
         node = start_node (id == "matchA" ? "match-a" : "match-b", "match", false).first;
     }
+    nlohmann::json start_server ()
+    {
+        nlohmann::json endpoints{{"sessionEndpoint", start ()}};
+        endpoints["lobbyEndpoint"] = lobby_endpoint ();
+        return endpoints;
+    }
+    std::string client_addresses (const nlohmann::json &state) const
+    {
+        return nonempty (state, "sessionEndpoint") + "; matchmaking " + lobby_endpoint ();
+    }
+    const std::filesystem::path &logs () const { return logs_; }
     void close ()
     {
         std::vector<std::string> failures;

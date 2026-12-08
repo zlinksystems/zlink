@@ -33,7 +33,7 @@ The C# surface is the same on both. The namespace
 Package Manager → **Add package from git URL**:
 
 ```
-https://github.com/zlink-systems/zlink.git?path=framework/languages/unity/com.zlink.stream-connector.webgl#framework-node/v0.32.0
+https://github.com/zlink-systems/zlink.git?path=framework/languages/unity/com.zlink.stream-connector.webgl#framework-node/v0.36.0
 ```
 
 Always pin the tag. `framework-node/v<version>` is the tag of the

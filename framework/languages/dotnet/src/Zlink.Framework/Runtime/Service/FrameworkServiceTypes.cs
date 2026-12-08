@@ -336,17 +336,9 @@ internal readonly record struct ActorDestroyOperation(
     ulong OwnerLeaseGeneration
 );
 
-internal sealed record ActorDestroyCompletion(bool Destroyed) : MeshRecordPayload;
-
-internal sealed record ActorDestroyOperationTerminal(
-    RequestResult Result,
-    ServiceWireConstants.FrameworkErrorCode FailureCode,
-    ActorDestroyCompletion? Completion = null
-);
-
 internal interface IActorDestroyOperationTarget
 {
-    ValueTask<ActorDestroyOperationTerminal> DestroyAsync(
+    ValueTask<bool> DestroyAsync(
         ActorDestroyOperation operation,
         CancellationToken cancellationToken
     );
@@ -379,7 +371,15 @@ internal readonly record struct ActorMessageFollowIngress(
     // call. Copy it only after admission so a rejected stale route does not
     // allocate an application-metadata snapshot.
     internal Message? ApplicationMetadataSource { get; init; }
+    internal EarlyActorRequestAdmission? EarlyAdmission { get; init; }
 }
+
+internal sealed record EarlyActorRequestAdmission(
+    Func<bool> IsCurrent,
+    Action Reject,
+    Action? OnAccepted,
+    CancellationToken CancellationToken
+);
 
 internal interface IActorMessageFollowIngressTarget
 {
@@ -398,7 +398,8 @@ internal readonly record struct InstanceSpotActivationTarget(
 internal readonly record struct InstanceSpotIntentAddress(
     string MeshName,
     string InstanceSpotType,
-    string SpotId
+    string SpotId,
+    ZLinkMeshNodeDescriptor? PendingCreationTarget = null
 );
 
 internal readonly record struct InstanceSpotActivationOperation(
@@ -470,7 +471,8 @@ internal enum ZLinkRelocationReplyCompletionState : byte
 
 internal readonly record struct ZLinkRelocationReplyCompletion(
     ZLinkRelocationReplyCompletionState State,
-    ZLinkServiceWireCodec.RequestSourceFence RequestSource
+    ZLinkServiceWireCodec.RequestSourceFence RequestSource,
+    Task? Completion = null
 );
 
 internal sealed class ZLinkCanonicalRelocationPreparationLease
@@ -482,8 +484,42 @@ internal sealed class ZLinkCanonicalRelocationPreparationLease
     internal void MarkPrepared() => Volatile.Write(ref _prepared, 1);
 }
 
+internal readonly record struct SpotRelocationIngress(
+    ZLinkPlacementObjectKind ObjectKind,
+    string SpotId,
+    ulong SpotGeneration,
+    ulong NodeGeneration,
+    ulong AuthorityOwnerGeneration,
+    ulong OwnerLeaseGeneration
+);
+
+internal sealed record SpotTargetAdmission(
+    Func<Task<bool>> Confirm,
+    Action Reject,
+    ZLinkRequestAdmission? Admission = null
+) : MeshRecordPayload;
+
 internal interface ICanonicalRelocationTarget
 {
+    void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration);
+
+    bool TrySubmitSourceMembershipLeave(
+        RoutingId sender,
+        ulong senderGeneration,
+        ServiceWireCodec.ActorLeft29 command
+    );
+
+    Func<Task<bool>>? ConfirmSpotIngress(
+        SpotRelocationIngress request,
+        CancellationToken cancellationToken
+    ) => null;
+
+    ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        RoutingId authenticatedSourceNodeRid,
+        Func<TimeProvider, TimeSpan> captureArrival
+    ) => ValueTask.FromResult<Func<ValueTask>?>(null);
+
     ValueTask<ZLinkServiceWireCodec.RelocationReadyRecord> PrepareAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,
@@ -728,11 +764,17 @@ internal sealed class MeshReceiveBatch : IDisposable
     internal long StartedAt { get; set; }
     internal long Bytes { get; private set; }
     public int Count => _entries.Count;
-    public MeshReceiveRecord this[int index] => _entries[index].Record;
+    public MeshReceiveRecord this[int index] => CollectionsMarshal.AsSpan(_entries)[index].Record;
+
+    internal int GetMessageCount(int index)
+    {
+        ref var entry = ref CollectionsMarshal.AsSpan(_entries)[index];
+        return entry.Record.ApplicationPayloadView?.Count ?? entry.Parts.Count;
+    }
 
     public IReadOnlyList<Message> RetainMessage(int index)
     {
-        var entry = _entries[index];
+        ref var entry = ref CollectionsMarshal.AsSpan(_entries)[index];
         return entry.Record.ApplicationPayloadView is { } view
             ? view.RetainMessages()
             : ZLinkRawRouterServicePort.CreateMessages(
@@ -743,11 +785,12 @@ internal sealed class MeshReceiveBatch : IDisposable
 
     internal IReadOnlyList<Message> TakeMessage(int index)
     {
-        var entry = _entries[index];
+        ref var entry = ref CollectionsMarshal.AsSpan(_entries)[index];
         if (entry.Record.ApplicationPayloadView is { } view)
             return view.RetainMessages();
-        _entries[index] = (entry.Record, Array.Empty<Message>(), entry.PayloadOwner);
-        return entry.Parts;
+        var parts = entry.Parts;
+        entry.Parts = Array.Empty<Message>();
+        return parts;
     }
 
     internal bool CanAdd(long bytes)
@@ -797,32 +840,42 @@ internal sealed class MeshReceiveBatch : IDisposable
 
     internal IDisposable? TakePayloadOwner(int index)
     {
-        var entry = _entries[index];
-        _entries[index] = (entry.Record, entry.Parts, null);
-        return entry.PayloadOwner;
+        ref var entry = ref CollectionsMarshal.AsSpan(_entries)[index];
+        var owner = entry.PayloadOwner;
+        entry.PayloadOwner = null;
+        return owner;
     }
 
     internal ZLinkApplicationJobQueueLease? GetApplicationJobAdmission(int index) =>
-        _entries[index].PayloadOwner is ZLinkApplicationJobQueueRecordOwner owner
+        CollectionsMarshal.AsSpan(_entries)[index].PayloadOwner
+            is ZLinkApplicationJobQueueRecordOwner owner
             ? owner.Admission
             : null;
 
     internal ulong? GetApplicationPayloadBytes(int index) =>
-        _entries[index].Record.ApplicationPayloadBytes;
+        CollectionsMarshal.AsSpan(_entries)[index].Record.ApplicationPayloadBytes;
 
     public void Dispose() => Reset();
 }
 
-internal sealed class MeshClaim : IDisposable
+internal sealed class MeshClaim(bool singleReceive = false) : IDisposable
 {
     internal Func<MeshReceiveBatch, RecvFlags, ValueTask<bool>>? Receiver { get; init; }
     internal Action? Releaser { get; init; }
-    private int _disposed;
 
-    public ValueTask<bool> ReceiveAsync(MeshReceiveBatch batch, RecvFlags flags = RecvFlags.None) =>
-        Volatile.Read(ref _disposed) == 0 && Receiver is { } receiver
+    // -1 permits one receive, 0 a reusable prefix, 1 a consumed or disposed claim.
+    // The existing disposal state also arbitrates a single-record receive.
+    private int _disposed = singleReceive ? -1 : 0;
+
+    public ValueTask<bool> ReceiveAsync(MeshReceiveBatch batch, RecvFlags flags = RecvFlags.None)
+    {
+        var state = Volatile.Read(ref _disposed);
+        if (state == -1)
+            state = Interlocked.CompareExchange(ref _disposed, 1, -1) == -1 ? 0 : 1;
+        return state == 0 && Receiver is { } receiver
             ? receiver(batch, flags)
             : ValueTask.FromResult(false);
+    }
 
     // Blocking compatibility surface for callers outside a framework execution context.
     public bool Receive(MeshReceiveBatch batch, RecvFlags flags = RecvFlags.None) =>
@@ -830,14 +883,17 @@ internal sealed class MeshClaim : IDisposable
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        if (Interlocked.Exchange(ref _disposed, 1) != 1)
             Releaser?.Invoke();
     }
 }
 
 internal struct MeshReceiveRecord
 {
-    private readonly Func<IReadOnlyList<Message>, SubmitResult>? _reply;
+    // An application reply has either a local callback or a captured native route.
+    private readonly object? _replyRoute;
+
+    private readonly object? _kindData;
     private readonly Func<RequestResult, uint, SubmitResult>? _terminalReply;
     private readonly Func<
         ActorJoinResult,
@@ -874,7 +930,9 @@ internal struct MeshReceiveRecord
         Func<RequestResult, uint, SubmitResult>? terminalReply = null,
         ZLinkMultipartPayloadView? applicationPayloadView = null,
         bool instanceIntent = false,
-        ZlinkSubmitException? submitFailure = null
+        ServiceWireCodec.InstanceRouteV1Case0? readyInstanceRoute = null,
+        ZlinkSubmitException? submitFailure = null,
+        ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null
     )
     {
         Kind = kind;
@@ -892,8 +950,9 @@ internal struct MeshReceiveRecord
         PartCount = partCount;
         TerminalResult = terminalResult;
         FailureErrno = failureErrno;
-        KindData = kindData;
-        _reply = reply;
+        _kindData = readyInstanceRoute ?? (object?)kindData;
+        InstanceIntent = instanceIntent;
+        _replyRoute = reply ?? (object?)nativeApplicationReply;
         _terminalReply = terminalReply;
         _joinReply = joinReply;
         TargetNodeGeneration = targetNodeGeneration;
@@ -903,7 +962,6 @@ internal struct MeshReceiveRecord
         ReplyRouteId = replyRouteId;
         DeadlineUnixMs = deadlineUnixMs;
         ApplicationPayloadView = applicationPayloadView;
-        InstanceIntent = instanceIntent;
         SubmitFailure = submitFailure;
     }
 
@@ -930,12 +988,15 @@ internal struct MeshReceiveRecord
     public ulong ReplyRouteId { get; }
     public ulong DeadlineUnixMs { get; }
     internal bool InstanceIntent { get; }
-    public MeshRecordPayload? KindData { get; }
+    internal ServiceWireCodec.InstanceRouteV1Case0? ReadyInstanceRoute =>
+        _kindData as ServiceWireCodec.InstanceRouteV1Case0;
+    public MeshRecordPayload? KindData => _kindData as MeshRecordPayload;
     internal ZLinkMultipartPayloadView? ApplicationPayloadView { get; }
 
     // Ingress records carry the payload size once it is known. This keeps the
     // mailbox and dispatch pump from rediscovering envelope boundaries.
     internal ulong? ApplicationPayloadBytes { get; set; }
+    internal SpotTargetAdmission? SpotTargetAdmission => KindData as SpotTargetAdmission;
 
     public ActorControlRecord? ActorControl => KindData as ActorControlRecord;
     public ActorJoinCompletion? JoinCompletion => KindData as ActorJoinCompletion;
@@ -943,13 +1004,26 @@ internal struct MeshReceiveRecord
         KindData as UserSpotCreateCompletion;
     public UserSpotCloseCompletion? UserSpotCloseCompletion => KindData as UserSpotCloseCompletion;
     public ActorCreateCompletion? ActorCreateCompletion => KindData as ActorCreateCompletion;
-    public ActorDestroyCompletion? ActorDestroyCompletion => KindData as ActorDestroyCompletion;
     public MeshSendReadyData? SendReady => KindData as MeshSendReadyData;
 
-    internal Func<IReadOnlyList<Message>, SubmitResult>? CaptureReplyRoute() => _reply;
+    internal ZLinkManagedMeshNode.NativeApplicationReply? NativeApplicationReply =>
+        _replyRoute as ZLinkManagedMeshNode.NativeApplicationReply;
+
+    internal Func<IReadOnlyList<Message>, SubmitResult>? CaptureReplyRoute() =>
+        _replyRoute switch
+        {
+            Func<IReadOnlyList<Message>, SubmitResult> callback => callback,
+            ZLinkManagedMeshNode.NativeApplicationReply native => native.SubmitParts,
+            _ => null,
+        };
 
     public SubmitResult Reply(IReadOnlyList<Message> parts) =>
-        _reply?.Invoke(parts) ?? SubmitResult.Terminated;
+        _replyRoute switch
+        {
+            Func<IReadOnlyList<Message>, SubmitResult> callback => callback(parts),
+            ZLinkManagedMeshNode.NativeApplicationReply native => native.SubmitParts(parts),
+            _ => SubmitResult.Terminated,
+        };
 
     public SubmitResult ReplyTerminal(RequestResult result, uint failureCode) =>
         _terminalReply?.Invoke(result, failureCode) ?? SubmitResult.Terminated;
@@ -1135,6 +1209,11 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
         TimeSpan timeout,
         CancellationToken cancellationToken
     );
+    ValueTask SendCanonicalActorLeftAsync(
+        RoutingId targetNodeRid,
+        ServiceWireCodec.ActorLeft29 command,
+        CancellationToken cancellationToken
+    );
     ValueTask SendCanonicalRelocationDataAsync(
         RoutingId targetNodeRid,
         ZLinkServiceWireCodec.RelocationDataRecord data,
@@ -1189,14 +1268,6 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
         string stableType,
         ObjectReservationFence reservation,
         ulong deadlineUnixMs,
-        out MeshOperationId operationId,
-        TimeSpan timeout = default
-    );
-    SubmitResult DestroyActorRemote(
-        ActorRef actor,
-        ulong targetNodeGeneration,
-        ulong authorityOwnerGeneration,
-        ulong ownerLeaseGeneration,
         out MeshOperationId operationId,
         TimeSpan timeout = default
     );

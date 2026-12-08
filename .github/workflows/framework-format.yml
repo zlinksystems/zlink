@@ -52,8 +52,8 @@ jobs:
           package-manager-cache: false
           node-version: 22
 
-      - name: Check generated service-wire codecs
-        run: node framework/runtime/protocol/generate-service-wire-codecs.mjs --check
+      - name: Fetch zlink-wire
+        run: bash scripts/wire/fetch-wire.sh
 
       - name: Check Framework SPDX licenses
         run: bash scripts/dev/check-spdx-licenses.sh

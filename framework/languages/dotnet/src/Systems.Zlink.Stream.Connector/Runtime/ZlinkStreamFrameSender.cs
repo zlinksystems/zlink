@@ -13,6 +13,13 @@ internal sealed class ZlinkStreamFrameSender(
     private const int CorrelationIdCharacterCount = sizeof(long) * 2;
     private const string CorrelationIdFormat = "x";
 
+    private static readonly ReadOnlyMemory<byte> HeartbeatPing = EncodeHeartbeat(
+        ZlinkStreamConnector.HeartbeatPingName
+    );
+    private static readonly ReadOnlyMemory<byte> HeartbeatPong = EncodeHeartbeat(
+        ZlinkStreamConnector.HeartbeatPongName
+    );
+
     public ZlinkStreamOutboundFrame BuildOutboundFrame(
         ZlinkStreamMessageKind kind,
         string name,
@@ -33,8 +40,6 @@ internal sealed class ZlinkStreamFrameSender(
             payloadBytes = CompressPayload(payloadBytes);
             flags |= ZlinkStreamHeaderFlags.PayloadCompressed;
         }
-
-        ZlinkStreamFrameCodec.ValidateSendPayload(payloadBytes.Length, options.MaxSendPayloadSize);
 
         // Correlation ids link requests with their terminal replies.
         Span<char> correlationId = stackalloc char[CorrelationIdCharacterCount];
@@ -57,30 +62,80 @@ internal sealed class ZlinkStreamFrameSender(
             null,
             actorSlot
         );
-        return new ZlinkStreamOutboundFrame(
-            headerCodec.Encode(header, correlationId[..correlationLength]),
-            payloadBytes
+        var headerBytes = headerCodec.Encode(header, correlationId[..correlationLength]);
+        return new ZlinkStreamOutboundFrame(headerBytes, payloadBytes);
+    }
+
+    public static ReadOnlyMemory<byte> RentEncodedFrame(
+        ReadOnlyMemory<byte> header,
+        ReadOnlyMemory<byte> payload,
+        out byte[] buffer
+    )
+    {
+        var size = ZlinkStreamFrameCodec.GetFrameSize(header.Length, payload.Length);
+        buffer = ArrayPool<byte>.Shared.Rent(size);
+        ZlinkStreamFrameCodec.WriteFrame(buffer.AsSpan(0, size), header, payload);
+        return buffer.AsMemory(0, size);
+    }
+
+    public ZlinkStreamOutboundFrame WithRequestSequence(
+        ZlinkStreamOutboundFrame frame,
+        ZlinkStreamRequestSeq sequence,
+        string? admissionTicket = null
+    )
+    {
+        var header = headerCodec.Decode(frame.HeaderBytes);
+        var metadata = admissionTicket is null
+            ? header.Metadata
+            : header.Metadata.With(ZlinkStreamAdmissionQueue.TicketName, admissionTicket);
+        return frame with
+        {
+            HeaderBytes = headerCodec.Encode(
+                header with
+                {
+                    RequestSeq = sequence,
+                    Metadata = metadata,
+                }
+            ),
+            EncodedBytes = default,
+        };
+    }
+
+    private static byte[] EncodeHeartbeat(string name)
+    {
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Control,
+            ZlinkStreamCodec.Raw,
+            ZlinkStreamHeaderFlags.None,
+            null,
+            name,
+            ZlinkStreamMetadata.Empty,
+            null,
+            null,
+            null,
+            null
+        );
+        return ZlinkStreamFrameCodec.Encode(
+            new ZlinkStreamHeaderCodec().Encode(header).Span,
+            ReadOnlySpan<byte>.Empty
         );
     }
 
-    public async ValueTask SendControlAsync(string name, CancellationToken cancellationToken)
+    public async ValueTask SendHeartbeatAsync(bool pong, CancellationToken cancellationToken)
     {
-        var frame = BuildOutboundFrame(
-            ZlinkStreamMessageKind.Control,
-            name,
-            new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, ReadOnlyMemory<byte>.Empty),
-            ZlinkStreamMetadata.Empty,
-            false,
-            null
-        );
-        ValidateSendReady(frame.HeaderBytes, frame.PayloadBytes);
         var connection =
             connectionProvider()
             ?? throw ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.Disconnected,
                 "Connector is not connected."
             );
-        await SendPacketAsync(connection, frame.HeaderBytes, frame.PayloadBytes, cancellationToken)
+        await SendPacketAsync(
+                connection,
+                default,
+                default,
+                cancellationToken,
+                pong ? HeartbeatPong : HeartbeatPing
+            )
             .ConfigureAwait(false);
     }
 
@@ -93,45 +148,57 @@ internal sealed class ZlinkStreamFrameSender(
         IZlinkStreamConnection connection,
         ReadOnlyMemory<byte> header,
         ReadOnlyMemory<byte> payload,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        ReadOnlyMemory<byte> encodedFrame = default,
+        Action? validateWrite = null
     )
     {
+        await sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await sendGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            validateWrite?.Invoke();
             try
             {
+                if (!encodedFrame.IsEmpty)
+                {
+                    await connection
+                        .WriteAsync(encodedFrame, cancellationToken)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
                 // One write per frame, as the Java, C++ and Node connectors do. A frame split
                 // across writes leaves its tail behind Nagle until the peer's delayed ACK (#1382).
-                var frameSize = ZlinkStreamFrameCodec.GetFrameSize(header.Length, payload.Length);
-                var frame = ArrayPool<byte>.Shared.Rent(frameSize);
+                byte[]? buffer = null;
                 try
                 {
-                    ZlinkStreamFrameCodec.WriteFrame(frame.AsSpan(0, frameSize), header, payload);
-                    await connection
-                        .WriteAsync(frame.AsMemory(0, frameSize), cancellationToken)
-                        .ConfigureAwait(false);
+                    var frame = RentEncodedFrame(header, payload, out buffer);
+                    await connection.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
-                    ArrayPool<byte>.Shared.Return(frame);
+                    if (buffer is not null)
+                        ArrayPool<byte>.Shared.Return(buffer);
                 }
             }
-            finally
+            catch (Exception ex) when (ex is not ZlinkStreamException)
             {
-                sendGate.Release();
+                throw ZlinkStreamConnector.Error(
+                    ZlinkStreamErrorCode.SendFailed,
+                    "Send failed.",
+                    ex
+                );
             }
         }
-        catch (Exception ex) when (ex is not ZlinkStreamException)
+        finally
         {
-            throw ZlinkStreamConnector.Error(ZlinkStreamErrorCode.SendFailed, "Send failed.", ex);
+            sendGate.Release();
         }
     }
 
     /// <summary>
     ///     Decompresses a received payload. A payload the codec cannot decompress is
-    ///     DecompressionFailed; a result over the receive limit is FrameTooLarge, the code of
-    ///     a received payload over the limit (stream-connector spec §4.7, §9).
+    ///     DecompressionFailed (stream-connector spec §9).
     /// </summary>
     public ReadOnlyMemory<byte> DecompressIfNeeded(
         ZlinkStreamHeader header,
@@ -147,10 +214,9 @@ internal sealed class ZlinkStreamFrameSender(
                 "Compression codec is not configured."
             );
 
-        ReadOnlyMemory<byte> decompressed;
         try
         {
-            decompressed = compressionCodec.Decompress(payload, options.MaxReceivePayloadSize);
+            return compressionCodec.Decompress(payload);
         }
         catch (Exception ex) when (ex is not ZlinkStreamException)
         {
@@ -160,15 +226,6 @@ internal sealed class ZlinkStreamFrameSender(
                 ex
             );
         }
-
-        // A custom codec may not apply the limit it is given, so the result is checked here.
-        if (decompressed.Length > options.MaxReceivePayloadSize)
-            throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.FrameTooLarge,
-                "Decompressed payload exceeds MaxReceivePayloadSize."
-            );
-
-        return decompressed;
     }
 
     private ReadOnlyMemory<byte> CompressPayload(ReadOnlyMemory<byte> payload)

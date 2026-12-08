@@ -183,10 +183,19 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
 - **Workflow (from 2026-09-10)**: every piece of work is a GitHub Issue; each Issue gets a branch
   `<area>/<issue-number>-<slug>` plus a worktree and lands on main through a PR. main changes only
   through PRs (document-only edits too; the only exception is release tags).
-  Milestones are releases, the Project board is status. Owned by
-  internal document (`zlink/dev/development-workflow.md` in the private repository zlink-systems/docs).
+  Milestones identify releases; the Project board tracks status.
 - Branches, commits, pushes and merges happen only on an explicit request, and the working
   branch follows the Issue-branch rule (`AGENTS.md` §1).
+- Before opening a PR, run `scripts/dev/pre-pr.sh` and paste its final `pre-pr:`
+  summary line into the PR description. It merges the latest `origin/main` by
+  default and runs the selected Linux x64 checks. Install Python 3 with PyYAML
+  and the toolchains for the checks you run. The language suites require a
+  running Redis instance at `ZLINK_REDIS_TEST_ENDPOINT` (`host:port`). Use
+  `--no-merge` to keep the current HEAD, or `--only docs,format` to select
+  specific components.
+  Set `PRE_PR_NODE20` or `PRE_PR_NODE22` to the corresponding Node bin directory
+  when that version is outside `PATH`. Set `BUILD_PARALLEL` to change the C++
+  build parallelism from its default of 2.
 - Commit message: `<module>: <one line>` plus a body with cause, fix, evidence numbers and
   gate results. Refactors keep their items (dead code removal / responsibility split /
   naming) distinguishable in the diff.
@@ -210,7 +219,7 @@ ZLINK_CORE_SOURCE=local bash bindings/python/tests/run_tests.sh
   binding (`<language>/vX.Y.N`) → framework (`framework-<language>/vA.B.C`). Workflows, triggers,
   channels and verification commands are owned by
   [`doc/building/release-pipeline.md`](doc/building/release-pipeline.md); accounts and secrets by
-  internal document (`zlink/building/release-accounts.md` in the private repository zlink-systems/docs); ConanCenter and vcpkg go
+  internal document (`zlink/ops/release-accounts.md` in the private repository zlink-systems/docs); ConanCenter and vcpkg go
   through PRs ([`doc/building/pr-drafts/`](doc/building/pr-drafts/)).
 - Supported platforms are linux-x64, linux-arm64, macos-arm64 and windows-x64. Intel
   Mac is unsupported from Core up and never appears in CI matrices or prebuilds.

@@ -1,3 +1,4 @@
+import { ZLinkStateLane, startOutsideStateLane } from '../execution/state-lane';
 import { requestTerminalError } from '../messaging/request-deadline';
 import type { PendingOperation } from './operation-registry';
 import type { RequestRuntime } from './request-runtime';
@@ -5,6 +6,8 @@ import { inspectRuntime } from '../internal-observation';
 import { awaitWithAbort, isAbortError } from '../abort';
 import { decodeChannelHeader } from '../channels/channel-envelope';
 import { ZLinkBufferMessage } from '../backend/runtime-message';
+import { decodeStreamHeader } from '../streams/protocol';
+import { createInboundFlow } from '../diagnostics/flow-context';
 import {
   dispatchErrorDetails,
   dispatchReasonFromError
@@ -65,13 +68,13 @@ import {
   type ActorLocation,
   type ReceiveKindData,
   type ServiceStreamSessionBinding,
+  type ZLinkMessageFollowOrigin,
   type StreamSessionActorAuthorityFence
 } from './service-runtime-contracts';
 import {
   ServiceStaleGenerationError,
   ServiceStatefulRegistry,
   ServiceTerminalOperationRegistry,
-  RELOCATION_REPLY_RETENTION_MS,
   type ServiceActorRef,
   type ServiceActorState,
   type ServiceSessionBinding,
@@ -91,6 +94,11 @@ import {
   encodeBoundSessionReplacedHeader,
   encodeBoundSessionSendHeader,
   encodeInstanceSpotActivationHeader,
+  encodeInstanceSpotFollow,
+  freezeReadyInstanceSpot,
+  type ServiceReadyInstanceRecord,
+  type ServiceWireFrozenRecord,
+  type ServiceWireOperationId,
   encodeInstanceSpotHeader,
   encodeLogicalMulticastHeader,
   encodeMessageFollowHeader,
@@ -106,6 +114,7 @@ import {
   type ServiceInstanceActivationTarget,
   type ServiceInstanceColdActivationTarget,
   type ServiceInstanceRouteFence,
+  type ServiceInstanceSpotFollowSource,
   type ServiceMessageFollowRoute,
   type ServiceRetiredBoundSessionRouteFence,
   type ServiceSpotRouteFence,
@@ -121,7 +130,8 @@ import {
 import {
   SERVICE_WIRE_MAGIC,
   SERVICE_WIRE_MAJOR,
-  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME
 } from './service-wire-constants.generated';
 import { copyPayloadBytes } from '../../contracts/Common/payload-slab';
 import {
@@ -130,6 +140,7 @@ import {
   decodeApplicationPayloadView,
   decodeMultipartApplicationParts,
   encodeApplicationPayload,
+  encodeMultipartPayload,
   encodeOwnedApplicationPayload,
   type ServiceApplicationPayload
 } from './service-wire-m6a-codec';
@@ -146,9 +157,14 @@ export interface ServiceSpotMessageFollowSeal {
   readonly serial: bigint;
 }
 
+type ServiceSpotMessageFollowWire =
+  | Extract<ServiceStatefulWireRecord, { kind: 'spotSend' | 'spotRequest' }>
+  | ServiceReadyInstanceRecord;
+
 interface ServiceSpotMessageFollowRecord {
   readonly ingress: RawServiceIngressRecord;
-  readonly wire: Extract<ServiceStatefulWireRecord, { readonly kind: 'spotSend' | 'spotRequest' }>;
+  readonly wire: ServiceSpotMessageFollowWire;
+  readonly localReply?: NonNullable<ServiceStatefulMailboxData['reply']>;
   readonly bytes: number;
 }
 
@@ -158,9 +174,10 @@ interface ServiceSpotMessageFollowState {
   readonly source: ServiceDirectSpotRouteFence;
   readonly queued: Array<ServiceSpotMessageFollowRecord | undefined>;
   queuedHead: number;
+  frozenCount: number;
   queuedCount: number;
   queuedBytes: number;
-  target?: ServiceDirectSpotRouteFence;
+  target?: ServiceDirectSpotRouteFence & { readonly ownerId?: string };
   suppressionFence?: MessageFollowSuppressionFence;
   expiresAtMs?: number;
   draining: boolean;
@@ -200,6 +217,7 @@ export interface ServiceStatefulMailboxData {
   readonly kindData?: ReceiveKindData;
   readonly applicationMetadata?: Buffer;
   readonly messageFollowOrigin?: import('./service-runtime-contracts').ZLinkMessageFollowOrigin;
+  readonly spotTargetAdmission?: ServiceSpotTargetAdmission;
   /** Prevents a local lifecycle callback from publishing after its operation ended. */
   readonly isPending?: () => boolean;
   /** Carries the local operation deadline into the lifecycle dispatch lane. */
@@ -216,6 +234,57 @@ export interface ServiceStatefulMailboxData {
     tail?: ServiceStatefulReplyTail
   ) => boolean;
 }
+
+type ServiceActorMessage = Extract<
+  ServiceStatefulWireRecord,
+  { kind: 'actorSend' | 'actorRequest' }
+>;
+
+export type ZLinkActorJoinIngressRouter = (
+  origin: import('../application-jobs/contracts').ApplicationJobOrigin,
+  message: ZLinkMessageFollowOrigin & { readonly target: ServiceActorRouteFence },
+  parts: readonly Buffer[],
+  reply: ((parts: readonly Buffer[]) => void) | undefined,
+  reject: (error: unknown) => void,
+  prepareSource: (signal: AbortSignal) => Promise<void>
+) => boolean;
+
+export type ServiceRelocationActorIngressRouter = (
+  ...args: [
+    ...Parameters<ZLinkActorJoinIngressRouter>,
+    onAdmitted?: () => void,
+    signal?: AbortSignal
+  ]
+) => boolean;
+
+export interface ServiceSpotTargetAdmission {
+  readonly activation: import('../spots/spot-activation-state').ZLinkSpotActivation;
+  readonly confirmed: Promise<boolean>;
+  readonly preparePermit?: (
+    signal: AbortSignal
+  ) => Promise<import('../application-jobs/contracts').ApplicationJobPermitPort>;
+}
+
+export type ServiceRelocationRequest =
+  | { readonly kind: 'actor'; readonly target: ServiceActorRouteFence }
+  | { readonly kind: 'spot' | 'instanceSpot'; readonly target: ServiceSpotRouteFence };
+
+type ServiceRelocationSpotAdmission = Pick<ServiceSpotTargetAdmission, 'activation'> & {
+  confirm(signal?: AbortSignal): Promise<boolean>;
+};
+
+export type ServiceRelocationRequestAdmission =
+  | { readonly kind: 'actor'; readonly route: ServiceRelocationActorIngressRouter }
+  | (ServiceRelocationSpotAdmission & { readonly kind: 'spot' })
+  | (ServiceRelocationSpotAdmission & {
+      readonly kind: 'instanceSpot';
+      readonly route: ServiceInstanceRouteFence;
+      readonly target: ServiceInstanceApplicationTarget;
+    });
+
+export type ServiceRelocationRequestAdmissionResolver = (
+  request: ServiceRelocationRequest
+) => ServiceRelocationRequestAdmission | undefined;
 
 export interface ServiceCanonicalActorJoinCandidate {
   readonly request: ServiceApplicationPayload;
@@ -281,6 +350,7 @@ export function sessionOwnerFenceMatches(
 }
 
 export interface ServiceSessionDelivery {
+  readonly egress: ZLinkStateLane;
   readonly binding: ServiceSessionBinding;
   /**
    * Delivers the M6A application frame after the binding fence has
@@ -439,6 +509,7 @@ export interface ServiceUserSpotOperationHandler {
     record: ServiceUserSpotCloseRecord,
     signal: AbortSignal
   ): Promise<ServiceUserSpotOperationResult>;
+  destroyActor?(fence: ServiceActorRouteFence): void;
   createActor?(
     record: ServiceActorCreateRecord,
     signal: AbortSignal
@@ -479,8 +550,14 @@ export class ServiceStatefulRuntime {
   private static readonly detachedIngressScope = AsyncLocalStorage.snapshot();
 
   readonly registry: ServiceStatefulRegistry;
+  private actorJoinIngressRouter?: ZLinkActorJoinIngressRouter;
+  private relocationRequestAdmission?: ServiceRelocationRequestAdmissionResolver;
+  private actorMessageFollowResolver?: (fence: ServiceActorRouteFence) => boolean;
 
-  readonly operations: ServiceTerminalOperationRegistry<ServiceStatefulResult, bigint>;
+  readonly operations: ServiceTerminalOperationRegistry<
+    ServiceStatefulResult,
+    ServiceWireOperationId
+  >;
   private readonly sessionDeliveries = new Map<string, ServiceSessionDelivery>();
   /**
    * A local Actor owner can replace its own session binding before the
@@ -508,7 +585,7 @@ export class ServiceStatefulRuntime {
   private nextSpotId = 1n;
   private nextSessionSequence = 1n;
   private nextInstanceOperation = 1n;
-  private nextUserSpotOperation = 1n;
+  private nextObjectOperationCorrelation = 1n;
   private instanceAuthority?: ServiceInstanceActivationAuthority;
   private asyncInstanceAuthority?: ServiceAsyncInstanceActivationAuthority;
   private instanceApplicationLifecycle?: ServiceInstanceApplicationLifecycle;
@@ -548,17 +625,18 @@ export class ServiceStatefulRuntime {
     readonly nodeRid: string,
     readonly nodeGeneration: bigint,
     onPendingOperationsChanged?: () => void,
-    private readonly requests?: RequestRuntime
+    private readonly requests?: RequestRuntime,
+    entrySpotId?: string
   ) {
     this.operations = new ServiceTerminalOperationRegistry(
-      requests?.operations<ServiceStatefulResult, bigint>() ??
+      requests?.operations<ServiceStatefulResult, ServiceWireOperationId>() ??
         new OperationRegistry(undefined, onPendingOperationsChanged, (reason) =>
           requestTerminalError('Request', reason)
         ),
       requests === undefined ? undefined : () => {}
     );
-    this.registry = new ServiceStatefulRegistry(nodeRid, nodeGeneration);
-    this.registry.createEntrySpot(nodeRid);
+    this.registry = new ServiceStatefulRegistry(nodeRid, nodeGeneration, entrySpotId);
+    this.registry.createEntrySpot();
     raw.setServiceIngress((record) => this.ingress(record), acceptsStatefulIngress);
   }
 
@@ -667,7 +745,7 @@ export class ServiceStatefulRuntime {
   }
 
   entrySpot(): ServiceSpotState {
-    return this.registry.createEntrySpot(this.nodeRid);
+    return this.registry.createEntrySpot();
   }
 
   createActor(actorId: string, stableType = 'actor'): ServiceActorState {
@@ -699,11 +777,21 @@ export class ServiceStatefulRuntime {
     this.registry.destroyActor(actor);
   }
 
+  actorSessionBinding(
+    actor: Pick<ServiceActorRef, 'actorId' | 'generation'>
+  ): ServiceSessionBinding | undefined {
+    return this.registry.binding(actor);
+  }
+
   restoreActorSessionBinding(
     actorRef: ServiceActorRef,
     sessionNodeRid: string,
     sessionRid: string,
-    bindingGeneration: bigint
+    bindingGeneration: bigint,
+    sessionOwner?: Pick<
+      ServiceSessionBinding,
+      'sessionOwnerNodeGeneration' | 'sessionOwnerId' | 'sessionOwnerLeaseGeneration'
+    >
   ): void {
     this.requireOpen();
     const actor = this.registry.actor(actorRef.actorId);
@@ -727,6 +815,9 @@ export class ServiceStatefulRuntime {
       sessionRid,
       sessionOwnerNodeRid: sessionNodeRid,
       bindingGeneration,
+      sessionOwnerNodeGeneration: sessionOwner?.sessionOwnerNodeGeneration,
+      sessionOwnerId: sessionOwner?.sessionOwnerId,
+      sessionOwnerLeaseGeneration: sessionOwner?.sessionOwnerLeaseGeneration,
       membershipEpoch: actor.membershipEpoch
     });
   }
@@ -908,7 +999,7 @@ export class ServiceStatefulRuntime {
     request: Omit<ServiceUserSpotCreateRecord, 'kind' | 'correlation' | 'operation'>,
     timeoutMs: number
   ): Promise<ServiceUserSpotOperationResult> {
-    const correlation = this.nextUserSpotOperation++;
+    const correlation = this.nextObjectOperationCorrelation++;
     const operation = {
       high: this.nodeGeneration,
       low: correlation
@@ -934,7 +1025,7 @@ export class ServiceStatefulRuntime {
     request: Omit<ServiceUserSpotCloseRecord, 'kind' | 'correlation' | 'operation'>,
     timeoutMs: number
   ): Promise<ServiceUserSpotOperationResult> {
-    const correlation = this.nextUserSpotOperation++;
+    const correlation = this.nextObjectOperationCorrelation++;
     const operation = {
       high: this.nodeGeneration,
       low: correlation
@@ -960,7 +1051,7 @@ export class ServiceStatefulRuntime {
     request: Omit<ServiceActorCreateRecord, 'kind' | 'correlation'>,
     timeoutMs: number
   ): Promise<ServiceUserSpotOperationResult> {
-    const correlation = this.nextUserSpotOperation++;
+    const correlation = this.nextObjectOperationCorrelation++;
     return this.requestUserSpotOperation(
       targetNodeRid,
       encodeActorCreateHeader({
@@ -1374,11 +1465,45 @@ export class ServiceStatefulRuntime {
       source: freezeDirectSpotRoute(source),
       queued: [],
       queuedHead: 0,
+      frozenCount: 0,
       queuedCount: 0,
       queuedBytes: 0,
       draining: false
     });
     return seal;
+  }
+
+  async freezeSpotRelocationIngress(
+    seal: ServiceSpotMessageFollowSeal
+  ): Promise<readonly ServiceWireFrozenRecord[]> {
+    const state = this.exactSpotMessageFollow(seal);
+    if (state === undefined || state.target !== undefined) {
+      throw new Error('Spot relocation ingress seal is stale.');
+    }
+    if (state.objectKind !== 'instanceSpot') return [];
+    const end = state.queued.length;
+    const records: ServiceWireFrozenRecord[] = [];
+    // Snapshot the range before resolving requester authority. Ingress admitted
+    // during that lookup belongs to the following range, in arrival order.
+    for (let index = state.frozenCount; index < end; index++) {
+      const { ingress, wire } = state.queued[index]!;
+      if (wire.kind !== 'instanceSpot') continue;
+      const pendingSource = this.acceptRequestSource(ingress);
+      if (pendingSource !== undefined) await pendingSource;
+      const source = ingress.requestSource;
+      if (source === undefined) throw requestSourceUnavailable(ingress.sourceRoutingId);
+      const metadata = (ingress.flags & M6bServiceWireFlag.metadata) !== 0;
+      records.push(
+        freezeReadyInstanceSpot(
+          source,
+          wire,
+          ingress.parts[metadata ? 2 : 1]!,
+          metadata ? ingress.parts[1] : undefined
+        )
+      );
+    }
+    state.frozenCount = end;
+    return records;
   }
 
   abortSpotMessageFollowIngress(seal: ServiceSpotMessageFollowSeal): boolean {
@@ -1403,7 +1528,7 @@ export class ServiceStatefulRuntime {
 
   async commitSpotMessageFollowIngress(
     seal: ServiceSpotMessageFollowSeal,
-    target: ServiceDirectSpotRouteFence | null,
+    target: (ServiceDirectSpotRouteFence & { readonly ownerId?: string }) | null,
     durationMs: number
   ): Promise<boolean> {
     const state = this.exactSpotMessageFollow(seal);
@@ -1432,7 +1557,12 @@ export class ServiceStatefulRuntime {
       this.failExpiredSpotMessageFollow(state);
       return true;
     }
-    state.target = freezeDirectSpotRoute(target);
+    for (let index = 0; index < state.frozenCount; index++) {
+      if (state.queued[index]?.wire.kind === 'instanceSpot') {
+        this.releaseSpotMessageFollowRecord(state, index);
+      }
+    }
+    state.target = { ...freezeDirectSpotRoute(target), ownerId: target.ownerId };
     state.suppressionFence = spotMessageFollowSuppressionFence(
       state.objectKind,
       state.source,
@@ -1544,10 +1674,10 @@ export class ServiceStatefulRuntime {
 
   async sendToSpot(
     sourceSpotId: string,
-    requested: ServiceDirectSpotRouteFence,
+    requested: ServiceDirectSpotRouteFence | undefined,
     payload: ServiceApplicationPayload
   ): Promise<number> {
-    const target = this.acceptSpotAuthority(requested);
+    const target = requested === undefined ? undefined : this.acceptSpotAuthority(requested);
     if (target === undefined) {
       return SubmitResult.NotFound;
     }
@@ -1564,7 +1694,7 @@ export class ServiceStatefulRuntime {
 
   requestToSpot(
     sourceSpotId: string,
-    requested: ServiceDirectSpotRouteFence,
+    requested: ServiceDirectSpotRouteFence | undefined,
     payload: ServiceApplicationPayload,
     timeoutMs: number,
     onAdmitted?: () => void,
@@ -1574,7 +1704,12 @@ export class ServiceStatefulRuntime {
     const pending =
       (requestOperation as PendingOperation<ServiceStatefulResult> | undefined) ??
       this.operations.register(timeoutMs);
-    const target = this.acceptSpotAuthority(requested);
+    const target =
+      requested?.targetNodeRid === this.nodeRid
+        ? requested
+        : requested === undefined
+          ? undefined
+          : this.acceptSpotAuthority(requested);
     if (target === undefined) {
       const result = internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.ActorLocationStale);
       if (receiver === undefined) pending.reply(result);
@@ -1639,11 +1774,11 @@ export class ServiceStatefulRuntime {
     requestOperation?: PendingOperation<unknown>,
     receiver?: import('./operation-registry').OperationObserver<unknown, unknown>
   ): ServiceStatefulPendingOperation {
-    const operationLow = this.nextMessageFollowOperation++;
+    const operation = { high: this.nodeGeneration, low: this.nextMessageFollowOperation++ };
     const pending =
       (requestOperation as PendingOperation<ServiceStatefulResult> | undefined) ??
-      this.operations.register(timeoutMs, 'registry', operationLow);
-    this.operations.setContext(pending.id, operationLow);
+      this.operations.register(timeoutMs);
+    this.operations.setContext(pending.id, operation);
     const route = routeFence ?? this.tryActorFence(target);
     if (route === undefined) {
       const result = internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.ActorRouteNotFound);
@@ -1662,7 +1797,7 @@ export class ServiceStatefulRuntime {
             ...boundSession,
             sequence: this.nextSessionSequence++
           },
-      { high: this.nodeGeneration, low: operationLow }
+      operation
     );
     this.submitRequest(
       pending,
@@ -1683,14 +1818,9 @@ export class ServiceStatefulRuntime {
     replyRouteId: bigint,
     result: ServiceStatefulResult
   ): 'terminalReceived' | 'alreadyTerminal' | undefined {
-    if (
-      operation.high !== this.nodeGeneration ||
-      this.operations.context(replyRouteId) !== operation.low
-    )
-      return undefined;
-    return this.operations.reply(replyRouteId, result, RELOCATION_REPLY_RETENTION_MS)
-      ? 'terminalReceived'
-      : 'alreadyTerminal';
+    const original = this.operations.context(replyRouteId);
+    if (original?.high !== operation.high || original.low !== operation.low) return undefined;
+    return this.operations.reply(replyRouteId, result) ? 'terminalReceived' : 'alreadyTerminal';
   }
 
   async sendToInstanceSpot(
@@ -1782,6 +1912,8 @@ export class ServiceStatefulRuntime {
     const pending =
       (requestOperation as PendingOperation<ServiceStatefulResult> | undefined) ??
       this.operations.register(timeoutMs);
+    const operation = { high: ZLINK_NATIVE_CORRELATION_OPERATION_NAMESPACE, low: pending.id };
+    this.operations.setContext(pending.id, operation);
     this.submitRequest(
       pending,
       route.targetNodeRid,
@@ -1794,7 +1926,7 @@ export class ServiceStatefulRuntime {
             this.nodeRid,
             sourceSpotId,
             'request',
-            { high: ZLINK_NATIVE_CORRELATION_OPERATION_NAMESPACE, low: pending.id },
+            operation,
             pending.id,
             metadataFrame !== undefined,
             instanceIntent
@@ -1884,8 +2016,7 @@ export class ServiceStatefulRuntime {
     this.submitRequest(
       pending,
       targetNodeRid,
-      this.raw.peerLifecycleGeneration(targetNodeRid) ??
-        this.raw.topology.admittedPeer(targetNodeRid)?.descriptor.lifecycleGeneration,
+      this.raw.peerLifecycleGeneration(targetNodeRid),
       [encodeActorLookupHeader(pending.id, actorId)],
       timeoutMs,
       'actorLookup'
@@ -1895,29 +2026,26 @@ export class ServiceStatefulRuntime {
 
   destroyActor(actor: ServiceActorRef, timeoutMs: number): ServiceStatefulPendingOperation {
     const pending = this.operations.register(timeoutMs);
-    const local = actor.nodeRid === this.nodeRid;
-    if (local) {
-      queueMicrotask(() => {
-        try {
-          this.registry.destroyActor(actor);
-          pending.reply({ terminalResult: RequestResult.Ok, failureCode: 0 });
-        } catch (error) {
-          pending.reply(failure(error));
-        }
-      });
-      return pending;
-    }
-    const route = this.actorFence(actor);
-    const header = encodeActorDestroyHeader(pending.id, route);
-    this.submitRequest(
-      pending,
-      actor.nodeRid,
-      route.targetNodeGeneration,
-      [header],
-      timeoutMs,
-      'actorDestroy'
-    );
+    queueMicrotask(() => {
+      try {
+        this.registry.destroyActor(actor);
+        pending.reply({ terminalResult: RequestResult.Ok, failureCode: 0 });
+      } catch (error) {
+        pending.reply(failure(error));
+      }
+    });
     return pending;
+  }
+
+  async sendActorDestroy(route: ServiceActorRouteFence): Promise<void> {
+    const { actor, targetNodeGeneration } = route;
+    const header = encodeActorDestroyHeader(this.nextObjectOperationCorrelation++, route);
+    if (!(await this.raw.sendApplication(actor.nodeRid, [header], targetNodeGeneration))) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        `Actor '${actor.actorId}' owner route is unavailable.`
+      );
+    }
   }
 
   joinActor(
@@ -1934,7 +2062,7 @@ export class ServiceStatefulRuntime {
       ...targetSpot,
       generation: targetSpotGeneration
     });
-    this.submitActorJoin(pending, actor, targetNodeRid, target, payload, deadlineMs);
+    this.submitActorJoin(pending, actor, targetNodeRid, target, payload, deadlineMs, false);
     return pending;
   }
 
@@ -1954,7 +2082,7 @@ export class ServiceStatefulRuntime {
       ...targetSpot,
       generation: targetSpotGeneration
     });
-    this.submitActorJoin(pending, actor, targetNodeRid, target, request, deadlineMs, {
+    this.submitActorJoin(pending, actor, targetNodeRid, target, request, deadlineMs, false, {
       request,
       actorFence,
       local
@@ -1966,7 +2094,8 @@ export class ServiceStatefulRuntime {
     actor: ServiceActorRef,
     targetNodeRid: string,
     payload: ServiceApplicationPayload | undefined,
-    timeoutMs: number
+    timeoutMs: number,
+    targetFence?: ServiceSpotRouteFence
   ): ServiceStatefulPendingOperation {
     const deadlineMs = performance.now() + timeoutMs;
     const pending = this.operations.register(timeoutMs, 'registry', undefined, deadlineMs);
@@ -1974,9 +2103,10 @@ export class ServiceStatefulRuntime {
       pending,
       actor,
       targetNodeRid,
-      this.tryEntrySpotFence(targetNodeRid),
+      targetFence ?? (() => this.tryEntrySpotFence(targetNodeRid)),
       payload,
-      deadlineMs
+      deadlineMs,
+      true
     );
     return pending;
   }
@@ -1987,7 +2117,8 @@ export class ServiceStatefulRuntime {
     request: ServiceApplicationPayload,
     actorFence: ServiceCanonicalActorJoinCandidate['actorFence'],
     local: ServiceCanonicalActorJoinCandidate['local'],
-    timeoutMs: number
+    timeoutMs: number,
+    targetFence?: ServiceSpotRouteFence
   ): ServiceStatefulPendingOperation {
     const deadlineMs = performance.now() + timeoutMs;
     const pending = this.operations.register(timeoutMs, 'registry', undefined, deadlineMs);
@@ -1995,9 +2126,10 @@ export class ServiceStatefulRuntime {
       pending,
       actor,
       targetNodeRid,
-      this.tryEntrySpotFence(targetNodeRid),
+      targetFence ?? (() => this.tryEntrySpotFence(targetNodeRid)),
       request,
       deadlineMs,
+      true,
       { request, actorFence, local }
     );
     return pending;
@@ -2006,12 +2138,17 @@ export class ServiceStatefulRuntime {
   leaveActor(
     actor: ServiceActorRef,
     expectedMembershipEpoch: bigint,
+    expectedAuthorityOwnerGeneration: bigint,
     timeoutMs: number
   ): ServiceStatefulPendingOperation {
     const pending = this.operations.register(timeoutMs);
     queueMicrotask(() => {
       try {
-        const transition = this.registry.leaveActor(actor, expectedMembershipEpoch);
+        const transition = this.registry.leaveActor(
+          actor,
+          expectedMembershipEpoch,
+          expectedAuthorityOwnerGeneration
+        );
         this.enqueueActorControl(transition.actor.spot.spotId, {
           kind: 'actorControl',
           lifecycleKind: ActorLifecycleKind.Left,
@@ -2078,6 +2215,10 @@ export class ServiceStatefulRuntime {
       membershipEpoch: this.registry.actor(actor.actorId)?.membershipEpoch ?? 1n
     };
     const delivery: ServiceSessionDelivery = {
+      egress:
+        previousDelivery !== undefined && sameSessionBinding(previousDelivery.binding, localBinding)
+          ? previousDelivery.egress
+          : new ZLinkStateLane(),
       binding: localBinding,
       deliver,
       ...(close === undefined ? {} : { close }),
@@ -2198,6 +2339,22 @@ export class ServiceStatefulRuntime {
         return result;
       })
     });
+  }
+
+  private enqueueSessionDelivery<T>(
+    delivery: ServiceSessionDelivery,
+    submit: () => Promise<T>
+  ): Promise<T> {
+    // This FIFO orders Core submission; transport preparation may consult another owner's lane.
+    return delivery.egress.run(() => startOutsideStateLane(submit));
+  }
+
+  captureSessionSubmission(
+    binding: ServiceSessionBinding
+  ): (<T>(submit: () => Promise<T>) => Promise<T>) | undefined {
+    const delivery = this.sessionDeliveries.get(actorKey(binding.actor));
+    if (delivery === undefined || !sameSessionBinding(delivery.binding, binding)) return undefined;
+    return <T>(submit: () => Promise<T>) => this.enqueueSessionDelivery(delivery, submit);
   }
 
   closeBoundSession(
@@ -2352,6 +2509,23 @@ export class ServiceStatefulRuntime {
     }
     const actorFence = this.tryActorFence(actor);
     if (actorFence === undefined) return SubmitResult.InvalidState;
+    if (binding.sessionOwnerNodeRid === this.nodeRid) {
+      const delivery = this.sessionDeliveries.get(actorKey(actor));
+      if (
+        delivery === undefined ||
+        delivery.binding.bindingGeneration !== expectedBindingGeneration
+      ) {
+        return SubmitResult.NotFound;
+      }
+      try {
+        const delivered = await this.enqueueSessionDelivery(delivery, () =>
+          delivery.deliver(delivery.binding.sessionRid, encodeApplicationPayload(payload))
+        );
+        return delivered ? SubmitResult.Ok : SubmitResult.NotFound;
+      } catch (error) {
+        return localSubmitFailure(error);
+      }
+    }
     const header = encodeBoundSessionSendHeader(actorFence, expectedBindingGeneration);
     return this.submitOneWay(binding.sessionOwnerNodeRid, [
       header,
@@ -2404,6 +2578,12 @@ export class ServiceStatefulRuntime {
   private async ingress(
     record: RawServiceIngressRecord
   ): Promise<RawServicePumpResult | undefined> {
+    if (
+      record.command === M6bServiceWireCommand.actorDestroy &&
+      record.requestSequence !== undefined
+    ) {
+      return 'dropped';
+    }
     let decoded: ServiceStatefulWireRecord;
     let canonicalActorJoin: ActorJoin28 | undefined;
     try {
@@ -2437,18 +2617,24 @@ export class ServiceStatefulRuntime {
         'actorJoin',
         'boundSessionSend'
       ].includes(decoded.kind);
+      const instanceMessage =
+        decoded.kind === 'instanceSpot' || decoded.kind === 'instanceSpotFollow';
+      if (decoded.kind === 'instanceSpotFollow' && record.requestSequence !== undefined) {
+        return 'protocolError';
+      }
       const instanceMetadata =
-        decoded.kind === 'instanceSpot' && (record.flags & M6bServiceWireFlag.metadata) !== 0;
+        instanceMessage && (record.flags & M6bServiceWireFlag.metadata) !== 0;
       const statefulMetadata =
         (decoded.kind === 'spotSend' ||
           decoded.kind === 'spotRequest' ||
           decoded.kind === 'actorSend' ||
           decoded.kind === 'actorRequest') &&
         (record.flags & M6bServiceWireFlag.metadata) !== 0;
-      const userSpotInfrastructure =
+      const singleFrameInfrastructure =
         decoded.kind === 'userSpotCreate' ||
         decoded.kind === 'userSpotClose' ||
         decoded.kind === 'actorCreate' ||
+        decoded.kind === 'actorDestroy' ||
         decoded.kind === 'messageFollow' ||
         decoded.kind === 'boundSessionReplaced' ||
         decoded.kind === 'boundSessionClose';
@@ -2458,8 +2644,8 @@ export class ServiceStatefulRuntime {
         (hasPayload &&
           decoded.kind !== 'actorJoin' &&
           record.parts.length !== ((record.flags & M6bServiceWireFlag.metadata) !== 0 ? 3 : 2)) ||
-        (decoded.kind === 'instanceSpot' && record.parts.length !== (instanceMetadata ? 3 : 2)) ||
-        (userSpotInfrastructure && record.parts.length !== 1)
+        (instanceMessage && record.parts.length !== (instanceMetadata ? 3 : 2)) ||
+        (singleFrameInfrastructure && record.parts.length !== 1)
       ) {
         return 'protocolError';
       }
@@ -2519,21 +2705,22 @@ export class ServiceStatefulRuntime {
             kind === ZLinkFrameworkInternalErrorKind.SpotMoving ||
             kind === ZLinkFrameworkInternalErrorKind.SpotGenerationStale
           ) {
-            const reporter = this.dispatchErrors;
-            if (decoded.kind === 'instanceSpot' && reporter?.captureEnabled() === true) {
-              reporter.report({
-                surface: ZLinkDispatchErrorSurface.InstanceSpot,
-                messageKind: ZLinkDispatchMessageKind.Send,
-                reason: ZLinkDispatchErrorReason.StaleTarget,
-                action: ZLinkDispatchErrorAction.Drop,
-                meshName: this.dispatchErrorMeshName,
-                sourceRid: decoded.sourceNodeRid,
-                spotId:
-                  decoded.activation === 'ready'
-                    ? decoded.route.targetSpotId
-                    : decoded.target.targetSpotId,
-                error
-              });
+            if (decoded.kind === 'instanceSpotFollow') {
+              return this.reportInstanceSpotDrop(decoded, decoded.target.spot.spotId, error);
+            }
+            if (decoded.kind === 'instanceSpot') {
+              const spotId =
+                decoded.activation === 'ready'
+                  ? decoded.route.targetSpotId
+                  : decoded.target.targetSpotId;
+              this.reportInstanceSpotDrop(decoded, spotId, error);
+              if (
+                decoded.activation === 'ready' &&
+                decoded.operationKind === 'send' &&
+                this.registry.isRetiredInstanceSpot(spotId)
+              ) {
+                return 'dropped';
+              }
             }
             return 'protocolError';
           }
@@ -2604,30 +2791,15 @@ export class ServiceStatefulRuntime {
       case 'spotRequest': {
         const followed = this.holdOrRelaySpotMessage(ingress, record);
         if (followed !== undefined) return followed;
-        this.validateDirectSpotFence(record.target);
-        return this.enqueueApplicationFrame(
-          ingress,
-          `spot:${record.target.spot.spotId}`,
-          payloadFrame!,
-          {
-            receiveKind:
-              record.kind === 'spotSend' ? ReceiveKind.SpotSend : ReceiveKind.SpotRequest,
-            operationKind: record.kind === 'spotRequest' ? OperationKind.SpotRequest : 0,
-            ...(record.correlation === undefined ? {} : { correlation: record.correlation }),
-            sourceSpotId: record.sourceSpotId,
-            targetSpot: record.target.spot,
-            ...(record.kind === 'spotRequest'
-              ? { reply: this.replyPort(ingress, record.correlation) }
-              : {})
-          }
-        );
+        return this.enqueueDirectSpotMessage(ingress, record, payloadFrame!);
       }
       case 'actorSend':
       case 'actorRequest': {
         const actor =
           record.boundSession === undefined
-            ? this.validateActorMessageFence(record.target)
+            ? this.validateActorMessageFence(record.target, ingress, record, payloadFrame)
             : this.validateActorFence(record.target);
+        if (actor === undefined) return 'infrastructure';
         if (record.boundSession !== undefined) {
           const binding = this.registry.validateBoundSession(
             record.target.actor,
@@ -2740,7 +2912,13 @@ export class ServiceStatefulRuntime {
       case 'actorLookup':
         return this.replyLookup(ingress, record);
       case 'actorDestroy':
-        return this.replyDestroy(ingress, record);
+        if (
+          record.actor.actor.nodeRid === this.nodeRid &&
+          record.actor.targetNodeGeneration === this.nodeGeneration
+        ) {
+          this.userSpotOperationHandler?.destroyActor?.(record.actor);
+        }
+        return 'infrastructure';
       case 'actorJoin':
         // Canonical command-28 is a request/reply control.  A one-way ingress
         // cannot carry its typed terminal, so report it as a protocol error
@@ -2764,13 +2942,165 @@ export class ServiceStatefulRuntime {
         return this.handleBoundSessionReplaced(ingress, record);
       case 'boundSessionSend':
         return await this.deliverBoundSession(ingress, record, payloadFrame);
-      case 'instanceSpot':
+      case 'instanceSpot': {
+        if (
+          record.activation === 'ready' &&
+          record.operationKind === 'send' &&
+          this.spotMessageFollow.size > 0
+        ) {
+          const route = this.findSpotMessageFollow(
+            instanceRouteAsDirectRoute(record.route),
+            'instanceSpot'
+          );
+          if (route === null) {
+            return this.reportInstanceSpotDrop(
+              record,
+              record.route.targetSpotId,
+              instanceSpotFollowUnavailable(record.route.targetSpotId)
+            );
+          }
+          if (route?.target !== undefined) {
+            this.validateInstanceIngress(ingress, record);
+            return await this.relayInstanceSpotOneWay(
+              record,
+              route.target,
+              0,
+              payloadFrame!,
+              metadataFrame
+            );
+          }
+        }
         return this.enqueueInstanceSpot(ingress, record, payloadFrame!, metadataFrame);
+      }
+      case 'instanceSpotFollow': {
+        let route = this.readyInstanceFollowRoute(record.target);
+        const admission =
+          route === undefined
+            ? this.relocationRequestAdmission?.({ kind: 'instanceSpot', target: record.target })
+            : undefined;
+        route ??= this.readyInstanceFollowRoute(record.target);
+        const staged =
+          route === undefined && admission?.kind === 'instanceSpot' ? admission : undefined;
+        const localRoute = route ?? staged?.route;
+        if (localRoute !== undefined) {
+          const message: ServiceReadyInstanceRecord = {
+            kind: 'instanceSpot',
+            activation: 'ready',
+            instanceIntent: false,
+            operationKind: 'send',
+            operation: { high: 0n, low: 0n },
+            sourceNodeRid: record.sourceNodeRid,
+            sourceNodeGeneration: record.sourceNodeGeneration,
+            ...(record.sourceSpotId === undefined ? {} : { sourceSpotId: record.sourceSpotId }),
+            route: localRoute
+          };
+          if (staged === undefined) {
+            return this.enqueueInstanceSpot(ingress, message, payloadFrame!, metadataFrame);
+          }
+          // The confirmation callback runs in a microtask after synchronous enqueue assigns queued.
+          let queued: RawServicePumpResult | undefined;
+          const confirmed = Promise.resolve().then(async () => {
+            if (queued !== 'application' || !(await staged.confirm())) return false;
+            ingress.onAdmitted?.();
+            return true;
+          });
+          // The Spot gate reports a rejection, even if confirmation settles before dispatch.
+          void confirmed.catch(() => undefined);
+          queued = this.enqueueActivatedInstanceSpot(
+            ingress,
+            message,
+            payloadFrame!,
+            {
+              ref: {
+                spotId: staged.target.targetSpotId,
+                generation: staged.target.objectGeneration
+              }
+            },
+            undefined,
+            this.instanceApplicationTerminalCompletion(staged.target),
+            metadataFrame,
+            undefined,
+            staged.target,
+            { activation: staged.activation, confirmed }
+          );
+          return queued;
+        }
+        const next = this.findSpotMessageFollow(record.target, 'instanceSpot')?.target;
+        if (next === undefined) {
+          throw instanceSpotFollowUnavailable(record.target.spot.spotId);
+        }
+        return await this.relayInstanceSpotOneWay(
+          record,
+          next,
+          record.messageFollowHopCount,
+          payloadFrame!,
+          metadataFrame
+        );
+      }
       case 'userSpotCreate':
       case 'userSpotClose':
       case 'actorCreate':
         return this.handleUserSpotOperation(ingress, record);
     }
+  }
+
+  private readyInstanceFollowRoute(
+    fence: ServiceSpotRouteFence
+  ): ServiceInstanceRouteFence | undefined {
+    const route = this.instanceIntents.get(fence.spot.spotId)?.route;
+    return route !== undefined &&
+      sameDirectSpotRouteIdentity(instanceRouteAsDirectRoute(route), fence)
+      ? route
+      : undefined;
+  }
+
+  private async relayInstanceSpotOneWay(
+    source: ServiceInstanceSpotFollowSource,
+    target: ServiceSpotRouteFence,
+    previousHop: number,
+    payloadFrame: Buffer,
+    metadataFrame?: Buffer
+  ): Promise<RawServicePumpResult> {
+    const hop = nextSpotMessageFollowHop(previousHop);
+    if (hop === undefined) {
+      return this.reportInstanceSpotDrop(
+        source,
+        target.spot.spotId,
+        instanceSpotFollowUnavailable(target.spot.spotId)
+      );
+    }
+    const parts = encodeInstanceSpotFollow(source, target, hop, payloadFrame, metadataFrame);
+    if (
+      !(await this.raw.sendApplication(target.targetNodeRid, parts, target.targetNodeGeneration))
+    ) {
+      return this.reportInstanceSpotDrop(
+        source,
+        target.spot.spotId,
+        instanceSpotFollowUnavailable(target.spot.spotId)
+      );
+    }
+    return 'infrastructure';
+  }
+
+  private reportInstanceSpotDrop(
+    source: ServiceInstanceSpotFollowSource,
+    spotId: string,
+    error: unknown
+  ): 'dropped' {
+    const reporter = this.dispatchErrors;
+    if (reporter?.captureEnabled() === true) {
+      reporter.report({
+        surface: ZLinkDispatchErrorSurface.InstanceSpot,
+        messageKind: ZLinkDispatchMessageKind.Send,
+        reason: ZLinkDispatchErrorReason.StaleTarget,
+        action: ZLinkDispatchErrorAction.Drop,
+        meshName: this.dispatchErrorMeshName,
+        sourceRid: source.sourceNodeRid,
+        spotId,
+        error
+      });
+    }
+    return 'dropped';
   }
 
   private enqueueInstanceSpot(
@@ -2780,6 +3110,10 @@ export class ServiceStatefulRuntime {
     metadataFrame?: Buffer,
     localReply?: NonNullable<ServiceStatefulMailboxData['reply']>
   ): RawServicePumpResult {
+    if (record.activation === 'ready') {
+      const followed = this.holdOrRelaySpotMessage(ingress, record, localReply);
+      if (followed !== undefined) return followed;
+    }
     if (record.activation === 'missing' && this.asyncInstanceAuthority !== undefined) {
       const ownedIngress = shareIngressOwnership(ingress);
       void this.continueMissingInstanceActivation(
@@ -2863,7 +3197,8 @@ export class ServiceStatefulRuntime {
     onTerminalCompletion?: NonNullable<ServiceStatefulMailboxData['onTerminalCompletion']>,
     metadataFrame?: Buffer,
     onHandlerTurnStarted?: () => void,
-    applicationTargetOverride?: ServiceInstanceApplicationTarget
+    applicationTargetOverride?: ServiceInstanceApplicationTarget,
+    spotTargetAdmission?: ServiceSpotTargetAdmission
   ): RawServicePumpResult {
     let operationKey: string | undefined;
     if (record.activation === 'missing') {
@@ -2910,6 +3245,7 @@ export class ServiceStatefulRuntime {
       ...(record.sourceSpotId === undefined ? {} : { sourceSpotId: record.sourceSpotId }),
       targetSpot: spot.ref,
       activationRecord: record,
+      ...(spotTargetAdmission === undefined ? {} : { spotTargetAdmission }),
       ...(record.activation === 'missing' ? { deadlineUnixMs: record.deadlineUnixMs } : {}),
       ...(metadataFrame === undefined ? {} : { applicationMetadata: metadataFrame }),
       ...(terminalCompletion === undefined ? {} : { onTerminalCompletion: terminalCompletion }),
@@ -2996,7 +3332,13 @@ export class ServiceStatefulRuntime {
         route.objectGeneration
       );
       if (this.closed) return;
-      const latestRoute = this.instanceIntents.get(record.route.targetSpotId)?.route;
+      const followed = ingress.command === M6bServiceWireCommand.instanceSpotFollow;
+      const latestRoute = followed
+        ? this.readyInstanceFollowRoute(instanceRouteAsDirectRoute(record.route))
+        : this.instanceIntents.get(record.route.targetSpotId)?.route;
+      if (followed && latestRoute === undefined) {
+        throw instanceSpotFollowUnavailable(record.route.targetSpotId);
+      }
       const refreshedRecord =
         latestRoute !== undefined && sameInstanceApplicationOwner(latestRoute, record.route)
           ? { ...record, route: latestRoute }
@@ -3018,6 +3360,10 @@ export class ServiceStatefulRuntime {
         throw new Error('Rematerialized Instance message was not admitted to the local queue.');
       }
     } catch (error) {
+      if (ingress.command === M6bServiceWireCommand.instanceSpotFollow) {
+        this.reportInstanceSpotDrop(record, record.route.targetSpotId, error);
+        return;
+      }
       if (
         record.operationKind !== 'request' ||
         record.replyRouteId === undefined ||
@@ -3323,6 +3669,8 @@ export class ServiceStatefulRuntime {
     ingress: RawServiceIngressRecord,
     record: Extract<ServiceStatefulWireRecord, { readonly kind: 'instanceSpot' }>
   ): void {
+    // The raw MeshNode already validated the forwarding peer's current connection.
+    if (ingress.command === M6bServiceWireCommand.instanceSpotFollow) return;
     const expectedSourceGeneration = this.ingressSourceGeneration(ingress);
     if (
       record.sourceNodeRid !== ingress.sourceRoutingId ||
@@ -3900,21 +4248,6 @@ export class ServiceStatefulRuntime {
     return 'infrastructure';
   }
 
-  private replyDestroy(
-    ingress: RawServiceIngressRecord,
-    record: Extract<ServiceStatefulWireRecord, { readonly kind: 'actorDestroy' }>
-  ): RawServicePumpResult {
-    try {
-      this.validateActorFence(record.actor);
-      this.registry.destroyActor(record.actor.actor);
-      this.replyWire(ingress, record.correlation, RequestResult.Ok, 0);
-    } catch (error) {
-      const result = failure(error);
-      this.replyWire(ingress, record.correlation, result.terminalResult, result.failureCode);
-    }
-    return 'infrastructure';
-  }
-
   private async replySessionBind(
     ingress: RawServiceIngressRecord,
     record: Extract<ServiceStatefulWireRecord, { readonly kind: 'boundSessionBind' }>
@@ -3925,6 +4258,15 @@ export class ServiceStatefulRuntime {
           ingress.sourceRoutingId,
           this.ingressSourceGeneration(ingress)
         );
+        // Session-Actor binding §12: a record of this ActorId with another ObjectGeneration is
+        // InvalidOperation; every other fence mismatch stays ActorLocationStale (Unavailable).
+        const current = this.registry.actor(record.actor.actor.actorId);
+        if (current !== undefined && current.ref.generation !== record.actor.actor.generation) {
+          throw new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.InvalidOperation,
+            `Actor '${record.actor.actor.actorId}' binding ObjectGeneration differs from the current Actor.`
+          );
+        }
         const actor = this.validateActorFence(record.actor);
         const binding = sessionBindingFromWire(
           actor.ref,
@@ -4044,7 +4386,18 @@ export class ServiceStatefulRuntime {
           'The requested session binding is no longer current.'
         );
       }
-      await delivery.close();
+      await this.enqueueSessionDelivery(delivery, () => {
+        if (
+          ingress.sourceRoutingId === this.nodeRid &&
+          !this.operations.isPending(record.correlation)
+        ) {
+          throw new OperationCancelledError(
+            record.correlation,
+            'Session close is already terminal.'
+          );
+        }
+        return delivery.close!();
+      });
       this.replyWire(ingress, record.correlation, RequestResult.Ok, 0);
     } catch (error) {
       const result = failure(error);
@@ -4149,10 +4502,13 @@ export class ServiceStatefulRuntime {
       sessionRid: previous.sessionRid,
       retiredBindingGeneration: previous.bindingGeneration
     });
-    // submitOneWay owns the normal transport admission timeout. A replacement
-    // notice is one-way, so an unsuccessful admission has no caller terminal
-    // to complete and must not delay the already-completed bind.
-    void this.submitOneWay(previous.sessionOwnerNodeRid, [header]).catch(() => {});
+    // The replacement notice is infrastructure. Submit it independently of
+    // the completed bind and use local ingress for a local Session owner.
+    const notice =
+      previous.sessionOwnerNodeRid === this.nodeRid
+        ? this.submitOneWay(this.nodeRid, [header])
+        : this.raw.sendService(previous.sessionOwnerNodeRid, [header]);
+    void notice.catch(() => {});
   }
 
   private enqueueSessionBindingTombstone(
@@ -4284,7 +4640,9 @@ export class ServiceStatefulRuntime {
     }
     const sessionRid = delivery.binding.sessionRid;
     try {
-      const delivered = await delivery.deliver(sessionRid, payloadFrame);
+      const delivered = await this.enqueueSessionDelivery(delivery, () =>
+        delivery.deliver(sessionRid, payloadFrame)
+      );
       if (!delivered) return 'protocolError';
     } catch (error) {
       // Remote command 36 is one-way: its source transport admission has
@@ -4394,7 +4752,7 @@ export class ServiceStatefulRuntime {
       owner,
       domain,
       parts: [ingress.parts[0]!, payloadFrame],
-      sourceRoutingId: ingress.sourceRoutingId,
+      sourceRoutingId: stateful.activationRecord?.sourceNodeRid ?? ingress.sourceRoutingId,
       ingress,
       get requestSource() {
         return ingress.requestSource;
@@ -4408,6 +4766,7 @@ export class ServiceStatefulRuntime {
       stateful,
       sourcePreparationOwner:
         domain === 'application' &&
+        stateful.spotTargetAdmission === undefined &&
         this.requestSourceAcceptance !== undefined &&
         (stateful.receiveKind === ReceiveKind.SpotSend ||
           stateful.receiveKind === ReceiveKind.SpotRequest ||
@@ -4418,7 +4777,7 @@ export class ServiceStatefulRuntime {
       applicationJob
     });
     if (accepted) {
-      ingress.onAdmitted?.();
+      if (stateful.spotTargetAdmission === undefined) ingress.onAdmitted?.();
       return domain;
     }
     applicationJob.close();
@@ -4842,15 +5201,19 @@ export class ServiceStatefulRuntime {
 
   private async requestDurableOperation(
     targetNodeRid: string,
-    parts: readonly Buffer[],
+    parts: readonly Buffer[] | (() => readonly Buffer[]),
     correlation: bigint,
     operationKind: 'userSpotCreate' | 'userSpotClose' | 'actorCreate' | 'streamBind' | 'actorJoin',
     pending: PendingOperation<unknown>,
-    targetNodeGeneration: bigint | undefined
+    targetNodeGeneration: bigint | undefined | (() => bigint | undefined)
   ): Promise<readonly Buffer[]> {
     this.requireOpen();
     if (targetNodeRid === this.nodeRid) {
-      return this.requestLocalInfrastructure(parts[0]!, correlation, pending);
+      return this.requestLocalInfrastructure(
+        (typeof parts === 'function' ? parts() : parts)[0]!,
+        correlation,
+        pending
+      );
     }
     return requestDurableService(
       this.raw,
@@ -4917,7 +5280,7 @@ export class ServiceStatefulRuntime {
         //  serial owner nests a turn and is rejected with "cannot
         //  implicitly execute another turn for the same owner". A one-way
         //  submit completes at admission, exactly like the remote path
-        //  (sendService returns once the transport accepts the frame), so
+        //  (sendApplication returns once the transport accepts the frame), so
         //  run the ingress detached like a frame arriving on the receive
         //  pump (spec 26 §2.1 `sent` boundary; spec 33 pre-handler flow).
         void ServiceStatefulRuntime.detachedIngressScope(async () => {
@@ -4953,21 +5316,12 @@ export class ServiceStatefulRuntime {
           ? SubmitResult.Ok
           : SubmitResult.InvalidState;
       } catch (error) {
-        if (isZLinkBackendResultError(error) && error.operation === 'submit') {
-          return error.result;
-        }
-        throw error;
+        return localSubmitFailure(error);
       } finally {
         applicationJobOwner.close();
       }
     }
-    if (
-      targetNodeGeneration !== undefined &&
-      this.raw.topology.peer(targetNodeRid)?.descriptor.lifecycleGeneration !== targetNodeGeneration
-    ) {
-      return SubmitResult.NotConnected;
-    }
-    return (await this.raw.sendService(targetNodeRid, parts))
+    return (await this.raw.sendApplication(targetNodeRid, parts, targetNodeGeneration))
       ? SubmitResult.Ok
       : SubmitResult.NotConnected;
   }
@@ -4982,7 +5336,6 @@ export class ServiceStatefulRuntime {
       | 'spotRequest'
       | 'actorRequest'
       | 'actorLookup'
-      | 'actorDestroy'
       | 'actorJoin'
       | 'streamBind'
       | 'streamUnbind'
@@ -5086,9 +5439,10 @@ export class ServiceStatefulRuntime {
     pending: ServiceStatefulPendingOperation,
     actor: ServiceActorRef,
     targetNodeRid: string,
-    target: ServiceSpotRouteFence | undefined,
+    target: ServiceSpotRouteFence | undefined | (() => ServiceSpotRouteFence | undefined),
     payload: ServiceApplicationPayload | undefined,
     deadlineMs: number,
+    entry: boolean,
     canonical?: ServiceCanonicalActorJoinCandidate
   ): void {
     const actorRoute =
@@ -5111,9 +5465,20 @@ export class ServiceStatefulRuntime {
         })
       );
     }
-    let parts: readonly Buffer[];
-    try {
-      parts = encodeActorJoin28({
+    const resolveTarget = typeof target === 'function' ? target : () => target;
+    const initialTarget = resolveTarget();
+    const retainedPayload =
+      initialTarget === undefined && payload !== undefined
+        ? { ...payload, payload: copyPayloadBytes(payload.payload) }
+        : payload;
+    const encode = () => {
+      const target = initialTarget ?? resolveTarget();
+      if (target === undefined)
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+          'Entry Spot descriptor is unavailable.'
+        );
+      return encodeActorJoin28({
         correlation: pending.id,
         actor: {
           id: actor.actorId,
@@ -5123,7 +5488,7 @@ export class ServiceStatefulRuntime {
           expectedAuthorityOwnerGeneration: actorRoute.authorityOwnerGeneration,
           expectedOwnerLeaseGeneration: actorRoute.ownerLeaseGeneration
         },
-        entry: target.spot.spotId === targetNodeRid,
+        entry,
         targetSpot: {
           id: target.spot.spotId,
           generation: target.spot.generation,
@@ -5132,23 +5497,32 @@ export class ServiceStatefulRuntime {
           expectedAuthorityOwnerGeneration: target.authorityOwnerGeneration,
           expectedOwnerLeaseGeneration: target.ownerLeaseGeneration
         },
-        ...(payload === undefined ? {} : { payload })
+        ...(retainedPayload === undefined ? {} : { payload: retainedPayload })
       }).map((frame) => Buffer.from(frame));
+    };
+    let parts: readonly Buffer[] | (() => readonly Buffer[]);
+    try {
+      parts = initialTarget === undefined ? encode : encode();
     } catch (error) {
       this.canonicalActorJoinHandoffs.delete(pending.id);
       pending.replyFailure(error);
       return;
     }
     if (targetNodeRid === this.nodeRid) {
-      this.submitRequest(
-        pending,
-        targetNodeRid,
-        target.targetNodeGeneration,
-        parts,
-        Math.max(0, Math.ceil(deadlineMs - performance.now())),
-        'actorJoin',
-        actor
-      );
+      try {
+        this.submitRequest(
+          pending,
+          targetNodeRid,
+          initialTarget!.targetNodeGeneration,
+          typeof parts === 'function' ? parts() : parts,
+          Math.max(0, Math.ceil(deadlineMs - performance.now())),
+          'actorJoin',
+          actor
+        );
+      } catch (error) {
+        this.canonicalActorJoinHandoffs.delete(pending.id);
+        pending.replyFailure(error);
+      }
       return;
     }
     void this.requestDurableOperation(
@@ -5157,7 +5531,8 @@ export class ServiceStatefulRuntime {
       pending.id,
       'actorJoin',
       pending,
-      isEntrySpotFence(target) ? undefined : target.targetNodeGeneration
+      initialTarget?.targetNodeGeneration ??
+        (typeof target === 'function' ? () => resolveTarget()?.targetNodeGeneration : undefined)
     ).then(
       (reply) => this.completeRemoteReply(pending, targetNodeRid, 'actorJoin', actor, reply),
       (error) => {
@@ -5174,7 +5549,6 @@ export class ServiceStatefulRuntime {
       | 'spotRequest'
       | 'actorRequest'
       | 'actorLookup'
-      | 'actorDestroy'
       | 'actorJoin'
       | 'streamBind'
       | 'streamUnbind'
@@ -5212,15 +5586,6 @@ export class ServiceStatefulRuntime {
       );
       return;
     }
-    if (decoded.kind === 'actorDestroy') {
-      try {
-        this.registry.destroyActor(decoded.actor.actor);
-        pending.reply({ terminalResult: RequestResult.Ok, failureCode: 0 });
-      } catch (error) {
-        pending.reply(failure(error));
-      }
-      return;
-    }
     const localReply: ServiceStatefulMailboxData['reply'] = (
       terminalResult,
       failureCode,
@@ -5240,22 +5605,22 @@ export class ServiceStatefulRuntime {
       return true;
     };
     if (decoded.kind === 'spotRequest') {
-      this.validateDirectSpotFence(decoded.target);
-      this.enqueueApplicationFrame(ingress, `spot:${decoded.target.spot.spotId}`, payloadFrame!, {
-        receiveKind: ReceiveKind.SpotRequest,
-        operationKind: OperationKind.SpotRequest,
-        correlation: decoded.correlation,
-        sourceSpotId: decoded.sourceSpotId,
-        targetSpot: decoded.target.spot,
-        reply: localReply
-      });
+      this.enqueueDirectSpotMessage(ingress, decoded, payloadFrame!, localReply, pending.signal);
       return;
     }
     if (decoded.kind === 'actorRequest') {
       const current =
         decoded.boundSession === undefined
-          ? this.validateActorMessageFence(decoded.target)
+          ? this.validateActorMessageFence(
+              decoded.target,
+              ingress,
+              decoded,
+              payloadFrame,
+              localReply,
+              pending.signal
+            )
           : this.validateActorFence(decoded.target);
+      if (current === undefined) return;
       this.enqueueApplicationFrame(
         ingress,
         `actor:${current.ref.actorId}\0${current.ref.generation}`,
@@ -5424,7 +5789,6 @@ export class ServiceStatefulRuntime {
       | 'spotRequest'
       | 'actorRequest'
       | 'actorLookup'
-      | 'actorDestroy'
       | 'actorJoin'
       | 'streamBind'
       | 'streamUnbind'
@@ -5539,14 +5903,66 @@ export class ServiceStatefulRuntime {
     return actor;
   }
 
-  validateActorMessageFence(fence: ServiceActorRouteFence): ServiceActorState {
+  setActorMessageFollowResolver(resolver: (fence: ServiceActorRouteFence) => boolean): void {
+    this.actorMessageFollowResolver = resolver;
+  }
+
+  setActorJoinIngressRouter(route: ZLinkActorJoinIngressRouter): void {
+    this.actorJoinIngressRouter = route;
+  }
+
+  setRelocationRequestAdmission(resolve: ServiceRelocationRequestAdmissionResolver): void {
+    this.relocationRequestAdmission = resolve;
+  }
+
+  validateActorMessageFence(fence: ServiceActorRouteFence): Pick<ServiceActorState, 'ref'>;
+  validateActorMessageFence(
+    fence: ServiceActorRouteFence,
+    ingress: RawServiceIngressRecord,
+    record: ServiceActorMessage,
+    payloadFrame: Buffer | undefined,
+    localReply?: ServiceStatefulMailboxData['reply'],
+    signal?: AbortSignal
+  ): Pick<ServiceActorState, 'ref'> | undefined;
+  validateActorMessageFence(
+    fence: ServiceActorRouteFence,
+    ingress?: RawServiceIngressRecord,
+    record?: ServiceActorMessage,
+    payloadFrame?: Buffer,
+    localReply?: ServiceStatefulMailboxData['reply'],
+    signal?: AbortSignal
+  ): Pick<ServiceActorState, 'ref'> | undefined {
     if (
       fence.actor.nodeRid !== this.nodeRid ||
       fence.targetNodeGeneration !== this.nodeGeneration
     ) {
       throw new ServiceStaleGenerationError('actor', fence.actor.actorId);
     }
+    if (
+      record?.kind === 'actorRequest' &&
+      record.messageFollowHopCount === 0 &&
+      ingress !== undefined
+    ) {
+      const admission = this.relocationRequestAdmission?.({ kind: 'actor', target: fence });
+      if (
+        admission?.kind === 'actor' &&
+        this.routeTemporaryActorMessage(
+          admission.route,
+          ingress,
+          record,
+          payloadFrame!,
+          localReply,
+          signal
+        )
+      )
+        return undefined;
+    }
     const actor = this.registry.actor(fence.actor.actorId);
+    if (
+      (actor === undefined || actor.ref.generation === fence.actor.generation) &&
+      this.actorMessageFollowResolver?.(fence) === true
+    )
+      return { ref: fence.actor };
     if (actor === undefined) {
       throw createInternalFrameworkException(
         ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
@@ -5557,9 +5973,260 @@ export class ServiceStatefulRuntime {
       actor.ref.generation === fence.actor.generation &&
       actor.authorityOwnerGeneration !== fence.authorityOwnerGeneration
     ) {
+      if (
+        fence.authorityOwnerGeneration > actor.authorityOwnerGeneration &&
+        ingress !== undefined &&
+        record !== undefined
+      ) {
+        this.routeNewerActorMessage(
+          ingress,
+          record,
+          payloadFrame!,
+          actor.authorityOwnerGeneration,
+          localReply
+        );
+        return undefined;
+      }
       throw new ServiceStaleGenerationError('actor', fence.actor.actorId);
     }
     return actor;
+  }
+
+  private routeNewerActorMessage(
+    ingress: RawServiceIngressRecord,
+    record: ServiceActorMessage,
+    payloadFrame: Buffer,
+    localAuthorityOwnerGeneration: bigint,
+    localReply: ServiceStatefulMailboxData['reply']
+  ): void {
+    if (
+      this.actorJoinIngressRouter !== undefined &&
+      this.routeTemporaryActorMessage(
+        this.actorJoinIngressRouter,
+        ingress,
+        record,
+        payloadFrame,
+        localReply
+      )
+    ) {
+      ingress.onAdmitted?.();
+      return;
+    }
+
+    const fence = record.target;
+    const request = record.kind === 'actorRequest';
+    const error = new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.InvalidOperation,
+      `Actor '${fence.actor.actorId}' received authority generation ${fence.authorityOwnerGeneration} with local generation ${localAuthorityOwnerGeneration} and no target temporary queue.`
+    );
+    const reporter = this.dispatchErrors;
+    if (reporter?.captureEnabled() === true) {
+      const flowEnabled = reporter.flow.flowCreationEnabled();
+      const headerBytes = decodeMultipartApplicationParts(payloadFrame, copyPayloadBytes).at(0);
+      const header =
+        headerBytes === undefined ? undefined : decodeStreamHeader(headerBytes, flowEnabled);
+      const flow = createInboundFlow(header?.flowId, header?.flowOrigin, flowEnabled, undefined);
+      reporter.report({
+        surface: ZLinkDispatchErrorSurface.SpotActor,
+        messageKind: request
+          ? ZLinkDispatchMessageKind.ActorRequest
+          : ZLinkDispatchMessageKind.ActorSend,
+        reason: ZLinkDispatchErrorReason.StaleTarget,
+        action: request ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop,
+        meshName: this.dispatchErrorMeshName,
+        sourceRid: ingress.sourceRoutingId,
+        actorId: fence.actor.actorId,
+        packetName: header?.name,
+        correlationId: header?.correlationId ?? record.correlation?.toString(),
+        flowId: flow?.flowId,
+        flowOrigin: flow?.flowOrigin,
+        error
+      });
+    }
+    if (request) throw error;
+  }
+
+  private routeTemporaryActorMessage(
+    route: ServiceRelocationActorIngressRouter,
+    ingress: RawServiceIngressRecord,
+    record: ServiceActorMessage,
+    payloadFrame: Buffer,
+    localReply: ServiceStatefulMailboxData['reply'],
+    localSignal?: AbortSignal
+  ): boolean {
+    const fence = record.target;
+    const request = record.kind === 'actorRequest';
+    const parts = decodeMultipartApplicationParts(payloadFrame, copyPayloadBytes);
+    const retainedSource: RawServiceIngressRecord = {
+      command: ingress.command,
+      flags: ingress.flags,
+      sourceRoutingId: ingress.sourceRoutingId,
+      sourceNodeGeneration: ingress.sourceNodeGeneration,
+      sourceRoute: ingress.sourceRoute,
+      requestSequence: ingress.requestSequence,
+      requestSource: ingress.requestSource,
+      reply: ingress.reply,
+      parts: []
+    };
+    const reply = request
+      ? (localReply ?? this.replyPort(retainedSource, record.correlation))
+      : undefined;
+    const reject = (error: unknown): void => {
+      if (reply === undefined) return;
+      const terminal = failure(error);
+      reply(terminal.terminalResult, terminal.failureCode);
+      if (
+        route !== this.actorJoinIngressRouter &&
+        error instanceof Error &&
+        error.cause !== undefined
+      ) {
+        this.reportRelocationAdmissionError(ingress, error.cause, {
+          id: fence.actor.actorId,
+          header: parts[0]
+        });
+      }
+    };
+    return route(
+      ingress.sourceRoutingId === this.nodeRid ? 'local' : 'remote',
+      {
+        get requestSource() {
+          return retainedSource.requestSource;
+        },
+        target: fence,
+        sourceNodeRid: ingress.sourceRoutingId,
+        originalOperation: record.operation,
+        originalReplyRouteId: record.correlation ?? 0n
+      },
+      parts,
+      reply === undefined
+        ? undefined
+        : (replyParts) => {
+            reply(RequestResult.Ok, 0, {
+              packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+              contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
+              payload: encodeMultipartPayload(replyParts)
+            });
+          },
+      reject,
+      async (signal) => {
+        await this.acceptRequestSource(retainedSource, localSignal ?? signal);
+      },
+      ingress.onAdmitted,
+      localSignal
+    );
+  }
+
+  private enqueueDirectSpotMessage(
+    ingress: RawServiceIngressRecord,
+    wire: Extract<ServiceStatefulWireRecord, { readonly kind: 'spotSend' | 'spotRequest' }>,
+    payloadFrame: Buffer,
+    localReply?: ServiceStatefulMailboxData['reply'],
+    signal?: AbortSignal
+  ): RawServicePumpResult {
+    const request = wire.kind === 'spotRequest';
+    const reply = localReply ?? (request ? this.replyPort(ingress, wire.correlation) : undefined);
+    const admission =
+      request && wire.messageFollowHopCount === 0
+        ? this.relocationRequestAdmission?.({ kind: 'spot', target: wire.target })
+        : undefined;
+    let resolveConfirmation!: (accepted: boolean) => void;
+    const confirmation =
+      admission?.kind === 'spot'
+        ? new Promise<boolean>((resolve) => {
+            resolveConfirmation = resolve;
+          })
+        : undefined;
+    let target = wire.target;
+    if (confirmation === undefined) {
+      if (localReply !== undefined) {
+        const current = this.acceptLocalSpotAuthority(target);
+        if (current === undefined) {
+          const result = internalFrameworkWireReply(
+            ZLinkFrameworkInternalErrorKind.ActorLocationStale
+          );
+          localReply(result.terminalResult, result.failureCode);
+          return 'infrastructure';
+        }
+        target = current;
+      }
+      this.validateDirectSpotFence(target);
+    }
+    const queued = this.enqueueApplicationFrame(
+      ingress,
+      `spot:${target.spot.spotId}`,
+      payloadFrame,
+      {
+        receiveKind: request ? ReceiveKind.SpotRequest : ReceiveKind.SpotSend,
+        operationKind: request ? OperationKind.SpotRequest : 0,
+        ...(wire.correlation === undefined ? {} : { correlation: wire.correlation }),
+        sourceSpotId: wire.sourceSpotId,
+        targetSpot: target.spot,
+        reply,
+        ...(admission?.kind === 'spot' && confirmation !== undefined
+          ? {
+              spotTargetAdmission: {
+                activation: admission.activation,
+                confirmed: confirmation
+              }
+            }
+          : {})
+      }
+    );
+    if (admission?.kind === 'spot' && confirmation !== undefined && queued === 'application') {
+      const reject = (error?: unknown): false => {
+        const terminal =
+          localReply === undefined
+            ? internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.SpotGenerationStale)
+            : internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.RequestTargetNotFound);
+        reply?.(terminal.terminalResult, terminal.failureCode);
+        if (error !== undefined) this.reportRelocationAdmissionError(ingress, error);
+        return false;
+      };
+      void Promise.resolve()
+        .then(async () => {
+          if (!(await admission.confirm(signal))) return reject();
+          await this.acceptRequestSource(ingress, signal);
+          signal?.throwIfAborted();
+          ingress.onAdmitted?.();
+          return true;
+        })
+        .catch(reject)
+        .then(resolveConfirmation);
+    }
+    return queued;
+  }
+
+  private reportRelocationAdmissionError(
+    ingress: RawServiceIngressRecord,
+    error: unknown,
+    actor?: { readonly id: string; readonly header?: Buffer }
+  ): void {
+    const reporter = this.dispatchErrors;
+    if (reporter?.captureEnabled() !== true) return;
+    const flowEnabled = reporter.flow.flowCreationEnabled();
+    const header =
+      actor?.header === undefined ? undefined : decodeStreamHeader(actor.header, flowEnabled);
+    const flow = createInboundFlow(header?.flowId, header?.flowOrigin, flowEnabled, undefined);
+    reporter.report({
+      surface:
+        actor === undefined
+          ? ZLinkDispatchErrorSurface.SpotRoute
+          : ZLinkDispatchErrorSurface.SpotActor,
+      messageKind:
+        actor === undefined
+          ? ZLinkDispatchMessageKind.Request
+          : ZLinkDispatchMessageKind.ActorRequest,
+      reason: ZLinkDispatchErrorReason.StaleTarget,
+      action: ZLinkDispatchErrorAction.ReplyError,
+      sourceRid: ingress.sourceRoutingId,
+      meshName: this.dispatchErrorMeshName,
+      actorId: actor?.id,
+      packetName: header?.name,
+      correlationId: header?.correlationId,
+      flowId: flow?.flowId,
+      flowOrigin: flow?.flowOrigin,
+      error
+    });
   }
 
   private validateSpotFence(fence: ServiceSpotRouteFence): ServiceSpotState {
@@ -5630,26 +6297,48 @@ export class ServiceStatefulRuntime {
     return spot;
   }
 
-  private holdOrRelaySpotMessage(
-    ingress: RawServiceIngressRecord,
-    wire: Extract<ServiceStatefulWireRecord, { readonly kind: 'spotSend' | 'spotRequest' }>
-  ): RawServicePumpResult | undefined {
-    const state = this.spotMessageFollow.get(spotKey(wire.target.spot));
-    if (state === undefined || !sameDirectSpotRouteIdentity(state.source, wire.target)) {
+  private findSpotMessageFollow(
+    source: ServiceSpotRouteFence,
+    objectKind?: ServiceSpotMessageFollowState['objectKind']
+  ): ServiceSpotMessageFollowState | null | undefined {
+    const state = this.spotMessageFollow.get(spotKey(source.spot));
+    if (
+      state === undefined ||
+      (objectKind !== undefined && state.objectKind !== objectKind) ||
+      !sameDirectSpotRouteIdentity(state.source, source)
+    ) {
       return undefined;
     }
     if (state.expiresAtMs !== undefined && state.expiresAtMs <= performance.now()) {
       this.failExpiredSpotMessageFollow(state);
-      return undefined;
+      return null;
     }
+    return state;
+  }
+
+  private holdOrRelaySpotMessage(
+    ingress: RawServiceIngressRecord,
+    wire: ServiceSpotMessageFollowWire,
+    localReply?: ServiceSpotMessageFollowRecord['localReply']
+  ): RawServicePumpResult | undefined {
+    const instance = wire.kind === 'instanceSpot';
+    const state = this.findSpotMessageFollow(
+      instance ? instanceRouteAsDirectRoute(wire.route) : wire.target,
+      instance ? 'instanceSpot' : undefined
+    );
+    if (state == null) return undefined;
+    if (instance) this.validateInstanceIngress(ingress, wire);
     const bytes = ingress.parts.reduce((sum, part) => sum + part.byteLength, 0);
+    const retained = shareIngressOwnership(ingress);
     state.queued.push({
-      ingress: shareIngressOwnership(ingress),
+      ingress: instance ? { ...retained, onAdmitted: undefined } : retained,
       wire,
+      localReply,
       bytes
     });
     state.queuedCount += 1;
     state.queuedBytes += bytes;
+    if (instance) ingress.onAdmitted?.();
     if (state.target !== undefined) void this.drainSpotMessageFollow(state);
     return 'application';
   }
@@ -5658,6 +6347,16 @@ export class ServiceStatefulRuntime {
     retained: ServiceSpotMessageFollowRecord
   ): RawServicePumpResult {
     const { ingress, wire } = retained;
+    if (wire.kind === 'instanceSpot') {
+      const metadata = (ingress.flags & M6bServiceWireFlag.metadata) !== 0;
+      return this.enqueueInstanceSpot(
+        ingress,
+        wire,
+        ingress.parts[metadata ? 2 : 1]!,
+        metadata ? ingress.parts[1] : undefined,
+        retained.localReply
+      );
+    }
     this.validateDirectSpotFence(wire.target);
     return this.enqueueApplicationFrame(
       ingress,
@@ -5678,37 +6377,79 @@ export class ServiceStatefulRuntime {
     if (state.draining || state.target === undefined) return;
     state.draining = true;
     try {
-      while (state.queuedCount > 0 && this.spotMessageFollow.get(state.seal.key) === state) {
-        if (state.expiresAtMs === undefined || state.expiresAtMs <= performance.now()) {
-          this.failExpiredSpotMessageFollow(state);
-          return;
-        }
+      while (state.queuedCount > 0 && this.findSpotMessageFollow(state.source) === state) {
         const current = this.peekSpotMessageFollow(state)!;
         try {
           const metadata =
             (current.ingress.parts[0]![SERVICE_WIRE_FLAGS_OFFSET]! &
               M6bServiceWireFlag.metadata) !==
             0;
+          const { wire } = current;
+          const correlation = statefulCorrelation(wire);
+          const metadataFrame = metadata ? current.ingress.parts[1] : undefined;
+          const payloadFrame = current.ingress.parts[metadata ? 2 : 1]!;
+          if (wire.kind === 'instanceSpot' && wire.operationKind === 'send') {
+            await this.relayInstanceSpotOneWay(wire, state.target, 0, payloadFrame, metadataFrame);
+            continue;
+          }
+          const hop = nextSpotMessageFollowHop(
+            wire.kind === 'instanceSpot' ? 0 : wire.messageFollowHopCount
+          );
+          if (hop === undefined) {
+            if (correlation !== undefined) {
+              const result = failure(
+                new ServiceStaleGenerationError('spot', state.source.spot.spotId)
+              );
+              (current.localReply ?? this.replyPort(current.ingress, correlation))(
+                result.terminalResult,
+                result.failureCode
+              );
+            }
+            continue;
+          }
+          const header =
+            wire.kind === 'instanceSpot'
+              ? encodeInstanceSpotHeader(
+                  {
+                    targetNodeRid: state.target.targetNodeRid,
+                    targetNodeGeneration: state.target.targetNodeGeneration,
+                    targetSpotId: state.target.spot.spotId,
+                    objectGeneration: state.target.spot.generation,
+                    ownerId: state.target.ownerId!,
+                    authorityOwnerGeneration: state.target.authorityOwnerGeneration,
+                    leaseGeneration: state.target.ownerLeaseGeneration,
+                    storeVersion: state.target.storeVersion
+                  },
+                  this.nodeGeneration,
+                  this.nodeRid,
+                  wire.sourceSpotId,
+                  wire.operationKind,
+                  wire.operation,
+                  wire.replyRouteId,
+                  metadata,
+                  wire.instanceIntent
+                )
+              : encodeSpotHeader(
+                  wire.kind,
+                  wire.sourceSpotId,
+                  state.target,
+                  correlation,
+                  wire.operation,
+                  hop,
+                  metadataFrame
+                );
           const parts = [
-            encodeSpotHeader(
-              current.wire.kind,
-              current.wire.sourceSpotId,
-              state.target,
-              current.wire.correlation,
-              current.wire.operation,
-              current.wire.messageFollowHopCount + 1,
-              metadata ? current.ingress.parts[1] : undefined
-            ),
-            ...(metadata ? [current.ingress.parts[1]!] : []),
-            current.ingress.parts[metadata ? 2 : 1]!
+            header,
+            ...(metadataFrame === undefined ? [] : [metadataFrame]),
+            payloadFrame
           ];
-          if (current.wire.kind === 'spotSend') {
+          if (correlation === undefined) {
             if (!(await this.raw.sendService(state.target.targetNodeRid, parts))) continue;
           } else {
             try {
               const remainingMs = Math.max(
                 1,
-                Math.min(30_000, Math.ceil(state.expiresAtMs - performance.now()))
+                Math.min(30_000, Math.ceil(state.expiresAtMs! - performance.now()))
               );
               const pending = this.raw.beginInfrastructureRequest(remainingMs);
               const reply = await requestDurableService(
@@ -5719,12 +6460,24 @@ export class ServiceStatefulRuntime {
                 'spot message follow'
               );
               pending.complete(reply);
-              this.raw.replyService(current.ingress, reply);
+              if (current.localReply === undefined) {
+                this.raw.replyService(current.ingress, reply);
+              } else {
+                const terminal = decodeStatefulReply(
+                  reply[0]!,
+                  correlation,
+                  'instanceSpotRequest',
+                  reply.length >= 2
+                );
+                current.localReply(
+                  terminal.terminalResult,
+                  terminal.failureCode,
+                  reply.length < 2 ? undefined : decodeApplicationPayload(reply[1])
+                );
+              }
             } catch (error) {
               const result = failure(error);
-              this.replyWire(
-                current.ingress,
-                current.wire.correlation!,
+              (current.localReply ?? this.replyPort(current.ingress, correlation))(
                 result.terminalResult,
                 result.failureCode
               );
@@ -5734,7 +6487,6 @@ export class ServiceStatefulRuntime {
         } finally {
           if (this.peekSpotMessageFollow(state) === current) {
             this.takeSpotMessageFollow(state);
-            state.queuedBytes -= current.bytes;
           }
         }
       }
@@ -5781,13 +6533,13 @@ export class ServiceStatefulRuntime {
     this.removeSpotMessageFollow(state);
     while (state.queuedCount > 0) {
       const current = this.peekSpotMessageFollow(state)!;
-      if (current.wire.kind === 'spotRequest') {
-        const result = failure(
-          new ServiceStaleGenerationError('spot', current.wire.target.spot.spotId)
-        );
-        this.replyWire(
-          current.ingress,
-          current.wire.correlation!,
+      const correlation = statefulCorrelation(current.wire);
+      if (current.wire.kind === 'instanceSpot' && current.wire.operationKind === 'send') {
+        const spotId = state.source.spot.spotId;
+        this.reportInstanceSpotDrop(current.wire, spotId, instanceSpotFollowUnavailable(spotId));
+      } else if (correlation !== undefined) {
+        const result = failure(new ServiceStaleGenerationError('spot', state.source.spot.spotId));
+        (current.localReply ?? this.replyPort(current.ingress, correlation))(
           result.terminalResult,
           result.failureCode
         );
@@ -5824,10 +6576,7 @@ export class ServiceStatefulRuntime {
   private takeSpotMessageFollow(state: ServiceSpotMessageFollowState): void {
     const current = this.peekSpotMessageFollow(state);
     if (current === undefined) return;
-    current.ingress.applicationJobOwner?.close();
-    state.queued[state.queuedHead] = undefined;
-    state.queuedHead += 1;
-    state.queuedCount -= 1;
+    this.releaseSpotMessageFollowRecord(state, state.queuedHead++);
     if (state.queuedCount === 0) {
       state.queued.length = 0;
       state.queuedHead = 0;
@@ -5835,6 +6584,17 @@ export class ServiceStatefulRuntime {
       state.queued.splice(0, state.queuedHead);
       state.queuedHead = 0;
     }
+  }
+
+  private releaseSpotMessageFollowRecord(
+    state: ServiceSpotMessageFollowState,
+    index: number
+  ): void {
+    const record = state.queued[index]!;
+    record.ingress.applicationJobOwner?.close();
+    state.queued[index] = undefined;
+    state.queuedCount -= 1;
+    state.queuedBytes -= record.bytes;
   }
 
   private actorFence(actor: ServiceActorRef): ServiceActorRouteFence {
@@ -5906,17 +6666,22 @@ export class ServiceStatefulRuntime {
       : undefined;
   }
 
-  private tryEntrySpotFence(targetNodeRid: string): ServiceDirectSpotRouteFence | undefined {
-    // #4461: Entry Spot G moves to the descriptor wait; keep current selection until then.
-    const targetNodeGeneration =
-      targetNodeRid === this.nodeRid
-        ? this.nodeGeneration
-        : (this.raw.peerLifecycleGeneration(targetNodeRid) ??
-          this.raw.topology.admittedPeer(targetNodeRid)?.descriptor.lifecycleGeneration);
+  /**
+   * Entry Spot owner fence: G is the target descriptor's lifecycle generation
+   * (spec 05-location-relocation/01-location-runtime). No descriptor, no fence.
+   */
+  tryEntrySpotFence(
+    targetNodeRid: string,
+    targetSpotId?: string
+  ): ServiceDirectSpotRouteFence | undefined {
+    const local = targetNodeRid === this.nodeRid;
+    const targetNodeGeneration = local
+      ? this.nodeGeneration
+      : this.raw.peerLifecycleGeneration(targetNodeRid);
     if (targetNodeGeneration === undefined) return undefined;
     return {
       spot: {
-        spotId: targetNodeRid,
+        spotId: targetSpotId ?? (local ? this.entrySpot().ref.spotId : targetNodeRid),
         generation: targetNodeGeneration
       },
       targetNodeRid,
@@ -5930,33 +6695,37 @@ export class ServiceStatefulRuntime {
   private acceptSpotAuthority(
     requested: ServiceDirectSpotRouteFence
   ): ServiceDirectSpotRouteFence | undefined {
-    const { targetNodeRid, spot, targetNodeGeneration } = requested;
-    if (targetNodeRid === this.nodeRid) {
-      const local = this.registry.spot(spot.spotId);
-      if (
-        local?.kind === 'entry' &&
-        sameSpotRef(local.ref, spot) &&
-        targetNodeGeneration === this.nodeGeneration &&
-        requested.authorityOwnerGeneration === local.authorityOwnerGeneration &&
-        isEntrySpotFence(requested)
-      ) {
-        return requested;
-      }
-      const current = this.directSpotRoutes.get(directSpotKey(spot.spotId));
-      return local !== undefined &&
-        local.state === 'ready' &&
-        targetNodeGeneration === this.nodeGeneration &&
-        current !== undefined &&
-        current.targetNodeRid === this.nodeRid &&
-        current.targetNodeGeneration === this.nodeGeneration &&
-        current.ownerLeaseGeneration === requested.ownerLeaseGeneration &&
-        (current.spot.generation !== requested.spot.generation ||
-          current.authorityOwnerGeneration === requested.authorityOwnerGeneration)
-        ? current
-        : undefined;
-    }
+    if (requested.targetNodeRid === this.nodeRid) return this.acceptLocalSpotAuthority(requested);
     this.rememberSpotRoute(requested);
-    return this.directSpotRoutes.get(directSpotKey(spot.spotId));
+    return this.directSpotRoutes.get(directSpotKey(requested.spot.spotId));
+  }
+
+  private acceptLocalSpotAuthority<T extends ServiceSpotRouteFence>(
+    requested: T
+  ): T | ServiceDirectSpotRouteFence | undefined {
+    const { spot, targetNodeGeneration } = requested;
+    const local = this.registry.spot(spot.spotId);
+    if (
+      local?.kind === 'entry' &&
+      sameSpotRef(local.ref, spot) &&
+      targetNodeGeneration === this.nodeGeneration &&
+      requested.authorityOwnerGeneration === local.authorityOwnerGeneration &&
+      isEntrySpotFence(requested)
+    ) {
+      return requested;
+    }
+    const current = this.directSpotRoutes.get(directSpotKey(spot.spotId));
+    return local !== undefined &&
+      local.state === 'ready' &&
+      targetNodeGeneration === this.nodeGeneration &&
+      current !== undefined &&
+      current.targetNodeRid === this.nodeRid &&
+      current.targetNodeGeneration === this.nodeGeneration &&
+      current.ownerLeaseGeneration === requested.ownerLeaseGeneration &&
+      (current.spot.generation !== requested.spot.generation ||
+        current.authorityOwnerGeneration === requested.authorityOwnerGeneration)
+      ? current
+      : undefined;
   }
 
   private ingressSourceGeneration(ingress: RawServiceIngressRecord): bigint {
@@ -6045,7 +6814,6 @@ export class ServiceStatefulRuntime {
 
 function isEntrySpotFence(fence: ServiceSpotRouteFence): boolean {
   return (
-    fence.spot.spotId === fence.targetNodeRid &&
     fence.spot.generation === fence.targetNodeGeneration &&
     fence.authorityOwnerGeneration === fence.targetNodeGeneration &&
     fence.ownerLeaseGeneration === fence.targetNodeGeneration
@@ -6147,6 +6915,13 @@ function activationRefused(): ZLinkFrameworkException {
     ZLinkFrameworkErrorKind.Unavailable,
     'Instance cold activation authority was refused.'
   );
+}
+
+function localSubmitFailure(error: unknown): number {
+  if (isZLinkBackendResultError(error) && error.operation === 'submit') {
+    return error.result;
+  }
+  throw error;
 }
 
 function failure(error: unknown): ServiceStatefulResult {
@@ -6333,6 +7108,7 @@ function requireApplicationJobOwner(
 }
 
 function statefulCorrelation(record: ServiceStatefulWireRecord): bigint | undefined {
+  if (record.kind === 'actorDestroy') return undefined;
   if ('correlation' in record) return record.correlation;
   return record.kind === 'instanceSpot' && record.operationKind === 'request'
     ? record.replyRouteId
@@ -6400,6 +7176,41 @@ function matchesExpectedDirectSpotRoute(
   return expected === null
     ? current === undefined
     : current !== undefined && sameDirectSpotRoute(current, expected);
+}
+
+function nextSpotMessageFollowHop(hop: number): number | undefined {
+  return hop < 8 ? hop + 1 : undefined;
+}
+
+function instanceSpotFollowUnavailable(spotId: string): ZLinkFrameworkException {
+  return createInternalFrameworkException(
+    ZLinkFrameworkInternalErrorKind.SpotMoving,
+    `Instance Spot '${spotId}' has no available Message Follow route.`
+  );
+}
+
+export function instanceRouteFromAuthority(
+  spotId: string,
+  authority: Pick<
+    ZLinkAuthoritySnapshot,
+    | 'allocation'
+    | 'objectGeneration'
+    | 'authorityOwnerGeneration'
+    | 'ownerId'
+    | 'ownerLeaseGeneration'
+    | 'storeVersion'
+  >
+): ServiceInstanceRouteFence {
+  return {
+    targetSpotId: spotId,
+    objectGeneration: authority.objectGeneration,
+    targetNodeRid: String(authority.allocation.descriptor.rid),
+    targetNodeGeneration: authority.allocation.descriptorLifecycleGeneration,
+    ownerId: authority.ownerId,
+    authorityOwnerGeneration: authority.authorityOwnerGeneration,
+    leaseGeneration: authority.ownerLeaseGeneration,
+    storeVersion: authority.storeVersion.value
+  };
 }
 
 function instanceRouteAsDirectRoute(route: ServiceInstanceRouteFence): ServiceDirectSpotRouteFence {
@@ -6601,6 +7412,7 @@ function acceptsStatefulIngress(command: number): boolean {
   // fall through to RawServiceMeshRuntime's relocation ingress instead of
   // being decoded as stateful actor/spot work.
   if (
+    command === M6bServiceWireCommand.actorLeft ||
     command === M6bServiceWireCommand.relocationReady ||
     command === M6bServiceWireCommand.relocationData ||
     command === M6bServiceWireCommand.replyRelay ||
@@ -6615,6 +7427,7 @@ function acceptsStatefulIngress(command: number): boolean {
       command !== M6bServiceWireCommand.userSpotClose &&
       command !== M6bServiceWireCommand.actorCreate &&
       command !== M6bServiceWireCommand.messageFollow &&
+      command !== M6bServiceWireCommand.instanceSpotFollow &&
       command !== M6bServiceWireCommand.boundSessionReplaced &&
       command !== M6bServiceWireCommand.boundSessionClose)
   ) {

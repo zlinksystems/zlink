@@ -37,6 +37,11 @@ between them and state changes reach the client in real time.
 The shape they share is that server processes for each role talk in typed
 messages, and the client receives state changes over a real-time connection.
 
+A session node manages client sessions. A play node hosts Spots for roles such as zones,
+dungeon instances, tables, and matches. An api node receives and handles requests like an
+ordinary HTTP server. Examples include matchmaking and reading or writing Actor data in a database.
+When a play node calls the api node over a ZLink [ClientServer Channel](../../../common/spec/server/02-channel-transport/03-client-server-channel.en.md), the play node acts as the Client and the api node as the Server.
+
 <iframe class="zlink-diagram" src="/common/diagrams/guide-topology-en.html"
         title="Servers for each role talk in typed messages and the client receives over STREAM" style="width:100%;border:0"></iframe>
 <p><a href="/common/diagrams/guide-topology-en.html" target="_blank">↗ Open larger</a></p>
@@ -151,18 +156,19 @@ endpoints and real-time connections run in the same process.
 | 20 | [How STREAM Works](38-stream-boundary.en.md) | Startup checks, error ownership, reply tokens, execution mode |
 | 21 | [How Session Binding Works](39-session-binding.en.md) | How many bindings, route refresh, disconnect, failures |
 | 22 | [Operations and Lifecycle](12-operations.en.md) | Runtime metrics, relocate, drain, readiness wiring |
-| 23 | [Options](16-options.en.md) | The options, their defaults, and when to change them |
-| 24 | [Picking a Sample](14-samples.en.md) | Choosing which sample to read first and how to run it |
-| 25 | [Reading Along: Bingo](50-bingo.en.md) | Authentication, matching, rooms, timers, multicast and cleanup in code order |
-| 26 | [Reading Along: TicTacToe](51-tictactoe.en.md) | Manual connection and registration, an Actor join onto another node |
-| 27 | [Reading Along: SupportChat](52-supportchat.en.md) | Several Actors on one session, metadata relay, the idle timer |
-| 28 | [Reading Along: DeliveryDispatch](53-deliverydispatch.en.md) | One-way sends, deadline records and reassignment, customer pushes |
-| 29 | [Reading Along: ShoppingMall](54-shoppingmall.en.md) | The owner Instance Spot, replay, next step and expected version |
-| 30 | [Reading Along: GameQuest](55-gamequest.en.md) | A per-player owner, best-effort pushes and reconciliation |
-| 31 | [Reading Along: ZoneWorld](56-zoneworld.en.md) | Capacity placement, boundary joins and relocation, fanout and observation |
-| 32 | [E2E Testing](15-e2e-testing.en.md) | Verifying the whole system with the client library |
-| 33 | [Key Type Index](13-interface-catalog.en.md) | The contract interfaces indexed by their verification code |
-| 34 | [Monitoring](26-monitoring.en.md) | Awaiting rewrite — status snapshots and diagnostics |
+| 23 | [Login Bursts and Admission Limits](40-login-admission.en.md) | Choose authentication concurrency and wait caps from backend throughput |
+| 24 | [Options](16-options.en.md) | The options, their defaults, and when to change them |
+| 25 | [Picking a Sample](14-samples.en.md) | Choosing which sample to read first and how to run it |
+| 26 | [Reading Along: Bingo](50-bingo.en.md) | Authentication, matching, rooms, timers, multicast and cleanup in code order |
+| 27 | [Reading Along: TicTacToe](51-tictactoe.en.md) | Manual connection and registration, an Actor join onto another node |
+| 28 | [Reading Along: SupportChat](52-supportchat.en.md) | Several Actors on one session, metadata relay, the idle timer |
+| 29 | [Reading Along: DeliveryDispatch](53-deliverydispatch.en.md) | One-way sends, deadline records and reassignment, customer pushes |
+| 30 | [Reading Along: ShoppingMall](54-shoppingmall.en.md) | The owner Instance Spot, replay, next step and expected version |
+| 31 | [Reading Along: GameQuest](55-gamequest.en.md) | A per-player owner, best-effort pushes and reconciliation |
+| 32 | [Reading Along: ZoneWorld](56-zoneworld.en.md) | Capacity placement, boundary joins and relocation, fanout and observation |
+| 33 | [E2E Testing](15-e2e-testing.en.md) | Verifying the whole system with the client library |
+| 34 | [Key Type Index](13-interface-catalog.en.md) | The contract interfaces indexed by their verification code |
+| 35 | [Monitoring](26-monitoring.en.md) | Awaiting rewrite — status snapshots and diagnostics |
 
 The file number identifies the same chapter regardless of language. This table owns the
 reading order.

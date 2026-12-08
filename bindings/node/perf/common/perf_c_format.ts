@@ -15,8 +15,12 @@ function resolveLatencyTriplet(latency, latencyP95, latencyP99) {
   return [mean, p95, p99];
 }
 
+function isInvalidMetric(value) {
+  return typeof value === 'string' && value.startsWith('invalid:');
+}
+
 function fixed(value, decimals, width) {
-  const text = Number(value).toFixed(decimals);
+  const text = isInvalidMetric(value) ? value : Number(value).toFixed(decimals);
   return width > 0 ? text.padStart(width) : text;
 }
 
@@ -31,6 +35,7 @@ function padEnd(value, width) {
 module.exports = {
   resolveLatencyTriplet,
   fixed,
+  isInvalidMetric,
   padStart,
   padEnd
 };

@@ -88,12 +88,8 @@ class play_route_readiness_service_t final : public hosted_service_t
                                 node_name = _node_name,
                                 expected_peer = _expected_peer] () mutable {
             while (!state->stopping.load (std::memory_order_acquire)) {
-                try {
-                    report_if_ready (
-                      state, *host, node_name, expected_peer, runtime->snapshot (mesh_name));
-                }
-                catch (...) {
-                }
+                report_if_ready (
+                  state, *host, node_name, expected_peer, *runtime->snapshot (mesh_name));
                 if (state->reported.load (std::memory_order_acquire))
                     return;
                 std::this_thread::sleep_for (std::chrono::milliseconds (50));
@@ -269,12 +265,8 @@ class api_spot_route_readiness_service_t final : public hosted_service_t
                                 node_name = _node_name,
                                 target_rids = _target_rids] () mutable {
             while (!state->stopping.load (std::memory_order_acquire)) {
-                try {
-                    report_if_ready (
-                      state, node_name, mesh_name, target_rids, runtime->snapshot (mesh_name));
-                }
-                catch (...) {
-                }
+                report_if_ready (
+                  state, node_name, mesh_name, target_rids, *runtime->snapshot (mesh_name));
                 if (state->reported.load (std::memory_order_acquire))
                     return;
                 std::this_thread::sleep_for (std::chrono::milliseconds (50));

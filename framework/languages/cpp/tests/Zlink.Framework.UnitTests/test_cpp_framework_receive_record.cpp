@@ -654,6 +654,38 @@ TEST_F (ReceiveRecord, CloseDuringRotationKeepsLeaseAndRejectsLaterReply)
     (void) target.mailbox ().release (*claim);
 }
 
+TEST_F (ReceiveRecord, InstanceSpotFollowRejectsInvalidHopsAndReservedCommands)
+{
+    const auto remote = target.topology ().local_descriptor ();
+    wire::instance_spot_activation_header_t original;
+    original.source_node_routing_id = {'o', 'r', 'i', 'g', 'i', 'n'};
+    original.source_node_generation = 17;
+    const auto head = wire::encode_instance_spot_follow_header (
+      original, {"room", 7, remote.node_routing_id, remote.lifecycle_generation, 12, 5}, 1);
+    const auto hop_offset = wire::prefix_size + 3 * sizeof (std::uint64_t) + 1
+                            + original.source_node_routing_id.size () + 1;
+    ASSERT_EQ (head[hop_offset], 1);
+    const auto port = mesh::raw_mesh_node_owner_test_access_t::lease (source);
+    const auto body = wire::encode_application_payload (payload ());
+    for (const auto value : {0, 9, 56, 255}) {
+        auto invalid = head;
+        invalid[value < 56 ? hop_offset : 3] = static_cast<std::uint8_t> (value);
+        ASSERT_TRUE (port->send (remote.node_routing_id, {invalid, body}).result ().value ());
+        const auto turn = target.begin_receive_turn ();
+        EXPECT_EQ (target.receive_next (turn, now ()),
+                   mesh::raw_mesh_pump_result_t::protocol_error);
+    }
+    EXPECT_EQ (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::infrastructure),
+               0u);
+    EXPECT_EQ (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application),
+               0u);
+    ASSERT_TRUE (port->send (remote.node_routing_id, {head, body}).result ().value ());
+    const auto turn = target.begin_receive_turn ();
+    EXPECT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::infrastructure);
+    EXPECT_EQ (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::infrastructure),
+               1u);
+}
+
 TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
 {
     const auto good_header = wire::encode_node_request_header (17);

@@ -325,7 +325,7 @@ main() {
     CURRENT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) \
         || die 1 "Git 저장소 안에서 실행해야 합니다."
     CONTROL_ROOT=$(git -C "$CURRENT_ROOT" worktree list --porcelain \
-        | awk '$1 == "worktree" { print substr($0, index($0, " ") + 1); exit }')
+        | awk '$1 == "worktree" && !found++ { print substr($0, index($0, " ") + 1) }')
     [[ -n "$CONTROL_ROOT" ]] || die 1 "기본 worktree를 찾지 못했습니다."
     select_main_ref
     load_active_worktrees

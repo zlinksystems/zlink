@@ -182,7 +182,7 @@ record마다 한 번 호출한다. 검사 실패 시 operation이 held part를 �
 
 ### 일반 socket의 submit 결과
 
-Native 입력 슬롯의 소비는 [Core whole-message send](../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission)가 소유한다. Binding은 호출 전 staging record로 재제출을 준비한다.
+Native 입력 슬롯의 소비는 [Core whole-message send](../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission)가 소유한다. Binding은 [Submit 결과 투영](README.ko.md#submit-result-projection)의 staging record로 재제출을 준비한다.
 
 | 결과 | Message 상태 | Application의 다음 동작 |
 |---|---|---|
@@ -196,12 +196,12 @@ Binding이 exception, result enum 또는 `Result` 타입 중 무엇을 사용하
 
 ### STREAM backpressure
 
-STREAM backpressure 뒤 binding의 재제출은 [Submit 결과 투영](README.ko.md#submit-result-projection)의 호출 전 staging record를 사용한다. Native 입력 슬롯의 소비는 [Core whole-message send](../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission)를 따른다.
+STREAM backpressure 뒤 binding의 재제출은 [Submit 결과 투영](README.ko.md#submit-result-projection)의 staging record를 사용한다. Native 입력 슬롯의 소비는 [Core whole-message send](../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission)를 따른다.
 
 ### Multipart submit
 
 Multipart는 [Whole-message API 사용 의무](README.ko.md#whole-message-api-사용-의무-required)에 따라
-모든 part를 한 배열로 한 번 제출한다. 재제출에는 호출 전에 보관한 record 전체를 사용한다. Native 입력 슬롯의 소비는 [Core whole-message send](../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission)를 따른다.
+모든 part를 한 배열로 한 번 제출한다. 재제출에는 [Submit 결과 투영](README.ko.md#submit-result-projection)의 staging record 전체를 사용한다. Native 입력 슬롯의 소비는 [Core whole-message send](../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission)를 따른다.
 
 ## 수신과 전달
 
@@ -448,7 +448,7 @@ body option은 native relay와 managed 처리의 서로 다른 사용 방식이 
 4. Builder가 입력을 받아들이기 전 validation 실패 뒤에는 원본 `Message`를 다시 사용할
    수 있다.
 5. Held 상태에서 submit preflight가 실패하면 operation이 모든 입력을 닫는다.
-6. STREAM의 `DONTWAIT` backpressure 뒤에는 호출 전 staging record로 다시 제출한다.
+6. STREAM의 `DONTWAIT` backpressure 뒤에는 staging record로 다시 제출한다.
 7. `Copy`(ref-count 공유)로 만든 source와 copy 중 하나를 보내도 다른 하나는 계속
    owned 상태이며, 각자 독립적으로 닫을 수 있다(refcount 관찰).
 8. Builder가 각 payload를 받아 held 상태로 전환한 뒤 multipart 전송에 실패하면
@@ -504,6 +504,6 @@ allocation/copy 계측과 source-level boundary test는 원인을 확인하는 �
 종료하는 동작도 없다.
 
 이 초안은 기본 builder가 입력을 held 상태로 바꾸고 consumed 또는 closed 객체의 접근
-오류를 공통으로 강제한다. STREAM backpressure에서는 호출 전 staging record로 재제출하며, held part를 정리하는
+오류를 공통으로 강제한다. STREAM backpressure에서는 staging record로 재제출하며, held part를 정리하는
 deterministic builder 종료 동작도 요구한다. Builder ownership 전환을 구현하기 전에는 해당 정책과 언어별 exact interface를
 함께 개정해야 한다.

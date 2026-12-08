@@ -7,7 +7,7 @@ title: "Service Wire Schema Dialect"
 [Channel·Transport topic table of contents](README.en.md) · [Spec table of contents](../README.en.md) · [Previous: 06. Service Wire Protocol](06-wire-protocol.en.md)
 
 > **What this chapter answers** — how to read
-> `framework/runtime/protocol/service-wire-v1.schema.json`: what each top-level key declares, how
+> `framework/runtime/wire/schema/service-wire-v1.schema.json`: what each top-level key declares, how
 > the ten `types[].kind` values lay out bytes, and when and how encoders and decoders evaluate
 > keywords such as `$ref`, `$bound`, `when`, and `constraints`.
 >

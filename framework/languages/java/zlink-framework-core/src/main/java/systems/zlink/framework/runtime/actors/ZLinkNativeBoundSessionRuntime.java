@@ -88,12 +88,6 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
                 metadataPolicy);
     }
 
-    CompletionStage<Void> sendFrame(byte[] frameBytes) {
-        ZLinkBackendActorRef currentActorRef = currentActorRef();
-        Message frame = Message.from(frameBytes);
-        return submitBoundSessionFrame(spotNode, currentActorRef, frame).thenApply(ignored -> null);
-    }
-
     @Override
     public CompletionStage<Void> disconnect() {
         return actorRuntime.closeNativeSessionBinding(actor, spotNode, timeout);
@@ -102,10 +96,6 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
     @Override
     public CompletionStage<Void> disconnectForDestroy() {
         return actorRuntime.closeNativeSessionBindingForDestroy(actor, spotNode, timeout);
-    }
-
-    private ZLinkBackendActorRef currentActorRef() {
-        return actorRuntime.actorRef(actor);
     }
 
     private record SendCall(
@@ -168,6 +158,13 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
         }
 
         @Override
+        public ZLinkBoundSessionSendCall unreliable(int channel) {
+            return new SendCall(
+                    spotNode, actorRuntime, actor, sourceNodeRid, sourceSessionRid, payload,
+                    options.withUnreliableChannel(channel), metadataPolicy, submitGate);
+        }
+
+        @Override
         public CompletionStage<Void> submit() {
             CompletionStage<Void> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate);
             if (duplicate != null) {
@@ -183,13 +180,13 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
                     message.close();
                 }
                 Message frame = Message.from(frameBytes);
-                return submitBoundSessionFrame(spotNode, currentActorRef, frame);
+                return submitBoundSessionFrame(spotNode, currentActorRef, frame, options.unreliableChannel());
             }
         }
     }
 
     private static CompletionStage<Void> submitBoundSessionFrame(
-            ZLinkInternalSpotNode spotNode, ZLinkBackendActorRef actorRef, Message frame) {
+            ZLinkInternalSpotNode spotNode, ZLinkBackendActorRef actorRef, Message frame, int channel) {
         if (spotNode.hasRemoteActorBoundSessionRoute(actorRef)) {
             CompletionStage<Void> submission;
             try {
@@ -208,7 +205,9 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
         }
         CompletionStage<Void> submission;
         try {
-            submission = spotNode.sendLocalActorBoundSessionAsync(actorRef, List.of(frame));
+            submission = channel < 0
+                    ? spotNode.sendLocalActorBoundSessionAsync(actorRef, List.of(frame))
+                    : spotNode.sendLocalActorBoundSessionAsync(actorRef, List.of(frame), channel);
         } catch (RuntimeException failure) {
             frame.close();
             return CompletableFuture.failedFuture(failure);

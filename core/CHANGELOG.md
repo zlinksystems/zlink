@@ -12,6 +12,49 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.29.0]
+
+### Fixed
+
+- When `zlink_close` races `zlink_request` or a ROUTER `zlink_reply` on the same socket, the outcome is now one of the two the socket spec defines: if the call is admitted first, `zlink_close` returns `ZLINK_CLOSE_BUSY` (`EBUSY`); if close is accepted first, the call returns `ZLINK_SUBMIT_TERMINATED` with `ESHUTDOWN`. Before, a racing reply could return `ZLINK_SUBMIT_NOT_FOUND`/`ENOENT` and a racing request could return `ZLINK_SUBMIT_OK` with completion id 0. ROUTER request-reply control calls take the same admission first (#6716; `35adc70082`).
+- `zlink_proxy` now returns an error result with `errno` set to `ESHUTDOWN` when its frontend or backend socket is closed. Before, it kept running, and with both sockets closed it spun in a busy loop (#6720; `43c42a003e`).
+- After `zlink_close` is accepted, `zlink_recv` and the other receive calls return `ZLINK_RECV_INVALID_STATE` with `ESHUTDOWN`, and a receive blocked on the socket wakes up with that result. Before, a buffered record could still be returned with `OK`, a call could return `NO_DATA`/`EAGAIN` while records were buffered, and a blocked receive could stay parked. `zlink_monitor_status` for a closed source socket returns `ZLINK_CONFIG_NOT_SUPPORTED` (`ENOTSUP`) instead of `OK` or `ESHUTDOWN` (#6729; `c167c42e67`).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
+## [1.28.0]
+
+### Fixed
+
+- Do not reserve a completion slot or register a WRITABLE wait token for a backpressured `DONTWAIT` SEND when both `user_context_` and `completion_id_out_` are NULL; the call still returns `ZLINK_SUBMIT_BACKPRESSURED` with `EAGAIN` (#6637; `152b3b84f1`, `e184ad5a8a`).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
+## [1.27.0]
+
+### Changed
+
+- Wake the request completion owner only when the completion queue transitions from empty to non-empty, reducing redundant wakeups (#3560; `68a23494f4`).
+
+### Fixed
+
+- Report the required option size from `getsockopt` when the supplied buffer is too small (`22db582f2e`).
+- Allow readiness queries on a registered poller to proceed while a socket is closing, instead of rejecting close with `BUSY` (#5402, #5514; `56db8d4a85`).
+- Wake an empty request pipe reader after synchronizing public API submission, preventing a missed wakeup (#4724, #5027; `c27111972c`).
+- Drain an already accepted final frame before closing the connection engine (#4889, #4984; `d3cab8d18f`).
+- Preserve the signaler pair failure when its temporary directory cannot be created (#4891, #4981; `7648a71e29`).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
+## [1.26.0]
+
+### Fixed
+
+- `zlink_disconnect(endpoint)` ends only connect registrations and auto-reconnect intents; `zlink_unbind(endpoint)` ends only the bind registration and the connections accepted through it. Before, both closed every registration of the endpoint, so a disconnect could close a listener bound on the same address. `zlink_disconnect` on a bind-only endpoint returns `ZLINK_CONNECT_NOT_FOUND` (#4846, #4864).
+- A connecter uses the I/O thread of its own session (#3541, #4303).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
 ## [1.25.0]
 
 ### Fixed

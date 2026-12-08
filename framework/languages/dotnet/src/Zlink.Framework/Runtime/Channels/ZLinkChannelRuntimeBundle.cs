@@ -14,7 +14,9 @@ internal sealed class ZLinkChannelRuntimeBundle : IAsyncDisposable
     private IDisposable? _manualConnectionAttachment;
     private IAsyncDisposable? _receiveFlowRegistration;
     private readonly ZLinkReceiveSocketOwner _socketOwner;
-    private long _listenerCloseDeadlineUtcTicks;
+    private ListenerCloseDeadline? _listenerCloseDeadline;
+
+    private sealed record ListenerCloseDeadline(DateTimeOffset Deadline, TimeProvider Clock);
 
     public ZLinkChannelRuntimeBundle(
         IAsyncDisposable socket,
@@ -80,16 +82,16 @@ internal sealed class ZLinkChannelRuntimeBundle : IAsyncDisposable
 
     // ClientServer channel section 6, step 4: a listener's replies that were submitted but
     // not yet sent go out until the drain deadline. The linger is set right before the close.
-    internal void SetListenerCloseDeadline(DateTimeOffset deadline) =>
-        Volatile.Write(ref _listenerCloseDeadlineUtcTicks, deadline.UtcTicks);
+    internal void SetListenerCloseDeadline(DateTimeOffset deadline, TimeProvider clock) =>
+        Volatile.Write(ref _listenerCloseDeadline, new(deadline, clock));
 
     // The receive-flow registration applies flow state to the socket from the job queue lane, so
     // it leaves before the socket closes.
     private async ValueTask CloseSocketAsync()
     {
-        if (Volatile.Read(ref _listenerCloseDeadlineUtcTicks) is var deadlineTicks and not 0)
+        if (Volatile.Read(ref _listenerCloseDeadline) is { } timing)
         {
-            var remaining = TimeSpan.FromTicks(deadlineTicks - DateTimeOffset.UtcNow.UtcTicks);
+            var remaining = timing.Deadline - timing.Clock.GetUtcNow();
             // Core treats a negative linger as unbounded; an expired deadline lingers 0.
             ((IRouterSocket)Socket)
                 .Options

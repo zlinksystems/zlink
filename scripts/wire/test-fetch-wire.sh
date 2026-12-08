@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# fetch-wire.sh의 검증 동작을 임시 저장소로 확인한다(네트워크·zlink-wire 불필요).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/repo" "$T/work/scripts/wire" "$T/work/framework"
+cp "$ROOT/scripts/wire/fetch-wire.sh" "$T/work/scripts/wire/"
+g() { git -C "$T/repo" -c user.name=t -c user.email=t@t "$@"; }
+git init -q "$T/repo"; mkdir "$T/repo/generated"; printf 'a\n' > "$T/repo/generated/a.txt"; printf 'b\n' > "$T/repo/README.md"
+g add -A; g commit -q -m init; g tag v1.0.0
+export ZLINK_WIRE_REPO="$T/repo"
+run() { bash "$T/work/scripts/wire/fetch-wire.sh" "$@" >/dev/null 2>&1 && echo 0 || echo $?; }
+expect() { [ "$2" = "$3" ] || { echo "FAIL $1: rc=$2 (기대 $3)"; exit 1; }; echo "ok $1"; }
+LOCK="$T/work/framework/wire.lock"
+expect "잠금 없음은 1" "$(run)" 1
+expect "update" "$(run --update v1.0.0)" 0
+expect "정상 가져오기" "$(run)" 0
+[ -f "$T/work/framework/runtime/wire/generated/a.txt" ] && [ -f "$T/work/framework/runtime/wire/.verified-commit" ] || { echo "FAIL 풀린 파일"; exit 1; }
+cp "$LOCK" "$T/ok.lock"
+sed -i 's/^commit=./commit=x/' "$LOCK"; expect "commit 불일치는 2" "$(run)" 2
+cp "$T/ok.lock" "$LOCK"; sed -i 's/^sha256=./sha256=x/' "$LOCK"; expect "sha256 불일치는 3" "$(run)" 3
+cp "$T/ok.lock" "$LOCK"; sed -i 's/^tag=.*/tag=v9.9.9/' "$LOCK"; expect "없는 tag는 4" "$(run)" 4
+cp "$T/ok.lock" "$LOCK"; sed -i '/^sha256=/d' "$LOCK"; expect "값 누락은 1" "$(run)" 1
+echo "PASS"

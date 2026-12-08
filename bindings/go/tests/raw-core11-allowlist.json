@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "coreVersion": "1.25.0",
+  "coreVersion": "1.29.0",
   "headers": [
     {
       "path": "include/zlink.h",
-      "sha256": "373a2eb6a2cca32ce7c28f7c7908642af9af845b7f040cc5cb0ca66ebf1d3cd1"
+      "sha256": "41e8e7cf8119d70c101502b7297199433d10f195b2b0fa5789dbe4e99a3fcfd8"
     },
     {
       "path": "include/zlink/common.h",
-      "sha256": "2c9fe6ad564fd6c329d74c79415692817551bc2eca73e4b332ff2ec6f382f928"
+      "sha256": "050b2ae5b035110360d3d716b9b26262024adb8df0182967b4501715026f28fb"
     },
     {
       "path": "include/zlink/core/api.h",
@@ -24,11 +24,11 @@
     },
     {
       "path": "include/zlink/socket/api.h",
-      "sha256": "71dd16c3eb5a3e6f8ba049cb4c2c21b9dd1d30391a52841fec779646c77953c1"
+      "sha256": "673bf07e5f5dd1a364e933cdd46e61aaf67afcea0ee64f1e1b870103ef36c67d"
     },
     {
       "path": "include/zlink_enum.h",
-      "sha256": "a5ced2274716178033726f874a1bee0bd3b98cb7b0c3b062209a252f98ff83ac"
+      "sha256": "62751236a19408900816d09731548de32245a146440653d115f6ae652fc0acc4"
     },
     {
       "path": "include/zlink_errno.h",
@@ -52,6 +52,7 @@
     "zlink_completion_t",
     "zlink_config_result_t",
     "zlink_connect",
+    "zlink_connection_attempt_t",
     "zlink_ctx_auto_hwm_recalculate",
     "zlink_ctx_get",
     "zlink_ctx_get_auto_hwm_budget_snapshot",
@@ -65,6 +66,7 @@
     "zlink_ctx_term",
     "zlink_disconnect",
     "zlink_disconnect_rid",
+    "zlink_errno",
     "zlink_fd_t",
     "zlink_get_dealer_option",
     "zlink_get_option",
@@ -90,6 +92,9 @@
     "zlink_multipart_close",
     "zlink_option_t",
     "zlink_poll",
+    "zlink_poller_add",
+    "zlink_poller_add_fd",
+    "zlink_poller_add_timer",
     "zlink_poller_destroy",
     "zlink_poller_event_t",
     "zlink_poller_modify",
@@ -99,23 +104,27 @@
     "zlink_poller_remove_fd",
     "zlink_poller_remove_timer",
     "zlink_poller_size",
+    "zlink_poller_wait",
     "zlink_pollitem_t",
     "zlink_proxy",
     "zlink_pub_option_t",
     "zlink_publish",
     "zlink_receive_flow_state_t",
-    "zlink_recv_flags_t",
     "zlink_recv",
+    "zlink_recv_flags_t",
     "zlink_recv_result_t",
     "zlink_reply",
     "zlink_reply_token_t",
+    "zlink_request",
     "zlink_router_recv",
     "zlink_router_recv_route_generation",
     "zlink_router_route_t",
     "zlink_router_routes_snapshot",
     "zlink_routing_id_t",
+    "zlink_send",
     "zlink_send_complete_result_t",
     "zlink_send_flags_t",
+    "zlink_send_rid",
     "zlink_set_dealer_option",
     "zlink_set_option",
     "zlink_set_pub_option",
@@ -127,6 +136,7 @@
     "zlink_set_tls_server",
     "zlink_sleep",
     "zlink_socket",
+    "zlink_socket_connection_attempts_snapshot",
     "zlink_socket_monitor_event_mask_t",
     "zlink_socket_monitor_event_t",
     "zlink_socket_monitor_open",
@@ -143,6 +153,7 @@
     "zlink_subscribe",
     "zlink_subscription_at",
     "zlink_thread_join",
+    "zlink_thread_start",
     "zlink_timer_destroy",
     "zlink_timer_new",
     "zlink_timer_recv",

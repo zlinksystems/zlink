@@ -112,15 +112,20 @@ final class ZLinkInstanceRouteCacheTest {
                                             case "activationDeadline" -> 0L;
                                             case "metricMeshName" -> "mesh";
                                             case "send", "request" -> {
-                                                assertEquals(
-                                                        method.getName().equals("request") ? 11 : 9,
-                                                        args.length);
+                                                boolean isRequest =
+                                                        method.getName().equals("request");
+                                                assertEquals(isRequest ? 13 : 9, args.length);
+                                                if (isRequest) {
+                                                    assertInstanceOf(
+                                                            java.util.function.Function.class,
+                                                            args[9]);
+                                                }
                                                 var ready =
                                                         assertInstanceOf(
                                                                 systems.zlink.framework.runtime
                                                                         .internal.spots
                                                                         .SpotTransportAddress.class,
-                                                                args[8]);
+                                                                args[isRequest ? 10 : 8]);
                                                 assertEquals("owner", ready.ownerId());
                                                 assertEquals("v1", ready.storeVersion());
                                                 assertEquals("room", ready.stableType());
@@ -139,8 +144,14 @@ final class ZLinkInstanceRouteCacheTest {
                                         .ZLinkHandlerActivator.reflection(),
                                 Runnable::run),
                         null,
-                        (channel, target, spot, generation, authority, lease, parts) ->
-                                CompletableFuture.failedFuture(terminal),
+                        (channel,
+                                target,
+                                spot,
+                                generation,
+                                nodeGeneration,
+                                authority,
+                                lease,
+                                parts) -> CompletableFuture.failedFuture(terminal),
                         (channel,
                                 target,
                                 spot,
@@ -149,7 +160,6 @@ final class ZLinkInstanceRouteCacheTest {
                                 authority,
                                 lease,
                                 parts,
-                                timeout,
                                 registry,
                                 operation,
                                 requestAdmission) -> CompletableFuture.failedFuture(terminal));
@@ -169,6 +179,7 @@ final class ZLinkInstanceRouteCacheTest {
                                         "spot",
                                         payload,
                                         Optional.of("Probe"),
+                                        Duration.ofSeconds(1),
                                         Duration.ofSeconds(1),
                                         "application/json",
                                         null,

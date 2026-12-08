@@ -1,3 +1,4 @@
+import { goldenPath } from '../../scripts/wire-paths';
 import assert from 'node:assert/strict';
 import { SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE } from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
 import { readFileSync } from 'node:fs';
@@ -47,13 +48,13 @@ interface ZljrGolden {
 
 function commandGolden(name: string): CommandGolden {
   return JSON.parse(
-    readFileSync(`../../runtime/protocol/golden/${name}.json`, 'utf8')
+    readFileSync(goldenPath(`${name}.json`), 'utf8')
   ) as CommandGolden;
 }
 
 function zljrGolden(): ZljrGolden {
   return JSON.parse(
-    readFileSync('../../runtime/protocol/golden/zljr-v1.json', 'utf8')
+    readFileSync(goldenPath('zljr-v1.json'), 'utf8')
   ) as ZljrGolden;
 }
 

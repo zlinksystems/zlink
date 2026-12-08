@@ -155,10 +155,7 @@ public sealed class MessageWrapperLifetimeTests(Xunit.Abstractions.ITestOutputHe
                     )
                 );
                 Assert.Equal(2, created.Count);
-                Assert.All(
-                    created,
-                    part => Assert.Throws<ObjectDisposedException>(() => part.Size)
-                );
+                Assert.All(created, part => Assert.True(MessageTestAssertions.IsDisposed(part)));
             }
             return Task.CompletedTask;
         });

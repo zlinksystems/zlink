@@ -82,7 +82,8 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                     Message body = Message.from("body")) {
                 var request =
                         systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages.observe(
-                                source.requestInstanceSpot(
+                                ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                        source,
                                         route,
                                         "room",
                                         null,
@@ -146,7 +147,8 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
             var submitted =
                     resolver.observeTerminal(
                             "stale",
-                            pair.source.requestInstanceSpot(
+                            ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                    pair.source,
                                     pair.instanceRoute("stale"),
                                     "missing",
                                     null,
@@ -197,7 +199,8 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             Message body = Message.from("body")) {
                         CompletionStage<?> submitted =
                                 request
-                                        ? caller.requestInstanceSpot(
+                                        ? ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                                caller,
                                                 route,
                                                 "absent",
                                                 null,
@@ -313,8 +316,8 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                         assertThrows(
                                 java.util.concurrent.ExecutionException.class,
                                 () ->
-                                        pair.source
-                                                .requestInstanceSpot(
+                                        ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                                        pair.source,
                                                         pair.instanceRoute("ready-disconnect"),
                                                         "unmaterialized",
                                                         null,
@@ -328,8 +331,8 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                         assertThrows(
                                 java.util.concurrent.ExecutionException.class,
                                 () ->
-                                        pair.source
-                                                .requestInstanceSpot(
+                                        ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                                        pair.source,
                                                         route,
                                                         "unmaterialized",
                                                         null,
@@ -446,8 +449,8 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                         assertThrows(
                                 java.util.concurrent.ExecutionException.class,
                                 () ->
-                                        pair.source
-                                                .requestInstanceSpot(
+                                        ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                                        pair.source,
                                                         route,
                                                         "missing",
                                                         null,

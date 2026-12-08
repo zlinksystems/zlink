@@ -13,6 +13,7 @@
 
 #include <gtest/gtest.h>
 #include "creation_counter.hpp"
+#include "../support/cpp_source_root.hpp"
 #include <zlink/Contracts/Core/context.hpp>
 #include <array>
 #include <atomic>
@@ -1307,17 +1308,9 @@ class held_actor_authority_store_t final : public fw::location_store_t
 
 TEST (ActorRequestLookupDeadline, DeadlineIncludesPendingAuthorityReadAndPreventsLateSubmit)
 {
-    auto root = std::filesystem::path (__FILE__).parent_path ();
+    const auto root = zlink::framework::test::repository_root ();
     const auto relative =
-      std::filesystem::path ("runtime/conformance/actor-request-lookup-deadline-v1.json");
-    while (!root.empty () && !std::filesystem::is_regular_file (root / relative)) {
-        const auto parent = root.parent_path ();
-        if (parent == root)
-            root.clear ();
-        else
-            root = parent;
-    }
-    ASSERT_FALSE (root.empty ());
+      std::filesystem::path ("framework/runtime/conformance/actor-request-lookup-deadline-v1.json");
     std::ifstream input (root / relative);
     const auto fixture = nlohmann::json::parse (input);
     held_actor_authority_store_t opaque;

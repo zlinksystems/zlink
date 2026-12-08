@@ -5,6 +5,7 @@ namespace Zlink.Framework.Runtime.Messaging;
 internal static class ZLinkClientCallCodec
 {
     public static ZLinkEnvelopeHeader CreateEnvelope(
+        TimeProvider timeProvider,
         ZLinkMessageKind kind,
         string channelName,
         string messageName,
@@ -12,7 +13,8 @@ internal static class ZLinkClientCallCodec
         string? topic = null,
         string? source = null,
         bool includeDeadline = true,
-        IReadOnlyDictionary<string, string>? metadata = null
+        IReadOnlyDictionary<string, string>? metadata = null,
+        ZLinkEnvelopeCodec.PreparedEncoding? encoding = null
     )
     {
         if (kind is ZLinkMessageKind.Response or ZLinkMessageKind.Error)
@@ -30,7 +32,7 @@ internal static class ZLinkClientCallCodec
             messageName,
             ZLinkEnvelopeCodec.DefaultContentType,
             correlationRequired ? ZlinkStreamCorrelation.Next() : null,
-            includeDeadline && timeout is { } value ? DateTimeOffset.UtcNow.Add(value) : null,
+            includeDeadline && timeout is { } value ? timeProvider.GetUtcNow().Add(value) : null,
             topic,
             null,
             null,
@@ -38,6 +40,7 @@ internal static class ZLinkClientCallCodec
         )
         {
             Metadata = metadata,
+            Encoding = encoding,
             FlowId = flow?.FlowId,
             FlowOrigin = flow?.Origin,
         };

@@ -49,15 +49,9 @@
   - send: C reference는 **poller + nonblocking send**로 구현한다. C 이외의
     binding은 HWM-managed send/request를 public async terminal과 언어별 async
     runtime으로 구현한다.
-  - send backpressure: C reference는 poller `POLLOUT` readiness를 감지해
-    writable 상태에서만 send하고, `EAGAIN` 발생 시 그 소켓을 pending으로
-    표시했다가 `POLLOUT`에서 재개한다(메시지를 잃지 않는다).
-    C `STREAM` server는 예외로 packet echo마다 public `zlink_send_async()`를
-    한 번 호출한다. `DONTWAIT` 선행 제출과 `POLLOUT` pending 재제출은 사용하지
-    않는다. Core가 현재 packet callback pipe에서 FIFO-safe하면 즉시 수용하고,
-    그렇지 않으면 pending operation으로 backpressure와 전송 순서를 처리한다.
-    operation id `0`은 callback 없이 즉시 완료되며 nonzero id만 completion callback으로
-    한 번 완료된다.
+  - send backpressure: C reference는 nonblocking으로 제출한다. backpressure를
+    받으면 제출 상태를 보존하고 패턴별 writable 신호에서 재개한다.
+    C STREAM의 writable completion과 재제출은 [§ 1.2](#12-backpressure-전략)를 참조한다.
   - **C 이외의 binding**: 같은 nonblocking 의미를 async submit 종결자의 결과 객체로
     구현한다. 종결자는 제출 시점 `result`(`OK`|`BACKPRESSURED`)를 돌려주며, `result == OK`면
     기다릴 것 없이 **즉시 다음을 제출**하고, `BACKPRESSURED`면 **그 socket만** `admitted`를
@@ -78,25 +72,19 @@
     [§ 1.3.1](#131-poller-wait-timeout-정책)을 따른다.
   - 언어별 비동기 실행 모델은 C++ coroutine, .NET `Task`, Java
     `CompletionStage`, Node `Promise`, Go goroutine, Python `asyncio`, Rust Future다.
-    Go의 `Submit(ctx)`는 native 제출 한 번을 하고 즉시 결과 객체를 돌려주므로, 한 goroutine이
-    `Submit` → `Result()==BACKPRESSURED`면 `Admitted(ctx)` 대기 → 계속 제출하고, reply는 별도
-    goroutine이 `Reply(ctx)`로 모은다(C reference 모양).
+    Go multi REQREP는 제출 완료 추적과 제출 전 payload 재전송 보관을 구분한다.
   - C 이외의 binding이 sync `DONTWAIT`와 `POLLOUT` 재제출로 C reference를 복제하거나,
     active hot path를 전용 OS thread의 blocking loop로 실행하면 정책 위반이다.
   - **operation 계약 예외**: PUB/XPUB publish와 수신한 raw request에 대한 reply는
     공개 API가 synchronous terminal만 제공한다. publish는 기본 lossy 계약에서 HWM
-    admission을 기다리지 않으므로 async로 감싸지 않는다. raw STREAM reply는 이
-    예외에 포함하지 않는다. 모든 binding은 public async terminal을 사용하며,
-    terminal이 없으면 perf의 internal adapter나 executor로 우회하지 않고 binding
-    public contract를 보완한다. 이 예외는 HWM-managed send/request를 sync
-    `DONTWAIT`로 구현해도 된다는 뜻이 아니다.
+    admission을 기다리지 않으므로 async로 감싸지 않는다. STREAM 구현은
+    [§ 1.2](#12-backpressure-전략)를 참조한다.
   - `send_ready_handler`는 사용하지 않는다.
 - multi one-way와 send/send echo pattern은 recv 모델로 측정한다. raw socket
   request/reply pattern은 C에서는 public completion poller로 측정한다. 다른 binding은
   public async request terminal로 reply 완료를 측정하며, event-loop binding은
   § 1.3.1의 completion-context alignment를 함께 사용할 수 있다.
-- `STREAM`은 raw callback을 테스트하지 않고
-  `zlink_stream_packet_handler()`를 기준으로 packet receive surface를 테스트한다.
+- STREAM은 framing이 완료된 packet의 수신과 echo를 측정한다.
 - `while (send 실패)` 식의 즉시 재시도는 금지한다.
 
 #### Ready source dispatch
@@ -121,18 +109,21 @@ poller wait 이후 hot path는 poller가 ready로 보고한 source만 처리해�
 역할별 backpressure 전략:
 
 - **send/send echo 서버** (소켓 1개 × 클라이언트 N개):
-  - C reference는 `EAGAIN` 시 per-socket pending deque에 메시지를 저장하고,
-    poller `POLLOUT` readiness에서 deque를 다시 전송한다.
-  - 다른 binding은 각 reply를 async terminal로 제출한다. async runtime은 여러
-    reply 작업을 동시에 진행하며, Core가 backpressure 대기와 전송 순서를 소유한다.
-    binding-local pending deque와 `POLLOUT` 재전송은 사용하지 않는다.
-- **`STREAM` packet echo 서버**:
-  - C server를 포함한 모든 binding은 packet handler callback마다 public async
-    terminal을 한 번 호출한다. C는 `zlink_send_async()`를 사용한다.
-  - Core가 immediate admission 또는 pending backpressure를 선택한다. server는
-    `DONTWAIT`, `POLLOUT`, pending deque, timer 재제출을 구현하지 않는다.
-  - operation id `0`은 callback 없이 즉시 끝나며 nonzero id의 completion만 결과를
-    집계한다. completion은 재제출 신호가 아니다.
+  - C routed relay는 제출이 막힌 reply를 wait token별로 보존한다.
+    `WRITABLE` completion을 받은 reply를 다시 제출한다.
+  - Java routed relay는 FIFO에 reply를 보존하고 wait token의 `WRITABLE`을
+    받으면 해당 reply를 재제출한다.
+- **STREAM packet echo 서버**:
+  - C는 poller에서 `POLLIN`을 확인한 뒤 `zlink_stream_recv_packet(DONTWAIT)`으로
+    수신하고 `zlink_send_rid(DONTWAIT)`로 echo를 제출한다. wait token이 있는
+    `BACKPRESSURED`를 받으면 packet 한 개를 보존하고 새 packet 수신을 멈춘다.
+    `POLLOUT` 또는 `POLLCOMPLETION`에서 completion queue를 비우고 해당
+    `WRITABLE`을 확인한 뒤 보존한 packet을 재제출한다.
+  - dispatcher FIFO와 route별 FIFO를 모두 허용한다. queue는 유계여야 하며
+    수락 전까지 packet 소유권을 보존한다. 현재 코드에서는 C++와 .NET이
+    dispatcher FIFO를, Go가 route별 queue와 송신 goroutine을 사용한다. Rust와
+    Node는 public async terminal을 사용하고 Java는 `submit_sync()`로 제출한다.
+    Python은 nonblocking packet 수신 후 public send 작업을 예약한다.
 - **zlink send/send echo 클라이언트** (per-socket):
   - inflight 깊이를 인위적으로 고정하지 않는다. backpressure를 만날 때까지
     연속 제출하고, 막히면 재개 신호에서 이어간다. HWM은 send admission queue를
@@ -178,9 +169,20 @@ poller wait 이후 hot path는 poller가 ready로 보고한 source만 처리해�
     `POLLCOMPLETION` 단독으로 등록할 수 있다. 이 poller는 같은 Core reply callback의
     dispatch 위치만 event-loop thread로 옮긴다. public async terminal과 outstanding
     깊이를 application 상한으로 고정하지 않는 규칙은 그대로 유지해야 한다.
-  - **유효 집계**: throughput과 latency는 **active 측정 구간 안에서 reply까지
-    완료된 왕복만** 계산한다. 측정 종료 시점에 아직 응답이 오지 않은 outstanding
-    request는 완료 왕복이 아니므로 집계에서 제외한다(C reference와 동일).
+  - **replier backpressure 정책**은 reply별 시간 제한 없이 readiness 기반
+    재제출을 유지한다. 10초 한도는 종료 drain에만 적용한다.
+  - **C replier 현재 코드**는 `zlink_reply()`가 `BACKPRESSURED`와 `EAGAIN` 또는
+    `EWOULDBLOCK`을 반환하면 reply를 보존하고 `POLLOUT`에서 재제출한다.
+    재제출도 막히면 해당 reply를 deque 뒤로 옮긴다. 루프는 STOP을 확인하며
+    reply별 재제출 타이머를 두지 않는다.
+  - **유효 집계 정책**은 timeout과 종료 중 오류를 제외하고 active 중 발생한
+    다른 request 오류는 case 실패로 처리한다. 현재 코드는 C가 성공 이외의
+    request completion을 실패 건수로 기록하고 throughput과 latency에서 제외한다.
+    C++·Go·Node·Java·.NET은 `TimedOut`을 제외하고 다른 오류를 전파한다. Python과
+    Rust는 request-domain completion 오류를 집계에서 제외한다.
+  - **현재 구현 차이**는 C가 비성공 completion을 실패 건수로 기록하고,
+    C++·Go·Node·Java·.NET이 `TimedOut` 이외 오류를 전파하며 Python·Rust가
+    request-domain completion 오류를 집계에서 제외하는 점이다.
 - **one-way sender** (단일 흐름):
   - C reference는 `EAGAIN` 시 `bool send_pending` 플래그를 설정하고 poller
     `POLLOUT` readiness에서 같은 메시지를 재전송한다.
@@ -224,6 +226,7 @@ active loop에 일반화하지 않는다.
 | wire stop token으로 종료되는 recv/readiness loop | 기본은 **`-1`** (signal-driven wait). active drain에서 stop token을 소비했으면 active deadline의 남은 시간만 단일 bounded wait |
 | active duration/request timeout을 직접 닫는 sender/requester loop | C 기준 bounded wait |
 | event-loop request/reply completion-context alignment | completion-only poller에서 submit/progress turn마다 `wait(..., 0)` 최대 1회 후 zero-delay cooperative yield. 한 turn 안의 연속 wait drain 금지 |
+| echo/STREAM server idle wait | C와 Node routed echo는 유한 poller wait를 사용한다. Node STREAM은 nonblocking 수신 뒤 event loop에 제어를 돌려주고, Python STREAM은 completion poll(0)과 yield를 반복한다. 정책상 기본은 유한 readiness 대기이며 poll(0)+yield는 Node·Python의 nonblocking 진행에만 허용한다. 허용 범위는 [정책 결정](#정책-결정pm-승인-12-04) 참조 |
 | `PUBSUB` receiver | `min(100ms, remaining)` bounded wait. PUB submit 성공은 subscriber 전달을 보장하지 않으므로 active deadline이 필수 종료 조건이다 |
 | routed relay runner teardown | stdin `STOP` watcher + C `perf_aux_poll_wait_ms()` auxiliary wait. runner 제어 전용이며 active metrics와 분리 |
 | 짧은 timer tick 기반 fallback (1–25 ms) | 금지. 과거 wakeup 누락 우회용으로 사용됐으나 core fix 이후 사용 금지. 단, C 기준 코드가 같은 위치에서 `perf_socket_poll(NULL, 0, N)`을 쓰는 idle wait는 `PERF_POLICY.md`의 empty-poll 예외를 따른다 |
@@ -710,12 +713,33 @@ latency는 패턴 유형에 따라 측정 방식을 분리한다.
 각 size는 아래 순서로 측정한다.
 
 1. ready → active phase(포화 송신) → bounded drain → paced latency phase → drain
-- throughput은 active phase에서만 산출한다.
-- latency는 paced latency phase에서만 산출한다. 목표 송신률은 active phase 수신률 × 0.8이며,
-  sender마다 active phase 송신 수락 비율로 나눈다. 각 sender는 `epoch + k / rate` 일정으로 보낸다.
+- throughput은 active phase에서만 산출한다. active phase의 송신은 패턴의 모든 sender(client 소켓)에 고르게 돌린다.
+  한 sender가 막힐 때까지 그 sender로만 보내지 않는다. 그래서 "N clients" 칸은 연결 N개의 합계 처리량이다.
+  한 sender에 연속으로 보내는 수는 최대 64이고, 그 뒤 다음 sender로 넘긴다. 이 64는 수신 쪽 구독자당 처리 묶음과 같은
+  값이며 C 공통 상수 하나(`perf_multi_measurement`)가 소유한다. active·paced, 송신·수신이 같은 상수를 쓴다.
+- latency는 paced latency phase에서만 산출한다. 목표 송신률은 active phase 수신률 × 0.8이다.
+  한 패턴의 sender들은 `epoch + k / rate` 일정 하나를 공유하고, 일정의 다음 송신은 지금 보낼 수 있는
+  sender가 맡는다. sender마다 일정을 나누지 않는다. 기준 구현은 C
+  `bindings/c/perf/multi/src/perf_multi_dealer_dealer_client.cpp`의 공유 `schedule_t`다.
+  한 스레드가 송신과 reply 수신을 함께 하는 SENDSEND 클라이언트는 paced latency phase의 수신 turn 중에도
+  reply `max_burst_per_sender`(64)건마다 예정 송신을 진행한다. 예정 송신 여부는 공유 일정이 판정한다.
+- poller로 다음 송신 시각까지 기다릴 때는 남은 시간을 ms로 내림하고 최대 50ms로 한다. 1ms 미만이 남으면
+  기다리지 않고(0ms) 바로 다시 확인한다. 바쁜 대기는 다음 송신 직전 1ms 안쪽에서만 생기고, 송신 간격이 그보다
+  길면 poller에서 기다린다. 측정 도구가 1ms를 넘게 자서 지연을 만들지 않게 하려는 것이다.
+  이 규칙은 C `schedule_t::wait_ms`가 소유한다. STREAM 클라이언트는 poll이 아니라 asio 타이머로 그 시각에 깨어난다.
 - PUBSUB 외 패턴은 송신 시각이 `[epoch + 0.5 s, epoch + 0.5 s + latency duration)`인 메시지를 표본으로 쓴다.
-- PUBSUB는 catch-up 판정 뒤 표본을 모은다. 규칙은
+- PUBSUB의 subscriber는 active 종료 후 남은 메시지를 모두 수신한다. publisher의 종료를
+  확인한 뒤 모든 subscriber의 종료 marker를 받거나, marker가 유실될 수 있으므로 수신이
+  멎어 큐가 비었다고 판정하면 즉시 drain을 끝낸다. 멈춤 방지 상한은 active 종료 후 60초다.
+  상한까지 drain을 완료하지 못하면 해당 case 전체를 `fail`로 처리하고 throughput과 latency
+  모두 결과를 기록하지 않는다. drain 중 수신은 active 처리량에 포함하지 않는다.
+- PUBSUB의 publisher는 drain 완료 신호를 받은 뒤 paced 송신을 시작한다. subscriber는
+  catch-up 판정 뒤 latency 표본을 모은다. 규칙은
   [PERF_POLICY.md "PUBSUB multi latency"](PERF_POLICY.md#pubsub-multi-latency)를 따른다.
+- paced 단계의 drain도 같은 60초 상한을 가진다. 상한에 도달하면 case는 실패하지 않고 throughput을 유지하며
+  latency만 `invalid:paced_drain_timeout`으로 기록한다. case 전체 `fail`은 active 단계 상한뿐이다.
+- 현재 C++ PUBSUB subscriber는 latency `PHASE_DONE` 대기 없이, catch-up 여부에 따라 계산한 종료 시각에 도달하면 종료 marker 또는 수신 유휴 시간으로 paced drain 완료를 판정한다. [C++ 수신 루프](../../bindings/cpp/perf/multi/src/perf_pubsub_client.cpp#L345)
+- 러너가 exit code 0으로 종료해도 `RESULT` 줄이 없으면 baseline campaign이 해당 case를 `failed`로 분류할 수 있다.
 - latency duration은 `PERF_MULTI_LATENCY_DURATION_SECONDS`이며 기본값은 throughput 측정 시간과 같다.
 
 ### 5.2 패턴별 divisor 규칙
@@ -730,11 +754,8 @@ latency는 패턴 유형에 따라 측정 방식을 분리한다.
 - mean: paced latency phase에서 수집한 샘플의 산술 평균
 - p95: 샘플의 95th percentile
 - p99: 샘플의 99th percentile
-- mean은 latency phase 유효 record 전체의 count와 합으로 정확히 계산한다.
-- C perf 엔진 외 구현의 p95/p99는 메모리가 처리량에 비례해 증가하지 않도록 bounded reservoir sample로
-  계산한다. C 기준은 전체 메시지를 histogram에 기록한다.
-- non-C 구현의 percentile 보간식과 reservoir 병합 규칙은
-  [PERF_POLICY.md § 1.1](PERF_POLICY.md)의 공통 규칙을 따른다. C 기준은 histogram bucket 대표값을 보고한다.
+- percentile 산식과 Python의 표본 입력별 동작은
+  [PERF_POLICY.md § 1.1](PERF_POLICY.md#11-공통-원칙)을 참조한다.
 - RTT 샘플(echo): `sample_ns = (recv_ts_ns - sent_ts_ns) / 2`
 - 단방향 샘플(one-way): 수신 메시지에 포함된 송신 타임스탬프 기준 `now_ns - sent_ts_ns`
 - latency 표본 구간 밖의 데이터는 latency 계산에서 제외한다.
@@ -911,22 +932,17 @@ server/client 분리 패턴은 **별도 소스 파일 / 별도 바이너리**로
 > 기존 C 기준 파일 `perf_multi_dealer_router_*` 와 `perf_multi_router_router_*` 는
 > `*_sendsend_*` 로 옮기는 대상이다. 전환 전에는 호환 alias 로만 취급하며,
 > 새로 추가하는 request/reply 패턴은 `*_reqrep_*` 목표 이름을 사용한다.
-> STREAM client 예외(C 기준): `STREAM` client는 [PERF_POLICY.md § 7.5](PERF_POLICY.md)의 STREAM client 예외에 따라 `perf/common/streamclient/` 공용 구현을 사용한다. C++ 등 다른 binding perf runner가 이 공용 `perf_stream_client`를 symlink나 wrapper로 연결해 실행하는 것은 정책 위반이 아니다. 이 client는 외부 raw peer 검증 인프라이며, 측정 대상 binding surface는 각 언어의 `STREAM` server/packet handler 구현이다. public pattern은 `STREAM` 하나만 유지한다.
+> STREAM client 예외(C 기준): `STREAM` client는 [PERF_POLICY.md § 7.5](PERF_POLICY.md)의 STREAM client 예외에 따라 `perf/common/streamclient/` 공용 구현을 사용한다. C++ 등 다른 binding perf runner가 이 공용 `perf_stream_client`를 symlink나 wrapper로 연결해 실행하는 것은 정책 위반이 아니다. 이 client는 외부 raw peer 검증 인프라이며, 측정 대상 binding surface는 각 언어의 STREAM server packet 수신 및 echo 구현이다. public pattern은 `STREAM` 하나만 유지한다.
 
 #### STREAM 계열 패턴
 
 > **STREAM 소켓은 multi suite에서만 테스트한다.** single suite에서는 STREAM 테스트를 수행하지 않는다.
 
-- STREAM server는 `zlink_stream_packet_handler()`를 기준으로 packet
-  단위 수신한다.
+- STREAM server는 framing이 완료된 packet 단위로 수신한다.
 - **Wire protocol**: client는
   `[2B header size][4B body size][header][body]` framing으로 통일한다.
   상세는 [PERF_POLICY.md § 2.0.3 Wire Protocol](PERF_POLICY.md)을 참조한다.
-- server는 raw recv 경계나 raw callback을 테스트하지 않는다.
-  `zlink_stream_packet_handler()`가 전달한 완성 packet만 echo해야 한다.
-- 위 계약은 packet semantics를 고정하는 것이며, 내부 자료구조/세부 단계까지
-  고정하지 않는다.
-- 수신 방식만 다르므로 throughput/latency 차이를 직접 비교할 수 있다.
+- 서버별 수신 및 echo 전송 경로는 [§ 1.2](#12-backpressure-전략)를 참조한다.
 - `STREAM_LEN32BE`는 삭제되었다. 문서, 스크립트, 빌드 설정, 코드에 잔존 구현이 있으면 모두 삭제해야 하며, 삭제된 패턴을 alias/legacy path로 유지하지 않는다.
 - STREAM의 server 프로세스는 반드시 zlink
   STREAM 소켓으로 `bind`해야 하며, DEALER/ROUTER/PUBSUB 등 non-STREAM 소켓으로
@@ -952,10 +968,10 @@ server/client 분리 패턴은 **별도 소스 파일 / 별도 바이너리**로
   집계에 추가하지 않는다. timeout case를 기록한 뒤 shared-client run을 즉시
   중단하며 다음 size를 시작하지 않는다.
 - 연결별 unresolved 깊이 1은 고정 계약이며 CLI 옵션이나 환경 변수로 노출하지
-  않는다. drain timeout은 raw client의 `--completion-wait-ms`를 사용한다. 기본값은
-  500ms이고 64 KiB 이상 case에는 최소 5000ms를 적용한다. 이 예외는 Core HWM
-  admission이 없는 외부 raw peer에만 적용하며, STREAM server와 일반 zlink
-  send/send·request/reply에는 적용하지 않는다.
+  않는다. 공용 raw client는 `--completion-wait-ms N`을 밀리초 단위의
+  정수 인자로 받는다. 모든 runner는 teardown timeout과 독립된 명시값을 전달한다.
+  바이너리 기본값은 500 ms이고, 64 KiB 이상에서 최소 5000 ms를 적용하는 규칙은
+  바이너리가 소유한다.
 - 위 모델을 위반한 구현은 정책 위반이므로 해당 코드를 삭제하고 정책 모델로 다시 구현해야 한다.
 - 위반 구현에서 나온 실행 결과는 정책 산출물로 인정하지 않는다.
 - raw `STREAM` callback mode는 perf에서 별도 테스트하지 않는다.
@@ -964,17 +980,23 @@ server/client 분리 패턴은 **별도 소스 파일 / 별도 바이너리**로
 
 | 패턴군 | 크기 |
 |--------|------|
-| MULTI_DEALER / MULTI_ROUTER / PUBSUB | `[64, 256, 1024, 4096, 65536, 131072]` |
+| MULTI_DEALER / MULTI_ROUTER / PUBSUB | `[64, 256, 1024, 4096, 16384, 65536]` |
 | STREAM | `[64, 256, 1024, 65536]` |
 
-- STREAM 계열은 대량 동시 연결 환경에서 테스트하므로 65536B까지만 측정한다.
+크기 변경 이유는 [Single 정책 §6.2](PERF_SINGLE_TEST_POLICY.md)에서 설명한다.
+
+- STREAM 계열은 대량 동시 연결 환경에서 테스트하므로 65536B까지만 측정한다. 기본 목록이 별도이므로 4096B와 16384B는 측정하지 않는다.
 
 ### 8.3 transport
 
-| 패턴군 | transport |
-|--------|-----------|
-| DEALER_DEALER, DEALER_ROUTER_SENDSEND, ROUTER_ROUTER_SENDSEND, DEALER_ROUTER_REQREP, ROUTER_ROUTER_REQREP, PUBSUB | tcp, tls, ws, wss (Python 엔진 기본값에 ipc 포함, 단 shell entrypoint 기본값은 tcp,tls,ws,wss; Windows: ipc 제외) |
-| STREAM | tcp, tls, ws, wss |
+| 실행 경로 | 현재 multi 기본 transport |
+|-----------|----------------------|
+| C·C++·Go·Java·.NET·Node runner, Python shell entrypoint | `tcp,tls,ws,wss` |
+| Python 엔진 직접 실행 | `tcp,tls,ws,wss,ipc`(Windows에서는 `ipc` 제외) |
+| Rust runner | Linux·macOS에서 `tcp,tls,ws,wss,ipc`, 다른 플랫폼에서 `tcp,tls,ws,wss` |
+| STREAM | `tcp,tls,ws,wss` |
+
+승인 정책상 기본 집합은 `tcp`, `tls`, `ws`, `wss`이며 `ipc`는 명시 선택한다.
 
 ---
 
@@ -1013,7 +1035,7 @@ run_benchmarks_multi.sh / .ps1                         # 공식 multi entrypoint
 | `--io-threads N` | 서버/클라이언트 io threads 동시 설정 (레거시 별칭) | — |
 | `--server-io-threads N` | 서버 io threads (Linux sh만 지원) | 4 |
 | `--client-io-threads N` | 클라이언트 io threads (Linux sh만 지원) | 4 |
-| `--msg-sizes LIST` | 메시지 크기 목록 (쉼표 구분). STREAM 계열은 § 8.2 참조 | `64,256,1024,4096,65536,131072` (STREAM: `64,256,1024,65536`) |
+| `--msg-sizes LIST` | 메시지 크기 목록 (쉼표 구분). STREAM 계열은 § 8.2 참조 | `64,256,1024,4096,16384,65536` (STREAM: `64,256,1024,65536`) |
 | `--transports LIST` | transport 목록 (쉼표 구분) | `tcp,tls,ws,wss` |
 | `--output PATH` | 결과를 파일에 동시 출력 (tee) | stdout만 |
 | `--results-dir PATH` | 결과 저장 루트 디렉터리 override | `perf/results` |
@@ -1033,7 +1055,7 @@ run_benchmarks_multi.sh / .ps1                         # 공식 multi entrypoint
 | `--pattern-transition-ms N` | pattern 전환 cooldown(ms) | 3000 |
 | `--server-ready-timeout-ms N` | server READY 대기 타임아웃(ms) | 10000 |
 | `--connect-ready-timeout-ms N` | 연결 준비 대기 타임아웃(ms) | 10000 |
-| `--monitor-hwm N` | 모니터 큐 HWM(byte). C/Go runner의 동등 옵션은 `--monitor-hwm-bytes`다 | 4,096,000 |
+| `--monitor-hwm-bytes BYTES` | 모니터 큐 HWM(byte) | 4,096,000 |
 | `--server-shutdown-timeout-ms N` | server 종료 대기 타임아웃(ms) | 5000 |
 | `--server-bind-port N` | server 바인드 포트 (0=자동 할당) | 0 |
 | `--auto-hwm-profile NAME` | context auto-HWM profile (`compact`, `low_latency`, `balanced`, `throughput`) | `balanced` |
@@ -1116,6 +1138,7 @@ bindings/c/perf/run_benchmarks_multi.sh --pattern STREAM --transports tcp --msg-
 | `transport` | server/client | `tcp`, `tls`, `ws`, `wss`, `ipc` (패턴별, § 8.3 참조) |
 | `size` | client만 | 메시지 크기(bytes) |
 | `--endpoint` | client만 | server가 READY로 출력한 endpoint 주소 |
+| `--completion-wait-ms N` | 공용 raw STREAM client만 | active 종료 후 drain 한도(ms). 바이너리 기본값과 크기별 하한은 § 8.1 참조 |
 
 ---
 
@@ -1311,7 +1334,7 @@ bindings/c/perf/run_benchmarks_multi.sh --pattern STREAM --transports tcp --msg-
 | `PERF_MULTI_SNDBUF` | debug 전용 송신 OS buffer override. allow flag가 켜진 경우에만 사용 | 비활성 |
 | `PERF_MULTI_RCVBUF` | debug 전용 수신 OS buffer override. allow flag가 켜진 경우에만 사용 | 비활성 |
 | `PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES` | 수동 HWM/SNDBUF/RCVBUF override 허용 플래그 | 0 |
-| `PERF_MULTI_MONITOR_HWM` | 모니터 큐 HWM(byte). C/Go는 단위가 명시된 `PERF_MULTI_MONITOR_HWM_BYTES`를 사용한다 | 4,096,000 |
+| `PERF_MULTI_MONITOR_HWM_BYTES` | 모니터 큐 HWM(byte) | 4,096,000 |
 | `PERF_MULTI_PUBSUB_XPUB_NODROP` | PUBSUB 서버의 `ZLINK_XPUB_NODROP` 진단 override | 0 |
 | `PERF_MULTI_PRINT_AUTO_HWM_DETAIL` | auto-HWM detail 출력 여부. `0`이면 출력하지 않는다 | 1 |
 
@@ -1355,12 +1378,10 @@ bindings/c/perf/run_benchmarks_multi.sh --pattern STREAM --transports tcp --msg-
 | `PERF_RESULTS_MAX_FILES` | report/ 디렉터리 최대 파일 수 | 100 |
 | `PERF_CAPTURE_MAX_BYTES` | 프로세스 stdout 캡처 최대 바이트 | 4194304 (4MB) |
 
-Python multi perf는 위 I/O thread 기본값의 예외다. Python runner의 기본
-server/client I/O thread 수는 `1`이며, Effective Options에 실제 값을
-기록해야 한다. Python callback은 GIL 때문에 동시에 실행되지 않으므로 기본값
-`4`는 callback-heavy request/reply 패턴에서 처리량 개선보다 CPU
-포화와 thread 경합을 먼저 만든다. C baseline과 같은 리소스 조건을 확인할
-때는 `--io-threads 4` 또는 `PERF_IO_THREADS=4`를 명시해서 실행한다.
+Python multi perf도 위 I/O thread 기본값(`4`)을 따르고, Effective Options에
+실제 값을 기록한다. 한 thread 조건은 `--io-threads 1` 또는 `PERF_IO_THREADS=1`로
+명시해서 실행한다(ws1 2026-12-03 ab98: 1은 1KiB 이하에서 2~8% 빨랐고 16KiB
+이상에서 1.6~2.3배 느렸다).
 
 > **삭제된 환경 변수**: `PERF_MULTI_ATTEMPTS`, `PERF_MULTI_STREAM_ATTEMPTS`는 삭제 대상이다. 구현에 존재하면 제거해야 한다. Retry 금지 정책은 [PERF_POLICY.md § 7](PERF_POLICY.md) 참조.
 
@@ -1385,7 +1406,8 @@ server/client I/O thread 수는 `1`이며, Effective Options에 실제 값을
 | 카운터/통계 | `std::atomic<int64_t>`, bounded SPSC queue의 경량 event | active 구간마다 heap 할당이 필요한 동적 컨테이너 push |
 
 - active phase 이전(setup/connect)과 active 이후(결과 출력/정리)에서는 할당/복사에 제한이 없다.
-- `zlink_msg_data()` 반환 포인터를 직접 참조하여 불필요한 복사를 피한다.
+- 수신 측은 `zlink_msg_data()` 반환 포인터를 직접 참조해 metric header를 읽고, 수신 payload를 별도 버퍼로 복사하지 않는다.
+  송신 측의 메시지 생성은 [PERF_POLICY.md §1.1.1](PERF_POLICY.md#111-metric-header-wire-format)이 정한다.
 - Multi의 대량 클라이언트(1000~10000) 환경에서는 per-client 버퍼도 setup 시 사전 할당하고, duration 내에서 재사용한다.
 
 ### 13.2 연결 준비 확인: C 기준 start contract 전용
@@ -1400,7 +1422,7 @@ pattern별 공식 start contract 를 사용한다.
 | `STREAM` server start gate | runner의 `START` 뒤 target `CONNECTION_READY` 수 확인, context auto-HWM 재계산, connected snapshot 수집, `SERVER_START_READY` 출력 |
 | 대기 방식 | app thread에서 타임아웃 기반 bounded wait — busy-wait/sleep 금지 |
 | 타임아웃 | `PERF_MULTI_CONNECT_READY_TIMEOUT_MS` (기본 10000ms) 초과 시 run 실패 처리 |
-| Monitor HWM | raw monitor 사용 시 4,096,000 byte. C/Go는 `PERF_MULTI_MONITOR_HWM_BYTES`, 나머지 binding은 `PERF_MULTI_MONITOR_HWM`을 사용한다 |
+| Monitor HWM | raw monitor 사용 시 4,096,000 byte. `PERF_MULTI_MONITOR_HWM_BYTES`로 설정한다 |
 
 - raw socket client pattern이 monitor lifecycle을 소유한다. configured open은 공용
   helper로 감쌀 수 있으며, ready gate는 expected client 수 `CONNECTION_READY`
@@ -1467,3 +1489,17 @@ def latency_oneway_ns(elapsed_ns, count):
     """DEALER_DEALER, PUBSUB: count=received_count"""
     return elapsed_ns / max(1, count)
 ```
+
+## 정책 결정(PM 승인 12-04)
+
+| 항목 | 현재 코드 | 승인(12-04 PM) | 코드 정렬 담당 이슈 |
+|------|-----------|-----------------|---------------------|
+| Percentile과 표본 병합 | C socket bench는 histogram을, 공용 raw client와 대부분의 binding은 선형 보간을 사용한다. Python은 입력 경로별로 두 산식을 사용한다. Java는 thread별 reservoir를 연결해 정렬한다. | 표본 경로 공통 산식은 선형 보간이다. C histogram은 상대 오차 1/128 이하를 유지한다. Python의 두 산식은 보간으로 통일한다. 빈 표본과 thread 병합은 현행을 유지하며, 변경은 결과 비교 뒤 결정한다. | #5753 Python; 별도 이슈 필요: C histogram, C 공용 raw client, C++·Go(#5750 Go)·Rust(#5747 Rust)·Node·Java·.NET |
+| STREAM 제출과 queue 단위 | C는 packet 하나를 보존하고 writable completion 후 재제출한다. C++·.NET은 dispatcher FIFO, Go는 route별 queue, Java는 sync 제출을 사용한다. | dispatcher FIFO와 route별 FIFO를 모두 허용한다. queue는 유계여야 하며 수락 전까지 packet 소유권을 보존한다. | #5750 Go, #5747 Rust; 별도 이슈 필요: C·C++·Node·Java·.NET·Python |
+| Go multi 진행과 pending | REQREP active loop는 제출된 request의 admission과 reply를 pending 목록에서 확인한다. STREAM은 route별 송신 goroutine을 사용한다. | 제출 완료 추적과 제출 전 payload 재전송 보관을 구분한다. | #5750 Go |
+| REQREP replier backpressure | C는 writable에서 재제출하며 reply별 시간 제한을 적용하지 않는다. STREAM의 종료 drain에는 별도의 10초 한도가 있다. | 현행 readiness 기반 재제출을 유지하며 reply별 시간 제한은 두지 않는다. 10초는 종료 drain에만 적용한다. | 별도 이슈 필요: C·C++·Go(#5750 Go)·Rust(#5747 Rust)·Node·Java·.NET·Python |
+| Request completion 오류 | C는 실패 건수를 따로 기록한다. C++·Go·Node·Java·.NET은 timeout을 제외하고 다른 오류를 전파하며 Python·Rust는 request-domain 오류를 집계에서 제외한다. | timeout과 종료 중 오류는 집계에서 제외한다. active 중 발생한 그 밖의 오류는 case 실패로 처리한다. | #5750 Go, #5747 Rust, #5753 Python; 별도 이슈 필요: C·C++·Node·Java·.NET |
+| Echo 및 STREAM idle polling | C와 Node routed echo는 유한 대기를 사용한다. Node·Python STREAM은 idle에서 nonblocking 진행과 yield를 반복한다. | 유한 readiness 대기를 기본으로 한다. poll(0)+yield는 이벤트 루프 언어(Node·Python)의 nonblocking 진행에만 허용하고 나머지에서는 금지한다. | #5753 Python; 별도 이슈 필요: C·C++·Go(#5750 Go)·Rust(#5747 Rust)·Java·.NET |
+| Send/send echo reply FIFO | C relay와 Java routed relay는 blocked reply를 보존한다. Java는 writable token을 받아 FIFO를 재개한다. | route별 순서를 보존하면 blocked reply 보존을 허용한다. 이미 수락한 작업을 중복 queue하지 않는다. | 별도 이슈 필요: C·C++·Go(#5750 Go)·Rust(#5747 Rust)·Node·Java·.NET·Python |
+| STREAM completion-wait 기본값 | C는 raw client 기본값을 사용하고 다른 runner는 명시적으로 값을 전달한다. raw client는 큰 메시지에 5000 ms 하한을 적용한다. | 모든 runner가 teardown과 독립적으로 명시값을 전달한다. 기본값은 500 ms이며 64 KiB 이상은 바이너리 규칙으로 5000 ms 하한을 적용한다. | #5750 Go, #5747 Rust, #5753 Python; 별도 이슈 필요: C·C++·Node·Java·.NET |
+| Multi transport 기본 집합 | Python 엔진과 Rust runner에서 운영체제에 따라 `ipc`가 기본 집합에 포함된다. | 기본 집합은 `tcp`, `tls`, `ws`, `wss`다. `ipc`는 명시 선택으로 둔다. | #5747 Rust, #5753 Python |

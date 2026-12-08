@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -20,7 +21,8 @@ internal sealed class ZLinkActorDispatchRouter(
         string actorId,
         ZlinkStreamHeader header,
         Message payload,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken,
+        Action? releaseIngress
     )
     {
         var state = await actorSessions
@@ -33,8 +35,77 @@ internal sealed class ZLinkActorDispatchRouter(
                 $"Actor '{actorId}' is not active."
             );
 
-        await Async(actor, header, payload, relocationReplay: false, cancellationToken)
-            .ConfigureAwait(false);
+        if (releaseIngress is null)
+        {
+            await Async(actor, state, header, payload, false, cancellationToken, null)
+                .ConfigureAwait(false);
+            return;
+        }
+
+        ensureActorContext(actor, state);
+        // The Actor FIFO owns the payload after the session relay returns.
+        var ownedPayload = new Message();
+        try
+        {
+            payload.Move(ownedPayload);
+            await state
+                .AdmitDispatchAsync(
+                    async _ =>
+                    {
+                        using var flow = EnterFlow(header);
+                        var shouldPrune = await SubmitByCurrentLocationAsync(
+                                actor,
+                                state,
+                                header,
+                                ownedPayload,
+                                relocationReplay: false,
+                                replayAdmission: null,
+                                runtime.ShutdownToken,
+                                sourceSessionRid: null,
+                                mailboxTurn: ZLinkSerialTurn.Current
+                            )
+                            .ConfigureAwait(false);
+                        if (shouldPrune)
+                            runtime.RunDetached("prune-session-actor", _ => PruneAsync(state));
+                    },
+                    failure =>
+                    {
+                        try
+                        {
+                            ownedPayload.Dispose();
+                            releaseIngress();
+                        }
+                        finally
+                        {
+                            if (failure is not null)
+                                ReportFailure(failure);
+                        }
+                    },
+                    cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            ownedPayload.Dispose();
+            throw;
+        }
+
+        void ReportFailure(Exception exception)
+        {
+            if (!_dispatchErrors.Enabled)
+                return;
+
+            using var flow = EnterFlow(header);
+            new ZLinkDispatchFlowScope(
+                ZLinkDispatchErrorSurface.SpotActor,
+                _dispatchErrors.Flow.CaptureEnabled,
+                ZLinkDispatchMessageKind.ActorSend,
+                header.Name,
+                correlationId: header.CorrelationId,
+                actorId: actorId
+            ).DispatchFailure(_dispatchErrors, ZLinkDispatchErrorAction.Drop, exception);
+        }
     }
 
     public async ValueTask<ZLinkActorReply> SubmitForReplyAsync(
@@ -42,7 +113,8 @@ internal sealed class ZLinkActorDispatchRouter(
         ZlinkStreamHeader header,
         Message payload,
         bool relocationReplay,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        Action<ZLinkActorReply>? registerReply = null
     )
     {
         var state = await actorSessions
@@ -62,7 +134,8 @@ internal sealed class ZLinkActorDispatchRouter(
                 payload,
                 relocationReplay,
                 cancellationToken,
-                null
+                null,
+                registerReply
             )
             .ConfigureAwait(false);
     }
@@ -93,14 +166,7 @@ internal sealed class ZLinkActorDispatchRouter(
         RoutingId? sourceSessionRid
     )
     {
-        using var flow = ZLinkFlowContext.Enter(
-            header.FlowId,
-            header.FlowOrigin is { } streamOrigin
-                ? ZLinkStreamHeaderCodec.ToFrameworkOrigin(streamOrigin)
-                : null,
-            _dispatchErrors.Flow.CaptureEnabled,
-            ZLinkFlowOrigin.Inbound
-        );
+        using var flow = EnterFlow(header);
         var shouldPrune = false;
         var replayAdmission = relocationReplay ? ZLinkSpotRelocationReplayScope.Current : null;
         ensureActorContext(actor, state);
@@ -129,10 +195,25 @@ internal sealed class ZLinkActorDispatchRouter(
         }
         finally
         {
-            if (shouldPrune && actorSessions.TryRemove(state.RuntimeActorId, state))
-                await state.InvalidateRuntimeGenerationAfterDispatchesAsync().ConfigureAwait(false);
+            if (shouldPrune)
+                await PruneAsync(state).ConfigureAwait(false);
         }
     }
+
+    private ValueTask PruneAsync(ZLinkActorRuntimeState state) =>
+        actorSessions.TryRemove(state.RuntimeActorId, state)
+            ? state.InvalidateRuntimeGenerationAfterDispatchesAsync()
+            : ValueTask.CompletedTask;
+
+    private ZLinkFlowContext.Scope EnterFlow(ZlinkStreamHeader header) =>
+        ZLinkFlowContext.Enter(
+            header.FlowId,
+            header.FlowOrigin is { } streamOrigin
+                ? ZLinkStreamHeaderCodec.ToFrameworkOrigin(streamOrigin)
+                : null,
+            _dispatchErrors.Flow.CaptureEnabled,
+            ZLinkFlowOrigin.Inbound
+        );
 
     public async ValueTask NotifyDisconnectedByIdAsync(
         string actorId,
@@ -168,9 +249,9 @@ internal sealed class ZLinkActorDispatchRouter(
             return;
         }
         await state
-            .ExecuteLifecycleAsync(
+            .ExecuteSessionDisconnectAsync(
                 ct => NotifyDisconnectedByCurrentLocationAsync(actor, state, ct),
-                cancellationToken: cancellationToken
+                cancellationToken
             )
             .ConfigureAwait(false);
     }
@@ -182,7 +263,8 @@ internal sealed class ZLinkActorDispatchRouter(
         Message payload,
         bool relocationReplay,
         CancellationToken cancellationToken,
-        RoutingId? sourceSessionRid
+        RoutingId? sourceSessionRid,
+        Action<ZLinkActorReply>? registerReply = null
     )
     {
         using var flow = ZLinkFlowContext.Enter(
@@ -205,7 +287,8 @@ internal sealed class ZLinkActorDispatchRouter(
                         relocationReplay,
                         replayAdmission,
                         ct,
-                        sourceSessionRid
+                        sourceSessionRid,
+                        registerReply
                     ),
                 countAsPendingRequest: true,
                 allowRelocationReplay: relocationReplay,
@@ -242,7 +325,8 @@ internal sealed class ZLinkActorDispatchRouter(
         bool relocationReplay,
         ZLinkSpotRelocationReplayAdmission? replayAdmission,
         CancellationToken cancellationToken,
-        RoutingId? sourceSessionRid
+        RoutingId? sourceSessionRid,
+        ZLinkSerialTurn? mailboxTurn = null
     )
     {
         var placement = await state
@@ -279,17 +363,28 @@ internal sealed class ZLinkActorDispatchRouter(
             throw new InvalidOperationException(
                 "SPOT Actor relocation replay has no target admission."
             );
-        await placement
-            .Activation.SubmitActorAsync(
+        ValueTask SubmitAsync(CancellationToken ct) =>
+            placement.Activation.SubmitActorAsync(
                 actor,
                 state,
                 header,
                 payload,
                 replayAdmission,
-                cancellationToken,
+                ct,
                 sourceSessionRid
-            )
-            .ConfigureAwait(false);
+            );
+
+        // In SpotWide mode the Actor FIFO and the placement share a gate.
+        // Yield that gate while the placement runs its handler turn.
+        if (
+            mailboxTurn?.ExecutionGate is { } gate
+            && ReferenceEquals(gate, placement.Activation._serial.ActorIngressOwner)
+        )
+            await mailboxTurn
+                .YieldFrameworkCallAsync(SubmitAsync, cancellationToken)
+                .ConfigureAwait(false);
+        else
+            await SubmitAsync(cancellationToken).ConfigureAwait(false);
         return placement.Prune;
     }
 
@@ -301,7 +396,8 @@ internal sealed class ZLinkActorDispatchRouter(
         bool relocationReplay,
         ZLinkSpotRelocationReplayAdmission? replayAdmission,
         CancellationToken cancellationToken,
-        RoutingId? sourceSessionRid
+        RoutingId? sourceSessionRid,
+        Action<ZLinkActorReply>? registerReply
     )
     {
         var placement = await state
@@ -311,6 +407,7 @@ internal sealed class ZLinkActorDispatchRouter(
             $"actor_dispatch_placement actor={actor.Context.ActorId} correlation_id={header.CorrelationId} activation={placement.Activation?.SpotId ?? ZLinkFrameworkDebugLog.EntryPlaceholder} node={placement.Activation?.NodeRid.ToString() ?? ZLinkFrameworkDebugLog.EntryPlaceholder}"
         );
 
+        ZLinkActorReply reply;
         if (placement.Activation is not null)
         {
             if (
@@ -321,7 +418,7 @@ internal sealed class ZLinkActorDispatchRouter(
                 throw new InvalidOperationException(
                     "SPOT Actor relocation replay has no target admission."
                 );
-            var reply = await placement
+            var spotReply = await placement
                 .Activation.SubmitActorForReplyAsync(
                     actor,
                     state,
@@ -333,44 +430,50 @@ internal sealed class ZLinkActorDispatchRouter(
                 )
                 .ConfigureAwait(false);
             ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"actor_dispatch_placement_completed actor={actor.Context.ActorId} correlation_id={header.CorrelationId} reply={reply is not null}"
+                $"actor_dispatch_placement_completed actor={actor.Context.ActorId} correlation_id={header.CorrelationId} reply={spotReply is not null}"
             );
-            return reply
+            reply =
+                spotReply
                 ?? throw new InvalidOperationException(
                     $"Actor request handler for '{header.Name}' returned no reply."
                 );
         }
-
-        var entryResult = await runtime
-            .TrySubmitEntrySpotActorForReplyAsync(
-                actor,
-                state,
-                header,
-                payload,
-                callerOwnsDispatchTurn: true,
-                relocationReplay: false,
-                cancellationToken,
-                sourceSessionRid
-            )
-            .ConfigureAwait(false);
-        if (entryResult.Handled)
+        else
         {
-            if (entryResult.Reply is { } reply)
-                return reply;
-
-            var replyPathError = new InvalidOperationException(
-                $"Entry Spot actor request handler for '{header.Name}' returned no reply."
-            );
-            ReportReplyPathMissing(actor, header, replyPathError, sourceSessionRid);
-            return ZLinkActorReply.FromError(replyPathError);
+            var entryResult = await runtime
+                .TrySubmitEntrySpotActorForReplyAsync(
+                    actor,
+                    state,
+                    header,
+                    payload,
+                    callerOwnsDispatchTurn: true,
+                    relocationReplay: false,
+                    cancellationToken,
+                    sourceSessionRid
+                )
+                .ConfigureAwait(false);
+            if (!entryResult.Handled)
+                reply = ZLinkSpotActorPacketDispatcher.MissingHandlerReply(
+                    _dispatchErrors,
+                    actor,
+                    header,
+                    sourceSessionRid
+                );
+            else if (entryResult.Reply is { } entryReply)
+                reply = entryReply;
+            else
+            {
+                var replyPathError = new InvalidOperationException(
+                    $"Entry Spot actor request handler for '{header.Name}' returned no reply."
+                );
+                ReportReplyPathMissing(actor, header, replyPathError, sourceSessionRid);
+                reply = ZLinkActorReply.FromError(replyPathError);
+            }
         }
 
-        return ZLinkSpotActorPacketDispatcher.MissingHandlerReply(
-            _dispatchErrors,
-            actor,
-            header,
-            sourceSessionRid
-        );
+        // Register egress before releasing the Actor turn; observe admission outside it.
+        registerReply?.Invoke(reply);
+        return reply;
     }
 
     private async ValueTask NotifyDisconnectedByCurrentLocationAsync(

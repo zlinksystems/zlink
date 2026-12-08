@@ -242,10 +242,10 @@ inline bool run_oneway_phase (void *sender,
 
 } // namespace
 
-void run_pair (const std::string &transport, size_t msg_size, const std::string &lib_name)
+bool run_pair (const std::string &transport, size_t msg_size, const std::string &lib_name)
 {
     if (!transport_available (transport))
-        return;
+        return false;
 
     auto print_fail_no_queue = [&] () {
         print_fail_result (lib_name, "PAIR", transport, msg_size);
@@ -254,14 +254,14 @@ void run_pair (const std::string &transport, size_t msg_size, const std::string 
     ctx_guard_t ctx;
     if (!ctx.valid ()) {
         print_fail_no_queue ();
-        return;
+        return false;
     }
 
     socket_guard_t s_bind (ctx.get (), ZLINK_SOCKET_PAIR);
     socket_guard_t s_conn (ctx.get (), ZLINK_SOCKET_PAIR);
     if (!s_bind.valid () || !s_conn.valid ()) {
         print_fail_no_queue ();
-        return;
+        return false;
     }
 
     int nodelay = 1;
@@ -270,7 +270,7 @@ void run_pair (const std::string &transport, size_t msg_size, const std::string 
 
     if (!setup_connected_pair (s_bind.get (), s_conn.get (), transport, lib_name + "_pair")) {
         print_fail_no_queue ();
-        return;
+        return false;
     }
 
     const int recv_timeout_ms = resolve_single_recv_timeout_ms ();
@@ -294,7 +294,7 @@ void run_pair (const std::string &transport, size_t msg_size, const std::string 
                            &seq, perf_single_metric::phase_warmup, warmup_s, 0, recv_timeout_ms,
                            NULL, &warmup_received, NULL)) {
         print_fail_with_queue ();
-        return;
+        return false;
     }
 
     const int duration_s = std::max (1, resolve_single_duration_seconds ());
@@ -304,7 +304,7 @@ void run_pair (const std::string &transport, size_t msg_size, const std::string 
                            &seq, perf_single_metric::phase_active, 0, duration_s, recv_timeout_ms,
                            &queue_probe, &received, &latency_stats)) {
         print_fail_with_queue ();
-        return;
+        return false;
     }
 
     const double throughput = static_cast<double> (received) / static_cast<double> (duration_s);
@@ -312,6 +312,7 @@ void run_pair (const std::string &transport, size_t msg_size, const std::string 
 
     print_result (lib_name, "PAIR", transport, msg_size, throughput, latency_stats.mean_us,
                   latency_stats.p95_us, latency_stats.p99_us, queue_stats);
+    return true;
 }
 
 int main (int argc, char **argv)

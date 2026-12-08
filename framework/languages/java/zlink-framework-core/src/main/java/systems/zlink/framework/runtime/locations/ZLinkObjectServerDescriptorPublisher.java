@@ -22,6 +22,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 
 /** Publishes MeshNode discovery descriptors under the host owner lease. */
 public final class ZLinkObjectServerDescriptorPublisher {
@@ -29,24 +30,62 @@ public final class ZLinkObjectServerDescriptorPublisher {
     private final ZLinkLocationRuntime runtime;
     private final ZLinkFrameworkRegistration registration;
     private final Map<String, ZLinkInternalMeshNode> nodes;
+    private final java.util.function.Function<ZLinkMeshNodeDescriptor, CompletionStage<Void>>
+            observePublication;
     private final AtomicLong revision = new AtomicLong(1);
     private final Map<String, Claim> claims = new ConcurrentHashMap<>();
+    // Option changes recorded and option changes a publication has confirmed. A publication reads
+    // the node values after it samples the change count, so a confirmed count never covers a value
+    // the Store has not received; a failed publication confirms nothing and the next renewal
+    // retries.
+    private final AtomicLong changes = new AtomicLong();
+    private final AtomicLong confirmed = new AtomicLong();
 
     public ZLinkObjectServerDescriptorPublisher(
             ZLinkLocationRepository store,
             ZLinkLocationRuntime runtime,
             ZLinkFrameworkRegistration registration,
-            Map<String, ZLinkInternalMeshNode> nodes) {
+            Map<String, ZLinkInternalMeshNode> nodes,
+            java.util.function.Function<ZLinkMeshNodeDescriptor, CompletionStage<Void>>
+                    observePublication) {
         this.store = store;
         this.runtime = runtime;
         this.registration = registration;
         this.nodes = Map.copyOf(nodes);
+        this.observePublication = java.util.Objects.requireNonNull(observePublication);
+    }
+
+    /** Records that a runtime option changed a value every descriptor reads. */
+    public void markChanged() {
+        changes.incrementAndGet();
+    }
+
+    /**
+     * Publishes a recorded option change; the change stays recorded until a publication confirms
+     * it, so the next owner lease renewal publishes it again.
+     */
+    public CompletionStage<Void> publishChanged(ZLinkFrameworkRuntimeState state) {
+        return changes.get() != confirmed.get()
+                ? publish(state)
+                : CompletableFuture.completedFuture(null);
     }
 
     public CompletionStage<Void> publish(ZLinkFrameworkRuntimeState state) {
+        return publish(state, runtime::currentOwnerToken);
+    }
+
+    private CompletionStage<Void> publish(
+            ZLinkFrameworkRuntimeState state, Supplier<ZLinkLocationOwnerToken> publicationOwner) {
+        long seen = changes.get();
+        return publishDescriptors(state, publicationOwner)
+                .thenRun(() -> confirmed.accumulateAndGet(seen, Math::max));
+    }
+
+    private CompletionStage<Void> publishDescriptors(
+            ZLinkFrameworkRuntimeState state, Supplier<ZLinkLocationOwnerToken> publicationOwner) {
         ZLinkLocationOwnerToken owner;
         try {
-            owner = runtime.currentOwnerToken();
+            owner = publicationOwner.get();
         } catch (ZLinkFrameworkException ownerAdmissionClosed) {
             // Location runtime §5: an expired owner does not publish a descriptor.
             return CompletableFuture.failedFuture(
@@ -90,7 +129,7 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                                             descriptor.rid()),
                                                     () ->
                                                             store.updateMeshNode(descriptor, intent)
-                                                                    .thenAccept(
+                                                                    .thenCompose(
                                                                             result -> {
                                                                                 if (result.status()
                                                                                         != ZLinkLocationWriteStatus
@@ -98,7 +137,10 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                                                                     throw new ZLinkLocationStoreFailureException(
                                                                                             ZLinkFrameworkErrorKind
                                                                                                     .NOT_CONFIGURED,
-                                                                                            "MeshNode descriptor publication failed"
+                                                                                            "MeshNode"
+                                                                                                    + " descriptor"
+                                                                                                    + " publication"
+                                                                                                    + " failed"
                                                                                                     + " [mesh="
                                                                                                     + descriptor
                                                                                                             .meshName()
@@ -122,13 +164,20 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                                                                                                 .ownerId(),
                                                                                                         descriptor
                                                                                                                 .leaseGeneration()));
-                                                                                claims.replace(
+                                                                                if (claims.replace(
                                                                                         meshName,
                                                                                         attempt,
                                                                                         new Claim(
                                                                                                 leaseGeneration,
                                                                                                 null,
-                                                                                                true));
+                                                                                                true))) {
+                                                                                    return observePublication
+                                                                                            .apply(
+                                                                                                    descriptor);
+                                                                                }
+                                                                                return CompletableFuture
+                                                                                        .completedFuture(
+                                                                                                null);
                                                                             }))));
         }
         return requirePublicationResults(writes);
@@ -137,7 +186,7 @@ public final class ZLinkObjectServerDescriptorPublisher {
     public CompletionStage<Void> recoverAfterOwnerLease(
             ZLinkFrameworkRuntimeState state, ZLinkLocationOwnerToken previousOwner) {
         if (previousOwner == null) {
-            return publish(state);
+            return publish(state, runtime::descriptorPublicationOwnerToken);
         }
         List<CompletionStage<?>> removals = new ArrayList<>();
         for (MeshNodeRegistration configured : registration.meshNodes()) {
@@ -156,7 +205,8 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                                         previousOwner)));
             }
         }
-        return requirePublicationResults(removals).thenCompose(ignored -> publish(state));
+        return requirePublicationResults(removals)
+                .thenCompose(ignored -> publish(state, runtime::descriptorPublicationOwnerToken));
     }
 
     public CompletionStage<Void> remove() {
@@ -204,9 +254,7 @@ public final class ZLinkObjectServerDescriptorPublisher {
         long descriptorRevision = revision.getAndIncrement();
         ZLinkMeshNodeMonitoringProjection placement =
                 ZLinkMeshNodeMonitoringProjection.fromRegistration(
-                        configured,
-                        descriptorRevision,
-                        state == ZLinkFrameworkRuntimeState.SERVING ? node.placementWeight() : 0);
+                        configured, descriptorRevision, node.placementWeight());
         return new ZLinkMeshNodeDescriptor(
                 configured.meshName(),
                 node.status().routingId(),
@@ -273,16 +321,20 @@ public final class ZLinkObjectServerDescriptorPublisher {
                                 if (failure == null) {
                                     continue;
                                 }
-                                if (failure instanceof UnconfirmedPublicationException
+                                if (!(failure instanceof UnconfirmedPublicationException
                                         || failure instanceof TimeoutException
                                         || failure
                                                         instanceof
                                                         ZLinkFrameworkException frameworkFailure
                                                 && frameworkFailure.kind()
-                                                        == ZLinkFrameworkErrorKind.UNAVAILABLE) {
-                                    unavailable = failure;
-                                } else {
+                                                        == ZLinkFrameworkErrorKind.UNAVAILABLE)) {
                                     return CompletableFuture.failedFuture(failure);
+                                }
+                                // A Store failure gives the caller the cause of an unconfirmed
+                                // write.
+                                if (unavailable == null
+                                        || unavailable instanceof TimeoutException) {
+                                    unavailable = failure;
                                 }
                             }
                             return unavailable == null
@@ -311,7 +363,8 @@ public final class ZLinkObjectServerDescriptorPublisher {
      * and publishes again at the next owner lease renewal. A definite Store result is reported as a
      * {@link systems.zlink.framework.errors.ZLinkConfigurationException} instead.
      */
-    public static final class UnconfirmedPublicationException extends IllegalStateException {
+    public static final class UnconfirmedPublicationException extends IllegalStateException
+            implements ZLinkLocationStoreFailure {
         UnconfirmedPublicationException(Throwable cause) {
             super("MeshNode descriptor publication is not confirmed: " + cause.getMessage(), cause);
         }

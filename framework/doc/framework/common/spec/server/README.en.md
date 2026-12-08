@@ -213,6 +213,10 @@ documents.
 - [32 Stream connector](../stream-connector/32-stream-connector.en.md)
 - [Per-language Stream connector contract](../stream-connector/README.en.md#per-language-public-api)
 
+## Network sync
+
+- [Network sync spec table of contents](../network-sync/README.en.md)
+
 ## Citation Convention
 
 A citation uses the **section title**. Clicking the link jumps straight to

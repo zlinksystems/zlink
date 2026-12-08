@@ -38,7 +38,6 @@ const copyOfBuffer = Message.from(rawBuffer);
 | `tryCopyTo(destination)` | bounds-checked variant, returns `boolean` instead of throwing on a too-small destination |
 | `getString(encoding = 'utf8')` / `toString()` | payload decoded as text; `toString()` is equivalent to `getString()` |
 | `refCount()` | native reference count, diagnostic only |
-| `getProperty(name)` | returns `string \| null` — **native message metadata is reserved but not populated yet**, so this always returns `null` today |
 | `close()` | releases the message |
 
 **Completion result.** Every member is synchronous. `close()` on a frozen (factory-created) message
@@ -47,8 +46,7 @@ empty state.
 
 **When to use.** Use `Message.allocate(size)` or a copying `Message.from(...)` to build an outbound
 payload from data the caller doesn't need to keep raw ownership of. Use `tryCopyTo` over `copyTo`
-when the destination size isn't already known to be sufficient. Treat `getProperty(...)` as
-currently non-functional — it is reserved surface, not a working metadata lookup.
+when the destination size isn't already known to be sufficient.
 
 ---
 

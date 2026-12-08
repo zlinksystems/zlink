@@ -25,7 +25,6 @@ sourceSets {
 
 dependencies {
     implementation(project(":"))
-    implementation(libs.netty.buffer)
 }
 
 application {

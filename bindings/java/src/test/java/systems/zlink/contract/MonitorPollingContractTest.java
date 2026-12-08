@@ -35,7 +35,7 @@ public class MonitorPollingContractTest {
 
     @Test
     public void pollerTracksTcpMonitorReadiness() {
-        assertMonitorReadiness(TestSupport.tcpEndpoint());
+        assertMonitorReadiness("tcp://127.0.0.1:0");
     }
 
     @Test
@@ -90,7 +90,7 @@ public class MonitorPollingContractTest {
             server.bind(endpoint);
             poller.add(monitor, READY_SLOT, PollEventFlags.POLLIN);
             poller.modify(monitor);
-            client.connect(endpoint);
+            client.connect(TestSupport.boundEndpoint(server));
 
             PollEvents events = new PollEvents(1);
             assertEquals(0, poller.wait(events, Duration.ofMillis(25)));

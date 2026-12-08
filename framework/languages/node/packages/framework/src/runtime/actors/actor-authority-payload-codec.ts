@@ -26,7 +26,16 @@ const ENTRY_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.Entry);
 const USER_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.User);
 const FATAL_UTF8 = new TextDecoder('utf-8', { fatal: true });
 
-export type ZLinkActorAuthorityState = 'creating' | 'ready';
+const ACTOR_AUTHORITY_STATE_WIRE = {
+  creating: { state: 0, operation: 1 },
+  ready: { state: 1, operation: 0 },
+  closing: { state: 2, operation: 3 }
+} as const;
+
+export type ZLinkActorAuthorityState = keyof typeof ACTOR_AUTHORITY_STATE_WIRE;
+const ACTOR_AUTHORITY_STATES = Object.keys(
+  ACTOR_AUTHORITY_STATE_WIRE
+) as ZLinkActorAuthorityState[];
 
 export interface ZLinkActorAuthorityPayload {
   readonly state: ZLinkActorAuthorityState;
@@ -47,7 +56,6 @@ export interface ZLinkCanonicalAuthorityPayload {
 }
 
 interface ActorRelocationEnvelope {
-  readonly prefix: Buffer;
   readonly phase: number;
   readonly applicationPayload: Buffer;
 }
@@ -105,16 +113,17 @@ export function encodeActorAuthorityPayload(value: ZLinkActorAuthorityPayload): 
   if (spotKind !== ENTRY_SPOT_WIRE_KIND && spotKind !== USER_SPOT_WIRE_KIND) {
     throw new RangeError('Actor currentSpotKind must be Entry or User.');
   }
+  const wire = ACTOR_AUTHORITY_STATE_WIRE[value.state];
   const actor = concat(
     text8(value.stableType, 'stableType'),
     text8(value.actorId, 'actorId'),
-    Buffer.of(value.state === 'creating' ? 0 : 1),
+    Buffer.of(wire.state),
     text8(value.currentSpotId, 'currentSpotId'),
     nonzeroU64be(value.currentSpotGeneration, 'currentSpotGeneration'),
     Buffer.of(spotKind)
   );
   const body = concat(
-    Buffer.of(value.state === 'creating' ? 1 : 0),
+    Buffer.of(wire.operation),
     Buffer.of(1),
     u16be(actor.byteLength),
     actor,
@@ -148,12 +157,10 @@ export function decodeActorAuthorityPayload(
     const currentSpotId = actor.text8();
     const currentSpotGeneration = actor.nonzeroU64();
     const currentSpotKind = zlinkSpotKindFromWire(actor.u8());
-    const state: ZLinkActorAuthorityState | undefined =
-      stateValue === 0 && operation === 1
-        ? 'creating'
-        : stateValue === 1 && operation === 0
-          ? 'ready'
-          : undefined;
+    const state = ACTOR_AUTHORITY_STATES.find((name) => {
+      const wire = ACTOR_AUTHORITY_STATE_WIRE[name];
+      return wire.state === stateValue && wire.operation === operation;
+    });
     if (
       !actor.done ||
       state === undefined ||
@@ -202,27 +209,6 @@ export function actorRelocationAuthorityApplicationPayload(
 /** Returns the ZLAU payload from every valid .NET-compatible ZLAP phase. */
 export function relocatingActorAuthorityApplicationPayload(payload: Uint8Array): Buffer {
   return Buffer.from(decodeActorRelocationEnvelope(payload)?.applicationPayload ?? payload);
-}
-
-/** Replaces only the application payload of a valid ZLAP phase envelope. */
-export function replaceActorRelocationAuthorityApplicationPayload(
-  payload: Uint8Array,
-  applicationPayload: Uint8Array
-): Buffer {
-  const current = decodeActorRelocationEnvelope(payload);
-  if (current === undefined) return Buffer.from(applicationPayload);
-  const withoutChecksum = concat(
-    current.prefix,
-    i32le(applicationPayload.byteLength),
-    applicationPayload
-  );
-  const encoded = concat(withoutChecksum, u32le(crc32c(withoutChecksum)));
-  if (encoded.byteLength > AUTHORITY_ENVELOPE_MAX_BYTES) {
-    throw new RangeError(
-      `Actor relocation authority payload exceeds ${AUTHORITY_ENVELOPE_MAX_BYTES / (1024 * 1024)} MiB.`
-    );
-  }
-  return encoded;
 }
 
 function decodeActorRelocationEnvelope(payload: Uint8Array): ActorRelocationEnvelope | undefined {
@@ -277,12 +263,11 @@ function decodeActorRelocationEnvelope(payload: Uint8Array): ActorRelocationEnve
         return undefined;
       }
     }
-    const prefix = Buffer.from(reader.bytes.subarray(0, reader.offset));
     const applicationLength = reader.i32();
     if (applicationLength < 1 || applicationLength > AUTHORITY_ENVELOPE_MAX_BYTES) return undefined;
     const applicationPayload = Buffer.from(reader.take(applicationLength));
     if (!reader.done) return undefined;
-    return { prefix, phase, applicationPayload };
+    return { phase, applicationPayload };
   } catch {
     return undefined;
   }
@@ -328,18 +313,6 @@ function u16be(value: number): Buffer {
 function u32be(value: number): Buffer {
   const result = Buffer.alloc(4);
   result.writeUInt32BE(value);
-  return result;
-}
-
-function u32le(value: number): Buffer {
-  const result = Buffer.alloc(4);
-  result.writeUInt32LE(value);
-  return result;
-}
-
-function i32le(value: number): Buffer {
-  const result = Buffer.alloc(4);
-  result.writeInt32LE(value);
   return result;
 }
 

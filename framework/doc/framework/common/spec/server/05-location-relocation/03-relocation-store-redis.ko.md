@@ -6,7 +6,7 @@ title: "Relocation Store provider SPI와 공식 Redis 구현"
 
 [Location·Relocation 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 02. Location Store (Redis)](02-location-store-redis.ko.md) · [다음: 04. Actor와 Spot relocation 전체 흐름](04-relocation-flow.ko.md)
 
-> Instance Spot cold activation 기록과 relocation 뒤 완료되는 request의 완료 기록에 필요한
+> Instance Spot cold activation 기록에 필요한
 > byte payload를 보관하는 Relocation Store의 공개 provider interface(SPI)와, 공식 Redis
 > 구현이 언어 간 상호 운용을 위해 반드시 따라야 하는 key·data type을 정의한다.
 
@@ -16,10 +16,10 @@ title: "Relocation Store provider SPI와 공식 Redis 구현"
 node를 [owner](../00-foundation/02-glossary.ko.md#owner)라고 한다. 이 owner와 lifecycle 상태를 보관하고
 생성 권한을 조정하는 저장소가 [Location Store](../00-foundation/02-glossary.ko.md#location-store)다.
 Relocation Store는 이 authority를 관리하지 않고, Location Store에 게시하기 전의 payload와
-이미 게시된 payload만 reference로 보관한다. 두 Store를 연결하여 복구와 완료 기록을 진행하는
+이미 게시된 payload만 reference로 보관한다. 두 Store를 연결하여 복구를 진행하는
 순서는 [Location runtime](01-location-runtime.ko.md)이 정한다.
 
-이 문서는 Instance Spot cold activation 기록과 relocation 뒤 완료되는 request의 완료 기록에
+이 문서는 Instance Spot cold activation 기록에
 필요한 byte payload를 보관하는 [Relocation Store](../00-foundation/02-glossary.ko.md#relocation-store)의
 공개 provider interface를 정의한다. 이처럼
 Framework가 호출하고 외부 provider가 구현하는 interface를 SPI라고 한다. Provider 개발자는
@@ -34,9 +34,10 @@ Application은 이 SPI를 직접 호출하지 않는다. Provider package가 SPI
 등록된 provider instance를 사용한다.
 
 Provider는 저장할 bytes의 업무 의미를 해석하지 않는다. 최초 application message와 생성
-정보를 묶은 [activation envelope](../00-foundation/02-glossary.ko.md#activation-envelope), relocation 뒤
-완료된 request의 reply payload와 완료 결과, 그리고 그 payload들의 reference 목록도 해석하지
-않은 bytes로 저장한다. 최초 message를 계기로 필요한 시점에 만들 수 있는
+정보를 묶은 [activation envelope](../00-foundation/02-glossary.ko.md#activation-envelope)를 해석하지 않은
+bytes로 저장한다. Relocation 뒤 완료된 request의 결과는 이 provider가 아니라 Location Store row다
+([Location runtime §9.3](01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)).
+최초 message를 계기로 필요한 시점에 만들 수 있는
 [Instance Spot](../00-foundation/02-glossary.ko.md#entry-user-instance-spot)이 아직 실행
 중이 아닐 때 새 instance를 만들고 그 message를 처리할 수 있게 준비하는
 [cold activation](../00-foundation/02-glossary.ko.md#cold-activation)과 Actor Join의 실행 절차도 이
@@ -128,7 +129,7 @@ Provider가 해석해야 하는 값은 reference, payload, retention뿐이다.
 
 이 chunk와 맨 앞 목록 형식은 저장하는 payload 종류와 무관한 공통 blob 형식이다. Actor·Spot
 relocation의 handoff payload는 이 provider를 거치지 않으므로, 위 수치는 activation
-envelope와 완료 기록 payload에 적용된다.
+envelope에 적용된다. Relocation 뒤 완료되는 request의 결과는 이 provider가 아니라 Location Store row다([Location runtime §9.3](01-location-runtime.ko.md#93-source가-바뀐-뒤-끝난-request를-처리한다)).
 
 **Provider는 reference를 만들거나 바꾸지 않는다.** 같은 content라도 Framework가 서로 다른
 reference를 지정하면 별개의 value로 저장한다. 삭제되거나 만료된 reference를 다른 bytes에
@@ -238,7 +239,7 @@ connection을 언제 해제할지 결정하고 중복 해제를 막는 책임은
 
 공식 Redis extension package는 언어별 naming convention에 맞는 `RedisRelocationStore`
 구현을 제공한다. 공개 options는 instance 생성에 필요한 connection, key namespace와
-operation timeout으로 제한한다.
+operation timeout으로 제한한다. Operation timeout의 기본값은 모든 언어에서 5초다.
 
 **이 절이 서술하는 Redis key·data type은 §2가 예고한 MUST-level 공개 계약이다** — 서로 다른
 언어의 공식 Redis provider가 같은 reference로 저장한 payload를 상호 읽으려면 같은 key
@@ -315,7 +316,7 @@ golden fixture로 검증하는 key·저장 형식 — 만으로 다음을 확인
   배치 type이 없다.
 - Payload의 Redis key가 `{prefix}:{zlink-relocation-v1}:blob:{reference}` 형식을 따르고,
   raw-bytes `STRING`으로 `PSETEX` 또는 `SET`의 `PX` option을 사용해 저장된다 — 이 벡터는
-  store record golden fixture(`framework/runtime/protocol/golden/store-record-v1.json`)가
+  store record golden fixture(`framework/runtime/wire/golden/store-record-v1.json`)가
   제공한다.
 - 인식하지 못하는 payload 형식을 만나면 명시적으로 실패하며, 옛 key 형식을 읽어 새
   `zlink-relocation-v1` 형식으로 변환하는 하위 호환 경로가 없다.

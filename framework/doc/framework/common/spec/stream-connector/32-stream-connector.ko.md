@@ -205,9 +205,9 @@ flag가 없다. `$zlink.actor.bound`와 `$zlink.actor.unbound`의 slot도 contro
 | `session-closing` | **비어 있지 않다** — 아래 참조 |
 | `$zlink.actor.bound` | **비어 있지 않다** — 아래 참조 |
 | `$zlink.actor.unbound` | **비어 있지 않다** — 아래 참조 |
+| `$zlink.actor.generation` | **비어 있지 않다** — 아래 참조 |
 
-위 표는 현재 정의된 payload 형식이다. 수신자는 §4.5의 헤더 검사와 §4.7의
-payload 크기 검사를 먼저 적용한다. 검사를 통과한 control 이름이 위 목록에 없더라도
+위 표는 현재 정의된 payload 형식이다. 수신자는 §4.5의 헤더 검사를 먼저 적용한다. 검사를 통과한 control 이름이 위 목록에 없더라도
 `$zlink.`로 시작하면 향후 확장용 control로 취급한다. 수신자는 payload를 해석하거나
 동작을 실행하지 않고 frame을 무시하며 연결을 유지한다. 서버는 runtime의 기존 로그에 debug
 수준으로 control 이름, payload 길이, 상대 session RID를 남긴다. 이 기록은 message-flow event가
@@ -268,21 +268,37 @@ $zlink.actor.unbound
 알 수 없는 version, `actor_slot = 0`, `id_len = 0`, 또는 실제 payload 길이와 어긋나면 decode
 error다.
 
-### 4.7 payload 크기 한도
+`$zlink.actor.generation`은 서버가 `$zlink.actor.bound` 바로 뒤, 같은 신뢰 경로에서 그 slot의
+binding 세대를 알리는 control packet이다(§5.6, UDP 비신뢰 packet의 `bind_gen`).
 
-송신과 수신 각각에 payload 한도가 있다. **기본값은 양쪽 모두 64KB(65536 bytes)** 이며,
-metadata 한도와 달리 **option으로 조절한다.**
+```text
+$zlink.actor.generation
++------------+---------------+------------------------+
+| version u8 | actor_slot u16| binding_generation u16 |
+| = 1        | 1..65535      | 1..65535               |
++------------+---------------+------------------------+
+```
 
-| 방향 | 기본 한도 | 위반 시 |
-|---|---|---|
-| 송신 | 64KB | **transport write 전에** validation error(§9)로 실패한다 |
-| 수신 | 64KB | `FrameTooLarge`(§9) |
+알 수 없는 version, `actor_slot = 0`, `binding_generation = 0`, 표에 없는 slot, 또는 실제 payload 길이와
+어긋나면 decode error다. 세대를 bound payload의 필드로 더하지 않고 control을 따로 둔 이유는
+bound payload v1이 길이가 어긋나면 decode error라서 필드를 더하면 옛 connector가 연결을 끊기
+때문이다. 이 control은 `$zlink.` 확장 control이라 모르는 connector는 무시한다(위 표 아래 규칙).
 
-**한도는 length prefix와 encoded header를 뺀 payload 바이트에만 적용한다.** 압축 frame을 수신하면
-wire의 압축된 payload와 압축 해제 결과를 각각 같은 수신 한도와 비교한다. 어느 쪽이든 넘으면
-application handler나 request completion으로 전달하지 않는다. 송신 한도는 실제 transport에 사용하는
-payload를 기준으로 하므로 압축을 요청한 송신은 압축 결과를 검사한다. 64KB보다 큰 payload가 필요한
-애플리케이션은 이 값을 명시적으로 키운다.
+### 4.7 payload 크기
+
+connector는 메시지 한 건의 크기에 한도를 두지 않는다. 송신도 수신도 크기 때문에 실패하지 않는다. 한 건의 크기는
+콘텐츠가 정한다(확정: 대표님 2026-12-08, #6793). 크기 제한은 server만 둔다. server의 `MaxMessageSize`를 넘는
+client→server 메시지는 server가 받지 않고 그 연결을 끊는다([STREAM session](../server/04-session/01-stream-session.ko.md)).
+connector는 이를 연결 종료로 관찰한다.
+
+예외는 transport가 정한 물리 한도뿐이다. UDP 연결([§3.1](#31-endpoint-scheme--transport))에서 신뢰 메시지 한 건은 최대
+64 KiB(65536 bytes, 연결 계층 블록 크기)이고, 비신뢰 메시지는 header와 payload를 합쳐 890 bytes(zlink
+`core/doc/spec/core/socket/08-stream.ko.md` §4.1)이다. 넘으면 송신이 transport write 전에 `ValidationFailed`(§9)로 실패하고 연결은
+유지된다. 64 KiB를 넘는 데이터는 TCP·TLS·WS 연결이나 HTTP로 보낸다.
+
+wire 형식의 길이 필드(§4.1의 header 길이 2 byte, payload 길이 4 byte)와 언어의 배열 최대 크기도 물리 한도다. 이를 넘는 송신은
+같은 `ValidationFailed`로 실패하고, 이를 넘는 길이를 선언한 수신 frame은 `FrameDecodeFailed`이다. 이 판정은 언어마다 frame
+codec 한 곳에 둔다. 압축 해제 결과에도 크기 상한을 두지 않는다.
 
 ## 5. Packet 모델
 
@@ -329,7 +345,7 @@ response에만** 들어간다.
 | `Request` 전송 | 새 `request_seq`를 부여하고 pending map에 등록한다 |
 | `Response` 수신 — `request_seq`가 pending request와 일치 | 해당 request를 **성공으로 완료**한다 |
 | `Response` 수신 — terminal request 또는 일치하는 pending request 없음 | 버린다. 두 번째 terminal을 만들지 않는다 |
-| `Error` 수신 — `request_seq`가 pending request와 일치 | 해당 request를 **실패로 완료**한다 |
+| `Error` 수신 — `request_seq`가 pending request와 일치 | 해당 request를 **실패로 완료**한다. 단 입장 거절(§5.8)은 완료하지 않고 대기한다 |
 | `Error` 수신 — `request_seq`가 없거나 pending request와 불일치 | pending request와 무관한 **stream 수준 오류**로 error 표면에 전달한다(§9) |
 
 - **pending request 매칭은 `request_seq`가 정본이다.** `Response`와 `Error`에는 **packet name
@@ -399,6 +415,16 @@ application이 payload에 식별자를 넣어 구분하지 않는다.
   유지한다. 이미 열린 slot의 bound, 다른 열린 slot이 이미 쓰는 `actor_id`의 bound, 표에 없는
   slot의 unbound와 표에 없는 `actor_slot`을 실은 packet은 모두 `FrameDecodeFailed`이며 §9에 따라
   연결을 끝낸다.
+- **binding 세대**(UDP 비신뢰 경로용): slot마다 `binding_generation:u16`이 있다. 정하는 곳은 서버
+  Framework의 bind 경로 한 곳이다. 한 session 안에서 slot이 처음 bind되면 1이고, 같은 slot이 unbound 뒤
+  다시 bind될 때마다 1 늘며 65535 다음은 1이다(0은 쓰지 않는다). 세대 0은 "Actor slot이 없는 packet"을 뜻한다.
+  [Session과 Actor binding §4](../server/04-session/02-session-actor-binding.ko.md#4-binding이-잇는-값과-보관하는-정보)이 한 물리 session 안에서 끝난 binding의 slot을 다시 쓰지 않으므로(Actor slot 행), 0.36.0에서 세대는 늘 1이다. 재bind·순환 규칙은 slot 재사용을 허용할 때를 위해 둔다(PM 판정 2026-12-08 13:14).
+  connector는 `$zlink.actor.generation`으로 받은 값만 쓰고 스스로 정하지 않으며, `$zlink.actor.unbound`를 받으면 그 slot의 세대를 지운다.
+  `$zlink.actor.bound`와 `$zlink.actor.generation` 사이에 도착한 그 slot의 비신뢰 packet은 세대를 아직 받지 않은 경우라 버리고 센다. 세대는 크기 비교 없이
+  **지금 값과 같은지만** 본다. 지금 세대와 다른 비신뢰 packet, 세대를 아직 받지 않은 slot의 비신뢰 packet,
+  표에 없는 slot의 비신뢰 packet은 **연결을 끊지 않고 버리고 지표로 센다**(신뢰 경로의 `FrameDecodeFailed`와 다르다).
+  이 판정은 수신 쪽 한 곳(connector는 수신 dispatcher, 서버는 Framework 수신 경로)에서 한다. 세대를 모르는
+  옛 connector는 Actor slot 비신뢰 Send를 쓸 수 없다(`ValidationFailed`).
 - **수신 message는 `actor_id`를 노출한다.** `has actor slot`이 선 frame은 표에서 찾은 `actor_id`를
   싣고, 서지 않은 frame은 비어 있다.
 - **Actor handle**은 bind된 Actor 하나를 나타내는 connector 객체다. handle의 상태는 connector가
@@ -436,6 +462,28 @@ Send와 push 수신에는 적용하지 않는다.
 - **reply received hook은 결과를 읽기만 한다.** hook은 reply나 오류를 바꾸거나 막지 못한다.
 - **hook이 실패해도 request 결과는 바뀌지 않는다.** 실패는 다른 callback 실패와 같이 다룬다(§7).
 - hook과 context의 이름은 언어 문서가 소유한다.
+
+### 5.8 입장 대기와 자동 재시도
+
+서버가 인증 request를 입장 거절하면([인증 입장 제한 §1.3](../server/04-session/03-authentication-admission.ko.md#13-거절-결과))
+connector가 같은 연결에서 그 request를 자동으로 다시 보낸다. 앱은 재시도 루프를 만들지 않는다.
+
+- 입장 거절은 `unavailable` code의 Error packet이고 header metadata에 `$zlink.admission.retryAfterMs`가 있는 경우뿐이다.
+  이 metadata가 없는 `unavailable`은 지금처럼 `RemoteError`로 그 request를 끝낸다.
+- `$zlink.admission.retryAfterMs` 값이 부호·선행 0 없는 10진 밀리초 문자열이 아니거나 0 이상 2^31 − 1 이하가
+  아니면 `FrameDecodeFailed`로 그 request만 끝내고 다시 보내지 않는다. 연결은 유지한다(§9 표의 admission metadata 행).
+- 다시 보낼 시각은 거절을 받은 시각(connector의 단조 시계)에 `retryAfterMs`와 0~50ms의 무작위 지연을 더한 시각이다.
+  서버 시계를 읽지 않는다.
+- 다시 보낼 때 같은 packet 이름, payload, application metadata, correlation을 그대로 쓰고 request sequence만 새로 받는다.
+- 거절을 받을 때마다 앱의 `OnAdmissionWaiting` callback을 한 번 부른다. 인자는 요청 packet 이름, 요청을 보낸 actor ID(있을 때), 서버가 준 재시도 지연이다(§5.7 응답 수신 hook의 요청 식별 필드와 같은 이름). 재시도는 요청 hook(§5.7)과 request callback의
+  실행 횟수를 늘리지 않는다. 횟수와 caller 취소 때의 규칙은 §5.7을 그대로 따른다(caller가 취소한 request에는
+  reply received hook을 실행하지 않는다).
+- 대기의 마감은 원래 request deadline과 `처음 거절을 받은 시각 + MaxAdmissionWait` 중 이른 쪽이다. 원래 deadline을
+  늘리지 않는다. 마감까지 성공하지 못하면 `RequestTimeout`으로 끝내고 마감 뒤에는 보내지 않는다.
+  `MaxAdmissionWait`의 기본값은 그 request의 유효 request timeout이다. 지정할 때는 양수이며, 0 이하는 설정 오류다.
+- 연결이 끊기면 대기 중인 request는 기존 연결 생명주기(§6) 규칙대로 끝난다. 재접속이 대기 중인 request를 복원하지 않는다.
+- 2단계 대기열(`$zlink.admission.queueRequired`)의 enqueue, 순번·ticket 처리, 재등록과 callback 순서는
+  [인증 입장 제한 §3.4–§3.5](../server/04-session/03-authentication-admission.ko.md#34-wire)가 정한다.
 
 ## 6. 연결 생명주기
 
@@ -550,7 +598,7 @@ await connector.Close.Async(cancellationToken);    // callback 밖에서는 공�
 | [dispatch mode](../server/00-foundation/02-glossary.ko.md#dispatch-mode) | `Manual`(§7) |
 | codec | JSON(§5.4) |
 | 압축 | Lz4(§8) |
-| 송신·수신 payload 한도 | [§4.7](#47-payload-크기-한도) |
+| payload 크기 | 한도 없음(UDP는 transport 한도만), [§4.7](#47-payload-크기) |
 | TLS 인증서 검증 | 켜짐 — 검증 생략 option의 기본값은 꺼짐이며 테스트의 자체 서명 인증서에만 사용한다 |
 
 ### 6.2 종료 사유
@@ -566,7 +614,7 @@ await connector.Close.Async(cancellationToken);    // callback 밖에서는 공�
 | `HeartbeatTimeout` | heartbeat가 응답하지 않아 끊겼다 |
 | `ServerDrain` | 서버가 **우아한 종료(graceful drain)** 로 세션을 닫았다 |
 | `ProtocolError` | 프로토콜 위반으로 끊겼다 |
-| `TransportError` | transport 수준 실패로 끊겼다 |
+| `TransportError` | transport 수준 실패, 또는 서버가 그 연결의 session 객체를 만들지 못해 끊겼다 |
 
 `ServerDrain`을 받은 client는 이 값을 보고 **재접속과 백오프를 결정한다**
 ([Host relocation 전체 흐름 §9](../server/05-location-relocation/05-host-relocation-flow.ko.md#12-대기-중인-message-timer와-session을-옮긴다)). **서버가 대체 endpoint를
@@ -588,7 +636,7 @@ disconnect 이벤트가 사유를 인자로 함께 전달하는 것은 이 읽�
 구성 실수와 연결 실패를 구분하지 못한다.
 
 - endpoint와 transport의 정합(§3.1), connect·request·wait timeout, heartbeat interval과 timeout,
-  reconnect 지연·backoff 계수·최대 시도, 송신·수신 payload 한도, codec과 압축 설정, dispatch mode를
+  reconnect 지연·backoff 계수·최대 시도, codec과 압축 설정, dispatch mode를
   **모두 확인한다.** §6.1의 기본값을 적용한 뒤의 값을 검증한다. 시간 값은 양수, backoff 계수는
   유한한 양수여야 한다. 켜지 않은 heartbeat·reconnect의 값도 검증한다. 시간 값 사이의 대소 관계는
   요구하지 않는다.
@@ -668,11 +716,10 @@ handler 하나가 종료를 막지 못한다.**
 |---|---|
 | `Disconnected` | 연결이 없거나 끊김 |
 | `ConfigurationError` | 구성이 잘못됨(scheme 불일치, **환경이 지원하지 않는 transport** 등) |
-| `ValidationFailed` | 검증 실패 — 전송 전 검증(metadata 한도 초과, 송신 payload 한도 초과), option 값이 허용 범위를 벗어난 구성 검증(§6.3), 대기 표면의 관측 조건 위반(§10.1)을 함께 덮는다 |
+| `ValidationFailed` | 검증 실패 — 전송 전 검증(metadata 한도 초과, UDP transport 크기 한도 초과 §4.7), option 값이 허용 범위를 벗어난 구성 검증(§6.3), 대기 표면의 관측 조건 위반(§10.1)을 함께 덮는다 |
 | `RequestTimeout` | request timeout 안에 reply를 받지 못함 |
 | `ConnectTimeout` | 연결 시간 초과 |
 | `FrameDecodeFailed` | frame·header decode 실패(§4.5), 또는 구조가 올바른 Error frame의 JSON payload가 §5.3을 충족하지 않음 |
-| `FrameTooLarge` | payload가 수신 한도를 초과 |
 | `SendFailed` | 전송 실패 |
 | `CompressionFailed` | 압축 실패 |
 | `DecompressionFailed` | 압축 해제 실패 |
@@ -693,10 +740,12 @@ terminal 여부, 종료 사유와 reconnect 조건을 바꾸지 않는다.
 | `Disconnected` — `close` | 진행 중인 operation 실패 | `Disconnected` | `ClientClose` | 안 함 |
 | `FrameDecodeFailed` — frame·header | 해당 frame을 전달하지 않고 pending request를 실패시킴 | 종료 | `ProtocolError` | reconnect option이 켜져 있으면 적용 |
 | `FrameDecodeFailed` — Error JSON payload | [§5.2](#52-request-correlation)의 `request_seq` 수신 대상 | 유지 | 없음 | 안 함 |
-| `FrameTooLarge` | 해당 frame을 전달하지 않고 pending request를 실패시킴 | 종료 | `ProtocolError` | reconnect option이 켜져 있으면 적용 |
+| `FrameDecodeFailed` — admission metadata | 해당 request만 실패([§5.8](#58-입장-대기와-자동-재시도)) | 유지 | 없음 | 안 함 |
 | `CompressionFailed` | 해당 송신 operation만 실패 | 유지 | 없음 | 안 함 |
 | `DecompressionFailed` | 해당 수신 packet 또는 pending request만 실패 | 유지 | 없음 | 안 함 |
 | `UserCallbackFailed`, `RemoteError` | 오류 event 또는 관련 callback/request로 전달 | 유지 | 없음 | 안 함 |
+
+transport 끊김, heartbeat timeout, transport write 실패, `FrameDecodeFailed`로 연결이 끝나면 connector는 종료를 확정한 직후 그 원인을 오류 event로 **한 번** 전달한다. 이미 끝난 연결에서 늦게 관측한 같은 원인은 다시 전달하지 않는다. `Immediate` dispatch의 오류 handler 안에서 connector는 연결되지 않은 상태이며, 그 안에서 시작한 operation은 `Disconnected`로 끝난다.
 
 종료 처리 중 transport close가 실패하면 연결은 닫힌 것으로 확정하고, 종료를 시작한 원인의 종료 사유와 자동 reconnect 정책을 유지하며, close 실패는 `Disconnected` 오류 event로 전달한다. 정리를 마친 명시적 close 호출의 결과는 close 실패 때문에 실패가 되지 않는다.
 
@@ -850,7 +899,7 @@ Unity WebGL UPM package는 새 wire runtime을 만들지 않는다. npm package 
 | typed request/reply | correlation과 매칭 규칙이 §5.2를 따른다 |
 | error 응답 | `Error` payload가 §5.3의 JSON object이고, `request_seq` 유무에 따라 pending 실패와 stream 오류로 달라진다 |
 | pending request 정리 | timeout·close·disconnect에서 pending이 모두 실패하고 제거된다(§5.2). Transport write 실패는 연결을 끝내고 종료 사유를 `TransportError`로 남기며, 실패한 write의 operation은 `SendFailed`, 다른 진행 중 operation은 `Disconnected`로 끝난다(§9) |
-| payload 한도 | 송신 한도가 **transport write 전에** 적용되고, 수신은 wire payload와 압축 해제 결과를 각각 검사한다(§4.7) |
+| payload 크기 | 크기 때문에 송신·수신이 실패하지 않는다. UDP transport 한도(신뢰 64 KiB·비신뢰 890 B)만 **transport write 전에** `ValidationFailed`(§4.7) |
 | metadata | 한도·중복·빈 key 검증(§4.4) |
 | packet name | UTF-8 길이 제한(§4.2), `$zlink.` prefix 예약(§4.6), 언어별 exact interface의 기본 이름·override 규칙 |
 | codec | connector option 주입, codec 번호 공유와 browser/server dependency 분리(§5.4) |

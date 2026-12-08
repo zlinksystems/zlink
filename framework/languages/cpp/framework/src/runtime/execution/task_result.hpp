@@ -6,6 +6,7 @@
 #include <zlink/framework/detail/deadline_scheduler.hpp>
 
 #include <memory>
+#include <cstddef>
 #include <type_traits>
 #include <utility>
 
@@ -42,15 +43,19 @@ struct external_lifecycle_turn_t
     void await_resume () const noexcept {}
 };
 
-// Bounds the observation, not opaque provider I/O. Losing completions retain no
-// runtime or coroutine owner and cannot resume the observer a second time.
-template <typename T, typename Now = decltype (&std::chrono::steady_clock::now)>
+// Bounds observation of provider I/O. The optional callback receives a
+// successful result that the observer could not publish.
+template <typename T,
+          typename Now = decltype (&std::chrono::steady_clock::now),
+          typename Abandoned = std::nullptr_t>
 task_t<result_t<T>> observe_until (task_t<T> pending,
                                    std::chrono::steady_clock::time_point deadline_at,
                                    std::stop_token cancellation = {},
-                                   Now now = std::chrono::steady_clock::now)
+                                   Now now = std::chrono::steady_clock::now,
+                                   Abandoned abandoned = nullptr)
 {
-    const auto observed = [deadline_at, cancellation, now = std::move (now)] (result_t<T> result) {
+    const auto observed = [deadline_at, cancellation,
+                           now = std::move (now)] (const result_t<T> &result) {
         if (cancellation.stop_requested ())
             return result_t<T>::failure (framework_error_kind_t::shutting_down,
                                          "Location coordinator stopped");
@@ -59,22 +64,46 @@ task_t<result_t<T>> observe_until (task_t<T> pending,
                                          "Location coordinator wait timed out");
         return result;
     };
-    if (cancellation.stop_requested ())
-        co_return observed (result_t<T>::failure (framework_error_kind_t::shutting_down,
-                                                  "Location coordinator stopped"));
-    if (pending.await_ready ())
-        co_return observed (detail::task_result_access_t::read (pending));
+    const auto abandon = [abandoned = std::move (abandoned)] (const result_t<T> &original,
+                                                              bool accepted) {
+        if constexpr (!std::is_same_v<Abandoned, std::nullptr_t>) {
+            if (!accepted && original) {
+                if constexpr (std::is_void_v<T>)
+                    abandoned ();
+                else
+                    abandoned (original.value ());
+            }
+        }
+    };
+    if constexpr (std::is_same_v<Abandoned, std::nullptr_t>) {
+        if (cancellation.stop_requested ())
+            co_return result_t<T>::failure (framework_error_kind_t::shutting_down,
+                                            "Location coordinator stopped");
+    }
+    if (pending.await_ready ()) {
+        const auto &original = detail::task_result_access_t::read (pending);
+        auto bounded = observed (original);
+        abandon (original, static_cast<bool> (bounded));
+        co_return bounded;
+    }
     auto completion = std::make_shared<task_completion_source_t<result_t<T>>> ();
     auto deadline = std::make_shared<detail::deadline_state_t> ();
-    auto settle = [weak = std::weak_ptr{completion}, observed] (result_t<T> result) {
-        if (auto source = weak.lock ())
-            source->complete (result_t<result_t<T>>::success (observed (std::move (result))));
+    auto settle = [weak = std::weak_ptr{completion}, observed] (const result_t<T> &result) {
+        if (auto source = weak.lock ()) {
+            auto bounded = observed (result);
+            const bool succeeded = static_cast<bool> (bounded);
+            return source->complete (result_t<result_t<T>>::success (std::move (bounded)))
+                   && succeeded;
+        }
+        return false;
     };
     std::stop_callback stopped (cancellation, [settle] {
         settle (result_t<T>::failure (framework_error_kind_t::shutting_down,
                                       "Location coordinator stopped"));
     });
-    detail::observe_task_terminal (pending, settle);
+    detail::observe_task_terminal (pending, [settle, abandon] (const result_t<T> &original) {
+        abandon (original, settle (original));
+    });
     detail::deadline_scheduler_t::instance ().schedule (deadline_at, deadline, [settle] {
         settle (result_t<T>::failure (framework_error_kind_t::deadline_exceeded,
                                       "Location coordinator wait timed out"));

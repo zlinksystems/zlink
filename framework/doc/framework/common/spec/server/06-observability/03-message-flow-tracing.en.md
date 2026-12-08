@@ -138,9 +138,10 @@ When `zlink.message_flow` records the cause of a failure, backpressure,
 or drop, `reason` is one of the following values.
 
 `backpressure`, `stale_target`, `target_closed`, `shutdown`,
-`location_unavailable`, `activation_rejected`, `activation_timeout`.
+`location_unavailable`, `activation_rejected`, `activation_timeout`,
+`session_creation_failed`.
 
-The last three values respectively mean that an Instance Spot's location
+`session_creation_failed` means the session object of a STREAM connection couldn't be built, so that packet wasn't delivered ([STREAM session §7](../04-session/01-stream-session.en.md#7-error-boundary)). The three values before it respectively mean that an Instance Spot's location
 couldn't be found, new Spot creation was declined, or creation wasn't
 finished within the time limit. Instance Spot close and lease fencing are
 recorded as `target_closed`.
@@ -150,7 +151,17 @@ the following values.
 
 `no_handler`, `decode_error`, `handler_exception`, `invalid_frame`,
 `reply_path_missing`, `unexpected_reply`, `backpressure`, `stale_target`,
-`shutdown`.
+`shutdown`, `session_creation_failed`, `encode_error`.
+
+`encode_error` means the sender could not encode an application message into wire bytes and so did
+not send it — for example, a field not declared nullable is null, or a value exceeds the wire format's
+range ([Message model](../00-foundation/05-message-model.en.md)). The failure happens before the `sent`
+boundary in §2.1, so no `zlink.message_flow` stage record is written; instead one `zlink.dispatch_error`
+is recorded with the packet and flow that were about to be sent. It carries no `phase`, and its
+`action` is `fail_caller` — the send or request caller ends with the same failure. The record carries
+the message type name and the error message carries the field path. When the send happened inside a
+handler and that failure makes the handler fail, the handler's own record (`handler_exception`) is
+written separately.
 
 Use `no_handler` only when the existing admission and Message Follow rules have established the local
 dispatch target and only its packet-handler lookup fails. Use `stale_target` when those rules terminate
@@ -347,8 +358,8 @@ for the trace.
 |---|---|
 | Retention | Apart from the one record in progress, at most 8192 records not yet delivered to a provider are kept. A record handed to the execution resource but not yet received by a provider counts toward this limit. The limit isn't a public setting. While records are already waiting for delivery, the processing point that hands over a record doesn't wake the execution resource again. |
 | Saturation | When the limit is reached, the new record is dropped without distinguishing normal, error, and drop records, and the dropped count is added to `zlink.observability.events.overflow` (`source=message_flow`). The processing point that hands over the record doesn't wait, retry, or call a provider. |
-| Provider failure | It isn't a message operation failure. During the boundary's lifetime, only the first failure of each role (logger, trace, fallback) is recorded, using the application's fallback logger or process stderr rather than the failed provider; later failures only add to the count. A failed fallback isn't called again. Failure of the fallback record also doesn't change the message operation result, dispatch, or lifecycle. |
-| Host shutdown | Record submission for that host closes and records not yet delivered are dropped. Records dropped at shutdown aren't counted as overflow. A provider call in progress isn't awaited or forcibly ended. That call references only the immutable snapshot and the provider, not the host runtime. |
+| Provider failure | It isn't a message operation failure. During the boundary's lifetime, only the first failure of each role (logger, trace, fallback) is recorded, using the application's fallback logger or process stderr rather than the failed provider (each record is one line: every line break (CRLF, CR or LF) in the failure message is written as the two characters `\n`); later failures only add to the count. A failed fallback isn't called again. Failure of the fallback record also doesn't change the message operation result, dispatch, or lifecycle. |
+| Host shutdown | When the host releases its telemetry lease, record submission for that host closes. Records submitted after that are dropped; records accepted before it are delivered in queue order ([Observability §1](README.en.md#1-what-can-be-observed), [Host relocation §14](../05-location-relocation/05-host-relocation-flow.en.md#14-the-race-between-shutdown-and-relocate)). Records dropped at shutdown aren't counted as overflow. A provider call in progress isn't awaited or forcibly ended. That call references only the immutable snapshot and the provider, not the host runtime. |
 
 In this document, recording a trace or dispatch error exactly once means
 submitting one record that satisfies this document's record-creation conditions

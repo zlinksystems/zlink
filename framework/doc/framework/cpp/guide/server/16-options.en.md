@@ -10,7 +10,7 @@ title: "Options and Defaults · C++"
 # Options and Defaults
 
 <!-- framework-adapter-nav:start -->
-[Guide Home](README.en.md) | [Previous: 12. Operations — Runtime Metrics · Graceful Drain · Readiness](12-operations.en.md) | [Next: 14. Picking a Sample — Start with the Example Closest to Your Problem](14-samples.en.md)
+[Guide Home](README.en.md) | [Previous: Choosing Login Admission Limits for Bursts](40-login-admission.en.md) | [Next: 14. Picking a Sample — Start with the Example Closest to Your Problem](14-samples.en.md)
 <!-- framework-adapter-nav:end -->
 
 <!-- language-switch:start -->

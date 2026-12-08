@@ -206,15 +206,15 @@ for (const entry of [false, true]) {
     const ref = { actorId: 'deadline-actor', nodeRid: 'source', generation: 1n };
     const node = {
       status: () => ({ routingId: 'source', lifecycleGeneration: 1n }),
-      joinActorSpot(...args) {
-        return submit(args);
+      joinActorSpot(_actor, _nodeRid, _spotId, _spotGeneration, _request, timeout) {
+        return submit(timeout);
       },
-      joinActorEntrySpot(...args) {
-        return submit(args);
+      joinActorEntrySpot(_actor, _nodeRid, _request, timeout) {
+        return submit(timeout);
       }
     };
-    function submit(args) {
-      calls.push({ before, after: performance.now(), timeout: args.at(-1) });
+    function submit(timeout) {
+      calls.push({ before, after: performance.now(), timeout });
       if (calls.length === 1)
         throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
       return { high: 1n, low: 1n };

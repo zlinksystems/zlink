@@ -48,7 +48,7 @@ log와 trace에 기록한다.
 
 ### 2.1 Wire failure code와 ErrorKind
 
-Remote node가 보낸 Framework 실패의 failure code([service wire schema](../../../../../../runtime/protocol/service-wire-v1.schema.json)의 `framework-error-code` 중
+Remote node가 보낸 Framework 실패의 failure code([service wire schema](https://github.com/zlink-systems/zlink-wire/blob/v0.1.0/schema/service-wire-v1.schema.json)의 `framework-error-code` 중
 `none`이 아닌 값) 하나는 `ErrorKind` 하나를 정한다. Terminal result와 함께 온 code(`typedFrameworkFailure`)든,
 relocation 실패(command 53)처럼 code만 온 것이든 수신자는 command나 경로와 관계없이 아래 표로 분류한다.
 `ErrorKind`를 wire로 보낼 때 원인을 나타내는 failure code가 그 kind의 행에 있으면 그 code를 쓰고, 없으면
@@ -93,8 +93,9 @@ Outbound queue 수락, route resolve 또는 remote reply를 기다리는 중에 
 | Runtime이 신규 admission을 중단함 | `ShuttingDown` |
 
 `Send`가 완료된 뒤 target activation, admission 또는 handler 실행이 실패해도 이미 완료된
-call의 결과를 바꾸지 않는다. Framework는 이 실패를 metric, log와 message-flow trace로
-기록한다. 재제출 경계는 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)가 정의한다.
+call의 결과를 바꾸지 않는다. Framework는 이 실패를 [runtime metrics](../06-observability/02-runtime-metrics.ko.md)가 정한
+metric과 [message flow tracing §4](../06-observability/03-message-flow-tracing.ko.md#4-기록-범위-설정--level과-sampling)의 level을 따르는
+`zlink.dispatch_error`로 기록한다. 재제출 경계는 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)가 정의한다.
 
 ## 5. Request 완료와 실패
 
@@ -162,6 +163,11 @@ exception으로 변환하지 않는다.
 Public exception, error object와 typed failure에는 `RetryAdvice`, `isRetriable`,
 `retriable` 같은 재시도 hint를 넣지 않는다. 같은 `ErrorKind`라도 operation이 이미
 실행되었을 가능성과 중복 영향은 서로 다를 수 있기 때문이다.
+
+예외는 하나뿐이다. 인증 입장 제한이 handler를 실행하지 않고 거절한 `Unavailable`은 Error packet header metadata
+`$zlink.admission.retryAfterMs`를 담고, Stream Connector가 그 request를 같은 operation으로 다시 보낸다
+([인증 입장 제한 §1.3](../04-session/03-authentication-admission.ko.md#13-거절-결과)). 이 metadata는 handler 미실행이 보장된 입장 거절에만
+있고 public error 표면에 retry hint로 드러나지 않는다.
 
 Application이 새 operation을 시작하려면 다음을 직접 확인한다.
 

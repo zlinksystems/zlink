@@ -127,7 +127,7 @@ public sealed class ClientServerClientAckTests(Xunit.Abstractions.ITestOutputHel
         Assert.Equal(23UL, id);
         using var duplicate = Received.Create();
         Assert.False(fixture.Router.Recv(duplicate, RecvFlags.DontWait));
-        Assert.Throws<ObjectDisposedException>(() => ack.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(ack));
     }
 
     [Fact]
@@ -149,7 +149,7 @@ public sealed class ClientServerClientAckTests(Xunit.Abstractions.ITestOutputHel
         await Task.WhenAll(observers);
         fixture.AssertControlFailure(expected);
         Assert.Equal(1, fixture.Dealer.Submissions);
-        Assert.Throws<ObjectDisposedException>(() => ack.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(ack));
     }
 
     [Theory]
@@ -233,7 +233,7 @@ public sealed class ClientServerClientAckTests(Xunit.Abstractions.ITestOutputHel
         Assert.Equal(0, fixture.Dealer.Submissions);
         Assert.Empty(fixture.Requests);
         Assert.Empty(fixture.Failures.Failures);
-        Assert.Throws<ObjectDisposedException>(() => ack.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(ack));
     }
 
     [Theory]

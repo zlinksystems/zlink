@@ -20,6 +20,13 @@ enum class stream_session_error_t {
     transport_error = 1
 };
 
+enum class disconnect_reason_t : std::uint32_t {
+    unknown = 0,
+    handshake_failed = 3,
+    transport_error = 4,
+    context_terminated = 5
+};
+
 enum class stream_close_reason_t : std::uint8_t {
     client_close = 1,
     idle_timeout = 2,
@@ -51,6 +58,7 @@ public:
 
     stream_session_error_t error() const noexcept;
     std::string_view message() const noexcept;
+    std::optional<disconnect_reason_t> disconnect_reason() const noexcept;
 };
 
 struct session_message_context_t {
@@ -58,6 +66,28 @@ struct session_message_context_t {
     message_metadata_t metadata;
     bool can_reply;
     std::shared_ptr<session_actor_t> actor; // the current binding the packet's Actor slot points at; nullptr when there is none
+};
+
+struct connect_token_verification_options_t {
+    bool enabled = false;
+    std::vector<std::uint8_t> key;
+    std::optional<std::vector<std::uint8_t>> previous_key;
+    std::optional<std::uint64_t> protocol_id;
+    std::string spot_address;
+};
+
+struct connect_token_claims_t {
+    std::uint64_t client_id;
+    std::string spot_address;
+    std::chrono::system_clock::time_point issued_at;
+    std::vector<std::uint8_t> application_data;
+};
+
+class connect_tokens_t {
+public:
+    std::optional<connect_token_claims_t> try_verify(
+      std::span<const std::uint8_t> token,
+      std::uint64_t client_id) const;
 };
 
 class stream_t {
@@ -74,6 +104,7 @@ public:
     std::optional<std::string> local_address() const;
     std::optional<std::string> remote_address() const;
     session_actor_manager_t &actors();
+    connect_tokens_t connect_tokens() const;
     task_t<void> close();
     stream_send_call_t write_packet(
       const zlink::framework::message_t &payload);
@@ -112,8 +143,22 @@ public:
     stream_builder_t &set_bind_host(std::string host);
     stream_builder_t &set_advertise_host(std::string host);
     stream_builder_t &register_session(std::string session_name);
+    stream_builder_t &set_authentication(detail::stream_authentication_options_t options);
     stream_snapshot_t snapshot() const;
 };
+
+namespace detail {
+struct stream_authentication_options_t {
+    std::optional<std::string> packet_name;
+    std::optional<std::int64_t> max_concurrent;
+    std::chrono::milliseconds retry_delay{500};
+    bool queue_enabled = false;
+    std::optional<std::string> queue_key;
+    std::optional<std::string> queue_previous_key;
+    std::optional<std::int64_t> global_limit;
+    std::optional<std::string> queue_mesh_name;
+};
+}
 
 struct stream_snapshot_t {
     std::string name;
@@ -123,6 +168,7 @@ struct stream_snapshot_t {
     std::string tls_private_key_file;
     bool tls_require_client_certificate;
     std::int64_t max_message_size = 64 * 1024;
+    detail::stream_authentication_options_t authentication;
 };
 
 class stream_compression_options_builder_t {
@@ -153,6 +199,16 @@ public:
     stream_node_options_builder_t &set_heartbeat(std::chrono::milliseconds interval,
                                                  std::chrono::milliseconds timeout);
     stream_node_options_builder_t &set_idle_timeout(std::chrono::milliseconds timeout);
+    stream_node_options_builder_t &set_authentication_packet_name(std::string name);
+    stream_node_options_builder_t &set_max_concurrent_authentications(std::int64_t value);
+    stream_node_options_builder_t &set_authentication_retry_delay(std::chrono::milliseconds delay);
+    stream_node_options_builder_t &set_connect_token_verification(
+      connect_token_verification_options_t options);
+    stream_node_options_builder_t &set_admission_queue_enabled(bool value);
+    stream_node_options_builder_t &set_admission_queue_key(std::string value);
+    stream_node_options_builder_t &set_admission_queue_previous_key(std::string value);
+    stream_node_options_builder_t &set_admission_global_limit(std::int64_t value);
+    stream_node_options_builder_t &set_admission_queue_mesh_name(std::string value);
     stream_node_options_builder_t &register_session(std::string session_name);
 
     template <typename TSession>
@@ -160,6 +216,21 @@ public:
     stream_node_options_builder_t &register_session();
 };
 ```
+
+`stream_t::connect_tokens()` and `connect_tokens_t::try_verify` are the C++ surface of the same contract as
+[.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.en.md). That document owns the verification rules, the five
+results, and when a reservation is committed or released; this page does not repeat them. Only the C++ differences are defined here.
+A successful verification returns a `std::optional` holding `connect_token_claims_t`, and a failure returns an empty `optional`
+(there is no out parameter). Every condition under which the .NET document defines `false` maps to an empty `optional`.
+`protocol_id` preserves the full uint64 range. When verification is enabled, `key` is required and 32 bytes, and `previous_key` is optional
+and 32 bytes when specified (an `optional` without a value means omitted; a specified empty vector is a length error). A different length is a configuration error at startup. The values required when enabled (key, protocol ID, Spot address, authentication packet name) and the startup configuration errors are defined by the [.NET configuration interface](../../dotnet/interfaces/03-configuration-topology.en.md).
+
+The task returned by `stream_t::close()` completes after that connection has finished closing, including the records
+the close produces ([Runtime metrics §2.1](../../../06-observability/02-runtime-metrics.en.md)). When it is called
+inside a callback turn of that connection (`on_connected`, `on_packet`, and so on), or inside asynchronous work started by
+such a turn, the close finishes after that turn, so waiting would wait for its own turn. In that case it only starts the
+close and completes the task immediately (it does not fail — closing one's own connection from a callback is a normal
+use). The close records are written by the close work after that turn.
 
 The defaults, validation, and idle closing rule of the heartbeat interval, heartbeat timeout, and idle timeout are owned by [STREAM session §7](../../../04-session/01-stream-session.en.md#7-error-boundary).
 
@@ -174,9 +245,12 @@ Core rejects it with `EMSGSIZE` and the server closes that connection. The
 server callback receives no partial message. A raw client observes the
 connection close and doesn't receive a wire error code.
 
-`stream_error_t` only exposes a provider-neutral error kind and
-description. The native transport error code is runtime-internal
-diagnostic information and isn't included in the public contract.
+`stream_error_t` exposes a provider-neutral error kind and description.
+Only in the error of a session that ended with Core's `DISCONNECTED` does `disconnect_reason()` hold
+Core's `zlink_disconnect_reason_t` value; otherwise it's `std::nullopt`
+([STREAM session §7](../../../04-session/01-stream-session.en.md#7-error-boundary)). The native
+transport error code (errno) is runtime-internal diagnostic information and isn't included in the
+public contract.
 
 `on_actor_binding_replaced(...)` is an optional callback run once on the previous session when
 the same Actor is bound to a new session. The application may call `write_packet(...)` to notify
@@ -230,3 +304,5 @@ same values as the `session-closing` payload in
 [Stream Connector §4.6](../../../../stream-connector/32-stream-connector.en.md).
 **Don't cast the enum to an integer and use it as the wire value** —
 the codec converts it explicitly.
+
+Defaults and validation for authentication admission are defined by [authentication admission](../../../04-session/03-authentication-admission.en.md).

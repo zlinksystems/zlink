@@ -2,13 +2,20 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.AspNetCore;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
+using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests;
@@ -449,11 +456,7 @@ public sealed class ServiceRuntimeFoundationTests
     [Fact]
     public void GeneratedLivenessFixtures_DecodeWithExactErrors()
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
-        var fixturePath = Path.GetFullPath(
-            "../../runtime/protocol/golden/service-decoder-fixtures-v1.json",
-            frameworkRoot
-        );
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/service-decoder-fixtures-v1.json");
         using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
 
         foreach (var fixture in document.RootElement.GetProperty("canonical").EnumerateArray())
@@ -1463,6 +1466,251 @@ public sealed class ServiceRuntimeFoundationTests
     }
 
     [Fact]
+    public async Task AutoConnect_FencesSkippedTarget_AndForgetsItAfterDescriptorRemoval()
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var meshName = $"auto-connect-fence-{suffix}";
+        var locationProvider = new ZLinkInMemoryProviderLocationStore();
+        var store = new ZLinkProviderLocationRepository(locationProvider);
+        var peerOwner = await store.ClaimLiveOwnerAsync(
+            $"peer-owner-{suffix}",
+            TimeSpan.FromMinutes(1)
+        );
+        var peerRid = RoutingId.From($"zz-peer-{suffix}");
+        const string configuredEndpoint = "tcp://127.0.0.1:0";
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options =>
+        {
+            options.AddLocationStore(locationProvider);
+            options
+                .AddRouteMesh(meshName)
+                .SetRoutingIdPrefix($"aa-local-{suffix}")
+                .Listen(configuredEndpoint);
+        });
+        await using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        var locations = provider.GetRequiredService<ZLinkLocationRuntime>();
+        var autoConnect = provider.GetRequiredService<ZLinkLocationAutoConnectHost>();
+        var localRid = runtime.PrepareLocationNodeRoutingId();
+        Assert.True(
+            ZLinkRoutingIdOrder.Instance.Compare(localRid, peerRid) < 0,
+            "The local route mesh node must own the dial side for this regression."
+        );
+        await locations.StartAsync(localRid);
+        var autoConnectStarted = false;
+        try
+        {
+            await runtime.StartAsync(CancellationToken.None);
+            var state = await runtime.EnsureStartedStateAsync(CancellationToken.None);
+            var spotRuntime = Assert.Single(state.SpotNodes.Values);
+            Assert.NotNull(spotRuntime!.StartupState);
+            Assert.Equal(localRid, spotRuntime.StartupState!.RoutingId);
+            var local = Assert
+                .IsType<ZLinkBackendSpotNodeWrapper>(runtime.GetMeshNodeRuntime(meshName).Node)
+                .NativeNode;
+            var localEndpoint = local.Status().LocalEndpoint;
+            Assert.True(locations.IsOwnerAdmissionOpen);
+            await autoConnect.StartAsync(state);
+            autoConnectStarted = true;
+
+            await using var context = Systems.Zlink.Zlink.CreateContext();
+            await using var peer = new ZLinkManagedMeshNode(context, meshName);
+            peer.SetRoutingId(peerRid);
+            peer.SetBind(configuredEndpoint);
+            peer.Start();
+            var peerEndpoint = peer.Status().LocalEndpoint;
+            var firstConnection = peer.ConnectPeer(localEndpoint, localRid);
+            await WaitUntilAsync(() =>
+                local
+                    .Peers()
+                    .Any(candidate =>
+                        candidate.RoutingId == peerRid && candidate.State == MeshPeerState.Admitted
+                    )
+            );
+
+            var oldGeneration = peer.Status().LifecycleGeneration;
+            var descriptorGeneration =
+                oldGeneration == ulong.MaxValue ? oldGeneration - 1 : oldGeneration + 1;
+            Assert.Equal(
+                ZLinkLocationWriteStatus.Stored,
+                (
+                    await store.UpdateMeshNodeAsync(
+                        new ZLinkMeshNodeDescriptor(
+                            meshName,
+                            peerRid,
+                            descriptorGeneration,
+                            1,
+                            peerEndpoint,
+                            new Dictionary<string, int>(StringComparer.Ordinal),
+                            ZLinkTransportSecurityIdentity.Plaintext,
+                            peerOwner.OwnerId,
+                            peerOwner.LeaseGeneration,
+                            DateTimeOffset.UtcNow
+                        )
+                        {
+                            State = ZLinkFrameworkRuntimeState.Serving,
+                        },
+                        ZLinkLocationWriteIntent.NewClaim
+                    )
+                ).Status
+            );
+            Assert.Equal(
+                ZLinkPeerAcquisitionMode.AutoConnect,
+                runtime.Registration.SpotNodes[meshName].Router!.AcquisitionMode
+            );
+            Assert.Contains(
+                await provider
+                    .GetRequiredService<IZLinkMeshNodeLocationResolver>()
+                    .ListLiveMeshNodesAsync(meshName, CancellationToken.None),
+                row => row.Rid == peerRid && row.LifecycleGeneration == descriptorGeneration
+            );
+
+            await autoConnect.ReconcilePeerAsync(meshName, peerRid, CancellationToken.None);
+            Assert.Equal(
+                ZLinkRouteMeshTargetClassification.RequiredNotConnected,
+                autoConnect.ClassifyRouteMeshTarget(meshName, peerRid)
+            );
+            Assert.Equal(
+                descriptorGeneration,
+                local.ObservePeerRoute(peerRid).Expectation?.LifecycleGeneration
+            );
+            using var monitor = local.OpenMonitor();
+            var rejectedBefore = monitor.Status().PeerRejected;
+            peer.RemovePeerConnection(firstConnection);
+            await WaitUntilAsync(() =>
+                !local.Peers().Any(candidate => candidate.RoutingId == peerRid)
+            );
+            _ = peer.ConnectPeer(localEndpoint, localRid);
+            await WaitUntilAsync(() =>
+                monitor.Status().PeerRejected != rejectedBefore
+                || local
+                    .Peers()
+                    .Any(candidate =>
+                        candidate.RoutingId == peerRid && candidate.State == MeshPeerState.Admitted
+                    )
+            );
+
+            Assert.True(
+                monitor.Status().PeerRejected > rejectedBefore,
+                "The discovered lifecycle generation must reject the old inbound peer."
+            );
+            Assert.Equal(
+                descriptorGeneration,
+                local.ObservePeerRoute(peerRid).Expectation?.LifecycleGeneration
+            );
+
+            Assert.Equal(
+                ZLinkLocationWriteStatus.Stored,
+                await store.RemoveMeshNodeAsync(
+                    new ZLinkMeshNodeDescriptorKey(meshName, peerRid),
+                    new ZLinkLocationOwnerToken(peerOwner.OwnerId, peerOwner.LeaseGeneration)
+                )
+            );
+            await autoConnect.ReconcilePeerAsync(meshName, peerRid, CancellationToken.None);
+            Assert.Null(local.ObservePeerRoute(peerRid).Expectation);
+        }
+        finally
+        {
+            if (autoConnectStarted)
+                await autoConnect.StopAsync();
+            await runtime.StopAsync(CancellationToken.None);
+            await locations.StopAsync();
+        }
+    }
+
+    [Fact]
+    public async Task AutoConnect_ForgetsRemovedTargetThatNeverBecameActive()
+    {
+        const string meshName = "forgotten-unaccepted-target";
+        var time = TimeProvider.System;
+        var store = new ZLinkInMemoryLocationStore(time);
+        var options = new ZLinkLocationOptions { PollingInterval = TimeSpan.Zero };
+        var localRid = RoutingId.From("local");
+        await using var runtime = new ZLinkLocationRuntime(options, store, time);
+        await runtime.StartAsync(localRid);
+
+        var localRow = new ZLinkMeshNodeDescriptor(
+            meshName,
+            localRid,
+            1,
+            1,
+            "tcp://127.0.0.1:31001",
+            new Dictionary<string, int>(StringComparer.Ordinal),
+            ZLinkTransportSecurityIdentity.Plaintext,
+            string.Empty,
+            0,
+            DateTimeOffset.UtcNow
+        )
+        {
+            State = ZLinkFrameworkRuntimeState.Serving,
+        };
+        var localPublication = await runtime.WriteDescriptorAsync(
+            localRow,
+            ZLinkLocationWriteIntent.NewClaim
+        );
+        Assert.Equal(ZLinkLocationWriteStatus.Stored, localPublication.Status);
+
+        var peerOwner = await store.ClaimLiveOwnerAsync("peer-owner", TimeSpan.FromMinutes(1));
+        var peerRid = RoutingId.From("peer");
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (
+                await store.UpdateMeshNodeAsync(
+                    localRow with
+                    {
+                        Rid = peerRid,
+                        LifecycleGeneration = 2,
+                        Endpoint = "tcp://127.0.0.1:31002",
+                        OwnerId = peerOwner.OwnerId,
+                        LeaseGeneration = peerOwner.LeaseGeneration,
+                    },
+                    ZLinkLocationWriteIntent.NewClaim
+                )
+            ).Status
+        );
+
+        var resolver = new ZLinkStoreLocationResolvers(
+            store,
+            new ZLinkOwnerLeaseTracker(store, options, time)
+        );
+        var executor = new ForgetRecordingAutoConnectExecutor();
+        var reconciler = new ZLinkAutoConnectReconciler(
+            new ZLinkAutoConnectLocal(
+                ZLinkLocationAutoConnectType.SpotMesh,
+                ZLinkMeshName.FromBoundary(meshName, nameof(meshName)),
+                ZLinkLocationRole.Spot,
+                localRid,
+                localRow.Endpoint
+            ),
+            localRow,
+            runtime,
+            resolver,
+            executor,
+            options,
+            time,
+            initiallyPublished: true,
+            initialStoreGeneration: localPublication.Generation
+        );
+
+        await reconciler.TickAsync();
+        Assert.Empty(reconciler.ActiveTargets);
+        Assert.Single(executor.Connected);
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            await store.RemoveMeshNodeAsync(
+                new ZLinkMeshNodeDescriptorKey(meshName, peerRid),
+                new ZLinkLocationOwnerToken(peerOwner.OwnerId, peerOwner.LeaseGeneration)
+            )
+        );
+
+        await reconciler.TickAsync();
+
+        Assert.Equal(peerRid, Assert.Single(executor.Forgotten).NodeRid);
+        Assert.Empty(reconciler.ActiveTargets);
+        await reconciler.ShutdownAsync();
+    }
+
+    [Fact]
     public async Task ManagedNode_LocalAndTransportOperationsShareOneIdNamespace()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
@@ -1672,91 +1920,122 @@ public sealed class ServiceRuntimeFoundationTests
             .Select(static index => checked((byte)(index % 251)))
             .ToArray();
         using var requestPart = Message.From(requestPayload);
-        MeshOperationId operationId;
-        var submit = channelRequest
-            ? source
-                .EntrySpot()
-                .RequestToChannel("worker", [requestPart], out operationId, TimeSpan.FromSeconds(3))
-            : source.RequestToNode(
-                targetRid,
-                [requestPart],
-                out operationId,
-                TimeSpan.FromSeconds(3)
+        var timeline = new FailureTimeline(
+            "submitStarted",
+            "submitReturned",
+            "requestReady",
+            "requestReceived",
+            "replyStarted",
+            "replyReturned",
+            "completionReady",
+            "completionReceived"
+        );
+        try
+        {
+            MeshOperationId operationId;
+            timeline.Mark("submitStarted");
+            var submit = channelRequest
+                ? source
+                    .EntrySpot()
+                    .RequestToChannel(
+                        "worker",
+                        [requestPart],
+                        out operationId,
+                        TimeSpan.FromSeconds(3)
+                    )
+                : source.RequestToNode(
+                    targetRid,
+                    [requestPart],
+                    out operationId,
+                    TimeSpan.FromSeconds(3)
+                );
+            timeline.Mark("submitReturned");
+            Assert.Equal(SubmitResult.Ok, submit);
+
+            using var targetReady = new MeshReadyBatch();
+            await WaitUntilAsync(() =>
+            {
+                targetReady.Reset();
+                target.DrainReady(MeshReadyDomains.Application, targetReady, RecvFlags.DontWait);
+                return targetReady.Count == 1;
+            });
+            timeline.Mark("requestReady");
+            using var targetClaim = targetReady.TakeClaim(0);
+            using var targetBatch = new MeshReceiveBatch();
+            Assert.True(targetClaim.Receive(targetBatch, RecvFlags.DontWait));
+            timeline.Mark("requestReceived");
+            Assert.Equal(1, targetBatch.Count);
+            var request = targetBatch[0];
+            Assert.Equal(
+                channelRequest ? MeshRecordKind.ChannelRequest : MeshRecordKind.NodeRequest,
+                request.Kind
             );
-        Assert.Equal(SubmitResult.Ok, submit);
+            Assert.Equal(
+                channelRequest ? MeshOperationKind.ChannelRequest : MeshOperationKind.NodeRequest,
+                request.OperationKind
+            );
+            Assert.Equal(sourceRid, request.SourceNodeRid);
+            Assert.Equal(operationId.Low, request.OperationId.Low);
+            Assert.Equal(channelRequest ? "worker" : null, request.ChannelName);
+            var receivedRequestParts = targetBatch.RetainMessage(0);
+            try
+            {
+                Assert.Single(receivedRequestParts);
+                Assert.Equal(requestPayload, receivedRequestParts[0].ToArray());
+            }
+            finally
+            {
+                foreach (var part in receivedRequestParts)
+                    part.Dispose();
+            }
 
-        using var targetReady = new MeshReadyBatch();
-        await WaitUntilAsync(() =>
-        {
-            targetReady.Reset();
-            target.DrainReady(MeshReadyDomains.Application, targetReady, RecvFlags.DontWait);
-            return targetReady.Count == 1;
-        });
-        using var targetClaim = targetReady.TakeClaim(0);
-        using var targetBatch = new MeshReceiveBatch();
-        Assert.True(targetClaim.Receive(targetBatch, RecvFlags.DontWait));
-        Assert.Equal(1, targetBatch.Count);
-        var request = targetBatch[0];
-        Assert.Equal(
-            channelRequest ? MeshRecordKind.ChannelRequest : MeshRecordKind.NodeRequest,
-            request.Kind
-        );
-        Assert.Equal(
-            channelRequest ? MeshOperationKind.ChannelRequest : MeshOperationKind.NodeRequest,
-            request.OperationKind
-        );
-        Assert.Equal(sourceRid, request.SourceNodeRid);
-        Assert.Equal(operationId.Low, request.OperationId.Low);
-        Assert.Equal(channelRequest ? "worker" : null, request.ChannelName);
-        var receivedRequestParts = targetBatch.RetainMessage(0);
-        try
-        {
-            Assert.Single(receivedRequestParts);
-            Assert.Equal(requestPayload, receivedRequestParts[0].ToArray());
-        }
-        finally
-        {
-            foreach (var part in receivedRequestParts)
-                part.Dispose();
-        }
+            using var replyPart = Message.From(new byte[] { 9, 8, 7 });
+            timeline.Mark("replyStarted");
+            var replySubmit = request.Reply([replyPart]);
+            timeline.Mark("replyReturned");
+            Assert.Equal(SubmitResult.Ok, replySubmit);
+            Assert.Equal(SubmitResult.InvalidState, request.Reply([replyPart]));
 
-        using var replyPart = Message.From(new byte[] { 9, 8, 7 });
-        Assert.Equal(SubmitResult.Ok, request.Reply([replyPart]));
-        Assert.Equal(SubmitResult.InvalidState, request.Reply([replyPart]));
-
-        using var sourceReady = new MeshReadyBatch();
-        await WaitUntilAsync(() =>
-        {
-            sourceReady.Reset();
-            source.DrainReady(MeshReadyDomains.Infrastructure, sourceReady, RecvFlags.DontWait);
-            return sourceReady.Count == 1;
-        });
-        using var sourceClaim = sourceReady.TakeClaim(0);
-        using var sourceBatch = new MeshReceiveBatch();
-        Assert.True(sourceClaim.Receive(sourceBatch, RecvFlags.DontWait));
-        Assert.Equal(1, sourceBatch.Count);
-        var completion = sourceBatch[0];
-        Assert.Equal(MeshRecordKind.Completion, completion.Kind);
-        Assert.Equal(operationId, completion.OperationId);
-        Assert.Equal(
-            channelRequest ? MeshOperationKind.ChannelRequest : MeshOperationKind.NodeRequest,
-            completion.OperationKind
-        );
-        Assert.Equal((int)RequestResult.Ok, completion.TerminalResult);
-        Assert.Equal(0, completion.FailureErrno);
-        var receivedReplyParts = sourceBatch.RetainMessage(0);
-        try
-        {
-            Assert.Single(receivedReplyParts);
-            Assert.Equal(new byte[] { 9, 8, 7 }, receivedReplyParts[0].ToArray());
+            using var sourceReady = new MeshReadyBatch();
+            await WaitUntilAsync(() =>
+            {
+                sourceReady.Reset();
+                source.DrainReady(MeshReadyDomains.Infrastructure, sourceReady, RecvFlags.DontWait);
+                return sourceReady.Count == 1;
+            });
+            timeline.Mark("completionReady");
+            using var sourceClaim = sourceReady.TakeClaim(0);
+            using var sourceBatch = new MeshReceiveBatch();
+            Assert.True(sourceClaim.Receive(sourceBatch, RecvFlags.DontWait));
+            timeline.Mark("completionReceived");
+            Assert.Equal(1, sourceBatch.Count);
+            var completion = sourceBatch[0];
+            Assert.Equal(MeshRecordKind.Completion, completion.Kind);
+            Assert.Equal(operationId, completion.OperationId);
+            Assert.Equal(
+                channelRequest ? MeshOperationKind.ChannelRequest : MeshOperationKind.NodeRequest,
+                completion.OperationKind
+            );
+            Assert.Equal((int)RequestResult.Ok, completion.TerminalResult);
+            Assert.Equal(0, completion.FailureErrno);
+            var receivedReplyParts = sourceBatch.RetainMessage(0);
+            try
+            {
+                Assert.Single(receivedReplyParts);
+                Assert.Equal(new byte[] { 9, 8, 7 }, receivedReplyParts[0].ToArray());
+            }
+            finally
+            {
+                foreach (var part in receivedReplyParts)
+                    part.Dispose();
+            }
+            sourceBatch.Reset();
+            Assert.False(sourceClaim.Receive(sourceBatch, RecvFlags.DontWait));
         }
-        finally
+        catch (Exception error) when (FailureTimeline.IsTimingFailure(error))
         {
-            foreach (var part in receivedReplyParts)
-                part.Dispose();
+            throw timeline.Rethrow(error);
         }
-        sourceBatch.Reset();
-        Assert.False(sourceClaim.Receive(sourceBatch, RecvFlags.DontWait));
     }
 
     [Fact]
@@ -1928,8 +2207,18 @@ public sealed class ServiceRuntimeFoundationTests
 
         local.SetRoutingId(localRid);
         local.SetBind(localEndpoint);
-        var oldIntent = local.ConnectPeer(remoteEndpoint, oldRid);
-        var replacementIntent = local.ConnectPeer(remoteEndpoint, replacementRid);
+        Assert.True(
+            local.TryConnectPeerAuto(oldRid, remoteEndpoint, ZLinkServiceSecurityIdentity.Plaintext)
+        );
+        var oldIntent = Assert.Single(local.Peers()).ConnectionIntentId;
+        Assert.True(
+            local.TryConnectPeerAuto(
+                replacementRid,
+                remoteEndpoint,
+                ZLinkServiceSecurityIdentity.Plaintext
+            )
+        );
+        var replacementIntent = Assert.Single(local.Peers()).ConnectionIntentId;
         local.Start();
 
         Assert.NotEqual(oldIntent, replacementIntent);
@@ -1971,6 +2260,39 @@ public sealed class ServiceRuntimeFoundationTests
                 .Peers()
                 .Any(peer => peer.RoutingId == localRid && peer.State == MeshPeerState.Admitted)
         );
+    }
+
+    [Fact]
+    public async Task AutoConnect_Preserves_Manual_Intent_For_The_Same_Rid()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var local = new ZLinkManagedMeshNode(context, "manual-intent");
+        var peerRid = RoutingId.From("peer");
+        var manualIntent = local.ConnectPeer("inproc://manual", peerRid);
+
+        Assert.False(
+            local.TryConnectPeerAuto(
+                peerRid,
+                "inproc://discovered",
+                ZLinkServiceSecurityIdentity.Plaintext,
+                expectedLifecycleGeneration: 7
+            )
+        );
+        Assert.Equal(manualIntent, Assert.Single(local.Peers()).ConnectionIntentId);
+        Assert.Null(local.ObservePeerRoute(peerRid).Expectation);
+
+        local.RemovePeerConnection(manualIntent);
+
+        Assert.True(
+            local.TryConnectPeerAuto(
+                peerRid,
+                "inproc://discovered",
+                ZLinkServiceSecurityIdentity.Plaintext,
+                expectedLifecycleGeneration: 7
+            )
+        );
+        Assert.NotEqual(manualIntent, Assert.Single(local.Peers()).ConnectionIntentId);
+        Assert.Null(local.ObservePeerRoute(peerRid).Expectation);
     }
 
     [Fact]
@@ -2883,7 +3205,7 @@ public sealed class ServiceRuntimeFoundationTests
     }
 
     [Fact]
-    public async Task Managed_mesh_pump_claims_a_preadmitted_batch_within_shared_capacity()
+    public async Task Managed_mesh_pump_claims_preadmitted_records_within_shared_capacity()
     {
         const int capacity = 8;
         await using var context = Systems.Zlink.Zlink.CreateContext();
@@ -2911,15 +3233,11 @@ public sealed class ServiceRuntimeFoundationTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var receivedCount = 0;
-        var maximumBatch = 0;
         pump.SetNodeRouteHandler(
             (records, _) =>
             {
-                maximumBatch = Math.Max(maximumBatch, records.Count);
-                receivedCount += records.Count;
-                foreach (var record in records)
-                    record.Dispose();
-                if (receivedCount == capacity)
+                Assert.Single(records).Dispose();
+                if (Interlocked.Increment(ref receivedCount) == capacity)
                     completed.TrySetResult();
                 return ValueTask.CompletedTask;
             }
@@ -2999,7 +3317,7 @@ public sealed class ServiceRuntimeFoundationTests
         pump.EnsureStarted();
 
         await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.InRange(maximumBatch, 2, capacity);
+        Assert.Equal(capacity, Volatile.Read(ref receivedCount));
         await WaitUntilAsync(() => applicationJobQueue.GetStatus().PermitsInUse == 0);
         Assert.InRange(
             applicationJobQueue.GetStatus().PeakPermitsInUse,
@@ -3724,7 +4042,7 @@ public sealed class ServiceRuntimeFoundationTests
         table.Complete(Completion(correlation), [late]);
 
         Assert.Equal(0, calls);
-        Assert.Throws<ObjectDisposedException>(() => _ = late.Size);
+        Assert.True(MessageTestAssertions.IsDisposed(late));
     }
 
     [Fact]
@@ -3978,6 +4296,22 @@ public sealed class ServiceRuntimeFoundationTests
                 throw new TimeoutException("The managed MeshNode condition was not reached.");
             await Task.Delay(10);
         }
+    }
+
+    private sealed class ForgetRecordingAutoConnectExecutor : IZLinkAutoConnectExecutor
+    {
+        internal List<ZLinkAutoConnectTarget> Connected { get; } = [];
+        internal List<ZLinkAutoConnectTarget> Forgotten { get; } = [];
+
+        public bool Connect(ZLinkAutoConnectTarget target)
+        {
+            Connected.Add(target);
+            return false;
+        }
+
+        public bool Disconnect(ZLinkAutoConnectTarget target) => true;
+
+        public void ForgetTarget(ZLinkAutoConnectTarget target) => Forgotten.Add(target);
     }
 
     private sealed class PausedReceivePoller(RoutingId targetRoutingId) : IPoller
