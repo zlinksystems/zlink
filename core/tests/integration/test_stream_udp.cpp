@@ -26,12 +26,6 @@ namespace
 {
 using boost::asio::ip::udp;
 using clock_type = std::chrono::steady_clock;
-const auto test_start = clock_type::now ();
-
-double client_time ()
-{
-    return 100.0 + std::chrono::duration<double> (clock_type::now () - test_start).count ();
-}
 constexpr uint64_t protocol_id = 0x6533;
 using key_t = std::array<uint8_t, ZLINK_UDP_TOKEN_KEY_BYTES>;
 const key_t current_key = {1};
@@ -243,7 +237,7 @@ struct fixture_t
         const auto end = clock_type::now () + std::chrono::seconds (8);
         do {
             if (client_) {
-                TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update (client_, client_time ()));
+                TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update_now (client_));
             }
             if (loss)
                 loss->pump ();
@@ -316,7 +310,7 @@ void test_udp_reliable (loss_link_t *loss_)
       make_frame (17, 1), make_frame (65536 - 7, 2)};
     for (const auto &frame : frames)
         TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_send (
-          client.get (), 0, frame.data (), frame.size ()));
+          client.get (), frame.data (), frame.size ()));
 
     zlink_msg_t header, body;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init (&header));
@@ -511,7 +505,7 @@ void test_auth_rejection_events_are_bounded ()
     std::vector<client_t> clients;
     for (uint64_t id = 1; id <= 12; ++id) {
         clients.push_back (connect (id, fixture.token (id, wrong_key)));
-        TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update (clients.back ().get (), client_time ()));
+        TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update_now (clients.back ().get ()));
     }
 
     size_t auth_events = 0;
@@ -547,8 +541,8 @@ void test_udp_inbound_allocation_failure_is_peer_local ()
     fixture.await_client_connected (healthy.get ());
 
     const uint8_t body[] = {'H', 'B'};
-    TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_send (
-      affected.get (), 1, body, sizeof body));
+    TEST_ASSERT_EQUAL_INT (ZLINK_UDP_SUBMIT_OK, zlink_udp_client_send_unreliable (
+      affected.get (), 1, 0, 1, body, sizeof body));
     const auto disconnected = fixture.event (affected.get (), ZLINK_EVENT_DISCONNECTED);
     TEST_ASSERT_EQUAL_UINT64 (affected_ready.connection_id, disconnected.connection_id);
 
