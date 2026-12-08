@@ -59,7 +59,7 @@ constexpr header_flags_t operator| (header_flags_t lhs, header_flags_t rhs) noex
                                         | static_cast<std::uint8_t> (rhs));
 }
 
-/* Closed set of 13 error codes (stream-connector §9.1). An implementation
+/* Closed set of 12 error codes (stream-connector §9.1). An implementation
  * neither adds nor removes a value: the per-error impact table (current
  * operation, connection, close reason, automatic reconnect) is written
  * against exactly these names. */
@@ -71,7 +71,6 @@ enum class error_code_t
     request_timeout,
     connect_timeout,
     frame_decode_failed,
-    frame_too_large,
     send_failed,
     compression_failed,
     tls_validation_failed,

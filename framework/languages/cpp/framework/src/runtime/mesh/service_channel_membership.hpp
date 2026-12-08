@@ -9,17 +9,23 @@
 namespace zlink::framework::runtime::mesh
 {
 
-template <typename Descriptor>
-auto find_service_channel (Descriptor &descriptor, const std::string &channel_name)
+template <typename Channels>
+auto find_service_channel_in (Channels &channels, const std::string &channel_name)
 {
     const auto found =
-      std::lower_bound (descriptor.channels.begin (), descriptor.channels.end (), channel_name,
+      std::lower_bound (channels.begin (), channels.end (), channel_name,
                         [] (const service_channel_descriptor_t &channel, const std::string &name) {
                             return channel.name < name;
                         });
-    return found != descriptor.channels.end () && found->name == channel_name
+    return found != channels.end () && found->name == channel_name
              ? std::addressof (*found)
              : nullptr;
+}
+
+template <typename Descriptor>
+auto find_service_channel (Descriptor &descriptor, const std::string &channel_name)
+{
+    return find_service_channel_in (descriptor.channels, channel_name);
 }
 
 } // namespace zlink::framework::runtime::mesh

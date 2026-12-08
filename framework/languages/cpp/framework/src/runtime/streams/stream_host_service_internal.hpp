@@ -135,6 +135,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                 std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring,
                 std::shared_ptr<runtime_failure_collector_t> runtime_failures,
                 std::shared_ptr<detail::mesh_node_runtime_t> mesh_node,
+                std::shared_ptr<zlink::context_t> core_context,
                 std::shared_ptr<application_job_queue_t> application_jobs,
                 stream_host_ingress_t &ingress,
                 std::chrono::milliseconds session_replacement_callback_timeout,
@@ -380,6 +381,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                                 detail::stream_metadata_t admission_metadata = {}) noexcept;
 
     void reject_core_session (const zlink::routing_id_t &rid, const stream_header_t *first_packet);
+    void reject_core_session_for_drain (const zlink::routing_id_t &rid);
 
     void run_core_stream ();
 
@@ -425,7 +427,9 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::shared_ptr<core_session_t> get_or_create_core_session (
       const zlink::routing_id_t &rid,
       session_liveness_t::clock_t::time_point established = session_liveness_t::clock_t::now (),
-      const stream_header_t *first_packet = nullptr);
+      const stream_header_t *first_packet = nullptr,
+      std::string local_address = {},
+      std::string remote_address = {});
 
     void retire_core_rejection_locked (core_admission_t &admission);
 
@@ -588,8 +592,6 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     void handle_websocket_connection (std::shared_ptr<tcp_connection_t> owner,
                                       std::shared_ptr<websocket_stream_t> connection);
 
-    void handle_connection (std::shared_ptr<tcp_connection_t> connection);
-
     detail::stream_runtime_t _runtime;
     stream_snapshot_t _stream;
     std::shared_ptr<detail::connect_token_verification_t> _connect_token_verification;
@@ -608,6 +610,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
     std::shared_ptr<runtime_failure_collector_t> _runtime_failures;
     std::shared_ptr<detail::mesh_node_runtime_t> _mesh_node;
+    std::shared_ptr<zlink::context_t> _core_context;
     std::shared_ptr<application_job_queue_t> _application_jobs;
     stream_host_ingress_t &_ingress;
     std::chrono::milliseconds _session_replacement_callback_timeout;

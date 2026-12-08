@@ -568,7 +568,7 @@ TEST (SpotWideHostRelocation, FrameworkManagedMembersKeepUserSpotHandler)
                                      {fw::node_rid_t::from_string ("intermediate-host"),
                                       fw::spot_id_t ("previous-room"), room_type});
     auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
-    ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name).ready_peer_count == 1; }));
+    ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name)->ready_peer_count == 1; }));
     const auto moved =
       source.app
         .relocate ({.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget})
@@ -638,7 +638,7 @@ TEST (SpotWideHostRelocation, GetOrCreateReturnsExistingRelocationTarget)
     ASSERT_TRUE (observe ([&] {
         return services.get_required<fw::route_mesh_runtime_t> ()
                  .snapshot (mesh_name)
-                 .ready_peer_count
+                 ->ready_peer_count
                == 1;
     }));
     const auto moved =
@@ -739,7 +739,7 @@ TEST (SpotWideHostRelocation, RestoreDeadlinePreservesSourceWhileAggregateCommit
     target.start ();
     ASSERT_TRUE (observe ([&] { return target.app.is_ready (); }));
     auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
-    ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name).ready_peer_count == 1; }));
+    ASSERT_TRUE (observe ([&] { return routes.snapshot (mesh_name)->ready_peer_count == 1; }));
 
     const auto key = spot_authority_key (room_id);
     provider_location_repository_t repository (*locations);
@@ -899,7 +899,7 @@ TEST (SpotWideHostRelocation, AbortRunsAcceptedSpotPrefixWithoutNewIngress)
     ASSERT_TRUE (observe ([&] {
         return services.get_required<fw::route_mesh_runtime_t> ()
                  .snapshot (mesh_name)
-                 .ready_peer_count
+                 ->ready_peer_count
                == 1;
     }));
     const auto registration =

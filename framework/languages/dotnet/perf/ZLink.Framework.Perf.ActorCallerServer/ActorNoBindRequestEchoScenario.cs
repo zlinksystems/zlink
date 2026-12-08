@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.Contracts.Actors;
+using Zlink.Framework.Contracts.Channels;
 
 namespace ZLink.Framework.Perf;
 
@@ -122,10 +123,29 @@ public sealed class ActorNoBindRequestEchoScenario(
         };
         try
         {
-            var reply = await actorClient
+            var pending = actorClient
                 .RequestToActor(actorId, request)
                 .Timeout(measurement.CallTimeout())
                 .Async<PerfEchoReply>();
+            var completion = CompleteRequestAsync(pending, request, started);
+            await ServerDrivenStreams.AwaitAdmissionAsync(pending.Admitted, completion);
+            return;
+        }
+        catch (Exception error)
+        {
+            measurement.CompleteOperation(started, error);
+        }
+    }
+
+    private async Task CompleteRequestAsync(
+        ZLinkRequest<PerfEchoReply> pending,
+        PerfEchoRequest request,
+        long started
+    )
+    {
+        try
+        {
+            var reply = await pending.ConfigureAwait(false);
             PayloadPattern.ValidateIdentity(request, reply);
             measurement.Pattern.Validate(reply.payload);
             measurement.CompleteOperation(started);

@@ -372,8 +372,8 @@ component event stream for one mesh. Host termination is owned by the framework 
 
 ```cpp
 // The immutable current status of nodes/peers/channels
-auto snapshot = mesh_runtime.snapshot ("game.room");
-const bool ready = mesh_runtime.is_ready ("game.room");
+const auto snapshot = mesh_runtime.snapshot ("game.room");
+const bool ready = snapshot->is_ready;
 
 // State/peer transitions arrive in order. A slow observer is skipped past once it exceeds capacity.
 auto observation = mesh_runtime.observe (

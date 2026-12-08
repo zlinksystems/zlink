@@ -20,8 +20,7 @@ class prefix_compression_codec_t final : public zlink::stream_connector::compres
         return as_bytes (_prefix + ":" + as_string (payload));
     }
 
-    std::vector<std::uint8_t> decompress (const std::vector<std::uint8_t> &payload,
-                                          std::size_t) const override
+    std::vector<std::uint8_t> decompress (const std::vector<std::uint8_t> &payload) const override
     {
         const auto value = as_string (payload);
         const auto marker = _prefix + ":";

@@ -36,24 +36,9 @@ pattern-specific costs.
 
 ## Single Suite
 
-Single-suite measurements use the recv path only and expose the official
-shared CLI:
-
-- `--pattern`
-- `--duration`
-- `--msg-sizes`
-- `--transports`
-- `--runs`
-- `--results-dir`
-- `--results-tag`
-
-Patterns:
-
-- `PAIR`
-- `PUBSUB`
-- `DEALER_DEALER`
-- `DEALER_ROUTER`
-- `ROUTER_ROUTER`
+`--pattern ALL` selects the five one-way patterns (`PAIR`, `PUBSUB`,
+`DEALER_DEALER`, `DEALER_ROUTER`, `ROUTER_ROUTER`) and two request-reply
+patterns (`DEALER_ROUTER_REQREP`, `ROUTER_ROUTER_REQREP`).
 
 Policy transport matrix:
 
@@ -62,11 +47,88 @@ Policy transport matrix:
 - `DEALER_DEALER`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
 - `DEALER_ROUTER`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
 - `ROUTER_ROUTER`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
+- `DEALER_ROUTER_REQREP`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
+- `ROUTER_ROUTER_REQREP`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
 
-When a selected combination is outside the policy transport matrix, or the
-runtime reports `protocol not supported`, the runner emits
-`UNSUPPORTED,current,...` for that case. Other execution failures remain `fail`
-so regressions are not hidden as unsupported cases.
+Windows runs skip `ipc`.
+
+Each pattern, transport, size, and run launches its own benchmark process.
+One thread creates and drives both sockets. Both sockets set `SNDHWM 0` and
+`RCVHWM 0` before binding or connecting. A rejected submission or nonzero HWM
+readback fails the case. Manual HWM overrides require explicit opt-in.
+Each batch submits N messages and receives N messages. Request-reply submits
+N requests, receives and replies to N requests, then completes N replies on
+that same thread. The official wire format has two application parts,
+`[payload, empty]`. `--part-count 1` selects a diagnostic wire format.
+
+After `CONNECTION_READY` and the PUBSUB-only settle, the benchmark runs the
+same batch loop during the warmup. The active window defaults to 5 s. See
+[the single policy §1.1.3](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창)
+for the warmup duration and batch size defaults.
+A batch that crosses the active deadline finishes before the process exits.
+Throughput and latency use only valid header messages received or replies
+completed during the active window. Invalid part counts, nonempty tails,
+payload lengths, and headers are excluded. A case with zero valid active
+messages or completions fails. Latency includes batch wait time and serves as a
+reference metric.
+
+REQREP rejects sizes outside the policy table.
+The official baseline uses these defaults. `--batch N` takes precedence over
+`PERF_SINGLE_BATCH` for diagnostic runs. Each benchmark emits one stderr line
+per socket in the format `SOCKET_OPTIONS,<sender|receiver>,<sndhwm>,<rcvhwm>,<N>`.
+The shared renderer lists those readbacks and the actual batch size under
+`## Socket Options` for each pattern, transport, message size, and run.
+
+| Option | Default |
+| --- | --- |
+| `--pattern` | `ALL` |
+| `--runs` | 1 |
+| `--duration` | `PERF_SINGLE_DURATION_SECONDS` or 5 s |
+| `--msg-sizes` | `PERF_MSG_SIZES` or 64,256,1024,4096,16384,65536 B |
+| `--transports` | `PERF_TRANSPORTS` or the policy matrix |
+| `--build-dir` | `bindings/python/src`, containing the in-place native extension |
+| `--results-dir` | `bindings/python/perf/results` |
+| `--results-tag`, `--output` | unset |
+| `--pin-cpu` | off, enabled by `PERF_TASKSET=1` |
+| `--io-threads` | `PERF_IO_THREADS` or 1 (positive integer) |
+| `--batch` | `PERF_SINGLE_BATCH` or the one-way or REQREP default above |
+| `--hwm`, `--send-hwm`, `--recv-hwm` | debug only, defaults to 0 for both directions |
+| `--buf`, `--sndbuf`, `--rcvbuf` | debug only, defaults to inactive |
+| `--core-version` | workspace Core unless a release or explicit library is selected |
+| `--part-count` | `PERF_PART_COUNT` or 2 |
+| `--smoke` | off, the runner saves a report by default |
+
+Debug socket options require `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1`.
+Their environment equivalents are `PERF_SINGLE_HWM`, `PERF_SINGLE_SNDHWM`,
+`PERF_SINGLE_RCVHWM`, `PERF_SINGLE_SNDBUF`, and `PERF_SINGLE_RCVBUF`.
+The runner accepts the buffer flags for policy CLI compatibility. An active
+OS buffer override fails because the Python binding exposes no public raw
+socket option for it.
+
+`PERF_SINGLE_TIMEOUT_SECONDS` sets the process timeout, defaulting to
+`max(30, ceil(duration * 6) + 15)` seconds. `PERF_TRANSPORT_TRANSITION_MS`
+sets the runner pause between transports. See
+[the single policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout)
+for defaults, including the transition from `ws` or `wss` to `inproc`.
+`PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` default to 200 ms.
+Both accept values from 1 to 2,147,483,647 ms.
+`PERF_SINGLE_RCVTIMEO_MS` sets one budget for finishing a batch after its
+active deadline. Each blocking receive and REQREP completion wait uses the time
+remaining until the active deadline plus that budget. PUBSUB uses
+`PERF_SINGLE_PUBSUB_RCVTIMEO_MS` when set. Blocking receives during warmup and
+before the active deadline wait indefinitely. REQREP uses the
+[Core default request timeout](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
+The runner's case timeout bounds a stalled case.
+Each socket waits up to `PERF_CONNECT_READY_TIMEOUT_MS` (default 1000 ms) for readiness.
+PUBSUB settles for `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` (default 1000 ms)
+and uses `PERF_SINGLE_PUBSUB_XPUB_NODROP` (default 1).
+`PERF_SINGLE_LATENCY_SAMPLE_CAP` defaults to 1,000,000 samples.
+`PERF_MAX_SOCKETS` can override the context's socket limit.
+
+The runner reports combinations outside the policy transport matrix as
+`UNSUPPORTED` and skips IPC on Windows. Runtime errors on defined transports
+are failures. The shared renderer records the loaded Core's revision and build
+type. It displays `unknown` when the runtime metadata cannot establish a value.
 
 ## Multi Suite
 
@@ -135,9 +197,30 @@ Runner output and saved reports include:
 
 ## Smoke
 
-Perf requires the approved Core or wheel runtime to be supplied explicitly.
-The runner prints its resolved path and SHA-256 and does not fall back to the
-repository build directory.
+For single, set `ZLINK_LIBRARY_PATH` to an approved Core or wheel runtime,
+select a release with `--core-version VERSION`, or use the default workspace
+Core. The runner prints the resolved path and SHA-256. Multi has its own
+runtime and build options in [the multi README](multi/README.md).
+
+The runners use the source-tree package and its in-place native extension.
+Prepare the extension once per checkout from the repository root (Linux).
+
+```bash
+# 1. Copy the approved Core runtime into the package payload directory that
+#    setup.py checks (libzlink.so, libzlink.so.<ABI>, libzlink.so.<version>).
+source bindings/tools/local_core_runtime.sh
+mkdir -p bindings/python/src/zlink/native/linux-x86_64
+zlink_sync_linux_native_dir "$PWD/bindings/python/src/zlink/native/linux-x86_64"
+
+# 2. Build the C extension in place against that payload.
+(cd bindings/python && python3 setup.py build_ext --inplace --force)
+```
+
+`local_core_runtime.sh` resolves the Core release for the repository `VERSION`
+(`ZLINK_CORE_PACKAGE_PREFIX` selects an already fetched package). Rebuild the
+extension after changing the checkout or the Core runtime.
+
+From `bindings/python`, run the smoke checks.
 
 ```bash
 ZLINK_LIBRARY_PATH=/absolute/path/to/libzlink.so \
@@ -149,5 +232,6 @@ ZLINK_LIBRARY_PATH=/absolute/path/to/libzlink.so \
   --msg-sizes 64 --transports tcp --clients 1 --duration 1 --runs 1
 ```
 
-Smoke mode checks lifecycle, required `RESULT` rows and exit status. It does
-not write an official report.
+Smoke mode checks lifecycle, required `RESULT` rows and exit status. Single
+smoke requires at least one case with valid `RESULT` metrics. It does not
+write an official report.

@@ -6,10 +6,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../runner_common.sh
 source "${ROOT_DIR}/../runner_common.sh"
 bench_init dotnet "grpc-dotnet,zlink-dotnet,zlink-framework-dotnet,zlink-dotnet-json,zlink-framework-dotnet-json" \
-  "request-serial,request-backpressure,send-saturation" "1024,4096"
+  "request-serial,request-backpressure,send-saturation"
 
 CONFIGURATION=Release
-BENCH_TARGET_ROOT="${BENCH_TARGET_ROOT:-${ROOT_DIR}}"
 
 if [[ "${SKIP_BUILD}" != 1 ]]; then
   "${ROOT_DIR}/build.sh"
@@ -24,59 +23,59 @@ trap cleanup_cell EXIT
 for run in $(seq 1 "${RUNS}"); do
   run_id="${RUN_STAMP}-run${run}"
   for impl in "${implementations[@]}"; do
-    target_impl="${TARGET_IMPLEMENTATION:-${impl}}"
     case "${impl}" in
       grpc-dotnet)
         trigger_url="http://127.0.0.1:5200"
         source_stats_url="http://127.0.0.1:5201"
-        ;;
-      zlink-dotnet|zlink-dotnet-json)
-        trigger_url="http://127.0.0.1:5205"
-        source_stats_url="http://127.0.0.1:5206"
-        ;;
-      zlink-framework-dotnet|zlink-framework-dotnet-json)
-        trigger_url="http://127.0.0.1:5212"
-        source_stats_url="http://127.0.0.1:5213"
-        ;;
-    esac
-    case "${target_impl}" in
-      grpc-dotnet)
         target_endpoint="http://127.0.0.1:5202"
         target_command_endpoint=""
         target_stats_url="http://127.0.0.1:5203"
-        target_project="${BENCH_TARGET_ROOT}/GrpcServer/WithGrpcBench.GrpcServer.csproj"
+        target_project="${ROOT_DIR}/GrpcServer/WithGrpcBench.GrpcServer.csproj"
         target_args=(--url "${target_endpoint}" --metrics-url "${target_stats_url}")
         ;;
-      zlink-dotnet|zlink-dotnet-json)
+      zlink-dotnet)
+        trigger_url="http://127.0.0.1:5205"
+        source_stats_url="http://127.0.0.1:5206"
         target_endpoint="tcp://127.0.0.1:5207"
         target_command_endpoint="tcp://127.0.0.1:5208"
         target_stats_url="http://127.0.0.1:5209"
-        target_project="${BENCH_TARGET_ROOT}/ZLinkRawServer/WithGrpcBench.ZLinkRawServer.csproj"
+        target_project="${ROOT_DIR}/ZLinkRawServer/WithGrpcBench.ZLinkRawServer.csproj"
         target_args=(--endpoint "${target_endpoint}" --command-endpoint "${target_command_endpoint}" --metrics-url "${target_stats_url}")
         ;;
-      zlink-framework-dotnet|zlink-framework-dotnet-json)
+      zlink-dotnet-json)
+        trigger_url="http://127.0.0.1:5205"
+        source_stats_url="http://127.0.0.1:5206"
+        target_endpoint="tcp://127.0.0.1:5207"
+        target_command_endpoint="tcp://127.0.0.1:5208"
+        target_stats_url="http://127.0.0.1:5209"
+        target_project="${ROOT_DIR}/ZLinkRawServer/WithGrpcBench.ZLinkRawServer.csproj"
+        target_args=(--endpoint "${target_endpoint}" --command-endpoint "${target_command_endpoint}" --metrics-url "${target_stats_url}" --game-json)
+        ;;
+      zlink-framework-dotnet)
+        trigger_url="http://127.0.0.1:5212"
+        source_stats_url="http://127.0.0.1:5213"
         target_endpoint="tcp://127.0.0.1:5214"
         target_command_endpoint=""
         target_stats_url="http://127.0.0.1:5215"
-        target_project="${BENCH_TARGET_ROOT}/ZLinkServer/WithGrpcBench.ZLinkServer.csproj"
+        target_project="${ROOT_DIR}/ZLinkServer/WithGrpcBench.ZLinkServer.csproj"
         target_args=(--endpoint "${target_endpoint}" --metrics-url "${target_stats_url}")
         ;;
+      zlink-framework-dotnet-json)
+        trigger_url="http://127.0.0.1:5212"
+        source_stats_url="http://127.0.0.1:5213"
+        target_endpoint="tcp://127.0.0.1:5214"
+        target_command_endpoint=""
+        target_stats_url="http://127.0.0.1:5215"
+        target_project="${ROOT_DIR}/ZLinkServer/WithGrpcBench.ZLinkServer.csproj"
+        target_args=(--endpoint "${target_endpoint}" --metrics-url "${target_stats_url}" --game-json)
+        ;;
     esac
-    if [[ "${target_impl}" == *-json ]]; then
-      target_args+=(--game-json)
-    fi
-    if [[ "${impl}" == zlink-dotnet && "${target_impl}" == zlink-framework-dotnet ]]; then
-      target_command_endpoint="${target_endpoint}"
-    fi
 
     for pattern in "${patterns[@]}"; do
-      bench_skip_cell "${impl}" "${pattern}" && continue
       for payload in "${payloads[@]}"; do
-        if [[ "${target_impl}" == "${impl}" ]]; then
-          cell_id="${impl}-${pattern}-${payload}"
-        else
-          cell_id="cross-${impl}-to-${target_impl}-${pattern}-${payload}"
-        fi
+        bench_skip_cell "${impl}" "${pattern}" "${payload}" && continue
+        bench_begin_cell
+        cell_id="${impl}-${pattern}-${payload}"
         cell_dir="$(bench_cell_dir "${run}" "${impl}" "${pattern}" "${payload}")"
         mkdir -p "${cell_dir}"
         target_log="${cell_dir}/target.log"
@@ -118,6 +117,7 @@ for run in $(seq 1 "${RUNS}"); do
           "${run_id}" "${cell_id}" "${impl}" "${pattern}" "${payload}" \
           "$((WARMUP_SECONDS * 1000))" "${cell_dir}/results.json" "${target_stats_file}"
 
+        bench_record_quick_cell "${cell_dir}/results.json"
         cleanup_cell
         wait_for_ports_free 5200 5219
       done

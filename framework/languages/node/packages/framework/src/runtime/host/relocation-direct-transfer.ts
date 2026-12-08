@@ -176,11 +176,11 @@ export class ZLinkRelocationPayloadAssembly {
   }
 
   /** Ends the assembly with an explicit failure (identity conflict, abort). */
-  fail(message: string): Error {
+  fail(reason: string | Error): Error {
+    const error = typeof reason === 'string' ? new Error(reason) : reason;
     if (this.outcome !== undefined) {
-      return 'error' in this.outcome ? this.outcome.error : new Error(message);
+      return 'error' in this.outcome ? this.outcome.error : error;
     }
-    const error = new Error(message);
     this.outcome = { error };
     for (const waiter of this.waiters.splice(0)) waiter.reject(error);
     return error;

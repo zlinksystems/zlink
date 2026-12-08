@@ -48,7 +48,6 @@ option은 connector를 만들 때 한 번 전달한다. 만들어진 connector�
         Duration.ofSeconds(10),   // request timeout
         5,                        // 재연결 최대 시도
         Duration.ofSeconds(5),    // connect timeout
-        64 * 1024,                // 송신 payload 한도
         true,                     // heartbeat
         Duration.ofSeconds(1),
         Duration.ofSeconds(5),
@@ -95,7 +94,6 @@ option은 connector를 만들 때 한 번 전달한다. 만들어진 connector�
 | 수신 callback 실행 시점 | 직접 pump하는 쪽 |
 | codec | JSON |
 | 압축 | Lz4 |
-| 송신·수신 payload 한도 | 각 64KB |
 | TLS 인증서 검증 | 켜짐 |
 
 언어마다 이름은 달라도 기본값은 같다. 게임 엔진에서도 데스크톱 도구에서도 같은 구성이 같게
@@ -197,11 +195,7 @@ payload를 bytes로 바꾸는 codec은 connector를 만들 때 하나를 주입�
 
 서버가 압축해 보낸 packet은 handler를 호출하기 전에 connector가 압축을 해제한다.
 
-## 9. payload와 metadata 한도
-
-송신과 수신 payload 한도는 각각 64KB이며 option으로 조절한다. 압축한 frame을 받으면 wire의 압축된
-payload와 압축을 해제한 결과를 각각 수신 한도와 비교한다. 64KB보다 큰 payload를 주고받는
-application은 이 값을 명시적으로 키운다.
+## 9. metadata 한도
 
 metadata의 한도는 전체 1024 bytes이고 **option으로 조절하지 않는다.** metadata는 trace id·locale·
 tenant id처럼 작은 값을 위한 자리이며, 큰 데이터는 payload로 보낸다.
@@ -223,7 +217,7 @@ connector를 만들 때 검증하고, 생성 표면에 그 통로가 없는 언�
 
 | 위반 | 실패 |
 |---|---|
-| 값 하나가 허용 범위를 벗어남(음수 timeout, 0인 payload 한도 등) | 검증 실패 |
+| 값 하나가 허용 범위를 벗어남(음수 timeout 등) | 검증 실패 |
 | 항목 사이가 맞지 않음(endpoint scheme과 transport 충돌, 환경이 지원하지 않는 transport, 압축을 끈 구성에 압축 codec 지정) | 구성 오류 |
 
 두 오류를 받는 방법과 코드를 읽는 방법은 [오류 처리](07-error-handling.ko.md)가 다룬다.

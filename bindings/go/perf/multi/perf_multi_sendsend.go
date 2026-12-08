@@ -21,7 +21,7 @@ func replyTurn(replies *int) bool {
 	return true
 }
 
-func runMultiEcho(cfg multiConfig, sockets []multiEchoSocket, send func(int, *zlink.Message) (zlink.SendSubmission, error)) perfcommon.Result {
+func runMultiEcho(cfg multiConfig, sockets []multiEchoSocket, send func(int, []byte) (zlink.SendSubmission, error)) perfcommon.Result {
 	poller, err := zlink.NewPoller()
 	perfcommon.Must(err)
 	defer poller.Close()
@@ -38,7 +38,7 @@ func runMultiEcho(cfg multiConfig, sockets []multiEchoSocket, send func(int, *zl
 				phase = schedule.phase(time.Now())
 			}
 			perfcommon.StampPayloadPhase(payload, phase)
-			return send(index, perfcommon.NewMessage(payload))
+			return send(index, payload)
 		}
 		pending, replies := 0, 0
 		var pacedReceived uint64

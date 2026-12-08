@@ -123,7 +123,7 @@ final class TcpStreamConnectorTestServer implements Closeable {
                 () -> {
                     try {
                         byte[] frame =
-                                ZLinkStreamWireProtocol.encodeFrame(header, payload, 64 * 1024);
+                                ZLinkStreamWireProtocol.encodeFrame(header, payload);
                         DataOutputStream output = new DataOutputStream(socket.getOutputStream());
                         output.write(frame);
                         output.flush();
@@ -167,7 +167,6 @@ final class TcpStreamConnectorTestServer implements Closeable {
                 requestTimeout,
                 maxReconnectAttempts,
                 Duration.ofSeconds(1),
-                64 * 1024,
                 heartbeatEnabled,
                 heartbeatInterval,
                 heartbeatTimeout,

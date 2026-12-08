@@ -6,6 +6,7 @@
 #include "api/monitoring/monitor_api_internal.hpp"
 #include "api/message/recv_result_internal.hpp"
 #include "api/socket/socket_api_internal.hpp"
+#include "sockets/common/socket_public_handle.hpp"
 
 #include <cstring>
 
@@ -43,9 +44,20 @@ int socket_monitor_snapshot_provider (void *subject_, zlink_monitor_status_t *ou
         errno = EINVAL;
         return -1;
     }
-    socket_handle_t handle = as_socket_handle (subject_);
-    if (!handle.socket)
+    // A cleared subject, a failed subject pin and a failed subject admission
+    // are the same fact: the source socket closed first (ENOTSUP). Admission
+    // precedes every snapshot state read, including command processing.
+    socket_handle_t handle =
+      subject_ ? as_socket_handle (subject_) : socket_handle_t ();
+#ifdef ZLINK_BUILD_TESTS
+    if (handle.socket)
+        zlink::socket_public_handle_t::test_point (4);
+#endif
+    std::optional<zlink::socket_public_api_scope_t> admission;
+    if (!handle.socket || !handle.socket->begin_public_api_scope (&admission)) {
+        errno = ENOTSUP;
         return -1;
+    }
     return handle.socket->monitor_snapshot (out_);
 }
 
@@ -189,10 +201,9 @@ zlink_config_result_t zlink_monitor_status (void *monitor_, zlink_monitor_status
     }
 
     void *subject = state->snapshot_subject.load (std::memory_order_acquire);
-    if (!subject) {
-        errno = ENOTSUP;
-        return ZLINK_CONFIG_NOT_SUPPORTED;
-    }
+#ifdef ZLINK_BUILD_TESTS
+    zlink::socket_public_handle_t::test_point (3);
+#endif
 
     return zlink::config_result_internal::from_rc (
       socket_monitor_snapshot_provider (subject, out_));

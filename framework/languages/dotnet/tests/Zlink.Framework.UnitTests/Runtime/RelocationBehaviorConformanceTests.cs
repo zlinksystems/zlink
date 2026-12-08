@@ -4413,6 +4413,56 @@ internal sealed class RecordingLocationStore(
     }
 }
 
+/// <summary>
+/// Holds the response of an owner-lease read after the store has answered, so a test can move
+/// the clock while the reader still waits for the answer.
+/// </summary>
+internal sealed class OwnerLeaseReadGateStore(IZLinkLocationStore inner) : IZLinkLocationStore
+{
+    private readonly TaskCompletionSource _held = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private readonly TaskCompletionSource _release = new(
+        TaskCreationOptions.RunContinuationsAsynchronously
+    );
+    private ZLinkStoreKey _key;
+    private int _armed;
+
+    internal Task Held => _held.Task;
+
+    internal void Arm(ZLinkStoreKey key)
+    {
+        _key = key;
+        Volatile.Write(ref _armed, 1);
+    }
+
+    internal void Release() => _release.TrySetResult();
+
+    public async ValueTask<ZLinkStoreReadResult> ReadAsync(
+        ZLinkStoreKey key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var result = await inner.ReadAsync(key, cancellationToken);
+        if (Volatile.Read(ref _armed) == 1 && _key == key)
+        {
+            _held.TrySetResult();
+            await _release.Task.WaitAsync(cancellationToken);
+        }
+        return result;
+    }
+
+    public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+        ZLinkStoreWriteRequest request,
+        CancellationToken cancellationToken = default
+    ) => inner.WriteAsync(request, cancellationToken);
+
+    public ValueTask<ZLinkStoreScanResult> ScanAsync(
+        ZLinkStoreScanRequest request,
+        CancellationToken cancellationToken = default
+    ) => inner.ScanAsync(request, cancellationToken);
+}
+
 internal sealed class SynchronizedRelocationStore
     : IZLinkRelocationRepository,
         IZLinkRelocationStore
@@ -4626,6 +4676,20 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                     }
                 );
         });
+        if (locationTimeProvider is not null)
+        {
+            // The framework registrar builds the health tracker and the owner-lease tracker on
+            // the controllable clock. Keep them on the same clock as the location runtime so the
+            // store lease timing is not driven by the test clock.
+            var health = new ZLinkLocationStoreHealth(locationTimeProvider);
+            services.AddSingleton(health);
+            services.AddSingleton(provider => new ZLinkOwnerLeaseTracker(
+                provider.GetRequiredService<IZLinkLocationRepository>(),
+                provider.GetRequiredService<ZLinkLocationOptions>(),
+                locationTimeProvider,
+                health
+            ));
+        }
         if (locationTimeProvider is not null)
             services.AddSingleton(provider =>
             {
@@ -5394,9 +5458,36 @@ internal sealed class CanonicalRelocationTransportProbe
                     .ConfigureAwait(false);
         }
         await transport
-            .SendCanonicalRelocationCutoverAsync(targetNodeRid, cutover, cancellationToken)
+            .SendCanonicalRelocationCutoverAsync(targetNodeRid, _cutover, cancellationToken)
             .ConfigureAwait(false);
         CutoverSendSubmitted.TrySetResult();
+    }
+
+    internal async ValueTask SendBoundaryRecordBeforeCutoverAsync(ReadOnlyMemory<byte> record)
+    {
+        var transport =
+            _transport ?? throw new InvalidOperationException("No cutover transport was captured.");
+        var cutover = _cutover ?? throw new InvalidOperationException("No cutover was captured.");
+        Assert.False(ReleaseCutoverSend.Task.IsCompleted);
+        Assert.Equal(0UL, cutover.BoundaryRecordCount);
+        await SendDataAsync(
+            transport,
+            _targetNodeRid,
+            new(
+                cutover.RelocationId,
+                cutover.TargetAttemptGeneration,
+                cutover.Coordinator,
+                cutover.SenderRole,
+                cutover.Object,
+                new(record)
+            ),
+            CancellationToken.None
+        );
+        _cutover = cutover with
+        {
+            BoundaryRecordCount = 1,
+            BoundaryChecksumCrc32c = ZLinkRelocationBoundaryBatch.ComputeChecksum([record]),
+        };
     }
 
     internal ValueTask ReplayCutoverAsync(CancellationToken cancellationToken) =>
@@ -5547,6 +5638,12 @@ internal sealed class CanonicalRelocationTransportProbe
             ulong senderGeneration,
             ServiceWireCodec.ActorLeft29 command
         ) => inner.TrySubmitSourceMembershipLeave(sender, senderGeneration, command);
+
+        public ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
+            ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+            RoutingId authenticatedSourceNodeRid,
+            Func<TimeProvider, TimeSpan> captureArrival
+        ) => inner.ClaimJoinPreparationAsync(prepare, authenticatedSourceNodeRid, captureArrival);
 
         internal void FailNextNativeReply()
         {

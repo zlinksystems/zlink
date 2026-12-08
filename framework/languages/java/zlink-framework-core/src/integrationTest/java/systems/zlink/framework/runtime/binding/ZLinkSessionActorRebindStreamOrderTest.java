@@ -116,7 +116,14 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                             initial,
                             ZLinkStreamActorControl.BOUND,
                             ZLinkStreamActorControl.bound(1, ACTOR));
-                    forward(downstream, initial);
+                    // The server announces the binding generation right after bound on the
+                    // same ordered path (Stream Connector §4.6).
+                    var initialGeneration = readSkippingHeartbeatPings(upstream);
+                    assertControl(
+                            initialGeneration,
+                            ZLinkStreamActorControl.GENERATION,
+                            ZLinkStreamActorControl.generation(1, 1));
+                    forward(downstream, initial, initialGeneration);
                     var handle = await(firstBound);
                     assertEquals(ACTOR, handle.actorId());
 
@@ -179,8 +186,8 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                     assertEquals(replacement, session.find(ACTOR).orElseThrow());
 
                     await(sendPush(spots, next, "after"));
-                    var wire = new ArrayList<Frame>(5);
-                    for (int i = 0; i < 5; i++) {
+                    var wire = new ArrayList<Frame>(6);
+                    for (int i = 0; i < 6; i++) {
                         wire.add(readSkippingHeartbeatPings(upstream));
                     }
                     var actorFrames =
@@ -192,11 +199,13 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                                     OLD_SLOT_PROBE,
                                     ZLinkStreamActorControl.UNBOUND,
                                     ZLinkStreamActorControl.BOUND,
+                                    ZLinkStreamActorControl.GENERATION,
                                     "after"),
                             actorFrames.stream().map(frame -> frame.header().name()).toList());
                     var first = actorFrames.get(1);
                     var second = actorFrames.get(2);
-                    var afterFrame = actorFrames.get(3);
+                    var secondGeneration = actorFrames.get(3);
+                    var afterFrame = actorFrames.get(4);
                     assertEquals(1, actorFrames.getFirst().header().actorSlot().orElseThrow());
                     assertControl(
                             first,
@@ -206,12 +215,16 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                             second,
                             ZLinkStreamActorControl.BOUND,
                             ZLinkStreamActorControl.bound(2, ACTOR));
+                    assertControl(
+                            secondGeneration,
+                            ZLinkStreamActorControl.GENERATION,
+                            ZLinkStreamActorControl.generation(2, 1));
                     assertEquals(2, afterFrame.header().actorSlot().orElseThrow());
                     assertEquals("after", afterFrame.header().name());
                     assertTrue(bindWaitedForOldSlot);
 
                     // Relay the controls and new push in the order observed on the Core TCP peer.
-                    forward(downstream, first, second, afterFrame);
+                    forward(downstream, first, second, secondGeneration, afterFrame);
                     assertEquals(ACTOR, await(after));
                     assertEquals(ZLinkStreamConnectionState.CONNECTED, connector.state());
                     assertFalse(handle.isBound());
@@ -238,7 +251,6 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                         Duration.ofSeconds(30),
                         3,
                         TIMEOUT,
-                        65536,
                         false,
                         Duration.ofSeconds(1),
                         TIMEOUT,

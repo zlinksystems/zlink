@@ -22,7 +22,6 @@ public sealed record PerfOptions(
     int LatencySampleCap,
     int IoThreads,
     int MaxSockets,
-    ulong SingleHwm,
     ulong SingleSndHwm,
     ulong SingleRcvHwm,
     ulong MultiHwm,
@@ -33,6 +32,9 @@ public sealed record PerfOptions(
     int ServerBindPort,
     int PubSubXpubNoDrop)
 {
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2
+    private const int SingleSocketTimeoutMs = 200;
+
     public static bool TryParseSingleArgs(string[] args, out PerfOptions options)
     {
         options = default!;
@@ -41,10 +43,10 @@ public sealed record PerfOptions(
 
         string pattern = PerfShared.NormalizePattern(args[0]);
         string transport = args[1];
-        if (!int.TryParse(args[2], out int size))
+        if (!int.TryParse(args[2], out int size) || size < PerfShared.PerfMetricHeaderSize)
             return false;
 
-        options = CreateSingle(pattern, transport, NormalizeMessageSize(size));
+        options = CreateSingle(pattern, transport, size);
         return true;
     }
 
@@ -94,6 +96,11 @@ public sealed record PerfOptions(
     public static PerfOptions CreateSingle(string pattern, string transport,
         int size)
     {
+        ulong hwm = PerfEnv.ReadUInt64("PERF_SINGLE_HWM", 0);
+        int receiveTimeout = ReadSingleSocketTimeout("PERF_SINGLE_RCVTIMEO_MS", SingleSocketTimeoutMs);
+        if (pattern == "PUBSUB")
+            receiveTimeout = ReadSingleSocketTimeout("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", receiveTimeout);
+
         return new PerfOptions(
             PerfExecutionKind.Single,
             pattern,
@@ -102,23 +109,32 @@ public sealed record PerfOptions(
             string.Empty,
             string.Empty,
             PerfEnv.ReadPositive("PERF_SINGLE_DURATION_SECONDS", 5),
-            PerfEnv.ReadNonNegative("PERF_SINGLE_SNDTIMEO_MS", 200),
-            PerfEnv.ReadNonNegative("PERF_SINGLE_RCVTIMEO_MS", 200),
+            ReadSingleSocketTimeout("PERF_SINGLE_SNDTIMEO_MS", SingleSocketTimeoutMs),
+            receiveTimeout,
             PerfEnv.ReadPositive("PERF_CONNECT_READY_TIMEOUT_MS", 1000),
             1,
             PerfEnv.ReadNonNegative("PERF_SINGLE_LATENCY_SAMPLE_CAP", 1_000_000),
-            PerfEnv.ReadNonNegative("PERF_IO_THREADS", 0),
-            0,
-            PerfEnv.ReadUInt64("PERF_SINGLE_HWM", 0),
-            PerfEnv.ReadUInt64("PERF_SINGLE_SNDHWM", 0),
-            PerfEnv.ReadUInt64("PERF_SINGLE_RCVHWM", 0),
-            0,
+            PerfEnv.ReadPositive("PERF_IO_THREADS", 1),
+            PerfEnv.ReadPositive("PERF_MAX_SOCKETS", 0),
+            PerfEnv.ReadUInt64("PERF_SINGLE_SNDHWM", hwm),
+            PerfEnv.ReadUInt64("PERF_SINGLE_RCVHWM", hwm),
             0,
             0,
             0,
             0,
             0,
-            PerfEnv.ReadPositive("PERF_SINGLE_PUBSUB_XPUB_NODROP", 1));
+            0,
+            PerfEnv.ReadNonNegative("PERF_SINGLE_PUBSUB_XPUB_NODROP", 1));
+    }
+
+    private static int ReadSingleSocketTimeout(string name, int fallback)
+    {
+        string? raw = Environment.GetEnvironmentVariable(name);
+        if (raw == null)
+            return fallback;
+        if (int.TryParse(raw, out int milliseconds) && milliseconds > 0)
+            return milliseconds;
+        throw new ArgumentException($"{name} must be an integer greater than zero.");
     }
 
     public static PerfOptions CreateMulti(PerfExecutionKind kind, string pattern,
@@ -150,7 +166,6 @@ public sealed record PerfOptions(
             ResolveMaxSockets(clients),
             0,
             0,
-            0,
             PerfEnv.ReadUInt64("PERF_MULTI_HWM", 0),
             PerfEnv.ReadUInt64("PERF_MULTI_SNDHWM", 0),
             PerfEnv.ReadUInt64("PERF_MULTI_RCVHWM", 0),
@@ -158,12 +173,6 @@ public sealed record PerfOptions(
             PerfEnv.ReadByteSize("PERF_MULTI_RCVBUF", 0),
             PerfEnv.ReadNonNegative("PERF_MULTI_SERVER_BIND_PORT", 0),
             PerfEnv.ReadPositive("PERF_MULTI_PUBSUB_XPUB_NODROP", 0));
-    }
-
-    public ulong ResolveSingleHwm(string specificName)
-    {
-        ulong specific = PerfEnv.ReadUInt64(specificName, 0);
-        return specific > 0 ? specific : SingleHwm;
     }
 
     public ulong ResolveMultiHwm(string specificName)

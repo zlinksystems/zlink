@@ -12,31 +12,6 @@ final class PerfAutoHwm {
     private PerfAutoHwm() {
     }
 
-    static void printSingleMonitor(PerfUtil.Config config,
-                                   SocketMonitor monitor, String component,
-                                   SocketType socketType) {
-        MonitorStatus monitorStatus = monitor.status();
-        if (!visible(monitorStatus)) {
-            return;
-        }
-        System.out.println("AUTO_HWM_DETAIL"
-            + ",pattern=" + config.pattern()
-            + ",transport=" + config.transport()
-            + ",component=" + component
-            + ",msg_size=" + config.size()
-            + ",owner=socket"
-            + ",owner_id=0"
-            + ",socket=" + component
-            + ",socket_type=" + socketTypeName(socketType)
-            + ",role=" + roleName(monitorStatus.autoHwmRole())
-            + ",sndhwm=" + monitorStatus.autoHwmAppliedSendHwmBytes()
-            + ",rcvhwm=" + monitorStatus.autoHwmAppliedRecvHwmBytes()
-            + ",snd_pending_bytes=" + monitorStatus.sndPendingBytes()
-            + ",rcv_pending_bytes=" + monitorStatus.rcvPendingBytes()
-            + ",effective_sndbuf=" + monitorStatus.autoHwmAppliedSndBuffer()
-            + ",effective_rcvbuf=" + monitorStatus.autoHwmAppliedRcvBuffer());
-    }
-
     static void printMultiSocket(PerfUtil.Config config, Socket socket,
                                  String component, String label,
                                  SocketType socketType) {

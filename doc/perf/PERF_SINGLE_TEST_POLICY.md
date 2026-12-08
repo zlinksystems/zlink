@@ -1,8 +1,8 @@
 # zlink Single Performance Test Policy
 
 > **적용 범위**: zlink 전체 (core + bindings) — single-client 벤치마크
-> **Policy Version**: 2.3
-> **Date**: 2026-09-07
+> **Policy Version**: 3.0
+> **Date**: 2026-12-08
 > **Scope**: `perf/single` 성능 테스트 정책
 >
 > 본 정책은 `bindings/c/perf`의 single C benchmark와 in-repo single perf 자산이
@@ -27,245 +27,91 @@
 
 | 항목 | 기준 |
 |------|------|
-| 측정 모델 | ready + active(duration) |
+| 목적 | 메시지 하나를 보내고 받는 데 **바인딩이 쓰는 비용**을 언어 간 같은 조건으로 잰다 |
+| 측정 모델 | ready + warmup + active(duration). active는 **묶음 송수신**을 반복한다 |
+| 실행 단위 | **한 프로세스·한 스레드**가 송신 소켓과 수신 소켓을 모두 소유하고 진행한다 |
+| 역압 | **끔**: 두 소켓 모두 `SNDHWM 0`·`RCVHWM 0`(무제한, core/doc/spec/core/socket/README.ko.md:364·1395). 쌓이는 양은 묶음 크기 N이 정한다 |
 | throughput | one-way는 `active 수신 건수 / active 시간(초)` (msg/s), request-reply는 `active 왕복 완료 수 / active 시간(초)` (ops/s) |
-| latency | one-way는 active 구간 수신 payload header timestamp 기반, request-reply는 request 제출부터 reply completion까지의 왕복 시간 기반 (internal ns / external ms) |
+| latency | 참고값. 묶음 안에서 송신 시각부터 수신 시각까지(묶음 대기 시간을 포함하므로 지연 목표에 쓰지 않는다) |
 | 대표값 | runs > 1일 때 metric별 median |
 | 저장 경로 | `perf/results/single/report/` 단일 |
 
-- 목적: 단일 소켓 경로에서 throughput, bandwidth, latency를 측정한다.
+- 결정: 대표님 2026-12-08 08:56·08:57(#6740). 실사용 처리량과 역압 동작은
+  [multi](PERF_MULTI_TEST_POLICY.md)가 잰다. single은 스레드·프로세스 배치와 역압 대기를 빼서,
+  언어마다 다른 병렬 실행 방식(Python GIL, Node worker 등)이 결과에 섞이지 않게 한다.
 - Single suite는 `PAIR`, `PUBSUB`, `DEALER_DEALER`, `DEALER_ROUTER`, `ROUTER_ROUTER`,
-  `DEALER_ROUTER_REQREP`, `ROUTER_ROUTER_REQREP` 7개 pattern을 측정한다. request/reply를
-  포함한다(D-BP6이 D-BP3을 되돌림).
-- 같은 active 구간에서 동일 메시지 집합으로 latency도 함께 집계한다.
+  `DEALER_ROUTER_REQREP`, `ROUTER_ROUTER_REQREP` 7개 pattern을 측정한다(D-BP6이 D-BP3을 되돌림).
 - cpu/mem은 single 기본 perf surface와 RESULT 계약에 포함하지 않는다.
 - `single`의 공식 lifecycle은 `ready -> active`다.
 - size 변경 시마다 별도 프로세스로 실행하여 케이스 간 메트릭 오염을 방지한다.
 - ready bool/count를 복사하기 위한 별도 state struct, heap alloc, mutex/cv 계층은
   만들지 않는다.
-- 한 줄 요약: `single = ready + active`
+- 한 줄 요약: `single = ready + active(한 스레드 묶음 송수신, 역압 끔)`
 
 ### 1.1 실행 모델
 
-이 절은 러너가 반드시 지켜야 할 실행 모델을 정의한다. 여기서 잘못 읽으면 측정값 자체가
-무의미해지므로, 오해하기 쉬운 지점을 먼저 못박는다.
+#### 1.1.1 한 스레드 묶음 송수신
 
-#### 1.1.0 동기·비동기가 뜻하는 것과 뜻하지 않는 것
-
-`single`은 **동기 실행 모델**, `multi`는 **비동기 실행 모델**이다. 이 구분이 뜻하는 것은
-**진행을 누가 구동하는가** 하나뿐이다.
-
-| | single | multi |
-|---|---|---|
-| 진행을 구동하는 주체 | 러너가 만든 **전용 OS thread**가 직접 구동한다 | 그 언어의 **비동기 실행 모델**(coroutine, async runtime, event loop, goroutine)이 구동한다 |
-| 측정 구간에서 금지 | **진행을 언어 런타임의 스케줄러에 위임하는 것** — 공유 thread pool, 런타임이 소유한 executor, 다른 thread의 event loop. §1.1.5 참조 | 없음 (단, PUB/XPUB publish와 raw reply는 multi에서도 synchronous terminal) |
-
-> **오해 금지 — 동기 실행 모델은 "한 건 보내고 응답을 기다린다"는 뜻이 아니다.**
->
-> 동기는 *진행을 전용 thread가 직접 구동한다*는 뜻이지, *in-flight를 1로 묶는다*는 뜻이
-> 전혀 아니다. 두 suite 모두에서 **응답을 기다린 뒤 다음을 보내는 RTT 전용 루프는
-> 금지**다. RTT 루프는 부하 수준을 인위적으로 1로 낮춰 처리량 측정을 무의미하게 만든다.
-
-#### 1.1.1 admission과 reply는 별개의 사건이다
-
-request/reply 러너를 잘못 짜는 원인은 거의 항상 이 하나다. Core 공개 API에서
-**제출(admission)이 끝나는 시점과 응답(reply)이 오는 시점은 서로 다른 사건**이다.
-`zlink_request_part`를 `DONTWAIT` + `FINAL`로 부르면
-(`core/include/zlink/socket/api.h` 의 `zlink_request_part` 주석):
-
-| 반환 | 뜻 | 러너가 할 일 |
-|---|---|---|
-| `ZLINK_SUBMIT_OK` + nonzero REQUEST completion ID | **제출됐다.** reply timeout이 이 시점에 시작한다 | outstanding을 하나 늘리고 **곧바로 다음 request를 제출한다.** 여기서 reply를 기다리지 않는다 |
-| `ZLINK_SUBMIT_BACKPRESSURED` + `EAGAIN` + nonzero WRITABLE 대기 토큰 | 지금은 더 못 받는다. 이것이 **포화 경계**다 | 제출을 멈추고 completion을 진행한다. 그 토큰의 `ZLINK_COMPLETION_WRITABLE`이 오면 **같은 요청을 다시 제출**한다 |
-| `ZLINK_SUBMIT_NOT_CONNECTED` | mandatory ROUTER route 없음. 토큰 없음 | 실패로 기록한다 |
-
-reply는 나중에 **completion queue**로 도착한다. 즉 "응답을 받는다"는 것은 함수가 반환하기를
-기다리는 일이 아니라 completion을 drain하는 일이다.
-
-#### 1.1.2 requester thread의 실행 형태
-
-전용 requester thread 하나가 **제출과 completion 진행을 교대로** 구동한다. 이것이
-"synchronous callback terminal + completion poller"가 뜻하는 실행 형태다.
+러너는 측정 케이스마다 프로세스 하나를 띄우고, 그 안의 **스레드 하나**가 모든 소켓을
+만들고 진행한다. active 구간은 다음 묶음을 반복한다.
 
 ```text
 while now < active_deadline:
-    # 1) 포화 경계까지 연속 제출
-    while true:
-        r = request_submit(DONTWAIT, FINAL)
-        if r == SUBMIT_OK:            outstanding += 1; continue
-        if r == SUBMIT_BACKPRESSURED: 대기 토큰 기록; break      # 포화 경계
-        else:                         실패 기록; break
-
-    # 2) completion 진행 — reply와 WRITABLE을 NO_DATA까지 drain
-    for record in completion_drain():
-        if record is REPLY:    outstanding -= 1; 집계(record)
-        if record is WRITABLE: 그 토큰의 요청을 다시 제출
+    # 1) 송신: N개를 차례로 제출한다. 역압이 꺼져 있어 제출은 기다리지 않고 수락된다
+    repeat N: send(message)            # REQREP: request 제출
+    # 2) 수신: 같은 스레드가 N개를 모두 받는다
+    repeat N: recv(message)            # REQREP: replier가 request N개를 받아 reply,
+                                       #         requester가 reply N개를 완료
+    집계(N)
 ```
 
-같은 requester thread가 두 단계를 교대로 돈다. 별도 OS thread로 나눠도 된다. 어느 쪽이든
-coroutine·executor·event loop를 쓰지 않는다.
+- **묶음 크기 N**: 한 묶음에서 보내고 받는 메시지 수. 쌓이는 양(메모리)을 N이 제한한다.
+  값과 근거는 [§1.1.3](#113-묶음-크기와-측정-창)이 정한다. 모든 언어가 같은 N을 쓴다.
+- 송신은 그 언어 binding의 공개 송신 terminal을 쓴다. 역압이 꺼져 있으므로 blocking terminal도
+  대기하지 않는다. 제출 결과가 `BACKPRESSURED`이면 정책 위반(소켓 옵션 설정 누락)으로 실패
+  처리한다.
+- 수신은 공개 수신 API를 쓴다. 묶음의 첫 메시지는 poller `POLLIN` 대기(timeout `-1`) 또는
+  blocking recv로, 나머지는 nonblocking recv drain으로 받는다. drain 중 아직 도착하지 않았으면(`NO_DATA`)
+  같은 스레드에서 blocking recv로 기다린다. callback으로 data delivery를
+  집계하지 않는다.
+- request-reply 패턴: requester가 request N개를 제출하고, 같은 스레드가 replier 소켓에서 request
+  N개를 받아 reply를 보내고, requester가 reply completion N개를 완료한다. 순서는 이 세 단계로
+  고정한다. binding의 공개 request terminal이 awaitable이면 그 스레드가 직접 completion을
+  진행해 완료시킨다(그 언어 런타임의 공유 executor·다른 스레드의 event loop에 맡기지 않는다).
+- 묶음 사이에 sleep, yield, 다른 스레드로의 hand-off를 넣지 않는다.
 
-동기 모델에서 동시 진행을 늘리는 또 다른 방법은 **전용 requester thread를 여러 개 두는
-것**이다. 이 정책은 그것을 허용한다. thread 수를 늘려 부하를 만드는 것과 한 thread에서
-연속 제출하는 것 중 무엇을 쓰든, 금지되는 것은 in-flight를 1로 묶는 RTT 루프뿐이다.
+#### 1.1.2 금지
 
-#### 1.1.3 고수준 binding의 공개 API가 다른 모양일 때
+- 송신과 수신을 다른 스레드·프로세스·worker·goroutine에 두는 것(언어 런타임이 스레드를 나누는
+  경우 포함). Go는 이 스레드를 `runtime.LockOSThread()`로 고정한다.
+- 진행을 그 스레드가 아닌 주체에 넘기는 것: 공유 thread pool, 런타임 소유 executor,
+  다른 스레드의 event loop. 한 스레드가 스스로 진행시키는 awaitable(C++ `co_await`·.NET `Task`·
+  Node `Promise`·Rust `Future`·Python `asyncio`의 자체 loop)은 허용한다.
+- 역압(HWM)을 켜고 재는 것, 제출 거절을 sleep·재시도로 넘기는 것.
+- 묶음 안에서 한 건 보내고 한 건 받는 RTT 루프(N=1은 [§1.1.3](#113-묶음-크기와-측정-창)이
+  정한 N이 아닐 때 금지).
 
-binding의 공개 request terminal이 admission 결과를 직접 돌려주지 않고 **admission과 reply를
-하나의 awaitable로 합쳐** 제공하는 경우가 있다(`async()` 계열). 이때도 결론은 같다.
+#### 1.1.3 묶음 크기와 측정 창
 
-- **그 awaitable을 기다리지 말고 계속 제출한다.** 반환된 awaitable은 미완료 집합에 넣고,
-  완료되는 것부터 drain해 집계한다.
-  미완료 집합의 크기는 **Core가 그 소켓에 적용한 SNDHWM bytes ÷ 메시지 wire size**(auto-HWM snapshot의
-  applied 값)로 묶는다 — C 러너가 `BACKPRESSURED`를 받는 바로 그 admission 창이며, 고정 숫자 상한이 아니다.
-  이 경계에 닿으면 completion을 진행하고 빈 자리만큼 다시 제출한다(2026-09-08, D-BP40).
-- backpressure는 binding이 내부에서 처리한다. binding의 awaitable terminal은 `DONTWAIT`로
-  admission을 **한 번** 시도하고, 거절되면 요청을 붙들고 **정확히 그 대기 토큰의
-  `WRITABLE`에서만** 재개한다. binding은 retry timer도 worker thread도 두지 않는다.
-  즉 §1.1.1의 경계가 binding 안에서 그대로 지켜진다. 러너가 그 경계를 따로 관측할 필요가
-  없고, 관측하려고 `ZLINK_POLLOUT` 같은 aggregate hint를 쓰면 오히려 부정확해진다.
-- 러너는 **미완료 개수 상한** 하나만 둔다. 상한이 없으면 wire는 HWM에서 막혀 있는데
-  미완료 객체만 메모리에 쌓인다. 상한은 wire를 포화시키기 충분한 값이면 되고, 모든
-  binding이 같은 값을 쓰며 report의 Effective Options에 노출한다.
-- single에서는 이 awaitable을 executor나 event loop에 맡기지 않는다. 전용 requester
-  thread가 직접 completion을 진행시켜 완료시킨다.
+| 값 | 규칙 | 근거(#6740 C 시제품 측정, ws2 Core 1.28.0, 666칸×3회) |
+|----|------|------|
+| 묶음 크기 N | `N = min(1024, max(1, floor(4 MiB / msg_size)))` — 64·256·1024·4096 B는 1024, 16384 B는 256, 65536 B는 64 | 64 B는 N=1024에서 포화(직전 N 대비 +1.8%), 1024 B는 N=1024가 관측 최고의 98%, 16384 B는 N=256이 최고. 측정한 크기에서 N=1 대비 RSS 증가는 최대 12.5 MiB(16384 B, N=256)였다 |
+| request-reply N | `N_rr = min(N, Core가 한 연결에서 동시에 받아 주는 request 수)` — 64·256·1024 B는 1024, 4096 B는 466, 16384 B는 7, 65536 B는 1 | Core는 HWM과 별개로 미해결 request를 연결마다 work budget 32 MiB·16,384건으로 제한한다(core/doc/spec/core/systems/06-auto-hwm.ko.md "Pending request 수용"). 수는 그 식에 2 part(payload+빈 tail), 64-bit `msg_t`를 넣은 값이며 Python·Java runner smoke에서 거절 위치가 일치했다(4096 B 467번째, 16384 B 8번째, 65536 B 2번째). Core 한도가 바뀌면 이 표를 함께 고친다 |
+| warmup | 1,000 ms. ready(PUBSUB는 settle) 뒤 같은 묶음 루프를 돌리고 집계하지 않는다 | 0·250·500·1,000 ms 비교에서 네 조합 모두 CV 2% 이하인 유일한 값 |
+| 측정 창 | `--duration` 기본 5초(변경 없음) | 1·3·5초 모두 전 칸 CV 2%를 만족하지 못했고 창 사이 차이가 잡음 안이었다. 편차는 runs median으로 줄인다 |
 
-#### 1.1.4 수신 경로와 언어별 고정 조건
+- request-reply 패턴의 묶음 크기는 N 대신 N_rr이다. 65536 B의 N_rr=1은 §1.1.3이 정한 값이므로 §1.1.2의 RTT 루프 금지에 해당하지 않는다.
+- 모든 언어가 같은 N·warmup·창을 쓴다. C와 바인딩을 같은 값으로 재므로 lang÷C 비율이 비교 대상이다.
+- 65536 B에서 N=64의 C 처리량은 N=1보다 낮다(관측 최고의 58%). 같은 N을 쓰는 비교에는 영향이 없고,
+  규칙 하나로 모든 크기를 정하기 위해 받아들인다.
 
-- 측정 집계가 걸리는 수신 경로는 **recv 모델**(poller `POLLIN` readiness 감지 +
-  nonblocking `recv` drain)을 기본으로 한다. callback으로 측정 data delivery를 직접
-  집계하는 경로는 single에서 사용하지 않는다.
-- raw send는 blocking terminal을 사용하므로 HWM 도달 시 Core가 sender thread를 대기시킨다.
-- Go는 역할별 goroutine을 active 구간 전체에서 `runtime.LockOSThread()`로 고정한다.
-  이 goroutine은 다른 작업과 OS thread를 공유하지 않는다. 고정 대상은 **역할**
-  goroutine(request 제출과 completion 진행을 소유한 requester goroutine, replier goroutine,
-  sender·receiver goroutine)이다. blocking terminal 때문에 request 1건마다 띄우는 goroutine은
-  역할이 아니므로 고정하지 않는다 — §1.1.3의 admission 창은 작은 크기에서 수천~수만 건이라
-  1건당 OS thread 1개를 묶으면 Go 런타임 thread 한도를 넘는다(D-BP40). Node는 `worker_threads`,
-  Python은 `threading.Thread`에서 러너 loop를 실행한다. 언어별 금지 항목은 §1.1.5가
-  정의한다.
-- `PAIR`, `PUBSUB`, `DEALER_DEALER`, `DEALER_ROUTER`, `ROUTER_ROUTER`는 recv 모델로
-  active payload를 집계한다. `DEALER_ROUTER_REQREP`, `ROUTER_ROUTER_REQREP`는 §1.1.1~§1.1.3의
-  request-reply completion 모델로 active 왕복 완료를 집계하며, requester submit flow,
-  requester reply completion flow, replier recv/reply flow를 같은 process 안에서 동시에
-  구동한다.
+#### 1.1.4 공통
 
-#### 1.1.5 "async 금지"가 정확히 무엇을 금지하는가
-
-금지의 대상은 **진행을 누가 구동하는가**이지 awaitable 타입 자체가 아니다. binding의
-공개 계약이 awaitable terminal만 제공하는 경우가 있으므로(§ 1.1.3), 타입을 금지하면
-그 언어는 정책을 만족할 방법이 없다.
-
-**금지**: 측정 구간의 진행을 그 역할의 전용 thread가 아닌 주체에 넘기는 것.
-- 공유 thread pool 또는 런타임이 소유한 executor에 continuation을 올리는 것
-  (`Task.Run`, thread-pool continuation, 공유 `asyncio` 루프, 별도 executor thread)
-- 다른 thread의 event loop가 completion을 진행시키는 것
-- 러너가 만들지 않은 스케줄러가 역할 thread를 다른 작업과 함께 스케줄링하는 것
-
-**허용**: 전용 thread가 스스로 진행을 구동하는 한, 그 언어의 awaitable 타입을 쓰는 것.
-- C++ `async_result_t`의 `co_await` — 러너 자신의 ready queue가 continuation을 재개할 때
-- .NET `Task` — completion poller를 소유한 그 thread가 완료시킬 때
-- Node `Promise` — `worker_threads`의 전용 worker 안에서, 그 worker 자신의 loop만
-  진행시킬 때. worker의 loop를 한 턴 넘기는 것은 그 thread가 자기 completion을
-  진행시키는 유일한 수단이므로 여기서 말하는 "다른 thread의 event loop"가 아니다.
-- Rust `Future` — 러너가 직접 poll하거나 러너가 소유한 단일 thread executor일 때
-- Python `asyncio` — REQREP requester worker thread에서 자체 event loop를 생성하고
-  실행한다. 공유 event loop와 다른 thread에서의 continuation에는 위 제한을 적용한다.
-
-판정 기준은 하나다. **측정 구간에서 그 역할의 진행을 실제로 밀고 있는 것이 러너가 만든
-전용 OS thread인가.** 그렇다면 통과하고, 런타임이 관리하는 다른 주체라면 위반이다.
-
-#### 프로세스/스레드 모델
-
-single은 **단일 프로세스** 안에서 sender와 receiver를 동시에 구동한다. 구현은
-sender thread + main recv loop 또는 sender thread + receiver thread 처럼 나뉠 수
-있지만, 측정 중 송신과 수신/progress가 동시에 진행되어야 한다.
-benchmark process의 setup과 ready 확인도 같은 thread들이 synchronous API로
-수행한다. 실행 스크립트가 process를 시작하고 stdout을 읽는 orchestration 방식은
-이 규칙의 대상이 아니다.
-single 의 기본 패턴은 one-way 측정 surface를 사용한다. request-reply 비용은
-기존 one-way 패턴의 mode를 바꾸지 않고 별도 `*_REQREP` 패턴으로 측정한다.
-
-**raw one-way 패턴** (PAIR, PUBSUB, DEALER_DEALER, DEALER_ROUTER, ROUTER_ROUTER):
-```text
-+--------------------------------------+
-| process                              |
-| sender flow       recv/progress flow |
-| blocking send --> poller POLLIN      |
-| continuous        recv drain         |
-|                   metric collect     |
-+--------------------------------------+
-```
-- sender flow: synchronous blocking send를 연속 수행한다. HWM 도달 시 Core가
-  sender thread를 대기시킨다. Go sender는 public blocking terminal이 없으므로
-  ([비동기 완료 표면 정책](../../bindings/doc/spec/async-coroutine-policy.ko.md) §1) `Submit(ctx)` 뒤
-  admission이 끝날 때까지 같은 sender goroutine이 그 소켓의 `PollCompletion` poller `Wait()`를
-  구동하고 `Admitted(ctx)`로 결과를 확인한다
-  ([비동기 실행 모델](../../bindings/doc/spec/async-execution-model.ko.md)). 그 poller 구동을 다른
-  goroutine에 넘기지 않는다.
-- recv/progress flow: recv 루프 안에서 throughput/latency 집계를 수행한다.
-  recv loop 구조와 active 집계 anchor는 모든 raw one-way 패턴과 바인딩에서
-  동일 의미로 유지해야 한다.
-
-**raw request-reply 패턴** (DEALER_ROUTER_REQREP, ROUTER_ROUTER_REQREP):
-```text
-+------------------------------------------------+
-| process                                        |
-| requester thread: request submit <-> progress  |
-|                   metric collect               |
-| replier thread: recv request -> reply          |
-+------------------------------------------------+
-```
-- request submit flow는 ready gate 통과 후 requester socket으로 request를 가능한
-  만큼 연속 제출한다. submit 이 backpressure 를 만나면 새 request 제출을 멈추고
-  completion progress 쪽이 reply를 drain할 수 있게 한다.
-- requester progress flow는 같은 requester socket에서 requester progress loop를
-  수행한다. 이 loop는 blocking recv/wait 또는 그와 같은 의미의 public completion
-  progress 경로로 reply completion을 drain한다. 진행 주체는 반드시 그 역할의 전용
-  OS thread이며, 진행을 언어 런타임의 스케줄러에 위임하지 않는다(§ 1.1.2, § 1.1.5). binding의 공개 terminal이 admission과 reply를 하나의 awaitable로
-  합쳐 제공하면 § 1.1.3의 규칙을 따른다 — awaitable을 기다리지 말고 계속 제출하고,
-  완료되는 것부터 drain한다. 같은 handle 동시 사용은 public handle concurrency 계약을
-  따른다.
-- replier thread는 request를 받은 뒤 source routing id와 request sequence로 reply를
-  되돌려 보낸다.
-- throughput은 active 구간에서 reply까지 완료된 왕복 수로 계산한다.
-- latency는 request 제출 시각부터 해당 reply completion까지의 시간으로 계산한다.
-
-**공통**:
-- raw one-way single에는 `EAGAIN` 기반 pending 관리, send-ready handler 등
-  multi에서 사용하는 backpressure 메커니즘을 적용하지 않는다. one-way sender는
-  blocking send terminal이 돌려주는 backpressure만 사용하며, in-flight 메시지 수를
-  코드로 관리하거나 상한으로 고정하지 않는다
-  ([PERF_POLICY.md § 7.2](PERF_POLICY.md)).
-- single reqrep은 request API의 public backpressure 결과를 사용해 submit flow를
-  멈추고, completion progress가 pending reply를 drain한 뒤 다시 submit한다.
-  inflight request 수를 코드로 관리하거나 상한으로 고정하지 않는다. request는
-  backpressure(`EAGAIN`/`BACKPRESSURED`)를 만날 때까지 연속 제출하며, HWM은 send
-  admission queue를 제한한다. reply를 기다리는 request 수는 실제 admission과
-  completion 속도로 정해지며, **응답을 받아야 다음 request를 보내는 1:1 ping-pong으로
-  직렬화하지 않는다.**
-- single reqrep **유효 집계**: throughput과 latency는 active 측정 구간 안에서
-  reply까지 완료된 왕복만 계산한다. 측정 종료(deadline) 시점에 응답이 오지 않은
-  outstanding request는 완료 왕복이 아니므로 집계에서 제외한다. deadline 이후의
-  bounded drain은 완료 카운트를 늘리지 않는 정리 동작이다. 각 (pattern, transport,
-  size) 케이스는 별도 프로세스로 실행되므로, 남은 outstanding은 프로세스 종료로
-  자연 정리된다. 별도 cancel/close 로직을 요구하지 않는다.
-- one-way 송신이 transient 오류(`EAGAIN`/`EINTR`/`ETIMEDOUT`)를 만나면 **1 ms 대기한
-  뒤 같은 sequence를 새 `sent_ts_ns`로 다시 stamp해 재제출한다.** sleep 없는 즉시
-  반복(busy retry)과 1 ms를 넘는 backoff는 모두 금지한다. 이 1 ms 대기는
-  [PERF_POLICY.md § 1.1.2](PERF_POLICY.md)의 hot loop sleep 금지에 대한 명시적
-  예외이며, blocking send terminal이 `PERF_SINGLE_SNDTIMEO_MS` 만료로 되돌아온
-  경우의 bounded 복구 절차다. 정상 흐름 제어(HWM backpressure)는 sleep 없이 Core가
-  sender thread를 대기시켜 처리한다.
-- latency sample 계산, percentile sample 축적은 recv 루프 내에서 처리한다.
-- phase 종료 후에는 bounded idle drain을 반드시 수행한다. 이 절차는 "deadline 이전에
-  송신되어 queue/in-flight에 남아 있던 메시지를 추가 recv로 비운다"는 의미이며,
-  active 결과 집계는 본 문서가 정의한 active 유효 메시지 조건을 계속 따른다.
-- idle drain은 single recv one-way 공통 계약이다. 특정 one-way 패턴이나 특정
-  binding만 더 길거나 다른 의미의 종료 drain을 두면 안 된다.
-- request-reply 패턴의 종료 drain은 active deadline 이전에 제출된 request의
-  bounded completion drain만 허용한다. active deadline 이후 새 request를 제출해서
-  완료 수를 늘리면 안 된다.
+- 유효 집계: throughput과 latency는 active 구간 안에서 받은(REQREP는 완료된) 유효 header 메시지만
+  계산한다(§2.1). deadline에 걸친 묶음은 끝까지 받되 deadline 이후 받은 메시지는 집계하지 않는다.
+- active deadline 뒤에는 새 묶음을 시작하지 않는다. 진행 중인 묶음의 나머지를 받은 뒤 종료한다.
+  한 스레드가 송·수신을 모두 쥐므로 wire stop token은 쓰지 않는다.
+- latency sample 계산, percentile sample 축적은 수신 단계에서 처리한다.
 
 ### 1.2 실행 계약 불변식
 
@@ -293,31 +139,13 @@ single 의 기본 패턴은 one-way 측정 surface를 사용한다. request-repl
 
 > 공통 금지 단계(`quiescent` 등)는 [PERF_POLICY.md § 1.1](PERF_POLICY.md) 참조.
 
-### 1.4 Poller wait timeout 및 shutdown 신호
-
-single 패턴은 같은 process 안에서 sender thread + receiver(main) thread
-조합으로 구성되는 경우가 많다. receiver 가 sender 의 phase 종료를
-감지하는 방법은 multi 와 동일한 **wire-level stop token** 패턴을 사용한다.
+### 1.4 Poller wait timeout과 종료
 
 | 항목 | 규칙 |
 |------|------|
-| receiver poller wait timeout | **`-1`** (signal-driven wait) |
-| sender 가 active phase 종료 후 | **stop token (`__zlink_perf_stop__`) 한 번 blocking send** (deadline 무시) |
-| receiver | `-1` poller wait → recv → `is_stop_token(...)` 검사 → 종료 |
-| `std::atomic<bool> sender_done` + 짧은 polling (1–10 ms) | **금지**. 기존 코드는 wire-level stop token 패턴으로 마이그레이션한다 |
-
-이 규칙의 의도는 multi 측 정책 ([PERF_MULTI_TEST_POLICY § 1.3.1](PERF_MULTI_TEST_POLICY.md))
-과 동일한 idiom을 single 에도 적용하여 cross-platform / cross-binding
-shutdown 패턴을 wire 레벨로 통일하는 것이다. 별도 fd / eventfd / pipe /
-cancellation token / signal helper 를 도입하지 않는다.
-
-drain 의 자연스러운 처리:
-- sender 가 stop token 보내기 직전까지의 in-flight 메시지는 wire 위에서
-  먼저 도달하므로 receiver 가 차례대로 소비한 뒤 마지막으로 stop token
-  을 만난다. 별도 deadline 기반 drain loop 없이 phase 종료가 처리된다.
-- 이 소비는 종료 정리이며 집계 규칙을 바꾸지 않는다. active 집계에 들어가는
-  메시지는 § 2.1의 active 유효 메시지 규칙을 만족한 것뿐이다. active deadline
-  이후에 recv한 tail 메시지는 stop token 도착 전이라도 집계에서 제외한다.
+| 묶음 첫 메시지 대기 | active 안에서는 poller wait timeout **`-1`** 또는 blocking recv. deadline이 지난 뒤의 모든 수신(묶음 첫 수신 포함)은 `RCVTIMEO` 상한을 받는다 |
+| active deadline 이후 | 새 묶음을 시작하지 않는다. 진행 중 묶음의 남은 메시지를 받고 종료한다 |
+| 종료 신호 | 없음. 한 스레드가 송·수신을 모두 쥐므로 wire stop token·`sender_done` 플래그·별도 fd를 쓰지 않는다 |
 
 ---
 
@@ -325,17 +153,17 @@ drain 의 자연스러운 처리:
 
 ```text
 [single phase]:
-raw pattern      = [ready] -> [active(duration)] -> [idle_drain] -> [done]
-PUBSUB            = [ready] -> [post_ready_settle] -> [active(duration)] -> [idle_drain] -> [done]
+raw pattern      = [ready] -> [warmup] -> [active(duration)] -> [batch finish] -> [done]
+PUBSUB            = [ready] -> [post_ready_settle] -> [warmup] -> [active(duration)] -> [batch finish] -> [done]
 ```
 
 | Phase | 방식 | 기본값 | 환경 변수 |
 |-------|------|--------|-----------|
 | ready | event-based | raw socket `CONNECTION_READY` | `PERF_CONNECT_READY_TIMEOUT_MS` 계열 timeout |
 | post-ready settle | bounded stabilization | PUBSUB만 수행 | `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` |
-| active | time-based | 5s | `PERF_SINGLE_DURATION_SECONDS` |
-| idle drain | bounded recv drain | recv one-way 전체 수행 | `PERF_SINGLE_RCVTIMEO_MS` 계열 timeout bound |
-| completion drain | bounded completion drain | request-reply 전체 수행 | `PERF_SINGLE_RCVTIMEO_MS` 계열 timeout bound |
+| warmup | time-based, 같은 묶음 루프, 집계 안 함 | 1,000 ms(§1.1.3) | 없음(고정) |
+| active | time-based, 묶음 반복 | 5초(§1.1.3) | `PERF_SINGLE_DURATION_SECONDS` |
+| batch finish | 진행 중 묶음의 남은 메시지 수신(REQREP는 완료). 상한은 수신마다 새로 주지 않고 `deadline + RCVTIMEO`를 묶음 마무리의 끝으로 하는 누적 예산이다 | 모든 패턴 | `PERF_SINGLE_RCVTIMEO_MS` 계열 timeout bound |
 
 ### 2.0.1 Single 패턴별 handshake 고정
 
@@ -343,19 +171,18 @@ PUBSUB            = [ready] -> [post_ready_settle] -> [active(duration)] -> [idl
 패턴별 handshake 계약이다. 다른 바인딩 single perf는 같은 ready source,
 active 시작 조건, 종료 신호를 사용해야 한다.
 
-| 패턴 | process 구조 | ready gate | active 시작 | 종료 |
-|------|--------------|------------|-------------|------|
-| `PAIR` | 단일 process 안 sender thread + recv/progress flow | raw socket `CONNECTION_READY` | ready gate 통과 직후 `phase=active` | sender가 wire stop token 송신, recv/progress flow는 idle drain 후 종료 |
-| `DEALER_DEALER` | 단일 process 안 sender thread + recv/progress flow | raw socket `CONNECTION_READY` | ready gate 통과 직후 `phase=active` | sender가 wire stop token 송신, recv/progress flow는 idle drain 후 종료 |
-| `DEALER_ROUTER` | 단일 process 안 sender thread + recv/progress flow | raw socket `CONNECTION_READY`, routing self-check는 단발성 1회만 허용 | ready gate와 self-check 통과 직후 `phase=active` | sender가 wire stop token 송신, recv/progress flow는 idle drain 후 종료 |
-| `ROUTER_ROUTER` | 단일 process 안 sender thread + recv/progress flow | raw socket `CONNECTION_READY`, routing self-check는 단발성 1회만 허용 | ready gate와 self-check 통과 직후 `phase=active` | sender가 wire stop token 송신, recv/progress flow는 idle drain 후 종료 |
-| `DEALER_ROUTER_REQREP` | 단일 process 안 requester thread + replier thread. requester submit/progress는 같은 thread에서 교대하거나 별도 OS thread로 분리 가능 | raw socket `CONNECTION_READY`, routing self-check는 단발성 1회만 허용 | ready gate와 self-check 통과 직후 `phase=active` | requester는 새 request 제출을 멈추고 bounded completion drain 후 종료 |
-| `ROUTER_ROUTER_REQREP` | 단일 process 안 requester thread + replier thread. requester submit/progress는 같은 thread에서 교대하거나 별도 OS thread로 분리 가능 | raw socket `CONNECTION_READY`, routing self-check는 단발성 1회만 허용 | ready gate와 self-check 통과 직후 `phase=active` | requester는 새 request 제출을 멈추고 bounded completion drain 후 종료 |
-| `PUBSUB` | 단일 process 안 publisher thread + subscriber drain | raw socket `CONNECTION_READY` 후 bounded post-ready settle | post-ready settle 완료 직후 `phase=active` | publisher가 wire stop token 송신, subscriber는 idle drain 후 종료 |
+| 패턴 | 실행 구조 | ready gate | active 시작 | 종료 |
+|------|-----------|------------|-------------|------|
+| `PAIR` | 한 스레드가 두 소켓을 소유 | raw socket `CONNECTION_READY` | ready gate 통과 직후 `phase=active` | 진행 중 묶음 수신 후 종료 |
+| `DEALER_DEALER` | 한 스레드가 두 소켓을 소유 | raw socket `CONNECTION_READY` | ready gate 통과 직후 `phase=active` | 진행 중 묶음 수신 후 종료 |
+| `DEALER_ROUTER` | 한 스레드가 두 소켓을 소유 | raw socket `CONNECTION_READY`, routing self-check는 단발성 1회만 허용 | ready gate와 self-check 통과 직후 `phase=active` | 진행 중 묶음 수신 후 종료 |
+| `ROUTER_ROUTER` | 한 스레드가 두 소켓을 소유 | raw socket `CONNECTION_READY`, routing self-check는 단발성 1회만 허용 | ready gate와 self-check 통과 직후 `phase=active` | 진행 중 묶음 수신 후 종료 |
+| `DEALER_ROUTER_REQREP` | 한 스레드가 requester·replier 소켓을 소유 | raw socket `CONNECTION_READY`, routing self-check는 단발성 1회만 허용 | ready gate와 self-check 통과 직후 `phase=active` | 진행 중 묶음의 reply 완료 후 종료 |
+| `ROUTER_ROUTER_REQREP` | 한 스레드가 requester·replier 소켓을 소유 | raw socket `CONNECTION_READY`, routing self-check는 단발성 1회만 허용 | ready gate와 self-check 통과 직후 `phase=active` | 진행 중 묶음의 reply 완료 후 종료 |
+| `PUBSUB` | 한 스레드가 publisher·subscriber 소켓을 소유 | raw socket `CONNECTION_READY` 후 bounded post-ready settle | post-ready settle 완료 직후 `phase=active` | 진행 중 묶음 수신 후 종료 |
 
 - single suite에는 runner stdin/stdout `READY` / `CLIENT_READY` / `START`
-  orchestration을 만들지 않는다. single handshake는 같은 process 내부의 ready
-  gate와 wire stop token으로 닫힌다.
+  orchestration을 만들지 않는다. single handshake는 한 스레드 안의 ready gate로 닫힌다.
 - `PUBSUB`의 post-ready settle은 C 기준에 있는 bounded 절차다. 이를 다른 패턴으로
   확장하거나 sleep 기반 별도 ready gate로 재해석하면 안 된다.
 - `setup_connected_pair()`는 내부적으로 low-cost monitoring ready gate를
@@ -375,7 +202,7 @@ active 시작 조건, 종료 신호를 사용해야 한다.
 - `single`은 별도 settle/prime phase를 두지 않는다.
 - 단, 아래 절차는 본 문서에 정의된 의미로 반드시 수행한다.
   - post-ready settle: `PUBSUB`에서 수행한다.
-  - idle drain: recv one-way 패턴 공통으로 수행한다.
+  - batch finish: 모든 패턴에서 진행 중 묶음을 끝까지 받는다(§1.4).
 - latency sample은 내부적으로 nanosecond 단위로 누적하고, RESULT line과
   사람이 읽는 report/table에는 millisecond 단위로 표시한다.
 - 다음 size는 별도 프로세스로 다시 시작한다.
@@ -404,15 +231,15 @@ active 구간 집계는 payload에 기록된 metric header를 기준으로만 �
 - 유효 header 메시지만 throughput 카운트와 latency 샘플에 포함
 - single one-way active 유효 메시지 규칙은 "`phase == active` 이고, **수신 시각이
   active deadline 이전인** 유효 header 메시지"로 고정한다. 판정에 쓰는 시각은
-  recv 루프가 그 메시지를 처리한 monotonic 시각이며 payload의 `sent_ts_ns`가
-  아니다. active deadline 이후에 recv한 메시지는 stop token 도착 여부와 무관하게
+  수신 단계가 그 메시지를 처리한 monotonic 시각이며 payload의 `sent_ts_ns`가
+  아니다. active deadline 이후에 받은 메시지(deadline에 걸친 묶음의 나머지)는
   집계에서 제외하고 종료 정리로만 소비한다. 이 규칙은 모든 one-way 패턴과 모든
   binding에 같은 의미로 적용한다.
 - single request-reply active 유효 완료 규칙은 "`phase == active` 인 request가
   active window 안에서 제출되고, **reply completion도 active deadline 전에 끝난**
   왕복"으로 고정한다. 판정에 쓰는 시각은 completion을 처리한 monotonic 시각이며,
-  같은 시각으로 왕복 latency를 산출한다. deadline 뒤 bounded completion drain은
-  outstanding 정리만 수행하며 throughput과 latency를 늘리지 않는다.
+  같은 시각으로 왕복 latency를 산출한다. deadline에 걸친 묶음의 나머지 완료는
+  정리만 하며 throughput과 latency를 늘리지 않는다.
 
 즉, throughput과 latency는 동일한 유효 메시지(또는 유효 완료) 집합을 사용한다.
 
@@ -461,9 +288,10 @@ status                = (expected_result_lines == actual_result_lines) ? "comple
 
 1. `## Effective Options (start)` — 불릿 목록 형식 (lang, suite, runs, patterns, transports, msg_sizes, pin_cpu)
 2. 패턴/트랜스포트별 실행 로그 및 테이블
-3. `## Auto-HWM Detail` — 모든 single 패턴에서 benchmark process 가 노출한
-   실제 socket HWM snapshot table. auto-HWM 정보가 없는 socket 은 생략할 수
-   있다.
+3. `## Socket Options` — 모든 single 패턴에서 benchmark process 가 실제로 적용한
+   socket SNDHWM·RCVHWM(둘 다 0이어야 한다)과 묶음 크기 N. benchmark는 소켓마다 stderr에
+   `SOCKET_OPTIONS,<sender|receiver>,<sndhwm>,<rcvhwm>,<N>` 한 줄을 내고, runner는 그 앞에
+   `pattern,transport,size,run`(run은 조합마다 1부터 센다)을 붙여 공유 렌더러(`bindings/python/perf/perf_report.py`)에 넘긴다.
 4. `## Effective Options (result)` — 불릿 목록 형식
 5. `## Result Data` — 성공한 조합이 있을 때만 기록한다. 성공한 조합의
    `RESULT,current,...` 라인만 넣고, `UNSUPPORTED`, `SKIP`, `FAIL` 토큰은
@@ -471,7 +299,7 @@ status                = (expected_result_lines == actual_result_lines) ? "comple
 6. Completion (`status`, `expected_result_lines`, `actual_result_lines`)
 7. `Saved result file: ... (status=...)`
 
-실패가 있으면 C single 기준과 같이 `## Failures` 섹션을 `## Auto-HWM Detail`
+실패가 있으면 C single 기준과 같이 `## Failures` 섹션을 `## Socket Options`
 앞에 기록한다. 실패 섹션은 아래 형식을 사용한다.
 
 ```text
@@ -481,8 +309,7 @@ status                = (expected_result_lines == actual_result_lines) ? "comple
 
 - `Effective Options`에는 `lang`과 `suite` 항목이 반드시 포함되어야 한다.
 - single 엔진은 최대 파일 수를 100으로 하드코딩한다 (`PERF_RESULTS_MAX_FILES` 미참조).
-- single runner는 payload size를 context
-  `ZLINK_CTX_OPT_AUTO_HWM_MSG_UNIT_BYTES`로 설정한다.
+- single runner는 auto-HWM을 쓰지 않는다. 모든 소켓에 `SNDHWM 0`·`RCVHWM 0`을 설정한다(§1).
 
 ---
 
@@ -509,13 +336,13 @@ status                = (expected_result_lines == actual_result_lines) ? "comple
 | `--io-threads N` | context I/O threads | 환경/기본값 |
 | `--msg-sizes LIST` | 메시지 크기 목록 | 정책 기본값 |
 | `--transports LIST` | transport 목록 | 패턴 기본값 |
-| `--hwm N` | debug 전용 송수신 HWM 공통 fallback. `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` 필요 | auto-HWM |
+| `--batch N` | 묶음 크기 N(§1.1.3). 공식 측정은 기본값만 쓴다 | §1.1.3 |
+| `--hwm N` | debug 전용 송수신 HWM 공통 fallback. `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` 필요. 공식 측정은 0 | 0 |
 | `--send-hwm N` | debug 전용 송신 HWM 우선값. `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` 필요 | `--hwm` |
 | `--recv-hwm N` | debug 전용 수신 HWM 우선값. `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` 필요 | `--hwm` |
 | `--buf SIZE` | debug 전용 송수신 OS buffer 공통 override. `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` 필요 | `-1` |
 | `--sndbuf SIZE` | debug 전용 송신 OS buffer override. `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` 필요 | `--buf` |
 | `--rcvbuf SIZE` | debug 전용 수신 OS buffer override. `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` 필요 | `--buf` |
-| `--auto-hwm-profile NAME` | context auto-HWM profile (`compact`, `low_latency`, `balanced`, `throughput`) | `balanced` |
 
 ### 5.2 바이너리 직접 실행
 
@@ -557,7 +384,7 @@ status                = (expected_result_lines == actual_result_lines) ? "comple
 
 정책:
 
-- single 전 패턴의 테스트 mode는 recv이다.
+- one-way 패턴의 테스트 mode는 recv, `*_REQREP` 패턴은 request-reply다.
 - 기존 `DEALER_ROUTER`, `ROUTER_ROUTER`의 mode를 바꾸거나 옵션으로 request-reply를
   섞으면 안 된다. request-reply는 별도 `*_REQREP` 패턴으로만 측정한다.
 
@@ -587,9 +414,10 @@ perf는 추가 precondition(`FILTER_APPLIED`, quorum 완화)을 두지 않는다
 | 방향 | 패턴 | throughput 단위 |
 |------|------|----------------|
 | one-way (단방향) | PAIR, PUBSUB, DEALER_DEALER, DEALER_ROUTER, ROUTER_ROUTER | `msg/s` |
+| request-reply (왕복) | DEALER_ROUTER_REQREP, ROUTER_ROUTER_REQREP | `ops/s` |
 
 > **구현 참고**: single runner는 **Kmsg/s** 단위로 출력하고, bandwidth는
-> `throughput × size / 1,000,000`으로 계산한다. single에는 왕복(`ops/s`) 패턴이 없다.
+> `throughput × size / 1,000,000`으로 계산한다. `*_REQREP`는 왕복 완료 수를 같은 형식으로 출력한다.
 
 ### 6.2 표준 메시지 크기
 
@@ -622,21 +450,22 @@ single perf의 기본 `PERF_IO_THREADS`는 모든 언어와 모든 패턴에서 
 |------|------|--------|
 | `PERF_SINGLE_DURATION_SECONDS` | active 구간 시간(초) | 5 |
 | `PERF_SINGLE_TIMEOUT_SECONDS` | 프로세스 timeout(초) | `max(30, duration*6+15)` |
-| `PERF_TRANSPORT_TRANSITION_MS` | transport 전환 후 다음 케이스를 시작하기 전 runner 레벨 대기(ms). 이전 transport의 소켓 정리가 다음 측정에 섞이지 않게 하기 위한 대기이며, benchmark phase가 아니다 | 3000 |
+| `PERF_TRANSPORT_TRANSITION_MS` | transport 전환 후 다음 케이스를 시작하기 전 runner 레벨 대기(ms). 이전 transport의 소켓 정리가 다음 측정에 섞이지 않게 하기 위한 대기이며, benchmark phase가 아니다. `ws`·`wss` 다음 `inproc` case 전에는 최소 30,000 ms를 기다린다(websocket 정리가 가장 민감한 `inproc`에 섞이지 않게, C 기준 상수 `SINGLE_WS_TO_INPROC_COOLDOWN_MS`) | 3000 (`ws`·`wss` → `inproc`: 최소 30000) |
 
 ### 7.2 hwm/timeout
 
 | 변수 | 설명 | 기본값 |
 |------|------|--------|
-| `PERF_SINGLE_HWM` | debug 전용 소켓 HWM 공통 fallback. `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` 일 때만 사용 | 비활성 |
+| `PERF_SINGLE_BATCH` | 묶음 크기 N. 공식 측정은 기본값만 쓴다 | §1.1.3 |
+| `PERF_SINGLE_HWM` | debug 전용 소켓 HWM 공통 fallback. `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` 일 때만 사용. 공식 측정은 0 | 0 |
 | `PERF_SINGLE_SNDHWM` | debug 전용 송신 HWM 우선값 | `PERF_SINGLE_HWM` |
 | `PERF_SINGLE_RCVHWM` | debug 전용 수신 HWM 우선값 | `PERF_SINGLE_HWM` |
 | `PERF_SINGLE_SNDBUF` | debug 전용 `SNDBUF` override | 비활성 |
 | `PERF_SINGLE_RCVBUF` | debug 전용 `RCVBUF` override | 비활성 |
 | `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES` | single runner 의 수동 HWM/SNDBUF/RCVBUF override 허용 플래그 | 0 |
-| `PERF_SINGLE_SNDTIMEO_MS` | 송신 타임아웃(ms) | 200 |
-| `PERF_SINGLE_RCVTIMEO_MS` | 수신 타임아웃(ms) | 200 |
-| `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` | PUBSUB 수신 타임아웃(ms) | `PERF_SINGLE_RCVTIMEO_MS` |
+| `PERF_SINGLE_SNDTIMEO_MS` | 송신 타임아웃(ms). 1 이상(0은 사용 오류) | 200 |
+| `PERF_SINGLE_RCVTIMEO_MS` | 수신 타임아웃(ms). 1 이상(0은 사용 오류) | 200 |
+| `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` | PUBSUB 수신 타임아웃(ms). 1 이상(0은 사용 오류) | `PERF_SINGLE_RCVTIMEO_MS` |
 | `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` | PUBSUB post-ready settle(ms) | 1000 |
 | `PERF_SINGLE_LATENCY_SAMPLE_CAP` | C perf 엔진 외 구현이 percentile 계산에 보관할 최대 sample 수 | 1,000,000 |
 | `PERF_SINGLE_PUBSUB_XPUB_NODROP` | PUBSUB의 `ZLINK_XPUB_NODROP` 기본값 | (바이너리별) |
@@ -650,6 +479,16 @@ single perf의 기본 `PERF_IO_THREADS`는 모든 언어와 모든 패턴에서 
 ---
 
 ## 8. 변경 이력
+
+- **v3.0 (2026-12-08)** — 결정: 대표님 2026-12-08 08:56·08:57(#6740)
+  - single 목적을 "바인딩이 메시지 하나를 보내고 받는 비용"으로 좁혔다. 한 프로세스·한 스레드가
+    송·수신 소켓을 모두 쥐고 묶음(N개 보내고 N개 받기)을 반복한다. 역압을 끈다(`SNDHWM 0`·`RCVHWM 0`).
+  - 두 스레드·역압 대기·wire stop token·idle drain·auto-HWM을 single에서 뺐다. 실사용 처리량과
+    역압 동작은 multi가 잰다. 언어마다 다른 병렬 실행 방식(Python GIL, Node worker)이 결과에
+    섞이던 문제(#5748: PAIR 64B Python 두 스레드 2,164 / 송신 별도 프로세스 1,239 / Node 1,308 ns)를
+    없앤다.
+  - 규칙 수: 역할 배치 규칙(언어별) 7 → 1, 종료 신호 2(stop token·idle drain) → 0.
+  - 묶음 크기 N(메시지 크기로 정하는 규칙 하나)과 warmup 1,000 ms를 C 시제품 측정으로 정했다(§1.1.3).
 
 - **v2.3 (2026-09-07)**
   - request/reply 모델을 single suite에서 제외했던 개정(D-BP3)을 **철회**하고

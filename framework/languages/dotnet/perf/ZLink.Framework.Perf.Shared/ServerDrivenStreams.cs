@@ -2,6 +2,18 @@ namespace ZLink.Framework.Perf;
 
 public static class ServerDrivenStreams
 {
+    public static async Task AwaitAdmissionAsync(ValueTask admitted, Task completion)
+    {
+        try
+        {
+            await admitted.ConfigureAwait(false);
+        }
+        catch
+        {
+            await completion.ConfigureAwait(false);
+        }
+    }
+
     public static async Task RunRequestsAsync(
         Measurement measurement,
         int streamCount,
@@ -11,7 +23,7 @@ public static class ServerDrivenStreams
         var stream = 0;
         while (measurement.CanIssue)
         {
-            _ = operation(stream);
+            await operation(stream).ConfigureAwait(false);
             if (++stream == streamCount)
             {
                 stream = 0;

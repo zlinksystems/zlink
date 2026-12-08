@@ -76,7 +76,8 @@ test(
   'the addon and Core UDP issuer in the bundled folder verify a token with no ZLINK_UDP_NATIVE_DIR',
   { skip: nativeSkip },
   (t) => {
-    const root = stage(t, ['zlink_connect_token.node', 'libzlink_udp_issuer.so']);
+    const issuer = process.platform === 'win32' ? 'zlink_udp_issuer.dll' : 'libzlink_udp_issuer.so';
+    const root = stage(t, ['zlink_connect_token.node', issuer]);
     const output = run(
       root,
       `const { ConnectTokenOpener } = require(process.argv[1]);

@@ -28,8 +28,19 @@
 #include "yojimbo_config.h"
 #include "yojimbo_message.h"
 
+#include <functional>
+
 namespace yojimbo
 {
+    // Select an unreliable channel and supply messages for this packet only.
+    // Ownership of each returned message transfers to the packet builder.
+    struct UnreliablePacketSource
+    {
+        int channelIndex;
+        std::function<Message *()> next;
+        int serializedMessages = 0;
+    };
+
     struct ChannelPacketData
     {
         uint32_t channelIndex : 16;

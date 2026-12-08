@@ -380,10 +380,12 @@ test(
     try {
       await host.start();
       t.mock.timers.enable({ apis: ['setTimeout'] });
+      const scheduled = t.mock.method(globalThis, 'setTimeout');
       const cleared = t.mock.method(globalThis, 'clearTimeout');
       const { record } = fixture.begin();
       fixture.complete();
-      const timer = record.timer;
+      const timer = scheduled.mock.calls.at(-1)?.result;
+      assert.ok(timer, 'Accepted admission must schedule its expiry');
       const failures = [];
       const arrival = {
         origin: 'remote',

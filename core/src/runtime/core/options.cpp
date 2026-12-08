@@ -8,6 +8,18 @@
 #include "utils/err.hpp"
 #include "utils/macros.hpp"
 
+#ifdef ZLINK_HAVE_UDP
+#include "issuer/secure_zero.h"
+#endif
+
+zlink::options_t::stream_udp_options_t::~stream_udp_options_t ()
+{
+#ifdef ZLINK_HAVE_UDP
+    zlink_udp_secure_zero (private_key, sizeof private_key);
+    zlink_udp_secure_zero (previous_private_key, sizeof previous_private_key);
+#endif
+}
+
 static int sockopt_invalid ()
 {
 #if defined(ZLINK_ACT_MILITANT)
