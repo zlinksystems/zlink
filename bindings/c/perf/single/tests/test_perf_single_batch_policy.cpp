@@ -81,6 +81,43 @@ void check_zero_active_samples_fail (bool reqrep)
            "expected a zero active sample failure");
 }
 
+void check_receive_timeout ()
+{
+    ctx_guard_t ctx;
+    check (ctx.valid (), "create timeout test context");
+    socket_guard_t receiver (ctx.get (), ZLINK_SOCKET_PAIR);
+    check (receiver.valid (), "create timeout test socket");
+    const single_socket_options_t options (false);
+    options.apply (receiver.get ());
+
+    const auto check_timeout = [&] (int expected) {
+        int actual = 0;
+        size_t size = sizeof (actual);
+        check (zlink_get_option (receiver.get (), ZLINK_OPT_RCVTIMEO, &actual, &size)
+                 == ZLINK_CONFIG_OK && actual == expected,
+               "unexpected receive timeout");
+    };
+    received_parts_t first;
+    receive_one (first, true, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
+        check (flags == ZLINK_RECV_FLAGS_NONE, "first receive must block");
+        check_timeout (-1);
+        return ZLINK_RECV_OK;
+    });
+    first.owns_parts = false;
+
+    received_parts_t remaining;
+    receive_one (remaining, false, receiver.get (), 1, [&] (zlink_recv_flags_t flags) {
+        if (flags == ZLINK_RECV_FLAGS_DONTWAIT) {
+            check_timeout (-1);
+            return ZLINK_RECV_NO_DATA;
+        }
+        check_timeout (1);
+        return ZLINK_RECV_OK;
+    });
+    remaining.owns_parts = false;
+    check_timeout (-1);
+}
+
 void check_invalid_records_are_excluded (bool reqrep)
 {
     ctx_guard_t ctx;
@@ -90,8 +127,8 @@ void check_invalid_records_are_excluded (bool reqrep)
     socket_guard_t receiver (ctx.get (), reqrep ? ZLINK_SOCKET_ROUTER : ZLINK_SOCKET_PAIR);
     check (sender.valid () && receiver.valid (), "create test sockets");
     const single_socket_options_t options (false);
-    options.apply (sender.get (), options.rcvtimeo);
-    options.apply (receiver.get (), options.rcvtimeo);
+    options.apply (sender.get ());
+    options.apply (receiver.get ());
     const zlink_routing_id_t sender_id = {4, {'T', 'E', 'S', 'T'}};
     if (reqrep)
         configure_routing_id (sender.get (), sender_id);
@@ -129,7 +166,7 @@ void check_invalid_records_are_excluded (bool reqrep)
             zlink_completion_id_t completion_id = 0;
             const auto result = reqrep
                                   ? zlink_request (sender.get (), NULL, parts, count,
-                                                   ZLINK_SEND_FLAGS_NONE, options.rcvtimeo,
+                                                   ZLINK_SEND_FLAGS_NONE, REQUEST_CASE_TIMEOUT_MS,
                                                    NULL, &completion_id)
                                   : perf_zlink_send_parts (sender.get (), parts, count,
                                                            ZLINK_SEND_FLAGS_NONE);
@@ -137,14 +174,15 @@ void check_invalid_records_are_excluded (bool reqrep)
             return result;
         };
         if (reqrep) {
-            run_reqrep_batch (sender.get (), receiver.get (), sender_id, window, submit);
+            run_reqrep_batch (sender.get (), receiver.get (), sender_id, window, options.rcvtimeo, submit);
         } else {
-            run_one_way_batch (window, submit, [&] (received_parts_t &message, zlink_recv_flags_t flags) {
+            run_one_way_batch (window, receiver.get (), options.rcvtimeo, submit, [&] (received_parts_t &message, zlink_recv_flags_t flags) {
                 return receive_raw (receiver.get (), message, flags);
             });
         }
         if (!verified && window.latency.count () > 0) {
-            check (window.latency.count () == (reqrep ? 3u : 2u), "invalid sample was counted");
+            check (window.latency.count () == 3,
+                   "expected valid records including the mismatched sequence");
             verified = true;
         }
     });
@@ -156,6 +194,7 @@ int main ()
 {
     try {
         check_defaults ();
+        check_receive_timeout ();
         check_nonzero_hwm_fails ();
         check_zero_active_samples_fail (false);
         check_zero_active_samples_fail (true);

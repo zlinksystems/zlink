@@ -20,10 +20,10 @@ int main (int argc, char **argv)
                           "wait for CONNECTION_READY");
       },
       [] (void *sender, void *receiver, batch_t &batch, const single_socket_options_t &options) {
-          run_reqrep_batch (sender, receiver, sender_id, batch, [&] (zlink_msg_t *payload) {
+          run_reqrep_batch (sender, receiver, sender_id, batch, options.rcvtimeo, [&] (zlink_msg_t *payload) {
               zlink_completion_id_t completion_id = 0;
               return perf_zlink_router_request_measurement_part (sender, &receiver_id, payload,
-                                                            ZLINK_SEND_FLAGS_NONE, options.rcvtimeo,
+                                                            ZLINK_SEND_FLAGS_NONE, REQUEST_CASE_TIMEOUT_MS,
                                                             NULL, &completion_id);
           });
       }, reqrep_batch_size);

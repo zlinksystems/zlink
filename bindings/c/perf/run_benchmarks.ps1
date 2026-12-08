@@ -44,10 +44,9 @@ Options:
   -ResultsTag NAME             Optional tag in saved result filename.
   -Runs N                      Iterations per pattern/transport/size (default: 1).
   -Duration N                  Override single duration seconds (default: 5).
-  -Batch N                     Diagnostic batch size (1-1048576, also PERF_SINGLE_BATCH).
-                              One-way default: min(1024, max(1, floor(4 MiB / size))).
-                              REQREP defaults by size in bytes: 64/256/1024 -> 1024,
-                              4096 -> 466, 16384 -> 7, 65536 -> 1.
+  -Batch N                     Positive diagnostic batch size (also PERF_SINGLE_BATCH).
+                              Defaults: doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+                              Transport cooldown: see §7.1 of the same policy.
                               The report shows the applied batch per case.
   -Hwm N                       Debug-only PERF_SINGLE_HWM byte override (default: 0).
   -Buf SIZE                    Debug-only override for both OS socket buffers.
@@ -609,9 +608,12 @@ if (($Hwm -or $SendHwm -or $RecvHwm -or $Sndbuf -or $Rcvbuf) -and $AllowManualSo
 if ($Batch) {
     $RunArgs += @("--batch", $Batch)
 }
-if ($PartCount) {
-    $RunEnv["PERF_PART_COUNT"] = $PartCount
+if (-not $PartCount) { $PartCount = $env:PERF_PART_COUNT }
+if (-not $PartCount) { $PartCount = "2" }
+if ($PartCount -notin @("1", "2")) {
+    throw "PartCount must be 1 or 2."
 }
+$RunEnv["PERF_PART_COUNT"] = $PartCount
 if ($Sndbuf) {
     $RunEnv["PERF_SINGLE_SNDBUF"] = $Sndbuf
 }
@@ -679,11 +681,13 @@ function Show-EffectiveOption {
 
 $EffectiveSendHwm = if ($SendHwm) { $SendHwm } elseif ($Hwm) { $Hwm } else { "" }
 $EffectiveRecvHwm = if ($RecvHwm) { $RecvHwm } elseif ($Hwm) { $Hwm } else { "" }
+$EffectiveSndTimeout = Get-ValueOrDefault -Value $env:PERF_SINGLE_SNDTIMEO_MS -DefaultValue "200"
+$EffectiveRcvTimeout = Get-ValueOrDefault -Value $env:PERF_SINGLE_RCVTIMEO_MS -DefaultValue "200"
 $EffectiveIoThreads = if ($IoThreads) { $IoThreads } else { "default(binary=1)" }
 
 Write-Host ""
 Write-Host "## Effective Options (runner)"
-Show-EffectiveOption "pattern" $Pattern
+Show-EffectiveOption "patterns" $Pattern
 Show-EffectiveOption "build_dir" $BuildDir
 Show-EffectiveOption "build_mode" $BuildMode
 Show-EffectiveOption "reuse_build" $(if ($BuildMode -eq "reuse") { "1" } else { "0" })
@@ -694,9 +698,14 @@ Show-EffectiveOption "batch" (Get-ValueOrDefault -Value $(if ($Batch) { $Batch }
 Show-EffectiveOption "hwm" (Get-ValueOrDefault -Value $Hwm -DefaultValue "0")
 Show-EffectiveOption "send_hwm" (Get-ValueOrDefault -Value $EffectiveSendHwm -DefaultValue "0")
 Show-EffectiveOption "recv_hwm" (Get-ValueOrDefault -Value $EffectiveRecvHwm -DefaultValue "0")
+Show-EffectiveOption "sndbuf" (Get-ValueOrDefault -Value $Sndbuf -DefaultValue "-1")
+Show-EffectiveOption "rcvbuf" (Get-ValueOrDefault -Value $Rcvbuf -DefaultValue "-1")
+Show-EffectiveOption "sndtimeo_ms" $EffectiveSndTimeout
+Show-EffectiveOption "rcvtimeo_ms" $EffectiveRcvTimeout
 Show-EffectiveOption "pin_cpu" $(if ($PinCpu) { "1" } else { "0" })
 Show-EffectiveOption "io_threads" $EffectiveIoThreads
 Show-EffectiveOption "msg_sizes" (Get-ValueOrDefault -Value $MsgSizes -DefaultValue "default(benchmark)")
+Show-EffectiveOption "part_count" $PartCount
 Show-EffectiveOption "transports" (Get-ValueOrDefault -Value $Transports -DefaultValue "default(benchmark)")
 Show-EffectiveOption "results_dir" $ResultsDir
 Show-EffectiveOption "results_tag" (Get-ValueOrDefault -Value $ResultsTag -DefaultValue "none")

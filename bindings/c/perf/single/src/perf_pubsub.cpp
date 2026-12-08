@@ -22,9 +22,9 @@ int main (int argc, char **argv)
           require_single (perf_idle_wait_ms (resolve_single_pubsub_ready_settle_ms ()) >= 0,
                           "wait for PUBSUB subscription propagation");
       },
-      [] (void *sender, void *receiver, batch_t &batch, const single_socket_options_t &) {
+      [] (void *sender, void *receiver, batch_t &batch, const single_socket_options_t &options) {
           run_one_way_batch (
-            batch,
+            batch, receiver, options.sub_rcvtimeo,
             [&] (zlink_msg_t *payload) {
                 return perf_zlink_publish_measurement_parts (sender, topic, payload, ZLINK_SEND_FLAGS_NONE);
             },

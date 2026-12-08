@@ -12,6 +12,24 @@ namespace perf_single
 {
 namespace metric = perf_single_metric;
 
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+constexpr uint64_t SINGLE_WARMUP_MS = 1000;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+constexpr size_t SINGLE_BATCH_BYTE_BUDGET = 4194304;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+constexpr size_t SINGLE_BATCH_MAX = 1024;
+
+template <typename Receive>
+inline zlink_recv_result_t receive_batch_finish (void *socket, int timeout, Receive receive)
+{
+    require_single (set_sockopt_int (socket, ZLINK_OPT_RCVTIMEO, timeout, "ZLINK_OPT_RCVTIMEO"),
+                    "configure batch finish timeout");
+    const auto result = receive (ZLINK_RECV_FLAGS_NONE);
+    require_single (set_sockopt_int (socket, ZLINK_OPT_RCVTIMEO, -1, "ZLINK_OPT_RCVTIMEO"),
+                    "restore blocking receive");
+    return result;
+}
+
 struct received_parts_t
 {
     zlink_msg_t *data () { return overflow.empty () ? inline_parts : overflow.data (); }
@@ -33,12 +51,17 @@ struct received_parts_t
 };
 
 template <typename Receive>
-inline void receive_one (received_parts_t &message, bool first, Receive receive)
+inline void receive_one (received_parts_t &message, bool first, void *socket, int finish_timeout,
+                         Receive receive)
 {
     auto result = receive (first ? ZLINK_RECV_FLAGS_NONE : ZLINK_RECV_FLAGS_DONTWAIT);
-    // A transport may still be delivering the batch. RCVTIMEO bounds the wait.
-    if (!first && result == ZLINK_RECV_NO_DATA)
-        result = receive (ZLINK_RECV_FLAGS_NONE);
+    // §1.4 gives the first receive an indefinite wait. Only a stalled drain
+    // with a batch finish timeout needs to change the socket option.
+    if (!first && result == ZLINK_RECV_NO_DATA) {
+        result = finish_timeout < 0
+                   ? receive (ZLINK_RECV_FLAGS_NONE)
+                   : receive_batch_finish (socket, finish_timeout, receive);
+    }
 
     // Core retains an oversized record. Consume its parts so the next receive
     // can advance and the caller can exclude this record from measurement.
@@ -60,9 +83,8 @@ struct batch_t
     }
 
     template <typename Submit>
-    uint64_t send_all (Submit submit)
+    void send_all (Submit submit)
     {
-        const uint64_t first_sequence = sequence + 1;
         for (size_t i = 0; i < n; ++i) {
             zlink_msg_t payload;
             require_single (zlink_msg_init_size (&payload, payload_size) == 0, "initialize payload");
@@ -74,10 +96,9 @@ struct batch_t
             zlink_msg_close (&payload);
             require_single_submit (result, "submit batch message");
         }
-        return first_sequence;
     }
 
-    void record (zlink_msg_t *parts, size_t count, uint64_t received_at, uint64_t expected_seq = 0)
+    void record (zlink_msg_t *parts, size_t count, uint64_t received_at)
     {
         metric::header_t header;
         if (phase == metric::phase_active && received_at < deadline
@@ -85,7 +106,6 @@ struct batch_t
             && zlink_msg_size (parts) == payload_size
             && metric::decode_header (zlink_msg_data (parts), payload_size, &header)
             && metric::is_expected (header, run_id, metric::phase_active, msg_size)
-            && (expected_seq == 0 || header.seq == expected_seq)
             && header.sent_ts_ns > 0
             && static_cast<uint64_t> (header.sent_ts_ns) >= start
             && static_cast<uint64_t> (header.sent_ts_ns) <= received_at) {
@@ -96,10 +116,12 @@ struct batch_t
     template <typename RunBatch>
     void measure (int seconds, RunBatch run_batch)
     {
-        run_window (metric::phase_warmup, 1000000000ULL, run_batch);
+        run_window (metric::phase_warmup, SINGLE_WARMUP_MS * 1000000ULL, run_batch);
         run_window (metric::phase_active, static_cast<uint64_t> (seconds) * 1000000000ULL,
                     run_batch);
     }
+
+    bool finishing () const { return metric::now_ns () >= deadline; }
 
     const size_t msg_size;
     const size_t payload_size;
@@ -126,15 +148,16 @@ struct batch_t
 };
 
 template <typename Submit, typename Receive>
-inline void run_one_way_batch (batch_t &batch, Submit submit, Receive receive)
+inline void run_one_way_batch (batch_t &batch, void *receiver, int finish_timeout,
+                               Submit submit, Receive receive)
 {
-    const uint64_t first_sequence = batch.send_all (submit);
+    batch.send_all (submit);
     for (size_t i = 0; i < batch.n; ++i) {
         received_parts_t message;
-        receive_one (message, i == 0, [&] (zlink_recv_flags_t flags) {
+        receive_one (message, i == 0, receiver, finish_timeout, [&] (zlink_recv_flags_t flags) {
             return receive (message, flags);
         });
-        batch.record (message.data (), message.count, metric::now_ns (), first_sequence + i);
+        batch.record (message.data (), message.count, metric::now_ns ());
     }
 }
 
@@ -187,7 +210,7 @@ inline zlink_recv_result_t receive_router_one_way (void *socket, const zlink_rou
 
 inline size_t one_way_batch_size (size_t size)
 {
-    return std::min<size_t> (1024, std::max<size_t> (1, (4u << 20) / size));
+    return std::min<size_t> (SINGLE_BATCH_MAX, std::max<size_t> (1, SINGLE_BATCH_BYTE_BUDGET / size));
 }
 
 template <typename Setup, typename RunBatch>
@@ -198,7 +221,8 @@ inline int run_case (int argc, char **argv, const char *pattern,
 {
     if (argc != 4) {
         std::cerr << "Usage: " << argv[0] << " <lib_name> <transport> <size>\n"
-                  << "PERF_SINGLE_BATCH overrides the default batch (1-1048576). "
+                  << "PERF_SINGLE_BATCH overrides the default batch (positive integer).\n"
+                     "Defaults: doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3. "
                      "SOCKET_OPTIONS reports the applied batch.\n";
         return 1;
     }
@@ -216,8 +240,8 @@ inline int run_case (int argc, char **argv, const char *pattern,
             throw std::invalid_argument ("transport unavailable");
 
         const uint64_t n = parse_single_u64_env ("PERF_SINGLE_BATCH", default_batch_size (size));
-        if (n == 0 || n > 1048576)
-            throw std::invalid_argument ("PERF_SINGLE_BATCH must be in 1-1048576");
+        if (n == 0 || n > (std::numeric_limits<size_t>::max) ())
+            throw std::invalid_argument ("PERF_SINGLE_BATCH must be a positive size_t");
         batch_t batch (size, static_cast<size_t> (n));
         const int seconds = parse_positive_env ("PERF_SINGLE_DURATION_SECONDS", 5);
         const single_socket_options_t options (receiver_type == ZLINK_SOCKET_SUB);
@@ -228,8 +252,8 @@ inline int run_case (int argc, char **argv, const char *pattern,
         socket_guard_t sender (ctx.get (), sender_type);
         socket_guard_t receiver (ctx.get (), receiver_type);
         require_single (sender.valid () && receiver.valid (), "create sockets");
-        options.apply (sender.get (), options.rcvtimeo);
-        options.apply (receiver.get (), options.sub_rcvtimeo);
+        options.apply (sender.get ());
+        options.apply (receiver.get ());
         setup (sender.get (), receiver.get (), transport, lib + "_" + pattern);
 
         bool zero_hwm = true;

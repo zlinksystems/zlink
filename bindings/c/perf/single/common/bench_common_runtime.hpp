@@ -183,13 +183,13 @@ struct single_socket_options_t
         }
     }
 
-    void apply (void *socket, int recv_timeout) const
+    void apply (void *socket) const
     {
         require_single (set_sockopt_u64 (socket, ZLINK_OPT_SNDHWM, sndhwm, "ZLINK_OPT_SNDHWM")
                           && set_sockopt_u64 (socket, ZLINK_OPT_RCVHWM, rcvhwm, "ZLINK_OPT_RCVHWM")
                           && set_sockopt_int (socket, ZLINK_OPT_LINGER, 0, "ZLINK_OPT_LINGER")
                           && set_sockopt_int (socket, ZLINK_OPT_SNDTIMEO, sndtimeo, "ZLINK_OPT_SNDTIMEO")
-                          && set_sockopt_int (socket, ZLINK_OPT_RCVTIMEO, recv_timeout, "ZLINK_OPT_RCVTIMEO")
+                          && set_sockopt_int (socket, ZLINK_OPT_RCVTIMEO, -1, "ZLINK_OPT_RCVTIMEO")
                           && (sndbuf < 0 || set_sockopt_int (socket, ZLINK_OPT_SNDBUF, sndbuf, "ZLINK_OPT_SNDBUF"))
                           && (rcvbuf < 0 || set_sockopt_int (socket, ZLINK_OPT_RCVBUF, rcvbuf, "ZLINK_OPT_RCVBUF")),
                         "configure benchmark socket");

@@ -19,9 +19,9 @@ int main (int argc, char **argv)
           require_single (setup_connected_pair (receiver, sender, transport, id, receiver, sender),
                           "wait for CONNECTION_READY");
       },
-      [] (void *sender, void *receiver, batch_t &batch, const single_socket_options_t &) {
+      [] (void *sender, void *receiver, batch_t &batch, const single_socket_options_t &options) {
           run_one_way_batch (
-            batch,
+            batch, receiver, options.rcvtimeo,
             [&] (zlink_msg_t *payload) {
                 return perf_zlink_send_rid_measurement_parts (sender, &receiver_id, payload,
                                                              ZLINK_SEND_FLAGS_NONE);

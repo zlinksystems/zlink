@@ -50,6 +50,11 @@ PATTERN_TO_BINARY = {
 
 SINGLE_RECV_MODE = "recv"
 
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3. Matches the C benchmark constant.
+SINGLE_WARMUP_MS = 1000
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS (#6755).
+SINGLE_WS_TO_INPROC_COOLDOWN_MS = 30000
+
 DEFAULT_MSG_SIZES_STANDARD = [64, 256, 1024, 4096, 16384, 65536]
 DEFAULT_MSG_SIZES_STREAM = [64, 256, 1024, 65536]
 DEFAULT_SOCKET_TRANSPORTS = ["tcp", "tls", "ws", "wss", "inproc"]
@@ -958,7 +963,7 @@ def build_single_option_items(
         ("sndtimeo_ms", str(sndtimeo_ms)),
         ("rcvtimeo_ms", str(rcvtimeo_ms)),
         ("batch", env_get("PERF_SINGLE_BATCH") or "size-based"),
-        ("warmup_ms", "1000"),
+        ("warmup_ms", str(SINGLE_WARMUP_MS)),
         ("pin_cpu", str(int(args.pin_cpu))),
         ("patterns", ",".join(patterns)),
         ("transports", ",".join(unique_transports) if unique_transports else "none"),
@@ -1026,9 +1031,13 @@ def print_meta_lines(items: List[Tuple[str, str]]) -> None:
 
 def positive_batch(value: str) -> int:
     digits = value.lstrip("0")
-    if not digits.isascii() or not digits.isdecimal() or len(digits) > 7 or int(digits) > 1048576:
-        raise argparse.ArgumentTypeError("batch must be in 1-1048576")
-    return int(digits)
+    if not digits.isascii() or not digits.isdecimal():
+        raise argparse.ArgumentTypeError("batch must be a positive integer")
+    try:
+        return int(digits)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from error
+
 
 
 def parse_args() -> argparse.Namespace:
@@ -1040,10 +1049,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--duration", type=int, default=None)
     parser.add_argument(
         "--batch", type=positive_batch, default=env_get("PERF_SINGLE_BATCH") or None,
-        help="override the batch (1–1048576, also PERF_SINGLE_BATCH). One-way defaults to "
-             "min(1024, max(1, floor(4 MiB / size))). REQREP defaults by size in bytes "
-             "(64/256/1024: 1024, 4096: 466, 16384: 7, 65536: 1). "
-             "The report shows the applied batch per case.",
+        help="positive diagnostic batch size (also PERF_SINGLE_BATCH). "
+             "Defaults: doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3. "
+             "The report shows the applied batch per case. "
+             "See §7.1 for transport cooldown.",
     )
     parser.add_argument("--build-dir", default="")
     parser.add_argument("--pin-cpu", action="store_true")
@@ -1433,14 +1442,13 @@ def main() -> int:
             done_line = f"    Testing {transport}: Done"
             print(done_line)
             table_lines.append(done_line)
-            if transport_transition_ms > 0 and has_next_transport:
+            cooldown_ms = 0
+            if has_next_transport:
                 cooldown_ms = transport_transition_ms
                 next_transport = transports[transport_idx + 1]
                 if next_transport == "inproc" and transport in ("ws", "wss"):
-                    # `inproc` is the most sensitive follow-up transport after
-                    # websocket teardown; give it a longer settle window so the
-                    # broad single matrix does not inherit a stale websocket tail.
-                    cooldown_ms = max(cooldown_ms, 30000)
+                    cooldown_ms = max(cooldown_ms, SINGLE_WS_TO_INPROC_COOLDOWN_MS)
+            if cooldown_ms > 0:
                 cooldown_line = f"    [transport cooldown {cooldown_ms}ms]"
                 print(cooldown_line)
                 table_lines.append(cooldown_line)

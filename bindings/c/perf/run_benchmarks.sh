@@ -227,10 +227,9 @@ Options:
   --results-tag NAME          Optional tag in saved result filename.
   --runs N                    Iterations per pattern/transport/size (default: 1).
   --duration N                Override single duration seconds (default: 5).
-  --batch N                   Diagnostic batch size (1-1048576, also PERF_SINGLE_BATCH).
-                              One-way default: min(1024, max(1, floor(4 MiB / size))).
-                              REQREP defaults by size in bytes: 64/256/1024 -> 1024,
-                              4096 -> 466, 16384 -> 7, 65536 -> 1.
+  --batch N                   Positive diagnostic batch size (also PERF_SINGLE_BATCH).
+                              Defaults: doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+                              Transport cooldown: see §7.1 of the same policy.
                               The report shows the applied batch per case.
   --hwm BYTES                 Debug-only PERF_SINGLE_HWM byte override (default: 0).
                              Requires PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1.

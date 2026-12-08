@@ -198,17 +198,16 @@ class RunComparisonPolicyTests(unittest.TestCase):
             with patch.object(sys, "argv", ["run_comparison.py", "--batch", "7"]):
                 self.assertEqual(RC.parse_args().batch, 7)
                 self.assertEqual(os.environ["PERF_SINGLE_BATCH"], "7")
-            for invalid in ("0", "1048577", "+2", " 2"):
+            for invalid in ("0", "+2", " 2"):
                 with self.subTest(invalid=invalid):
                     with patch.object(sys, "argv", ["run_comparison.py", "--batch", invalid]):
                         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                             RC.parse_args()
-            with patch.object(sys, "argv", ["run_comparison.py", "--batch", "1048576"]):
-                self.assertEqual(RC.parse_args().batch, 1048576)
+            with patch.object(sys, "argv", ["run_comparison.py", "--batch", "1048577"]):
+                self.assertEqual(RC.parse_args().batch, 1048577)
         with EnvPatch({"PERF_SINGLE_BATCH": "1048577"}):
             with patch.object(sys, "argv", ["run_comparison.py"]):
-                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                    RC.parse_args()
+                self.assertEqual(RC.parse_args().batch, 1048577)
 
     def test_msg_sizes_reject_leading_sign_and_whitespace(self):
         for invalid in ("+64", " 64", "64, 256"):
@@ -659,7 +658,7 @@ class RunComparisonPolicyTests(unittest.TestCase):
                     "recv": "recv",
                 },
             )()
-            os.environ["PERF_TRANSPORT_TRANSITION_MS"] = "23"
+            os.environ["PERF_TRANSPORT_TRANSITION_MS"] = "0"
             RC.run_single_test = lambda build_dir, current_lib_dir, binary_name, lib_name, pattern, transport, size, timeout_sec, pin_cpu: (
                 RC.RunOutcome(
                     status="success",
