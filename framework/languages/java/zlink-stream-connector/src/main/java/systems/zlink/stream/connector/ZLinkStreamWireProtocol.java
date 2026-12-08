@@ -230,8 +230,8 @@ final class ZLinkStreamWireProtocol {
         long bodyLength = headerLength + Integer.toUnsignedLong(payloadLength);
         if (bodyLength > Integer.MAX_VALUE) {
             throw ZLinkStreamException.of(
-                    ZLinkStreamErrorCode.FRAME_TOO_LARGE,
-                    "frame body length exceeds supported size");
+                    ZLinkStreamErrorCode.FRAME_DECODE_FAILED,
+                    "frame body length exceeds the range of Java buffers");
         }
         return (int) bodyLength;
     }

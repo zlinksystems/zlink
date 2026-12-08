@@ -122,7 +122,7 @@ final class ZLinkStreamWireProtocolTest {
     @Test
     void frameProtocol_rejectsBodyLengthThatCannotFitInAnInt() {
         assertEquals(
-                ZLinkStreamErrorCode.FRAME_TOO_LARGE,
+                ZLinkStreamErrorCode.FRAME_DECODE_FAILED,
                 assertThrows(
                                 ZLinkStreamException.class,
                                 () -> ZLinkStreamWireProtocol.checkedBodyLength(1, Integer.MAX_VALUE))

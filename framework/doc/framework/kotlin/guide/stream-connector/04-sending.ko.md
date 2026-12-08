@@ -142,14 +142,15 @@ Protobuf는 선택 package가 구현을 제공한다.
 
 이미 encode된 bytes를 그대로 보내야 하는 연동에서는 payload가 지정한 codec 번호를 그대로 사용한다.
 
-## 7. 크기 한도
+## 7. 메시지 크기
 
-송신 payload가 한도를 넘으면 **transport에 쓰기 전에** `validationFailed`로 실패한다. 연결은
-그대로 유지되므로 그 호출만 실패하고 다른 packet은 영향을 받지 않는다. 압축을 지정한 송신은 압축한 결과를 한도와
-비교한다.
+connector는 메시지 한 건의 크기에 한도를 두지 않는다. client가 서버의 `MaxMessageSize`를 넘는
+메시지를 보내면 서버는 메시지를 받지 않고 연결을 끊는다. connector는 이를 연결 종료로 관찰한다.
+[STREAM session](../../../common/spec/server/04-session/01-stream-session.ko.md)
 
-64KB보다 큰 payload를 정상적으로 주고받아야 하면 [Connector 옵션](03-connector-options.ko.md)에서
-송신 한도를 명시적으로 키운다.
+공통 계약에서 UDP transport는 신뢰 메시지에 64 KiB, 비신뢰 메시지에 header와 payload를 합쳐
+890 bytes의 한도를 둔다. 이 한도를 넘으면 transport에 쓰기 전에 `ValidationFailed`로 실패하고
+연결은 유지된다. [공통 connector 스펙 §4.7](../../../common/spec/stream-connector/32-stream-connector.ko.md)
 
 ## 8. 다음 장
 
