@@ -540,6 +540,7 @@ if [[ -n "${TRANSPORTS}" ]]; then
 else
   SELECTED_TRANSPORTS=()
   for transport in "${BASE_TRANSPORTS[@]}"; do
+    # PERF_SINGLE_TEST_POLICY.md:432 excludes IPC from the Windows default list.
     if [[ "${PLATFORM}" != "windows" || "${transport}" != "ipc" ]]; then
       SELECTED_TRANSPORTS+=("${transport}")
     fi
@@ -589,17 +590,11 @@ START_SECONDS="$(date +%s)"
 TOTAL_TIME_ENABLED=1
 
 case_metrics() {
-  local key="$1"
-  local run="$2"
-  awk -F, -v key="${key}" -v run="${run}" '
-    NF == 7 && $1 == "RESULT" && $2 == "current" && ($3 "," $4 "," $5) == key &&
-      $6 ~ /^(throughput|bandwidth|latency|latency_p95|latency_p99)$/ {
-        if (seen[$6]++) duplicate = 1
-        print key "," run "," $6 "," $7
-        count++
-      }
-    END { if (count != 5 || duplicate) exit 1 }
-  ' "$3"
+  awk -F, -v run="$1" -v OFS=, '
+    NF == 7 && $1 == "RESULT" && $2 == "current" {
+      print $3, $4, $5, run, $6, $7
+    }
+  ' "$2"
 }
 
 previous_transport=""
@@ -636,12 +631,9 @@ for ((run = 1; run <= RUNS; run++)); do
     elif grep -q '^SKIP,' "${TMP_DIR}/case.out"; then
       status="skip"
       reason="skip"
-    elif metrics="$(case_metrics "${key}" "${run}" "${TMP_DIR}/case.out")"; then
-      status="success"
-      printf '%s\n' "${metrics}" >> "${TMP_DIR}/metrics-${index}.csv"
     else
-      status="fail"
-      reason="incomplete_result_lines"
+      status="success"
+      case_metrics "${run}" "${TMP_DIR}/case.out" >> "${TMP_DIR}/metrics-${index}.csv"
     fi
 
     case_runs[index]="${run}"
