@@ -1,5 +1,6 @@
 import argparse
 import csv
+import json
 import math
 import os
 import platform
@@ -8,6 +9,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from datetime import datetime
+from pathlib import Path
 
 # Go and Rust load this renderer by file path, so its own directory is not on
 # sys.path; resolve the sibling perf_metrics module from here.
@@ -16,7 +18,6 @@ if _PERF_DIR not in sys.path:
     sys.path.insert(0, _PERF_DIR)
 
 from perf_metrics import resolve_multi_latency_duration  # noqa: E402
-
 
 METRIC_ORDER = {
     "bandwidth": 0,
@@ -42,6 +43,8 @@ SINGLE_TABLE_HEADER_LINES = (
     "| Size     |       Throughput |    Bandwidth |  Lat.Mean(ms) |   Lat.P95(ms) |   Lat.P99(ms) |",
     "|----------|------------------|--------------|--------------|--------------|--------------|",
 )
+
+SINGLE_SOCKET_ROLES = ("sender", "receiver")
 
 MULTI_TABLE_HEADER_LINES = (
     "| Size     |         Throughput |      Bandwidth |  Lat.Mean(ms) |   Lat.P95(ms) |   Lat.P99(ms) |",
@@ -90,68 +93,51 @@ def load_auto_hwm_detail_rows(path):
     return rows
 
 
-def single_auto_hwm_detail_lines(patterns, msg_sizes, rows=None):
-    rows = rows or []
-    yield "## Auto-HWM Detail"
-    for pattern in patterns:
-        yield f"- pattern: {pattern}"
-        yield (
-            "| Size(B) | Component | Owner | Socket | Type | Role | SNDHWM | RCVHWM | "
-            "SNDBUF(KB) | RCVBUF(KB) | Slots |"
-        )
-        yield (
-            "|---------|-----------|-------|--------|------|------|--------|--------|"
-            "-----------|-----------|-------|"
-        )
-        display_rows = []
-        seen = set()
-        for row in rows:
-            if row.get("pattern", "").upper() != pattern.upper():
+def single_socket_option_lines(rows=(), *, allow_manual_socket_overrides=False):
+    yield "## Socket Options"
+    yield ""
+    if allow_manual_socket_overrides:
+        yield "- diagnostic: manual socket overrides allowed"
+        yield ""
+    yield "| Pattern | Transport | Size(B) | Run | Role | SNDHWM | RCVHWM | Batch |"
+    yield "| --- | --- | --- | --- | --- | --- | --- | --- |"
+    for row in rows:
+        cells = (cell.replace("\\", "\\\\").replace("|", r"\|") for cell in row[:4] + row[5:])
+        yield "| " + " | ".join(cells) + " |"
+
+
+def _read_single_socket_options(path, *, allow_manual_socket_overrides):
+    socket_rows = []
+    observed = defaultdict(set)
+    failures = defaultdict(list)
+    with open(path, newline="", encoding="utf-8") as fh:
+        reader = csv.reader(fh)
+        for row in reader:
+            if not row or (len(row) == 1 and not row[0].strip()):
                 continue
-            display = dict(row)
-            display["sndbuf_kb"] = auto_hwm_bytes_to_kb_display(row.get("effective_sndbuf", ""))
-            display["rcvbuf_kb"] = auto_hwm_bytes_to_kb_display(row.get("effective_rcvbuf", ""))
-            key = (
-                display.get("msg_size", ""),
-                display.get("component", ""),
-                display.get("owner", ""),
-                display.get("socket", ""),
-                display.get("socket_type", ""),
-                display.get("role", ""),
-                display.get("sndhwm", ""),
-                display.get("rcvhwm", ""),
-                display.get("sndbuf_kb", ""),
-                display.get("rcvbuf_kb", ""),
-                display.get("socket_message_slots", ""),
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            display_rows.append(display)
-        display_rows.sort(
-            key=lambda row: (
-                int(row.get("msg_size", "0") or "0"),
-                row.get("component", ""),
-                row.get("owner", ""),
-                row.get("socket", ""),
-            )
-        )
-        if display_rows:
-            for row in display_rows:
-                yield (
-                    f"| {row.get('msg_size', '?')} | {row.get('component', '?')} | "
-                    f"{row.get('owner', '?')} | {row.get('socket', '?')} | "
-                    f"{row.get('socket_type', '?')} | {row.get('role', '?')} | "
-                    f"{row.get('sndhwm', '?')} | {row.get('rcvhwm', '?')} | "
-                    f"{row.get('sndbuf_kb', '?')} | {row.get('rcvbuf_kb', '?')} | "
-                    f"{row.get('socket_message_slots', '?')} |"
+            location = f"{path}:{reader.line_num}"
+            if len(row) != 9 or row[4] != "SOCKET_OPTIONS":
+                raise ValueError(f"{location}: invalid SOCKET_OPTIONS row")
+            pattern, transport, size, run, _, role, sndhwm, rcvhwm, _ = row
+            try:
+                size_value, run_value, send_hwm, recv_hwm = map(int, (size, run, sndhwm, rcvhwm))
+            except ValueError as exc:
+                raise ValueError(f"{location}: size, run, SNDHWM and RCVHWM must be integers") from exc
+            if run_value < 1 or role not in SINGLE_SOCKET_ROLES:
+                raise ValueError(f"{location}: expected a positive run and sender or receiver role")
+            key = (pattern, transport, size_value)
+            observed[key].add((run_value, role))
+            if (send_hwm or recv_hwm) and not allow_manual_socket_overrides:
+                failures[key].append(
+                    f"run {run_value}, {role}: nonzero HWM (SNDHWM={sndhwm}, RCVHWM={rcvhwm})"
                 )
-            continue
-        for msg_size in msg_sizes:
-            yield (
-                f"| {msg_size} | unavailable | binding | n/a | n/a | n/a | "
-                "n/a | n/a | n/a | n/a | n/a |"
-            )
+            socket_rows.append(row)
+    return socket_rows, observed, failures
+
+
+def single_auto_hwm_detail_lines(patterns, msg_sizes, rows=None):
+    # The existing Python single runner still calls this entry point.
+    return single_socket_option_lines()
 
 
 def multi_auto_hwm_lines(pattern, msg_sizes, rows=None):
@@ -266,6 +252,11 @@ def _read_metric_case_files(metrics_path, cases_path):
             except ValueError:
                 rows[key][metric].append(math.nan)
 
+    _add_case_rows(cases_path, cases, patterns, pattern_transports, pattern_sizes)
+    return rows, cases, patterns, pattern_transports, pattern_sizes
+
+
+def _add_case_rows(cases_path, cases, patterns, pattern_transports, pattern_sizes):
     with open(cases_path, newline="", encoding="utf-8") as fh:
         reader = csv.reader(fh)
         for pattern, transport, size, status, reason in reader:
@@ -277,10 +268,55 @@ def _read_metric_case_files(metrics_path, cases_path):
                 pattern_transports[pattern].append(transport)
             if size not in pattern_sizes[pattern]:
                 pattern_sizes[pattern].append(size)
-
     for pattern in pattern_sizes:
         pattern_sizes[pattern].sort()
-    return rows, cases, patterns, pattern_transports, pattern_sizes
+
+
+def _read_single_metrics(metrics_path, cases, runs):
+    """Read single metrics with value checks; return (rows, value failures per case).
+
+    A value that is not finite and positive is a failure of that case (the runner
+    produced a bad measurement). A metric name outside REQUIRED_METRICS, a duplicate
+    (case, run, metric) row, a run outside 1..runs, or a case missing from the case
+    file is malformed input.
+    """
+    rows = defaultdict(lambda: defaultdict(list))
+    failures = defaultdict(list)
+    seen = set()
+    with open(metrics_path, newline="", encoding="utf-8") as fh:
+        reader = csv.reader(fh)
+        for row in reader:
+            if not row:
+                continue
+            location = f"{metrics_path}:{reader.line_num}"
+            if len(row) != 6:
+                raise ValueError(f"{location}: expected 6 fields")
+            pattern, transport, size_text, run_text, metric, value = row
+            try:
+                size = int(size_text)
+                run = int(run_text)
+            except ValueError as exc:
+                raise ValueError(f"{location}: size and run must be integers") from exc
+            key = (pattern, transport, size)
+            if metric not in REQUIRED_METRICS:
+                raise ValueError(f"{location}: unknown metric {metric}")
+            if key not in cases:
+                raise ValueError(f"{location}: {pattern},{transport},{size} has no case row")
+            if not 1 <= run <= runs:
+                raise ValueError(f"{location}: run {run} outside 1..{runs}")
+            if (key, run, metric) in seen:
+                raise ValueError(f"{location}: duplicate {metric} for run {run}")
+            seen.add((key, run, metric))
+            try:
+                number = float(value)
+            except ValueError:
+                number = math.nan
+            if not math.isfinite(number) or number <= 0:
+                failures[key].append(f"run {run}: invalid {metric} value {value!r}")
+                # Keep the run position; the case already fails on this reason.
+                number = math.nan
+            rows[key][metric].append(number)
+    return rows, failures
 
 
 def _parse_metric_value(value):
@@ -374,53 +410,167 @@ def _multi_case_row(pattern, size, metric_values):
 
 
 def _single_effective_options(args, section):
-    lines = [
+    hwm = args.hwm or "0"
+    buf = args.buf or "-1"
+    return [
         f"## Effective Options ({section})",
         f"- lang: {args.lang}",
         "- suite: single",
         f"- runs: {args.runs}",
         f"- duration_seconds: {args.duration}",
-        "- timeout_seconds: 30",
+        f"- timeout_seconds: {args.timeout_seconds}",
         f"- io_threads: {args.io_threads or '1'}",
-        f"- hwm: {args.hwm or 'auto-hwm'}",
-        f"- sndhwm: {args.send_hwm or args.hwm or 'auto-hwm'}",
-        f"- rcvhwm: {args.recv_hwm or args.hwm or 'auto-hwm'}",
-        "- sndbuf: -1",
-        "- rcvbuf: -1",
+        f"- hwm: {hwm}",
+        f"- sndhwm: {args.send_hwm or hwm}",
+        f"- rcvhwm: {args.recv_hwm or hwm}",
+        f"- sndbuf: {args.sndbuf or buf}",
+        f"- rcvbuf: {args.rcvbuf or buf}",
         f"- sndtimeo_ms: {args.sndtimeo_ms}",
         f"- rcvtimeo_ms: {args.rcvtimeo_ms}",
-        "- ctx_auto_hwm_enable: core-default",
-        "- ctx_auto_hwm_profile: balanced",
+        f"- pubsub_rcvtimeo_ms: {args.pubsub_rcvtimeo_ms}",
+        f"- batch: {args.batch or '§1.1.3'}",
+        f"- warmup_ms: {args.warmup_ms}",
+        f"- pin_cpu: {args.pin_cpu or '0'}",
         f"- patterns: {args.patterns}",
         f"- transports: {args.transports}",
         f"- msg_sizes: {args.msg_sizes}",
     ]
-    if section == "result":
-        lines.append("")
-    return lines
+
+
+def resolve_core_runtime_meta(path) -> tuple[str, str]:
+    """Read the build type and source revision for the selected Core runtime."""
+    unknown = "unknown"
+    try:
+        runtime = Path(path).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return unknown, unknown
+    is_directory = runtime.is_dir()
+    runtime_dir = runtime if is_directory else runtime.parent
+    build_types = {kind.upper(): kind for kind in ("Debug", "Release", "RelWithDebInfo", "MinSizeRel")}
+    build_type = unknown
+    ancestors = (runtime_dir, *runtime_dir.parents)
+    workspace_core = next(
+        (directory for directory in ancestors
+         if directory.name == "core" and (directory.parent / ".git").exists()),
+        None,
+    )
+    source_dir = workspace_core
+
+    for directory in ancestors:
+        manifest = directory / "share" / "zlink" / "core-package-provenance.json"
+        if manifest.is_file():
+            revision = unknown
+            try:
+                source = json.loads(manifest.read_text(encoding="utf-8"))["source"]
+                recorded = source["revision"]
+                if isinstance(recorded, str):
+                    revision = recorded.strip() or unknown
+                # The package records whether its source tree had local changes.
+                if revision != unknown and source.get("dirty") is True:
+                    revision = f"{revision}-dirty"
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+
+            configurations = set()
+            for export_dir in (directory / "lib" / "cmake" / "zlink", directory / "CMake"):
+                for targets in export_dir.glob("zlinkTargets-*.cmake"):
+                    try:
+                        contents = targets.read_text(encoding="utf-8")
+                        for config, location in re.findall(
+                            r'\bIMPORTED_LOCATION_(\w+) "\$\{_IMPORT_PREFIX\}/([^"]+)"', contents
+                        ):
+                            installed_runtime = (directory / location).resolve()
+                            if is_directory and installed_runtime.suffix in (".a", ".lib"):
+                                continue
+                            selected = installed_runtime.parent if is_directory else installed_runtime
+                            if selected == runtime:
+                                configurations.add(config)
+                    except (OSError, UnicodeError, RuntimeError):
+                        continue
+            if len(configurations) == 1:
+                config = configurations.pop()
+                if config != "NOCONFIG":
+                    build_type = build_types.get(config, config)
+            elif not configurations and runtime_dir.parent in (directory / "bin", directory / "lib"):
+                build_type = build_types.get(runtime_dir.name.upper(), unknown)
+            return build_type, revision
+
+        cache = directory / "CMakeCache.txt"
+        if cache.is_file():
+            try:
+                contents = cache.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                contents = ""
+            values = dict(re.findall(
+                r"^(CMAKE_BUILD_TYPE|CMAKE_HOME_DIRECTORY):[^=]+=(.*)$", contents, re.MULTILINE
+            ))
+            build_type = values.get("CMAKE_BUILD_TYPE", "").strip() or unknown
+            cmake_source = values.get("CMAKE_HOME_DIRECTORY", "").strip()
+            if cmake_source and Path(cmake_source).is_dir():
+                source_dir = Path(cmake_source)
+            break
+        if directory == workspace_core:
+            break
+
+    if source_dir is None:
+        return build_type, unknown
+
+    git = ["git", "--no-optional-locks", "-C", str(source_dir)]
+    try:
+        repo = subprocess.check_output(
+            [*git, "rev-parse", "--show-toplevel"], text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+        git = ["git", "--no-optional-locks", "-C", repo]
+        revision = subprocess.check_output(
+            [*git, "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+        dirty = subprocess.check_output(
+            [*git, "status", "--porcelain", "--", "core"], text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return build_type, unknown
+    revision = f"{revision}-dirty" if revision and dirty else revision
+    return build_type, revision or unknown
 
 
 def render_single_report(args):
-    rows, cases, patterns, pattern_transports, pattern_sizes = _read_metric_case_files(
-        args.metrics, args.cases
-    )
+    # Single reads the plan from the case file only; metrics are read once below.
+    cases, patterns = {}, []
+    pattern_transports, pattern_sizes = defaultdict(list), defaultdict(list)
+    _add_case_rows(args.cases, cases, patterns, pattern_transports, pattern_sizes)
+    if not cases:
+        raise ValueError(f"{args.cases}: empty case input")
+    cases = {key: (status.strip().lower(), reason) for key, (status, reason) in cases.items()}
     runs = int(args.runs)
+    if runs < 1:
+        raise ValueError("--runs must be positive")
+    socket_rows, observed_sockets, socket_failures = _read_single_socket_options(
+        args.socket_options,
+        allow_manual_socket_overrides=args.allow_manual_socket_overrides,
+    )
+    rows, value_failures = _read_single_metrics(args.metrics, cases, runs)
+    for key, reasons in value_failures.items():
+        socket_failures.setdefault(key, []).extend(reasons)
     expected = 0
     actual = 0
     lines = []
     result_lines = []
-    failures = []
+    failures = {}
 
+    if str(args.core_runtime).strip().lower() in ("", "unknown"):
+        raise ValueError("--core-runtime must name the Core runtime file or directory")
+    build_type, core_revision = resolve_core_runtime_meta(args.core_runtime)
     lines.extend(
         [
             f"META,os,{platform.system()} {platform.release()}",
             f"META,cpu,{_cpu_name()}",
             f"META,cores,{os.cpu_count() or 0}",
-            "META,build,Release",
+            f"META,build,{build_type}",
             f"META,commit,{_git_commit()}",
             f"META,core_source,{os.environ.get('PERF_CORE_SOURCE', 'unknown')}",
             f"META,core_version,{os.environ.get('PERF_CORE_VERSION', 'unknown')}",
-            f"META,core_runtime,{os.environ.get('PERF_CORE_RUNTIME', 'unknown')}",
+            f"META,core_revision,{core_revision}",
+            f"META,core_runtime,{args.core_runtime}",
             f"META,timestamp,{datetime.now().astimezone().isoformat(timespec='seconds')}",
             f"META,runs,{runs}",
             "",
@@ -448,6 +598,9 @@ def render_single_report(args):
                                 "UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |"
                             )
                             continue
+                        if status == "skip":
+                            lines.append(f"        | {size}B | SKIP | SKIP | SKIP | SKIP | SKIP |")
+                            continue
                         metric_values = {
                             metric: _metric_value_for_run(rows, key, metric, run_index)
                             for metric in REQUIRED_METRICS
@@ -462,21 +615,35 @@ def render_single_report(args):
             for size in pattern_sizes[pattern]:
                 key = (pattern, transport, size)
                 status, reason = cases.get(key, ("fail", "missing_case_status"))
-                if status == "unsupported":
+                failure_reasons = socket_failures.pop(key, [])
+                if status == "unsupported" and not failure_reasons:
                     lines.append(
                         f"      | {size}B | UNSUPPORTED | UNSUPPORTED | "
                         "UNSUPPORTED | UNSUPPORTED | UNSUPPORTED |"
                     )
                     continue
+                if status == "skip" and not failure_reasons:
+                    lines.append(f"      | {size}B | SKIP | SKIP | SKIP | SKIP | SKIP |")
+                    continue
                 expected += len(REQUIRED_METRICS)
-                metric_values = {
-                    metric: _median(rows[key].get(metric, [])) for metric in REQUIRED_METRICS
-                }
-                complete_case = all(
-                    len(rows[key].get(metric, [])) == runs for metric in REQUIRED_METRICS
-                )
+                if all(len(rows[key].get(metric, [])) == runs for metric in REQUIRED_METRICS):
+                    observed = observed_sockets.get(key, ())
+                    missing = [
+                        f"run {run}, {role}"
+                        for run in range(1, runs + 1)
+                        for role in SINGLE_SOCKET_ROLES
+                        if (run, role) not in observed
+                    ]
+                    if missing:
+                        failure_reasons.append("missing SOCKET_OPTIONS for " + "; ".join(missing))
+                else:
+                    failure_reasons.append(reason or "missing_result_lines")
+                complete_case = not failure_reasons
                 if complete_case:
                     actual += len(REQUIRED_METRICS)
+                    metric_values = {
+                        metric: _median(rows[key].get(metric, [])) for metric in REQUIRED_METRICS
+                    }
                     lines.append(_single_case_row(pattern, size, metric_values))
                     for metric in REQUIRED_METRICS:
                         result_lines.append(
@@ -484,30 +651,40 @@ def render_single_report(args):
                         )
                 else:
                     lines.append(f"      | {size}B | FAIL | FAIL | FAIL | FAIL | FAIL |")
-                    failures.append(
-                        f"{pattern} current {transport} {size}B: {reason or 'missing_result_lines'}"
-                    )
+                    failures[key] = failure_reasons
             lines.append(f"    Testing {transport}: Done")
         lines.append("")
 
+    # A socket-only combination can still have a policy violation.
+    expected += len(socket_failures) * len(REQUIRED_METRICS)
+    failures.update(socket_failures)
     if failures:
         lines.extend(["## Failures"])
-        lines.extend(f"- {failure}" for failure in failures)
+        for (pattern, transport, size), reasons in failures.items():
+            lines.append(f"- {pattern} current {transport} {size}B: " + "; ".join(reasons))
         lines.append("")
-    lines.extend(single_auto_hwm_detail_lines(patterns, parse_csv(args.msg_sizes)))
+    lines.extend(single_socket_option_lines(
+        socket_rows, allow_manual_socket_overrides=args.allow_manual_socket_overrides
+    ))
     lines.append("")
     lines.extend(_single_effective_options(args, "result"))
+    lines.append("")
     if result_lines:
         lines.append("## Result Data")
         lines.extend(result_lines)
+    # A run passes only when every expected case completed and at least one case was
+    # measured (all-skip or all-unsupported is a failure), doc/perf/PERF_POLICY.md smoke rule.
+    complete = expected == actual and actual > 0
+    status = "complete" if complete else "partial"
     lines.extend(["", "## Completion"])
-    lines.append(f"- status: {'complete' if expected == actual else 'partial'}")
+    lines.append(f"- status: {status}")
     lines.append(f"- expected_result_lines: {expected}")
     lines.append(f"- actual_result_lines: {actual}")
-    status = "complete" if expected == actual else "partial"
+    if actual == 0:
+        lines.append("- reason: no measured case")
     lines.extend(["", f"Saved result file: {args.report} (status={status})"])
     _write_report(lines, args.report, args.output)
-    return 0 if expected == actual else 1
+    return 0 if complete else 1
 
 
 def _cpu_name():
@@ -929,14 +1106,31 @@ def add_common_report_args(parser):
     parser.add_argument("--fail-fast", default="0")
 
 
+def _add_single_socket_options_args(parser):
+    parser.add_argument(
+        "--socket-options",
+        required=True,
+        help="CSV rows as pattern,transport,msg_size,run,SOCKET_OPTIONS,role,sndhwm,rcvhwm,batch",
+    )
+    parser.add_argument(
+        "--allow-manual-socket-overrides",
+        action="store_true",
+        help="Allow nonzero HWM and mark the output as diagnostic",
+    )
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    single = subparsers.add_parser("single-auto-hwm")
-    single.add_argument("--patterns", required=True)
-    single.add_argument("--msg-sizes", required=True)
-    single.add_argument("--raw-results", default="")
+    single_sockets = subparsers.add_parser("single-socket-options")
+    _add_single_socket_options_args(single_sockets)
+
+    # The existing Go single runner still invokes this command.
+    legacy_single = subparsers.add_parser("single-auto-hwm")
+    legacy_single.add_argument("--patterns", required=True)
+    legacy_single.add_argument("--msg-sizes", required=True)
+    legacy_single.add_argument("--raw-results", default="")
 
     multi = subparsers.add_parser("multi-auto-hwm")
     multi.add_argument("--pattern", required=True)
@@ -974,6 +1168,18 @@ def main(argv=None):
     render_single = subparsers.add_parser("render-single")
     add_common_report_args(render_single)
     render_single.add_argument("--io-threads", default="")
+    render_single.add_argument("--batch", default="")
+    render_single.add_argument("--buf", default="")
+    render_single.add_argument("--sndbuf", default="")
+    render_single.add_argument("--rcvbuf", default="")
+    render_single.add_argument("--warmup-ms", type=int, required=True)
+    # The runner computes the case timeout from the policy formula; the renderer only shows it.
+    render_single.add_argument("--timeout-seconds", type=int, required=True)
+    render_single.add_argument(
+        "--core-runtime", required=True, help="linked Core library or its directory"
+    )
+    render_single.add_argument("--pubsub-rcvtimeo-ms", type=int, required=True)
+    _add_single_socket_options_args(render_single)
 
     render_multi = subparsers.add_parser("render-multi")
     add_common_report_args(render_multi)
@@ -989,12 +1195,26 @@ def main(argv=None):
 
     args = parser.parse_args(argv)
     if args.command == "single-auto-hwm":
-        for line in single_auto_hwm_detail_lines(
-            parse_csv(args.patterns),
-            parse_csv(args.msg_sizes),
-            load_auto_hwm_detail_rows(args.raw_results),
-        ):
-            print(line)
+        print("\n".join(single_auto_hwm_detail_lines(args.patterns, args.msg_sizes)))
+        return
+    if args.command == "single-socket-options":
+        try:
+            socket_rows, _, failures = _read_single_socket_options(
+                args.socket_options,
+                allow_manual_socket_overrides=args.allow_manual_socket_overrides,
+            )
+            if not socket_rows:
+                raise ValueError(f"{args.socket_options}: empty SOCKET_OPTIONS input")
+            if failures:
+                (pattern, transport, size), reasons = next(iter(failures.items()))
+                raise ValueError(f"{args.socket_options}: {pattern},{transport},{size}, {reasons[0]}")
+            lines = "\n".join(single_socket_option_lines(
+                socket_rows,
+                allow_manual_socket_overrides=args.allow_manual_socket_overrides,
+            ))
+        except (ValueError, OSError, csv.Error) as exc:
+            parser.error(str(exc))
+        print(lines)
         return
     if args.command == "multi-auto-hwm":
         for line in multi_auto_hwm_lines(args.pattern, parse_csv(args.msg_sizes)):
@@ -1019,7 +1239,10 @@ def main(argv=None):
     if args.command == "render-log-tables":
         raise SystemExit(render_log_tables(args))
     if args.command == "render-single":
-        raise SystemExit(render_single_report(args))
+        try:
+            raise SystemExit(render_single_report(args))
+        except (ValueError, OSError, csv.Error) as exc:
+            parser.error(str(exc))
     if args.command == "render-multi":
         raise SystemExit(render_multi_report(args))
 

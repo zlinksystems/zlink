@@ -154,7 +154,7 @@ expresses the end of a phase.
 
 | Item | Rule |
 |------|------|
-| Wait for the first message in a batch | Poller wait timeout **`-1`** or blocking recv |
+| Wait for the first message in a batch | Inside the active window, poller wait timeout **`-1`** or blocking recv. Every receive after the deadline, including the first receive of a batch, is bounded by `RCVTIMEO` |
 | After the active deadline | Do not start a new batch. Receive the rest of the in-progress batch and exit |
 | Exit signal | None. One thread drives both send and receive, so do not use a wire stop token, a `sender_done` flag, or a separate fd |
 
@@ -174,7 +174,7 @@ PUBSUB            = [ready] -> [post_ready_settle] -> [warmup] -> [active(durati
 | post-ready settle | bounded stabilization | PUBSUB only | `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` |
 | warmup | time-based, same batch loop, not counted | 1,000 ms (§1.1.3) | none (fixed) |
 | active | time-based, repeated batches | 5 seconds (§1.1.3) | `PERF_SINGLE_DURATION_SECONDS` |
-| batch finish | receive the remaining messages in the in-progress batch (complete them for REQREP) | all patterns | timeout bound from the `PERF_SINGLE_RCVTIMEO_MS` family |
+| batch finish | receive the remaining messages in the in-progress batch (complete them for REQREP). The bound is not renewed per receive: it is one cumulative budget that ends batch finish at `deadline + RCVTIMEO` | all patterns | timeout bound from the `PERF_SINGLE_RCVTIMEO_MS` family |
 
 ### 2.0.1 Fixed Handshake per Single Pattern
 
@@ -300,7 +300,9 @@ Write the following to the result file in order.
 1. `## Effective Options (start)` — Bulleted list (lang, suite, runs, patterns, transports, msg_sizes, pin_cpu)
 2. Execution logs and tables by pattern and transport
 3. `## Socket Options` — Socket SNDHWM and RCVHWM (both must be 0) and batch size N
-   actually applied by the benchmark process for each single pattern.
+   actually applied by the benchmark process for each single pattern. The benchmark prints one
+   `SOCKET_OPTIONS,<sender|receiver>,<sndhwm>,<rcvhwm>,<N>` line per socket to stderr, and the runner prefixes it
+   with `pattern,transport,size,run` (run counts from 1 for each combination) and passes it to the shared renderer (`bindings/python/perf/perf_report.py`).
 4. `## Effective Options (result)` — Bulleted list
 5. `## Result Data` — Include this section only when a combination succeeds. Include
    only `RESULT,current,...` lines for successful combinations. Exclude `UNSUPPORTED`,
@@ -463,7 +465,7 @@ diagnostic runs, not reference comparisons.
 |------|------|--------|
 | `PERF_SINGLE_DURATION_SECONDS` | Active window duration (seconds) | 5 |
 | `PERF_SINGLE_TIMEOUT_SECONDS` | Process timeout (seconds) | `max(30, duration*6+15)` |
-| `PERF_TRANSPORT_TRANSITION_MS` | Runner-level wait after switching transports and before starting the next case (ms). It keeps socket cleanup from the previous transport out of the next measurement and is outside the benchmark phases. Before an `inproc` case that follows `ws` or `wss`, wait at least 30,000 ms, so websocket teardown does not leak into `inproc`, the most sensitive follow-up transport (C reference `bindings/c/perf/single/run_comparison.py:1516-1521`) | 3000 (`ws`/`wss` → `inproc`: at least 30000) |
+| `PERF_TRANSPORT_TRANSITION_MS` | Runner-level wait after switching transports and before starting the next case (ms). It keeps socket cleanup from the previous transport out of the next measurement and is outside the benchmark phases. Before an `inproc` case that follows `ws` or `wss`, wait at least 30,000 ms, so websocket teardown does not leak into `inproc`, the most sensitive follow-up transport (C reference constant `SINGLE_WS_TO_INPROC_COOLDOWN_MS`) | 3000 (`ws`/`wss` → `inproc`: at least 30000) |
 
 ### 7.2 HWM and Timeout
 
@@ -476,9 +478,9 @@ diagnostic runs, not reference comparisons.
 | `PERF_SINGLE_SNDBUF` | Debug-only `SNDBUF` override | Disabled |
 | `PERF_SINGLE_RCVBUF` | Debug-only `RCVBUF` override | Disabled |
 | `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES` | Allows manual HWM/SNDBUF/RCVBUF overrides in the single runner | 0 |
-| `PERF_SINGLE_SNDTIMEO_MS` | Send timeout (ms) | 200 |
-| `PERF_SINGLE_RCVTIMEO_MS` | Receive timeout (ms) | 200 |
-| `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` | PUBSUB receive timeout (ms) | `PERF_SINGLE_RCVTIMEO_MS` |
+| `PERF_SINGLE_SNDTIMEO_MS` | Send timeout (ms). At least 1 (0 is a usage error) | 200 |
+| `PERF_SINGLE_RCVTIMEO_MS` | Receive timeout (ms). At least 1 (0 is a usage error) | 200 |
+| `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` | PUBSUB receive timeout (ms). At least 1 (0 is a usage error) | `PERF_SINGLE_RCVTIMEO_MS` |
 | `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` | PUBSUB post-ready settle (ms) | 1000 |
 | `PERF_SINGLE_LATENCY_SAMPLE_CAP` | Maximum number of samples kept for percentile calculation by implementations other than the C perf engine | 1,000,000 |
 | `PERF_SINGLE_PUBSUB_XPUB_NODROP` | Default `ZLINK_XPUB_NODROP` for PUBSUB | (per binary) |
