@@ -326,8 +326,14 @@ jobs:
       - name: Run the tutorial StreamClient receiving check
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
         working-directory: framework/languages/node/tutorial/StreamClient
+        # The tutorial pins the release version, which is not on npm until the
+        # release is published. Install the checkout packages instead.
         run: |
-          npm ci
+          pack_dir="$(mktemp -d)"
+          for package_dir in stream-wire stream-connector framework-codec-protobuf; do
+            npm pack --silent "../../packages/${package_dir}" --pack-destination "${pack_dir}" >/dev/null
+          done
+          npm install --no-save --no-audit --no-fund "${pack_dir}"/*.tgz
           npm run receiving:check
 
       # Packs every published workspace package and installs the tarballs into
