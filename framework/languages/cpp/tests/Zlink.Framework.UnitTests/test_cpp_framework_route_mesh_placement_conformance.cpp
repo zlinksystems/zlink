@@ -825,7 +825,7 @@ bool run_scenario (const nlohmann::json &lease, const nlohmann::json &scenario, 
         ok =
           ok
           && wait_for_route_status (
-            routes, mesh_name, [&] { return routes.snapshot (mesh_name).placement.is_available; },
+            routes, mesh_name, [&] { return routes.snapshot (mesh_name)->placement.is_available; },
             operation_timeout);
     }
 
@@ -979,22 +979,23 @@ bool run_scenario (const nlohmann::json &lease, const nlohmann::json &scenario, 
                    && status.placement.is_available == expected_available
                    && status.state == expected_state;
         };
-        fw::mesh_node_snapshot_t status;
+        std::shared_ptr<const fw::mesh_node_snapshot_t> status;
         wait_for_route_status (
           routes, mesh_name,
           [&] {
               status = routes.snapshot (mesh_name);
-              return matches (status);
+              return matches (*status);
           },
           operation_timeout);
-        if (!matches (status)) {
+        if (!matches (*status)) {
             std::fprintf (stderr,
                           "[placement] %s:%s actors=%u spots=%u available=%d reason=%s "
                           "degraded=%d\n",
-                          name.c_str (), mesh_name.c_str (), status.placement.active_actor_count,
-                          status.placement.active_spot_count, status.placement.is_available ? 1 : 0,
-                          reason_name (status.placement.unavailable_reason).c_str (),
-                          status.state == fw::topology_state_t::degraded ? 1 : 0);
+                          name.c_str (), mesh_name.c_str (), status->placement.active_actor_count,
+                          status->placement.active_spot_count,
+                          status->placement.is_available ? 1 : 0,
+                          reason_name (status->placement.unavailable_reason).c_str (),
+                          status->state == fw::topology_state_t::degraded ? 1 : 0);
             ok = false;
         }
     }
@@ -1038,7 +1039,7 @@ bool zero_weight_at_startup (const nlohmann::json &lease)
       routes, "zero",
       [&] {
           const auto status = routes.snapshot ("zero");
-          return status.state == fw::topology_state_t::ready && !status.placement.is_available;
+          return status->state == fw::topology_state_t::ready && !status->placement.is_available;
       },
       operation_timeout);
     auto created = services.get_required<fw::spot_manager_t> ()
@@ -1241,7 +1242,7 @@ bool concurrent_actor_creation (const nlohmann::json &lease)
     auto &routes = services.get_required<fw::route_mesh_runtime_t> ();
     if (!wait_for_route_status (
           routes, "conflict-recheck",
-          [&] { return routes.snapshot ("conflict-recheck").placement.is_available; },
+          [&] { return routes.snapshot ("conflict-recheck")->placement.is_available; },
           operation_timeout)) {
         stop_host (host);
         return false;
@@ -1301,7 +1302,7 @@ bool actor_reservation_deadline (const nlohmann::json &lease)
     auto &reader = services.get_required<fw::runtime::live_location_reader_t> ();
     if (!wait_for_route_status (
           routes, "reservation-deadline",
-          [&] { return routes.snapshot ("reservation-deadline").placement.is_available; },
+          [&] { return routes.snapshot ("reservation-deadline")->placement.is_available; },
           operation_timeout)) {
         stop_host (host);
         return false;

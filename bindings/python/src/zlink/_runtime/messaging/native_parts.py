@@ -71,3 +71,7 @@ def _materialize_native_parts(payload):
         _close_multipart(native_parts, initialized)
         raise
     return native_parts
+
+
+if _native_extension is not None:
+    _consume_submitted_messages = _native_extension.consume_submitted_messages

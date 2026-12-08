@@ -226,7 +226,9 @@ export class ServiceMaintenanceRuntime {
       }
       if (pending.size === 0) {
         await reportFailure();
-        if (!admitted) throw new Error('No relocation unit is ready to start.');
+        if (!admitted && (await this.lane.run(() => batch.length > 0))) {
+          throw new Error('No relocation unit is ready to start.');
+        }
       } else {
         await Promise.race(pending);
       }

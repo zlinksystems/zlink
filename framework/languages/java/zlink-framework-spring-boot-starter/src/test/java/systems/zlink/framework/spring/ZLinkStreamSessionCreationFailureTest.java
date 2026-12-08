@@ -311,7 +311,6 @@ final class ZLinkStreamSessionCreationFailureTest {
                             DEADLINE,
                             1,
                             DEADLINE,
-                            64 * 1024,
                             false,
                             DEADLINE,
                             DEADLINE,

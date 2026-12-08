@@ -68,3 +68,11 @@ if ! should_pause_merge_queue 'Framework Node'; then
   fail 'existing scheduled workflows must continue to pause the merge queue'
 fi
 printf 'PASS: existing scheduled workflows still pause the merge queue\n'
+
+[[ "$(build_issue_body 'Framework Node' 'u' 's' 'failure' '- unit' '')" == *$'\n\n예약 실행이 실패했습니다.'* ]] \
+  || fail 'a scheduled run must be described as a scheduled run'
+[[ "$(RUN_EVENT=push build_issue_body 'Framework C++ main verify' 'u' 's' 'failure' '- unit' '')" == *$'\n\nmain 병합 뒤 검증 실행이 실패했습니다.'* ]] \
+  || fail 'the main verify run must be described as the run after a merge'
+[[ "$(RUN_EVENT=push build_comment_body 'u' 's' '- unit' '')" == 'main 병합 뒤 검증 실행 실패가 다시 확인되었습니다.'* ]] \
+  || fail 'a repeated main verify failure must keep its run kind'
+printf 'PASS: issue and comment bodies name the run kind\n'

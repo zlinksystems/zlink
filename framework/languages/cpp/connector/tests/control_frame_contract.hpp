@@ -30,7 +30,7 @@ frame (std::string name, std::vector<std::uint8_t> payload = {}, bool invalid_he
     auto encoded = sc::detail::header_codec_t{}.encode (header).value ();
     if (invalid_header)
         encoded[2] = static_cast<std::uint8_t> (sc::codec_t::json);
-    return sc::detail::frame_codec_t::encode (encoded, payload, sc::connector_options_t{}).value ();
+    return sc::detail::frame_codec_t::encode (encoded, payload).value ();
 }
 
 inline std::vector<std::uint8_t> barrier ()
@@ -40,7 +40,7 @@ inline std::vector<std::uint8_t> barrier ()
     header.codec = sc::codec_t::raw;
     header.name = "control.barrier";
     return sc::detail::frame_codec_t::encode (sc::detail::header_codec_t{}.encode (header).value (),
-                                              {}, sc::connector_options_t{})
+                                              {})
       .value ();
 }
 
@@ -96,9 +96,6 @@ read_server_frame (tcp::socket &socket)
         const auto payload_size = (static_cast<std::size_t> (prefix[2]) << 24)
                                   | (static_cast<std::size_t> (prefix[3]) << 16)
                                   | (static_cast<std::size_t> (prefix[4]) << 8) | prefix[5];
-        if (!sc::detail::frame_codec_t::validate_receive_frame_size (header_size, payload_size,
-                                                                     sc::connector_options_t{}))
-            return {asio::error::message_size, {}};
         std::vector<std::uint8_t> bytes (6 + header_size + payload_size);
         std::copy (prefix.begin (), prefix.end (), bytes.begin ());
         if (auto error =

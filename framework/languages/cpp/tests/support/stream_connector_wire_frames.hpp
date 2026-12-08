@@ -64,7 +64,7 @@ inline std::optional<server_frame_t> try_read_server_frame (std::string &buffer)
       != 0;
     if (compressed) {
         payload = as_string (zlink::stream_connector::lz4_compression_codec ()->decompress (
-          as_bytes (payload), 64 * 1024));
+          as_bytes (payload)));
     }
     return server_frame_t{decoded.value (), std::move (payload), compressed};
 }
@@ -95,16 +95,13 @@ inline zlink::message_t make_server_frame (zlink::stream_connector::message_kind
     header.actor_slot = actor_slot;
     header.metadata = std::move (metadata);
     auto header_bytes = zlink::stream_connector::detail::header_codec_t{}.encode (header);
-    zlink::stream_connector::connector_options_t options;
-    options.compression = zlink::stream_connector::compression_t::lz4;
     if (compressed) {
         payload = as_string (
           zlink::stream_connector::lz4_compression_codec ()->compress (as_bytes (payload)));
     }
     std::vector<std::uint8_t> payload_bytes (payload.begin (), payload.end ());
-    options.max_send_payload_size = std::max (options.max_send_payload_size, payload_bytes.size ());
     auto frame = zlink::stream_connector::detail::frame_codec_t::encode (header_bytes.value (),
-                                                                         payload_bytes, options);
+                                                                         payload_bytes);
     return zlink::message_t::from (std::string (frame.value ().begin (), frame.value ().end ()));
 }
 } // namespace stream_connector_fixture

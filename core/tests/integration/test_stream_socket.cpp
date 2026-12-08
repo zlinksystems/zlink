@@ -1160,6 +1160,17 @@ void test_stream_tcp_ready_count_returns_to_zero ()
     TEST_ASSERT_TRUE (client != retired_fd);
     unsigned char routing_id[stream_routing_id_size] = {};
     TEST_ASSERT_TRUE (wait_monitor_ready_edge_direct (monitor, routing_id, 5000));
+    zlink_routing_id_t target = {};
+    target.size = sizeof routing_id;
+    memcpy (target.data, routing_id, target.size);
+    const uint8_t header = 1;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_SUPPORTED, zlink_stream_send_unreliable (
+      server, &target, 0, 0, 1, &header, sizeof header));
+    TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
+    const uint8_t above_udp_limit[891] = {1};
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_SUPPORTED, zlink_stream_send_unreliable (
+      server, &target, 0, 0, 1, above_udp_limit, sizeof above_udp_limit));
+    TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
     close_raw_fd (client);
 
     bool saw_disconnected = false;

@@ -436,8 +436,11 @@ jobs:
 
       - name: Build and verify the Protobuf StreamClient
         working-directory: framework/languages/node/tutorial/StreamClient
+        # npm install, not npm ci: sync-version moves this package.json to the new
+        # Framework version before it is on npm, so the committed lock still names the
+        # previous release (0.35.0 run 47586271600, 0.35.1 run 47663953840 failed here).
         run: |
-          npm ci
+          npm install
           npm run prepare:local
           npm run protobuf:check
 

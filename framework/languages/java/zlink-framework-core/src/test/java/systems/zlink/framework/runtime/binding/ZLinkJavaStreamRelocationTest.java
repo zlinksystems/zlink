@@ -34,7 +34,7 @@ final class ZLinkJavaStreamRelocationTest {
                                     RoutingId.from("another-session"),
                                     fixture.source,
                                     fixture.generation(),
-                                    1,
+                                    1, 1,
                                     fixture.stream,
                                     spots.actorAuthorityOwnerGeneration(fixture.source)));
         }
@@ -51,7 +51,7 @@ final class ZLinkJavaStreamRelocationTest {
                                     fixture.session,
                                     fixture.source,
                                     fixture.generation(),
-                                    2,
+                                    2, 1,
                                     fixture.stream,
                                     spots.actorAuthorityOwnerGeneration(fixture.source)));
         }
@@ -71,7 +71,7 @@ final class ZLinkJavaStreamRelocationTest {
                                     fixture.session,
                                     fixture.source,
                                     fixture.generation(),
-                                    1,
+                                    1, 1,
                                     other,
                                     spots.actorAuthorityOwnerGeneration(fixture.source)));
         }
@@ -91,7 +91,7 @@ final class ZLinkJavaStreamRelocationTest {
                                     fixture.session,
                                     other,
                                     fixture.generation(),
-                                    1,
+                                    1, 1,
                                     fixture.stream,
                                     spots.actorAuthorityOwnerGeneration(fixture.source)));
         }
@@ -107,7 +107,7 @@ final class ZLinkJavaStreamRelocationTest {
                                     fixture.session,
                                     fixture.target,
                                     fixture.generation(),
-                                    1,
+                                    1, 1,
                                     fixture.stream,
                                     spots.actorAuthorityOwnerGeneration(fixture.source)));
         }
@@ -184,7 +184,7 @@ final class ZLinkJavaStreamRelocationTest {
             var relocation = fixture.relocate().toCompletableFuture();
             try {
                 fixture.stream
-                        .bindActor(fixture.session, fixture.source, 1)
+                        .bindActor(fixture.session, fixture.source, 1, 1)
                         .submit(REQUEST_TIMEOUT)
                         .toCompletableFuture()
                         .join();
@@ -203,7 +203,7 @@ final class ZLinkJavaStreamRelocationTest {
                                     fixture.session,
                                     fixture.target,
                                     oldGeneration,
-                                    1,
+                                    1, 1,
                                     fixture.stream,
                                     spots.actorAuthorityOwnerGeneration(fixture.source)));
         }
@@ -275,7 +275,7 @@ final class ZLinkJavaStreamRelocationTest {
                                 }
                             });
             stream.startSessionService();
-            stream.bindActor(session, source, 1)
+            stream.bindActor(session, source, 1, 1)
                     .submit(REQUEST_TIMEOUT)
                     .toCompletableFuture()
                     .join();

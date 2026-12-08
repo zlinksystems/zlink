@@ -38,7 +38,7 @@ internal static class ZlinkStreamTransportFactory
             );
 
             await webSocket.ConnectAsync(options.Endpoint, cancellationToken).ConfigureAwait(false);
-            return new WebSocketConnection(webSocket, options.MaxReceivePayloadSize);
+            return new WebSocketConnection(webSocket);
         }
         catch
         {

@@ -150,8 +150,11 @@ static zlink_recv_result_t xpub_recv (void *xpub_,
         return zlink::recv_result_internal::from_errno (errno);
     }
 
-    std::shared_ptr<zlink::part_helper_internal::handle_state_t> helper_state =
-      zlink::part_helper_internal::find_socket_state (handle.socket);
+    // Receiving the event may wait; staging and taking it never do.
+    // Admission is taken after the receive and before any part-helper state
+    // access, so an accepted close reports ESHUTDOWN.
+    std::optional<zlink::socket_public_api_scope_t> admission;
+    std::shared_ptr<zlink::part_helper_internal::handle_state_t> helper_state;
     const bool sequence_active = handle.socket->part_helper_recv_ready ();
 
     if (!sequence_active) {
@@ -178,7 +181,7 @@ static zlink_recv_result_t xpub_recv (void *xpub_,
             return ZLINK_RECV_OK;
         }
 
-        if (!helper_state)
+        if (handle.socket->begin_public_api_scope (&admission))
             helper_state =
               zlink::part_helper_internal::find_or_create_socket_state (
                 handle.socket);
@@ -203,13 +206,21 @@ static zlink_recv_result_t xpub_recv (void *xpub_,
             return zlink::recv_result_internal::from_errno (errno);
     }
 
+    if (sequence_active) {
+        if (!handle.socket->begin_public_api_scope (&admission))
+            return zlink::recv_result_internal::from_errno (errno);
+        helper_state = zlink::part_helper_internal::find_socket_state (handle.socket);
+    }
+
+    // Under admission the staged event cannot be discarded by close.
     zlink::part_helper_internal::recv_record_metadata_t metadata;
     size_t part_count = 0;
     const zlink::part_helper_internal::staged_recv_record_result_t rc =
       zlink::part_helper_internal::try_take_staged_recv_record (
         helper_state, NULL, 0, &part_count, &metadata, topic_id_buf_, topic_id_capacity_,
         topic_id_len_out_, subscribed_out_);
-    if (rc != zlink::part_helper_internal::staged_recv_record_taken)
+    zlink_assert (rc != zlink::part_helper_internal::staged_recv_record_none);
+    if (rc == zlink::part_helper_internal::staged_recv_record_error)
         return zlink::recv_result_internal::from_errno (errno);
     if (!metadata.return_source_rid_as_null)
         handle.socket->store_last_recv_source_rid (&metadata.source_node_rid);

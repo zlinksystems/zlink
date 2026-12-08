@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
+#ifdef ZLINK_HAVE_UDP
+#include "transports/udp/udp_stream_peer.hpp"
+#endif
 #include "sockets/stream/stream.hpp"
 #include "sockets/stream/stream_batch_policy.hpp"
 #include "core/c_api_copy_internal.hpp"
@@ -45,6 +48,22 @@ void close_local_msg (zlink::msg_t *msg_)
     // about to leave scope.
     const int close_rc = msg_->close ();
     errno_assert (close_rc == 0);
+}
+
+int write_stream_message (zlink::pipe_t *pipe_, zlink::msg_t *msg_,
+                          zlink::pipe_message_admission_t *admission_out_)
+{
+    zlink::pipe_message_admission_t admission =
+      zlink::pipe_message_admission_invalid;
+    const bool written =
+      pipe_->write_single_message_and_flush_no_recursive_hwm_check (msg_, &admission);
+    if (admission_out_)
+        *admission_out_ = admission;
+    if (written)
+        return 0;
+    if (admission != zlink::pipe_message_admission_too_large)
+        errno = EAGAIN;
+    return -1;
 }
 
 bool stream_exact_target_identity (const zlink::pipe_t *pipe_,
@@ -379,6 +398,14 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
     const size_t payload_size = raw_->size ();
     size_t offset = start_offset_;
     *next_offset_out_ = start_offset_;
+#ifdef ZLINK_HAVE_UDP
+    const auto udp_info = raw_->stream_udp_message_info ();
+    if (udp_info.unreliable && (state.stage != pipe_t::stream_packet_state_t::prefix_stage
+                                || state.prefix_used != 0)) {
+        *next_offset_out_ = payload_size;
+        return 0;
+    }
+#endif
 
     const auto packet_total_size = [&] (size_t header_size_, size_t body_size_,
                                         size_t *total_size_) {
@@ -501,6 +528,10 @@ int zlink::stream_t::decode_packet_bytes (uint32_t source_rid_,
                             return fail_packet (saved_errno);
                         }
 
+#ifdef ZLINK_HAVE_UDP
+                        if (udp_info.unreliable)
+                            header_out.set_stream_udp_message_info (udp_info);
+#endif
                         offset = body_offset + body_size;
                         if (enqueue_parts (&header_out, &body_out) != 0)
                             return -1;
@@ -816,18 +847,8 @@ int zlink::stream_t::xsend (
 
         if (msg_->size () == 0) {
             out->terminate (false);
-        } else {
-            pipe_message_admission_t write_admission =
-              pipe_message_admission_invalid;
-            const bool ok =
-              out->write_single_message_and_flush_no_recursive_hwm_check (
-                msg_, &write_admission);
-            if (unlikely (!ok)) {
-                if (admission_out_)
-                    *admission_out_ = write_admission;
-                errno = EAGAIN;
-                return -1;
-            }
+        } else if (write_stream_message (out, msg_, admission_out_) != 0) {
+            return -1;
         }
 
         const int init_rc = msg_->init ();
@@ -895,19 +916,12 @@ int zlink::stream_t::xsend (
             return 0;
         }
 
-        pipe_message_admission_t write_admission =
-          pipe_message_admission_invalid;
-        const bool ok =
-          _current_out->write_single_message_and_flush_no_recursive_hwm_check (
-            msg_, &write_admission);
-        if (likely (ok)) {
-        } else {
-            if (admission_out_)
-                *admission_out_ = write_admission;
+        if (write_stream_message (_current_out, msg_, admission_out_) != 0) {
+            const int error = errno;
             _current_out = NULL;
             const int rc = msg_->close ();
             errno_assert (rc == 0);
-            errno = EAGAIN;
+            errno = error;
             return -1;
         }
         _current_out = NULL;
@@ -983,15 +997,8 @@ int zlink::stream_t::xsend_routed (
     }
     if (msg_->size () == 0) {
         out->terminate (false);
-    } else {
-        pipe_message_admission_t write_admission = pipe_message_admission_invalid;
-        if (!out->write_single_message_and_flush_no_recursive_hwm_check (
-              msg_, &write_admission)) {
-            if (admission_out_)
-                *admission_out_ = write_admission;
-            errno = EAGAIN;
-            return -1;
-        }
+    } else if (write_stream_message (out, msg_, admission_out_) != 0) {
+        return -1;
     }
     const int init_rc = msg_->init ();
     errno_assert (init_rc == 0);
@@ -1157,8 +1164,58 @@ bool zlink::stream_t::xsend_writable_target_for_pipe (
     return true;
 }
 
+#ifdef ZLINK_HAVE_UDP
+int zlink::stream_t::send_unreliable (
+  const zlink_routing_id_t *target_, uint8_t channel_, uint16_t generation_,
+  uint16_t header_length_, const void *body_, size_t size_)
+{
+    socket_public_api_scope_t admission (lifecycle_coordinator ());
+    if (!admission.acquired ()) {
+        errno = EFAULT;
+        return -1;
+    }
+    std::shared_ptr<udp_stream_peer_t> peer;
+    {
+        socket_public_api_lock_scope_t guard (lifecycle_coordinator ());
+        if (is_ctx_terminated ()) {
+            errno = ETERM;
+            return -1;
+        }
+        if (!target_ || target_->size != sizeof (uint32_t)) {
+            errno = ENOTCONN;
+            return -1;
+        }
+        const uint32_t rid = get_uint32 (target_->data);
+        pipe_t *const route = find_route (route_shard_for (rid), rid);
+        if (!route || route->stream_route_closed () || !route->is_lifecycle_active ()) {
+            errno = ENOTCONN;
+            return -1;
+        }
+        peer = route->udp_stream_peer;
+    }
+    if (!peer) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return peer->submit (channel_, generation_, header_length_, body_, size_);
+}
+#endif
+
 int zlink::stream_t::xsetsockopt (int option_, const void *optval_, size_t optvallen_)
 {
+    switch (option_) {
+    case ZLINK_INTERNAL_OPT_STREAM_UDP_PRIVATE_KEY:
+    case ZLINK_INTERNAL_OPT_STREAM_UDP_PREVIOUS_PRIVATE_KEY:
+    case ZLINK_INTERNAL_OPT_STREAM_UDP_PROTOCOL_ID:
+    case ZLINK_INTERNAL_OPT_STREAM_UDP_PUBLIC_ADDRESS:
+        if (socket_has_endpoint_history ()) {
+            errno = EBUSY;
+            return -1;
+        }
+        return options.setsockopt (option_, optval_, optvallen_);
+    default:
+        break;
+    }
     if (option_ == ZLINK_INTERNAL_OPT_STREAM_NOTIFY
         || option_ == ZLINK_INTERNAL_OPT_STREAM_RECV_MODE) {
         if (socket_has_endpoint_history ()) {

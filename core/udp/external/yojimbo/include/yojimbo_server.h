@@ -48,6 +48,8 @@ namespace yojimbo
         @see Server::GetClientDisconnectReason
      */
 
+    struct UnreliablePacketSource;
+
     enum ServerClientDisconnectReason
     {
         YOJIMBO_SERVER_CLIENT_DISCONNECT_REASON_NONE = 0,                   ///< No client has disconnected from this slot since the server started, or a new client has since connected to this slot.
@@ -99,6 +101,7 @@ namespace yojimbo
         ~Server();
 
         bool Start( int maxClients ) YOJIMBO_OVERRIDE;
+        bool StartWithTokenValidation( int maxClients, const uint8_t * previousPrivateKey );
 
         void Stop() YOJIMBO_OVERRIDE;
 
@@ -107,6 +110,10 @@ namespace yojimbo
         void DisconnectAllClients() YOJIMBO_OVERRIDE;
 
         void SendPackets() YOJIMBO_OVERRIDE;
+
+        // Send one packet for a connected client. When given a source, only
+        // its unreliable messages are used.
+        bool SendPacket( int clientIndex, UnreliablePacketSource * source = nullptr );
 
         void ReceivePackets() YOJIMBO_OVERRIDE;
 
@@ -138,6 +145,10 @@ namespace yojimbo
 
         const Address & GetAddress() const { return m_boundAddress; }
 
+    protected:
+
+        const ClientServerConfig & GetConfig() const { return m_config; }
+
     private:
 
         void TransmitPacketFunction( int clientIndex, uint16_t packetSequence, uint8_t * packetData, int packetBytes ) YOJIMBO_OVERRIDE;
@@ -147,6 +158,9 @@ namespace yojimbo
         void ConnectDisconnectCallbackFunction( int clientIndex, int connected );
 
         void SendLoopbackPacketCallbackFunction( int clientIndex, const uint8_t * packetData, int packetBytes, uint64_t packetSequence );
+
+        bool StartInternal( int maxClients, const uint8_t * previousPrivateKey, bool validateToken );
+        static void StaticTokenRejected( void * context, netcode_address_t * from );
 
         static void StaticConnectDisconnectCallbackFunction( void * context, int clientIndex, int connected );
 

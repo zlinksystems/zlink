@@ -94,22 +94,7 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
                 var src = (ZlinkMsg*)parts;
                 for (var i = 0; i < length; i++)
                 {
-                    // Hot path: request completion returns native-owned reply
-                    // parts. Reuse the managed wrapper and move the native
-                    // message into it; do not copy payload bytes here.
-                    var msg = RentFromPool();
-                    msg.Init();
-                    var rc = NativeMethods.zlink_msg_move(ref msg.NativeMsg,
-                        ref src[i]);
-                    if (rc != 0)
-                    {
-                        var errno = NativeMethods.GetLastPInvokeError();
-                        msg.Dispose();
-                        throw new ZlinkConfigException((ConfigResult)rc, errno);
-                    }
-
-                    msg._knownSize = -1;
-                    result[i] = msg;
+                    result[i] = MoveFromNative(ref src[i]);
                     built++;
                 }
             }
@@ -133,34 +118,18 @@ public sealed partial class Message : IDisposable, IAsyncDisposable
         if (message == IntPtr.Zero)
             throw new ArgumentNullException(nameof(message));
 
-        var result = RentFromPool();
-        result.Init();
-        try
-        {
-            var src = (ZlinkMsg*)message;
-            var rc = NativeMethods.zlink_msg_move(ref result.NativeMsg, ref *src);
-            if (rc != 0)
-                throw ZlinkException.CreateConfigException((ConfigResult)rc);
-            result._knownSize = -1;
-            return result;
-        }
-        catch
-        {
-            result.Dispose();
-            throw;
-        }
+        return MoveFromNative(ref *(ZlinkMsg*)message);
     }
 
     internal static Message MoveFromNative(ref ZlinkMsg source)
     {
         var result = RentFromPool();
-        result.Init();
         try
         {
-            var rc = NativeMethods.zlink_msg_move(ref result.NativeMsg, ref source);
+            var rc = NativeMethods.zlink_msg_adopt(ref result.NativeMsg, ref source);
             if (rc != 0)
                 throw ZlinkException.CreateConfigException((ConfigResult)rc);
-            result._knownSize = -1;
+            result.IsValid = true;
             return result;
         }
         catch

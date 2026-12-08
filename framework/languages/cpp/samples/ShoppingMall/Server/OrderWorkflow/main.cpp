@@ -454,12 +454,12 @@ class planned_relocation_service_t final : public hosted_service_t
                                                + std::chrono::seconds (5);
                     while (
                       !_stopping.load (std::memory_order_acquire)
-                      && _mesh->snapshot (sample_names_t::order_workflow_channel).ready_peer_count
+                      && _mesh->snapshot (sample_names_t::order_workflow_channel)->ready_peer_count
                            == 0
                       && std::chrono::steady_clock::now () < peer_deadline) {
                         std::this_thread::sleep_for (std::chrono::milliseconds (1));
                     }
-                    if (_mesh->snapshot (sample_names_t::order_workflow_channel).ready_peer_count
+                    if (_mesh->snapshot (sample_names_t::order_workflow_channel)->ready_peer_count
                         == 0) {
                         throw framework_exception_t (
                           framework_error_kind_t::invalid_operation,

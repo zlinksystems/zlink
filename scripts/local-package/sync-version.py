@@ -291,6 +291,14 @@ def node_internal_dependency_pattern() -> str:
 # patterns identify fields within each listed file; synchronization never scans
 # directories to discover additional targets.
 FRAMEWORK_SCALAR_FIELDS = (
+    # The network-sync Unity package is validated against the .NET release lane
+    # by release-dotnet.yml and must be synchronized from that same VERSION.
+    FrameworkField(
+        "plugins/network-sync/connector/unity/com.zlink.network-sync/package.json",
+        "dotnet",
+        "Unity network-sync UPM package",
+        rf'("version"\s*:\s*")(?P<version>{SEMVER})(")',
+    ),
     # Godot's stream connector pin follows the .NET Framework release lane.
     FrameworkField(
         "framework/languages/engines/Godot/csharp/EngineLobby.csproj",
@@ -797,11 +805,47 @@ def update_framework_node_lock(source: str, version: str) -> str:
     return source[:start] + block + source[end:]
 
 
-# Published consumers own only root declarations. npm owns installed metadata.
-NODE_REGISTRY_CONSUMER_LOCKS = (
-    "framework/languages/node/quickstart/package-lock.json",
-    "framework/languages/node/tutorial/StreamClient/package-lock.json",
+# All published consumer locks are checked against their manifests. Only locks
+# with managed root pins are rewritten; npm owns installed package metadata.
+FRAMEWORK_RELEASE_NODE_LOCKS = (
+    ("framework/languages/node/perf/package-lock.json", False),
+    ("framework/languages/node/tutorial/package-lock.json", False),
+    ("framework/languages/node/tutorial/StreamClient/package-lock.json", True),
+    ("framework/languages/node/tutorial/HttpClient/package-lock.json", False),
+    ("framework/languages/node/quickstart/package-lock.json", True),
 )
+NODE_REGISTRY_CONSUMER_LOCKS = tuple(
+    relative for relative, managed_root in FRAMEWORK_RELEASE_NODE_LOCKS if managed_root
+)
+
+
+def check_framework_release_node_locks(enabled: bool) -> None:
+    """Optionally require release consumer locks to match package declarations."""
+    if not enabled:
+        return
+    for lock_relative, _ in FRAMEWORK_RELEASE_NODE_LOCKS:
+        package_relative = lock_relative.removesuffix("package-lock.json") + "package.json"
+        try:
+            manifest = json.loads((REPO_ROOT / package_relative).read_text(encoding="utf-8"))
+            lock = json.loads((REPO_ROOT / lock_relative).read_text(encoding="utf-8"))
+            lock_root = lock["packages"][""]
+        except (OSError, UnicodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
+            raise SyncError(f"{lock_relative}: cannot read package manifest/lock root: {exc}") from exc
+
+        for field in ("dependencies", "devDependencies", "optionalDependencies"):
+            expected = {
+                name: version for name, version in manifest.get(field, {}).items()
+                if name.startswith("@zlink-systems/")
+            }
+            actual = {
+                name: version for name, version in lock_root.get(field, {}).items()
+                if name.startswith("@zlink-systems/")
+            }
+            if actual != expected:
+                raise SyncError(
+                    f"{lock_relative}: root {field} @zlink-systems dependencies differ from "
+                    f"{package_relative} (package.json={expected}, lock={actual})"
+                )
 
 
 def update_node_registry_consumer_lock(source: str, version: str) -> str:
@@ -1318,7 +1362,7 @@ def synchronize_template_versions(
 
 
 def synchronize(
-    write: bool, local_packages: bool = False,
+    write: bool, local_packages: bool = False, check_node_locks: bool = False,
 ) -> tuple[
     str,
     dict[str, str],
@@ -1708,6 +1752,7 @@ def synchronize(
         )
     synchronize_node_lock(framework_sync, node_lock, regenerate=materialized)
     check_node_lock("bindings/node/package-lock.json")
+    check_framework_release_node_locks(check_node_locks)
     return (
         core_version,
         bindings,
@@ -1728,6 +1773,10 @@ def main() -> int:
         "--local-packages", action="store_true",
         help="defer registry consumer locks while building unpublished local packages",
     )
+    parser.add_argument(
+        "--check-node-locks", action="store_true",
+        help="check published Framework Node consumer locks against package.json",
+    )
     args = parser.parse_args()
     if args.local_packages and not args.write:
         parser.error("--local-packages requires --write")
@@ -1740,7 +1789,7 @@ def main() -> int:
             changed,
             framework_changed,
             template_changed,
-        ) = synchronize(args.write, args.local_packages)
+        ) = synchronize(args.write, args.local_packages, args.check_node_locks)
     except (OSError, SyncError) as error:
         print(f"version sync failed: {error}", file=sys.stderr)
         return 1

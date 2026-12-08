@@ -78,6 +78,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     void request_stop () noexcept;
     void stop (std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     bool empty () const noexcept;
+    bool serves (const channel_snapshot_t &channel) const noexcept;
     bool publish_descriptor_state (framework_runtime_state_t state) noexcept;
     task_t<bool> republish_after_store_recovery (
       location_write_intent_t intent = location_write_intent_t::new_claim);
@@ -173,7 +174,6 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     complete_query_task (client_server_channel_snapshot_t projection) const;
     task_t<client_server_channel_snapshot_t> build_snapshot_task (snapshot_source_t source) const;
     client_server_channel_snapshot_t build_snapshot (snapshot_source_t source) const;
-    bool serves (const channel_snapshot_t &channel) const noexcept;
     static bool connects (const channel_snapshot_t &channel) noexcept;
     static bool snapshot_equivalent (const client_server_channel_snapshot_t &left,
                                      const client_server_channel_snapshot_t &right) noexcept;

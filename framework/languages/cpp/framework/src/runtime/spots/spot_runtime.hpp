@@ -2156,6 +2156,7 @@ class spot_node_runtime_t
     std::size_t active_user_spot_count () const;
     task_t<std::size_t> active_user_spot_count_async () const;
     task_t<std::pair<std::size_t, std::size_t>> monitoring_counts_async () const;
+    std::size_t local_actor_count () const;
     /* Actors still joined to this node's spots, for the drain handoff pass
      * (graceful-drain-handoff §5.2). */
     std::vector<actor_ref_t> local_actor_refs () const;
@@ -2294,8 +2295,11 @@ class spot_node_runtime_t
                                              std::function<task_t<void> ()> admission,
                                              std::function<void (result_t<void>)> rejected,
                                              std::function<void ()> completed = {});
-    std::optional<bool> validate_actor_join_relocation_prepare (
-      const runtime::protocol::relocation_prepare_t &prepare) const;
+    task_t<std::optional<result_t<void>>> validate_actor_join_relocation_prepare (
+      const runtime::protocol::relocation_prepare_t &prepare,
+      std::chrono::steady_clock::time_point received_at = {},
+      std::chrono::steady_clock::time_point deadline = {},
+      std::shared_ptr<task_completion_source_t<void>> ready = {}) const;
     // A successful result is true when this attempt installed Join recovery.
     task_t<bool>
     consume_actor_join_recovery_async (runtime::stateful::frozen_object_state_t &frozen,
@@ -2623,6 +2627,17 @@ class spot_node_runtime_t
       std::string actor_key,
       std::optional<runtime::protocol::actor_route_fence_t> source_fence);
     task_t<std::vector<runtime::stateful::object_inventory_t>> local_actor_inventory_async () const;
+    task_t<std::size_t> local_actor_count_async () const;
+    template <typename TContains>
+    static bool is_active_local_actor (
+      std::string_view node_rid, const runtime::stateful::object_ref_t &owner,
+      runtime::stateful::object_state_t status, TContains &&contains)
+    {
+        return owner.node_id == node_rid
+               && (status == runtime::stateful::object_state_t::ready
+                   || status == runtime::stateful::object_state_t::moving)
+               && contains ();
+    }
     static void filter_local_actor_inventory_on_lane (
       const spot_node_builder_state_t &state,
       std::vector<runtime::stateful::object_inventory_t> &inventory);

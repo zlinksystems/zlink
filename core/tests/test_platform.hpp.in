@@ -7,6 +7,7 @@
 #cmakedefine ZLINK_IOTHREAD_POLLER_USE_ASIO
 #cmakedefine ZLINK_HAVE_IPC
 #cmakedefine ZLINK_HAVE_TLS
+#cmakedefine ZLINK_HAVE_UDP
 #cmakedefine ZLINK_HAVE_WS
 #cmakedefine ZLINK_HAVE_WSS
 #cmakedefine ZLINK_HAVE_ASIO_SSL

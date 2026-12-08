@@ -1,0 +1,7 @@
+unreliable_hz=20
+reliable_interval_seconds=1
+max_unreliable_burst=10
+unreliable_channel=1
+reliable_channel=0
+unreliable_payload_bytes=32
+reliable_payload_bytes=48

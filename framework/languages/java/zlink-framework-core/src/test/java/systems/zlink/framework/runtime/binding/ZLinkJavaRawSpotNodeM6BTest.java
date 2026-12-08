@@ -59,6 +59,7 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -92,8 +93,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
         var fixture =
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(
-                                java.nio.file.Path.of(
-                                                "../../../runtime/protocol/fixtures/bind-registration-v1.json")
+                                ZLinkWireFiles.protocolFixture("bind-registration-v1.json")
                                         .toFile());
         for (var vector : fixture.get("cases")) {
             try (var context = Zlink.createContext();
@@ -2688,7 +2688,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
 
             stream.startSessionService();
             long firstBindingGeneration = node.bindingGenerationSeed();
-            stream.bindActor(sessionRid, actor, 1)
+            stream.bindActor(sessionRid, actor, 1, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
@@ -2707,7 +2707,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             }
             assertEquals(sessionRid, delivered.get(1, TimeUnit.SECONDS));
 
-            stream.bindActor(sessionRid, actor, 2)
+            stream.bindActor(sessionRid, actor, 2, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
@@ -3072,7 +3072,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
             var local =
                     target.bindStreamSession(
                             localSessionRid, actor, 9, 1, null, Duration.ofSeconds(1));
-            target.publishStreamSession(localSessionRid, actor, 9, 1, null, 41);
+            target.publishStreamSession(localSessionRid, actor, 9, 1, 1, null, 41);
             release.complete(null);
             assertTrue(remote.toCompletableFuture().get(5, TimeUnit.SECONDS));
             local.toCompletableFuture().get(5, TimeUnit.SECONDS);
@@ -3420,7 +3420,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 var actor =
                         new ZLinkBackendActorRef(
                                 RoutingId.from("ended-actor-node"), "ended-actor", 1);
-                stream.bindActor(session, actor, 1)
+                stream.bindActor(session, actor, 1, 1)
                         .submit(Duration.ofSeconds(1))
                         .toCompletableFuture()
                         .get(1, TimeUnit.SECONDS);
@@ -3489,7 +3489,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                     RoutingId.from("disconnected-close-actor-node"),
                                     "disconnected-close-actor",
                                     1),
-                            1)
+                            1, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
@@ -3644,9 +3644,11 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                         if (method.getName().equals("requestBoundActor")) {
                                             return CompletableFuture.completedFuture(List.of());
                                         }
-                                        if ((method.getName().equals("sendAsync")
-                                                        || method.getName()
-                                                                .equals("admitSessionControl"))
+                                        if (method.getName().equals("admitActorBound")) {
+                                            return java.lang.reflect.InvocationHandler.invokeDefault(
+                                                    proxy, method, arguments);
+                                        }
+                                        if (method.getName().equals("sendAsync")
                                                 && arguments[1] instanceof ZLinkStreamHeader header
                                                 && header.kind()
                                                         == ZLinkStreamMessageKind.CONTROL) {

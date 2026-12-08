@@ -3,6 +3,7 @@
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
 
+#include <chrono>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -734,6 +735,157 @@ void test_whole_send_concurrent_callers_keep_record_boundaries ()
     test_context_socket_close_zero_linger (receiver);
 }
 
+// Fill a PAIR to its send HWM with 256-byte records. The failing call is made
+// with the given handles; returns the number of admitted records.
+size_t fill_pair_until_backpressured (void *sender_, void *context_,
+                                      zlink_completion_id_t *id_out_,
+                                      zlink_completion_id_t *id_value_)
+{
+    const std::string record[] = {std::string (256, 'p')};
+    for (size_t accepted = 0; accepted < 256; ++accepted) {
+        zlink_msg_t part;
+        init_part (&part, record[0]);
+        if (id_value_)
+            *id_value_ = 0;
+        const zlink_submit_result_t result = ::zlink_send (
+          sender_, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT, context_, id_out_);
+        const int error = errno;
+        assert_consumed (&part, 1);
+        if (result == ZLINK_SUBMIT_BACKPRESSURED) {
+            TEST_ASSERT_EQUAL_INT (EAGAIN, error);
+            return accepted;
+        }
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
+    }
+    TEST_FAIL_MESSAGE ("HWM was never reached");
+    return 0;
+}
+
+void assert_completion_no_data (void *socket_)
+{
+    zlink_completion_t completion = {};
+    completion.struct_size = sizeof (completion);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_RECV_NO_DATA,
+      zlink_completion_recv (socket_, &completion, ZLINK_RECV_FLAGS_DONTWAIT));
+}
+
+void drain_pair (void *receiver_, size_t count_)
+{
+    const std::string record[] = {std::string (256, 'p')};
+    for (size_t i = 0; i < count_; ++i)
+        receive_record (receiver_, false, record, 1);
+}
+
+void test_whole_send_anonymous_dontwait_registers_no_wait_token ()
+{
+    void *sender = make_socket (ZLINK_SOCKET_PAIR, "sender");
+    void *receiver = make_socket (ZLINK_SOCKET_PAIR, "receiver");
+    set_hwm (sender, ZLINK_OPT_SNDHWM, 1024);
+    set_hwm (receiver, ZLINK_OPT_RCVHWM, 1024);
+    connect_sockets (sender, receiver, "inproc://whole-send-anonymous");
+
+    const size_t accepted =
+      fill_pair_until_backpressured (sender, NULL, NULL, NULL);
+    TEST_ASSERT_TRUE (accepted > 0);
+    assert_completion_no_data (sender);
+    drain_pair (receiver, accepted);
+    std::this_thread::sleep_for (std::chrono::milliseconds (100));
+    assert_completion_no_data (sender);
+
+    // The same situation with a completion_id_out handle keeps its token.
+    zlink_completion_id_t token = 0;
+    const size_t accepted_again =
+      fill_pair_until_backpressured (sender, NULL, &token, &token);
+    TEST_ASSERT_TRUE (accepted_again > 0);
+    TEST_ASSERT_NOT_EQUAL (0, token);
+    drain_pair (receiver, accepted_again);
+    zlink_completion_t writable = receive_completion (sender);
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, writable.kind);
+    TEST_ASSERT_EQUAL_UINT64 (token, writable.completion_id);
+    zlink_completion_close (&writable);
+    assert_completion_no_data (sender);
+    test_context_socket_close_zero_linger (sender);
+    test_context_socket_close_zero_linger (receiver);
+}
+
+void test_whole_send_anonymous_failures_do_not_accumulate_slots ()
+{
+    void *sender = make_socket (ZLINK_SOCKET_PAIR, "sender");
+    void *receiver = make_socket (ZLINK_SOCKET_PAIR, "receiver");
+    set_hwm (sender, ZLINK_OPT_SNDHWM, 1024);
+    set_hwm (receiver, ZLINK_OPT_RCVHWM, 1024);
+    connect_sockets (sender, receiver, "inproc://whole-send-anonymous-slots");
+
+    const size_t accepted =
+      fill_pair_until_backpressured (sender, NULL, NULL, NULL);
+    const std::string record[] = {std::string (256, 'p')};
+    // More failures than the 65,536 shared completion reservations.
+    for (size_t i = 0; i < 70000; ++i) {
+        zlink_msg_t part;
+        init_part (&part, record[0]);
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_BACKPRESSURED,
+          ::zlink_send (sender, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL));
+        TEST_ASSERT_EQUAL_INT (EAGAIN, errno);
+        assert_consumed (&part, 1);
+    }
+    // A reservation limit would return ID 0 here; HWM refusal returns a token.
+    zlink_completion_id_t token = 0;
+    zlink_msg_t part;
+    init_part (&part, record[0]);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_BACKPRESSURED,
+      ::zlink_send (sender, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, &token));
+    assert_consumed (&part, 1);
+    TEST_ASSERT_NOT_EQUAL (0, token);
+    drain_pair (receiver, accepted);
+    zlink_completion_t writable = receive_completion (sender);
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, writable.kind);
+    TEST_ASSERT_EQUAL_UINT64 (token, writable.completion_id);
+    zlink_completion_close (&writable);
+    assert_completion_no_data (sender);
+    test_context_socket_close_zero_linger (sender);
+    test_context_socket_close_zero_linger (receiver);
+}
+
+void test_whole_request_dontwait_without_handles_keeps_wait_token ()
+{
+    void *dealer = make_socket (ZLINK_SOCKET_DEALER, "sender");
+    void *router = make_socket (ZLINK_SOCKET_ROUTER, "receiver");
+    set_hwm (dealer, ZLINK_OPT_SNDHWM, 1024);
+    set_hwm (router, ZLINK_OPT_RCVHWM, 1024);
+    connect_sockets (dealer, router, "inproc://whole-request-no-handles");
+    const std::string record[] = {std::string (256, 'r')};
+    size_t accepted = 0;
+    for (; accepted < 256; ++accepted) {
+        zlink_msg_t part;
+        init_part (&part, record[0]);
+        const zlink_submit_result_t result =
+          ::zlink_request (dealer, NULL, &part, 1, ZLINK_SEND_FLAGS_DONTWAIT,
+                           120000, NULL, NULL);
+        const int error = errno;
+        assert_consumed (&part, 1);
+        if (result == ZLINK_SUBMIT_BACKPRESSURED) {
+            TEST_ASSERT_EQUAL_INT (EAGAIN, error);
+            break;
+        }
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
+    }
+    TEST_ASSERT_TRUE (accepted > 0 && accepted < 256);
+    for (size_t i = 0; i < accepted; ++i)
+        receive_record (router, true, record, 1);
+    // Request admission registers its token even without caller handles.
+    zlink_completion_t writable = receive_completion (dealer);
+    TEST_ASSERT_EQUAL_INT (ZLINK_COMPLETION_WRITABLE, writable.kind);
+    TEST_ASSERT_NOT_EQUAL (0, writable.completion_id);
+    TEST_ASSERT_NULL (writable.user_context);
+    zlink_completion_close (&writable);
+    assert_completion_no_data (dealer);
+    test_context_socket_close_zero_linger (dealer);
+    test_context_socket_close_zero_linger (router);
+}
+
 void test_whole_reply_backpressure_preserves_token_for_record_retry ()
 {
     void *router = make_socket (ZLINK_SOCKET_ROUTER, "router");
@@ -753,18 +905,20 @@ void test_whole_reply_backpressure_preserves_token_for_record_retry ()
     const received_route_t route = receive_record (router, true, payloads, 1);
     const std::string filler[] = {std::string (256, 'f')};
     size_t accepted = 0;
+    zlink_completion_id_t filler_token = 0;
     for (; accepted < 256; ++accepted) {
         zlink_msg_t part;
         init_part (&part, filler[0]);
         const zlink_submit_result_t result =
           ::zlink_send_rid (router, &route.source, &part, 1,
-                            ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL);
+                            ZLINK_SEND_FLAGS_DONTWAIT, NULL, &filler_token);
         assert_consumed (&part, 1);
         if (result == ZLINK_SUBMIT_BACKPRESSURED)
             break;
         TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, result);
     }
     TEST_ASSERT_TRUE (accepted > 0 && accepted < 256);
+    TEST_ASSERT_TRUE (filler_token != 0);
     zlink_msg_t parts[5];
     init_parts (parts, payloads, 5);
     TEST_ASSERT_EQUAL_INT (
@@ -869,6 +1023,9 @@ int main ()
     RUN_TEST (test_whole_xpub_recv_alias_and_capacity_retry);
     RUN_TEST (test_whole_send_accepts_consecutive_atomic_records);
     RUN_TEST (test_whole_send_concurrent_callers_keep_record_boundaries);
+    RUN_TEST (test_whole_send_anonymous_dontwait_registers_no_wait_token);
+    RUN_TEST (test_whole_send_anonymous_failures_do_not_accumulate_slots);
+    RUN_TEST (test_whole_request_dontwait_without_handles_keeps_wait_token);
     RUN_TEST (test_whole_reply_backpressure_preserves_token_for_record_retry);
     RUN_TEST (test_whole_publish_backpressure_retries_entire_record);
     return UNITY_END ();

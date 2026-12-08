@@ -50,6 +50,15 @@ The official Redis location extension's Kotlin call boundary and Java
 type reuse rule are fixed by
 [Location And Maintenance](interfaces/location-maintenance.en.md).
 
+## Documents
+
+| Document | Scope |
+|---|---|
+| [Per-Feature Interfaces](interfaces/README.en.md) | Kotlin coroutine and DSL signatures |
+| [Java 01 System structure](../java/01-system-structure.en.md) | Location of the Java system structure interfaces that Kotlin uses as is. There is no Kotlin-specific 01 document |
+| [02 Handler interfaces](02-handler-interfaces.en.md) | Location of the Kotlin handler and call extension interfaces |
+| [03 Location Store](03-location-store.en.md) | Location of the Kotlin Location Store and maintenance extensions |
+
 ## Cancellation Argument
 
 A framework `CancellationToken` or a separate cancellation argument for

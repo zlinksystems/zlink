@@ -71,7 +71,7 @@ final class WebSocketStreamConnectorTestServer implements Closeable {
                         byte[] encodedHeader = ZLinkStreamWireProtocol.encodeHeader(header);
                         byte[] frame =
                                 ZLinkStreamWireProtocol.encodeFrame(
-                                        encodedHeader, payload, 64 * 1024);
+                                        encodedHeader, payload);
                         writeBinaryMessage(socket().getOutputStream(), frame);
                     } catch (Exception ex) {
                         throw new RuntimeException(ex);
@@ -99,7 +99,6 @@ final class WebSocketStreamConnectorTestServer implements Closeable {
                 Duration.ofSeconds(1),
                 1,
                 Duration.ofSeconds(1),
-                64 * 1024,
                 false,
                 Duration.ofMillis(25),
                 Duration.ofMillis(500),

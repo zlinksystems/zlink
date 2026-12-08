@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.mesh.MeshNodeRegistration.RouterSocketCon
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +39,7 @@ import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     default void cancelPendingOperations() {}
@@ -938,6 +940,22 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
     interface CanonicalRelocationControlHandler {
         CompletionStage<byte[]> handle(
                 RoutingId sourceNodeRid, Long requestSequence, byte[] command);
+
+        default <T> T receiveCanonicalRecord(Supplier<T> receive) {
+            return receive.get();
+        }
+
+        default Instant prepareArrivalTime() {
+            return null;
+        }
+
+        default CompletionStage<byte[]> claimPrepare(
+                RoutingId sourceNodeRid,
+                Long requestSequence,
+                byte[] command,
+                Instant arrivedAt) {
+            return handle(sourceNodeRid, requestSequence, command);
+        }
     }
 
     @FunctionalInterface

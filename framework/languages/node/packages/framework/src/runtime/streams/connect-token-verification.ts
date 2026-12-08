@@ -31,16 +31,26 @@ const millisecondsPerSecond = 1000n;
 const consumptionKeyStart = 37;
 const consumptionKeyEnd = 1085;
 
+/**
+ * The consumption record of one server instance (02-udp-transport.md: one record per server
+ * instance). Every STREAM node of the runtime with the same Spot address, key and protocol
+ * verifies against the same record, so a token committed on one node is spent on all of them.
+ */
+export class ConnectTokenRecord {
+  // The seal fixes the expiry for a token. Bucketing by expiry bounds pruning
+  // to the accepted lifetime window and stores each reservation once.
+  readonly tokens = new Map<bigint, Map<string, Reservation>>();
+
+  constructor(readonly startedAt: number) {}
+}
+
 export class ConnectTokenVerification {
   private readonly opener: ConnectTokenOpener;
   private readonly spotAddress: string;
-  // The seal fixes the expiry for a token. Bucketing by expiry bounds pruning
-  // to the accepted lifetime window and stores each reservation once.
-  private readonly tokens = new Map<bigint, Map<string, Reservation>>();
 
   constructor(
     options: ZLinkConnectTokenVerificationOptions,
-    private readonly startedAt: number,
+    private readonly consumption: ConnectTokenRecord,
     private readonly nodeName: string,
     private readonly metrics?: ZLinkRuntimeMetrics
   ) {
@@ -60,8 +70,8 @@ export class ConnectTokenVerification {
       if (opened === undefined) return 'invalid_or_expired';
 
       const now = BigInt(Date.now());
-      for (const expiry of this.tokens.keys()) {
-        if (expiry * millisecondsPerSecond <= now) this.tokens.delete(expiry);
+      for (const expiry of this.consumption.tokens.keys()) {
+        if (expiry * millisecondsPerSecond <= now) this.consumption.tokens.delete(expiry);
       }
       const { expiresAt, issuedAt } = opened;
       const lifetime = expiresAt - issuedAt;
@@ -71,7 +81,7 @@ export class ConnectTokenVerification {
         lifetime < 0n ||
         lifetime > 61n ||
         expiresAt * millisecondsPerSecond <= now ||
-        issuedAtMs < BigInt(this.startedAt) - allowance * millisecondsPerSecond ||
+        issuedAtMs < BigInt(this.consumption.startedAt) - allowance * millisecondsPerSecond ||
         issuedAtMs > now + allowance * millisecondsPerSecond
       ) {
         return 'invalid_or_expired';
@@ -82,11 +92,11 @@ export class ConnectTokenVerification {
       const hash = createHash('sha256')
         .update(bytes.subarray(consumptionKeyStart, consumptionKeyEnd))
         .digest('hex');
-      let bucket = this.tokens.get(expiresAt);
+      let bucket = this.consumption.tokens.get(expiresAt);
       if (bucket?.has(hash) === true) return 'spent';
       if (bucket === undefined) {
         bucket = new Map();
-        this.tokens.set(expiresAt, bucket);
+        this.consumption.tokens.set(expiresAt, bucket);
       }
       const reservation = { expiresAt, hash };
       bucket.set(hash, reservation);
@@ -105,10 +115,10 @@ export class ConnectTokenVerification {
   }
 
   release(reservation: Reservation): void {
-    const bucket = this.tokens.get(reservation.expiresAt);
+    const bucket = this.consumption.tokens.get(reservation.expiresAt);
     if (bucket?.get(reservation.hash) !== reservation) return;
     bucket.delete(reservation.hash);
-    if (bucket.size === 0) this.tokens.delete(reservation.expiresAt);
+    if (bucket.size === 0) this.consumption.tokens.delete(reservation.expiresAt);
   }
 
   record(result: Rejected | 'accepted'): void {

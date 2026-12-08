@@ -194,7 +194,7 @@ public sealed partial class StreamConnectorTests
             var compressedPacket = await ReadPacketAsync(stream);
             var compressedHeader = headerCodec.Decode(compressedPacket.Header);
             Assert.True(compressedHeader.Flags.HasFlag(ZlinkStreamHeaderFlags.PayloadCompressed));
-            var payload = compressionCodec.Decompress(compressedPacket.Payload, 64 * 1024);
+            var payload = compressionCodec.Decompress(compressedPacket.Payload);
             var decoded = JsonSerializer.Deserialize<Ping>(
                 payload.Span,
                 new JsonSerializerOptions(JsonSerializerDefaults.Web)

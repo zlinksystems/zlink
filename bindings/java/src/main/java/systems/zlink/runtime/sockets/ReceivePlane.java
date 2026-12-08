@@ -33,11 +33,12 @@ final class ReceivePlane {
         Objects.requireNonNull(result, "result");
         Objects.requireNonNull(flags, "flags");
 
+        MemorySegment handle = socket.handle();
         socket.socketCore().reserveNativeCall();
         try {
             prepareRecvLikeOperation();
             RecvScratch scratch = socket.recvScratch();
-            Message[] parts = receivePartsOrNull(scratch, flags,
+            Message[] parts = receivePartsOrNull(handle, scratch, flags,
                 flags == ReceiveFlag.DONTWAIT);
             if (parts == null) {
                 return false;
@@ -140,11 +141,12 @@ final class ReceivePlane {
             return state.poll();
         }
 
+        MemorySegment handle = socket.handle();
         socket.socketCore().reserveNativeCall();
         try {
             prepareRecvLikeOperation(state);
             RecvScratch scratch = socket.recvScratch();
-            Message[] parts = receivePartsOrNull(scratch, flags, nonBlocking);
+            Message[] parts = receivePartsOrNull(handle, scratch, flags, nonBlocking);
             if (parts == null) {
                 return null;
             }
@@ -201,11 +203,12 @@ final class ReceivePlane {
     private Received recvLazyOrNull(ReceiveFlag flags, boolean allowNoData) {
         Objects.requireNonNull(flags, "flags");
 
+        MemorySegment handle = socket.handle();
         socket.socketCore().reserveNativeCall();
         try {
             prepareRecvLikeOperation();
             RecvScratch scratch = socket.recvScratch();
-            Message[] parts = receivePartsOrNull(scratch, flags, allowNoData);
+            Message[] parts = receivePartsOrNull(handle, scratch, flags, allowNoData);
             if (parts == null) {
                 return null;
             }
@@ -227,14 +230,14 @@ final class ReceivePlane {
         }
     }
 
-    private Message[] receivePartsOrNull(RecvScratch scratch,
+    private Message[] receivePartsOrNull(MemorySegment handle, RecvScratch scratch,
                                          ReceiveFlag flags,
                                          boolean allowNoData) {
         int rc = flags == ReceiveFlag.DONTWAIT
-            ? Native.recvNoWaitCritical(socket.handle(),
+            ? Native.recvNoWaitCritical(handle,
                 scratch.sourceRidOut, scratch.partsOut,
                 scratch.partCountOut, flags.getValue())
-            : Native.recv(socket.handle(), scratch.sourceRidOut,
+            : Native.recv(handle, scratch.sourceRidOut,
                 scratch.partsOut, scratch.partCountOut, flags.getValue());
         if (rc == RecvResult.OK.value()) {
             return InternalAccess.messageFromOwnedMessageVector(
