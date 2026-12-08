@@ -116,7 +116,7 @@ while now < active_deadline:
   within the active window, or completed there for REQREP (§2.1). Receive the rest
   of any batch that crosses the deadline. Exclude messages received after the deadline.
 - Do not start a new batch after the active deadline. Receive the rest of the in-progress
-  batch and exit. One thread drives both send and receive, so no wire stop token is needed.
+  batch and exit. One thread drives both send and receive, so do not use a wire stop token.
 - Calculate latency samples and accumulate percentile samples in the receive step.
 
 ### 1.2 Execution Contract Invariants
@@ -128,7 +128,7 @@ while now < active_deadline:
 - The runner reruns the binary for each size, aggregates runs, prints Markdown tables,
   and saves result files.
 - Single refactoring must preserve this split in responsibilities. Update automated
-  tests whenever it changes.
+  tests with every such refactoring change.
 
 ### 1.3 Prohibited Phases and Concepts
 
@@ -216,7 +216,7 @@ use the same ready source, active start condition, and exit signal.
 - Allow only one protocol self-check when needed after monitor-ready. Sleep-based
   adjustments are prohibited except for `PUBSUB`.
 - When the C reference uses `perf_socket_poll(NULL, 0, N)` at the same point, that idle
-  wait is allowed. Binding perf implementations may express it through a public
+  wait is not a sleep-based adjustment. Binding perf implementations may express it through a public
   empty-poll API or a public timer/poller-based idle helper. Do not extend it into a
   progress fallback absent from the C reference.
 
@@ -452,7 +452,7 @@ a separate policy.
 
 The default `PERF_IO_THREADS` for single perf is `1` for all languages and patterns.
 Record runs that explicitly set `--io-threads` or `PERF_IO_THREADS` as deliberate
-diagnostic runs and exclude them from baseline comparisons.
+diagnostic runs, not reference comparisons.
 
 ### 7.1 Phase and Timeout
 
