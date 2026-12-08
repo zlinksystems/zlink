@@ -74,7 +74,7 @@ export function runSocketReqRep(msgSize: number, options: SingleOptions, routedC
 
       try {
         poller.add(client, [zlink.PollEventFlag.PollCompletion], 0);
-        return await withBatchReceiver(replier, receive, (receiveFirst, receiveRemainder) =>
+        return await withBatchReceiver(replier, receive, (receiveFirst, receiveRemainder, receiveTimeout) =>
           runBatchPhases(msgSize, options, size, async (batch, activeDeadline) => {
             activeBatch = batch;
             remaining = batch.size;
@@ -90,7 +90,7 @@ export function runSocketReqRep(msgSize: number, options: SingleOptions, routedC
             }
 
             for (let i = 0; i < batch.size; i += 1) {
-              if (i === 0) receiveFirst();
+              if (i === 0) receiveFirst(activeDeadline);
               else receiveRemainder(i, activeDeadline);
               const parts = request.parts;
               let reply = request.reply().message(parts[0]);
@@ -103,8 +103,12 @@ export function runSocketReqRep(msgSize: number, options: SingleOptions, routedC
             // The public poller drains completions synchronously on this thread.
             // The microtask turn runs the resolved Promises on the same thread.
             while (remaining > 0) {
-              poller.wait(events, -1);
+              const timeout = receiveTimeout(activeDeadline);
+              const ready = poller.wait(events, timeout);
               await undefined;
+              if (timeout !== -1 && ready === 0 && remaining > 0) {
+                throw new Error('receive timed out waiting for reply completion');
+              }
             }
             if (failed) throw failure;
           }));

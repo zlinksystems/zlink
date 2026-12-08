@@ -159,5 +159,11 @@ ZLINK_PERF_RUNTIME_LIBZLINK="$(realpath "$CORE_RUNTIME")"
 export PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}"
 export PERF_CORE_VERSION="${ZLINK_CORE_VERSION}"
 export PERF_CORE_RUNTIME="${ZLINK_PERF_RUNTIME_LIBZLINK}"
+if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
+  PERF_CORE_REVISION="$(node -p "require(process.argv[1]).source?.revision ?? ''" "$core_manifest")"
+else
+  PERF_CORE_REVISION="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
+fi
+export PERF_CORE_REVISION
 
 node dist-tools/perf/single/run_benchmarks.js "$@"

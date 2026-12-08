@@ -10,7 +10,7 @@ const zlink: typeof import('../../src') = require('@zlink-systems/zlink');
 const { MonitorEventType, PollEventFlag, RecvFlags, RecvResult } = zlink;
 const {
   createMetricCollector, createPayload, createRunId,
-  integerEnv, MIN_MSG_SIZE, parseSingleBatch, SINGLE_WARMUP_MS, stampPayload, summarizeMetrics
+  integerEnv, MIN_MSG_SIZE, parseSingleBatch, SINGLE_WARMUP_MS, singleSocketTimeoutMs, stampPayload, summarizeMetrics
 } = require('../common/perf_metrics');
 const currentEpochNs: () => bigint = require('../common/perf_metrics').currentEpochNs;
 const { benchmarkEndpoint } = require('../common/perf_endpoint');
@@ -66,7 +66,7 @@ function applySocketPolicy(socket: MeasurementSocket): void {
   }
   socket.options.sendHwm = BigInt(manual ? integerEnv('PERF_SINGLE_SNDHWM', hwm) : 0);
   socket.options.recvHwm = BigInt(manual ? integerEnv('PERF_SINGLE_RCVHWM', hwm) : 0);
-  socket.options.sendTimeout = integerEnv('PERF_SINGLE_SNDTIMEO_MS', 200);
+  socket.options.sendTimeout = singleSocketTimeoutMs('PERF_SINGLE_SNDTIMEO_MS');
   socket.options.recvTimeout = -1;
   socket.options.submitRetryMode = zlink.SubmitRetryMode.Off;
   socket.options.linger = 0;
@@ -165,24 +165,26 @@ async function withBatchReceiver<T>(
   receiver: MeasurementSocket,
   receive: (flags: ReceiveFlags) => boolean,
   run: (
-    receiveFirst: () => void,
-    receiveRemainder: (index: number, activeDeadline?: bigint) => void
+    receiveFirst: (activeDeadline?: bigint) => void,
+    receiveRemainder: (index: number, activeDeadline?: bigint) => void,
+    receiveTimeout: (activeDeadline?: bigint) => number
   ) => Promise<T>,
   pubsub = false
 ): Promise<T> {
+  const recvTimeout = singleSocketTimeoutMs('PERF_SINGLE_RCVTIMEO_MS');
+  const finishTimeout = pubsub
+    ? singleSocketTimeoutMs('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout) : recvTimeout;
   const poller = zlink.createPoller();
   const events = zlink.createPollEvents(1);
-  const recvTimeout = integerEnv('PERF_SINGLE_RCVTIMEO_MS', 200);
-  const finishTimeout = pubsub
-    ? integerEnv('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout) : recvTimeout;
   let finishTimeoutApplied = false;
 
-  function receiveBatchRemainder(index: number, activeDeadline?: bigint): void {
-    if (receive(RecvFlags.DontWait)) return;
-    // A network drain can temporarily run out of messages. Only a wait
-    // entered after the active deadline uses the batch finish timeout.
-    if (!finishTimeoutApplied && activeDeadline !== undefined && currentEpochNs() >= activeDeadline) {
-      receiver.options.recvTimeout = finishTimeout;
+  function receiveTimeout(activeDeadline?: bigint): number {
+    return activeDeadline !== undefined && currentEpochNs() >= activeDeadline ? finishTimeout : -1;
+  }
+
+  function receiveBlocking(index: number, timeout: number): void {
+    if (!finishTimeoutApplied && timeout !== -1) {
+      receiver.options.recvTimeout = timeout;
       finishTimeoutApplied = true;
     }
     try {
@@ -193,13 +195,26 @@ async function withBatchReceiver<T>(
     throw new Error(`receive timed out at batch message ${index + 1}`);
   }
 
+  function receiveBatchRemainder(index: number, activeDeadline?: bigint): void {
+    if (receive(RecvFlags.DontWait)) return;
+    const timeout = finishTimeoutApplied ? finishTimeout : receiveTimeout(activeDeadline);
+    receiveBlocking(index, timeout);
+  }
+
+  function receiveBatchFirst(activeDeadline?: bigint): void {
+    do {
+      const timeout = receiveTimeout(activeDeadline);
+      if (timeout !== -1) {
+        receiveBlocking(0, timeout);
+        return;
+      }
+      poller.wait(events, -1);
+    } while (!receive(RecvFlags.DontWait));
+  }
+
   try {
     poller.add(receiver, [PollEventFlag.PollIn], 0);
-    return await run(() => {
-      do {
-        poller.wait(events, -1);
-      } while (!receive(RecvFlags.DontWait));
-    }, receiveBatchRemainder);
+    return await run(receiveBatchFirst, receiveBatchRemainder, receiveTimeout);
   } finally {
     poller.close();
     events.close();
@@ -262,7 +277,7 @@ function runOneWay(
   return withBatchReceiver(receiver, receive, (receiveFirst, receiveRemainder) =>
     runBatchPhases(msgSize, options, size, (batch, activeDeadline) => {
       for (let i = 0; i < batch.size; i += 1) send(batch.nextPayload());
-      receiveFirst();
+      receiveFirst(activeDeadline);
       batch.record(envelope.parts);
       for (let i = 1; i < batch.size; i += 1) {
         receiveRemainder(i, activeDeadline);

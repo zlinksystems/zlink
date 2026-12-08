@@ -18,6 +18,7 @@ const {
   parseSingleBatch,
   primaryMetricsFromResultLines,
   resolveSinglePatternNames,
+  singleSocketTimeoutMs,
   sleepMillis
 } = require('../common/perf_metrics');
 const { retainLatestReports } = require('../common/perf_report');
@@ -241,6 +242,11 @@ async function main() {
     throw new Error('--pin-cpu is only supported on Linux in this runner');
   }
   options.timeoutSeconds = resolveSingleTimeoutSeconds(options.duration);
+  const sendTimeout = singleSocketTimeoutMs('PERF_SINGLE_SNDTIMEO_MS');
+  const recvTimeout = singleSocketTimeoutMs('PERF_SINGLE_RCVTIMEO_MS');
+  if (names.includes('PUBSUB')) {
+    singleSocketTimeoutMs('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout);
+  }
   const env = buildBinaryEnv(options);
   const repoRoot = path.resolve(__dirname, '../../../../..');
   const renderer = path.join(repoRoot, 'bindings/python/perf/perf_report.py');
@@ -267,7 +273,7 @@ async function main() {
     for (const transport of transports) {
       if (isPlatformSkip(transport)) {
         for (const size of sizes) {
-          caseRows.push(`${name},${transport},${size},unsupported,unavailable on Windows`);
+          caseRows.push(`${name},${transport},${size},skip,unavailable on Windows`);
         }
         continue;
       }
@@ -373,9 +379,11 @@ async function main() {
       '--msg-sizes', sizes.join(','),
       '--runs', String(options.runs),
       '--duration', String(options.duration),
-      '--sndtimeo-ms', String(integerEnv('PERF_SINGLE_SNDTIMEO_MS', 200)),
-      '--rcvtimeo-ms', String(integerEnv('PERF_SINGLE_RCVTIMEO_MS', 200)),
+      '--sndtimeo-ms', String(sendTimeout),
+      '--rcvtimeo-ms', String(recvTimeout),
       '--warmup-ms', String(SINGLE_WARMUP_MS),
+      '--timeout-seconds', String(options.timeoutSeconds),
+      '--build-type', 'Release',
       '--results-tag', options.resultsTag,
       '--elapsed-seconds', String((performance.now() - startedAt) / 1000),
       '--fail-fast', failFast ? '1' : '0',
@@ -387,6 +395,7 @@ async function main() {
       '--sndbuf', env.PERF_SINGLE_SNDBUF,
       '--rcvbuf', env.PERF_SINGLE_RCVBUF
     ];
+    if (env.PERF_CORE_REVISION) args.push('--core-revision', env.PERF_CORE_REVISION);
     if (env.PERF_SINGLE_BATCH) args.push('--batch', env.PERF_SINGLE_BATCH);
     if (env.PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES === '1') {
       args.push('--allow-manual-socket-overrides');

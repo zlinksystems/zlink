@@ -145,6 +145,65 @@ test('single leaves batch receives unbounded until the active deadline', async (
   assert.deepEqual(blockingTimeouts, [-1, -1, -1, 200]);
 });
 
+test('single bounds the first receive if the active send phase crosses the deadline', async (t) => {
+  setEnv(t, 'PERF_SINGLE_BATCH', '1');
+  setEnv(t, 'PERF_SINGLE_RCVTIMEO_MS', '75');
+  const second = 1_000_000_000n;
+  let now = 0n;
+  let sent = 0;
+  const timeouts: number[] = [];
+  const socket = { options: { sendHwm: 0n, recvHwm: 0n, recvTimeout: -1 } };
+  t.mock.method(process.hrtime, 'bigint', () => now);
+  t.mock.method(console, 'error', () => {});
+  const wait = t.mock.fn((_events: unknown, timeout: number) => {
+    assert.equal(timeout, -1);
+    return 1;
+  });
+  t.mock.method(zlink, 'createPoller', () => ({ add() {}, wait, close() {} }));
+
+  await assert.rejects(runOneWay(64, { transport: 'inproc', duration: 1 },
+    socket, socket, { parts: [] },
+    () => { sent += 1; now += second; },
+    (flags: number) => {
+      timeouts.push(socket.options.recvTimeout);
+      if (sent === 1) {
+        assert.equal(flags, RecvFlags.DontWait);
+        return true;
+      }
+      assert.equal(flags, RecvFlags.None);
+      throw new RecvError(RecvResult.NoData);
+    }), /receive timed out at batch message 1/);
+  assert.equal(sent, 2);
+  assert.equal(wait.mock.callCount(), 1);
+  assert.deepEqual(timeouts, [-1, 75]);
+});
+
+test('single rejects zero socket timeouts before launching a case', () => {
+  for (const name of [
+    'PERF_SINGLE_SNDTIMEO_MS', 'PERF_SINGLE_RCVTIMEO_MS', 'PERF_SINGLE_PUBSUB_RCVTIMEO_MS',
+  ]) {
+    const result = spawnSync(process.execPath, [
+      path.join(singleDir, 'run_benchmarks.js'), '--pattern', 'PUBSUB', '--transports', 'inproc',
+      '--msg-sizes', '64', '--duration', '1',
+    ], {
+      cwd: packageRoot,
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: {
+        ...process.env,
+        PERF_SINGLE_SNDTIMEO_MS: '1',
+        PERF_SINGLE_RCVTIMEO_MS: '1',
+        PERF_SINGLE_PUBSUB_RCVTIMEO_MS: '1',
+        [name]: '0',
+      },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stderr);
+    assert.ok(result.stderr.includes(`${name} must be an integer`), result.stderr);
+    assert.equal(result.stdout, '');
+  }
+});
+
 test('single fails when either socket reads back nonzero HWM unless manual overrides are enabled', (t) => {
   const saved = process.env.PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES;
   t.after(() => {

@@ -5,6 +5,8 @@
 const MIN_MSG_SIZE = 29;
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
 const SINGLE_WARMUP_MS = 1_000;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2.
+const SINGLE_SOCKET_TIMEOUT_MS = 200;
 const STANDARD_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536];
 const STREAM_MSG_SIZES = [64, 256, 1024, 65536];
 const MULTI_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536];
@@ -28,6 +30,15 @@ function integerEnv(name, fallback) {
   }
   const parsed = Number(raw);
   return Number.isFinite(parsed) ? Math.trunc(parsed) : fallback;
+}
+
+function singleSocketTimeoutMs(name: string, fallback = SINGLE_SOCKET_TIMEOUT_MS): number {
+  const raw = process.env[name];
+  const timeout = raw === undefined || raw === '' ? fallback : Number(raw);
+  if (!Number.isInteger(timeout) || timeout < 1 || timeout > 0x7fff_ffff) {
+    throw new Error(`${name} must be an integer from 1 to 2147483647`);
+  }
+  return timeout;
 }
 
 function resolveMultiConnectReadyTimeoutMs(explicit) {
@@ -331,5 +342,6 @@ module.exports = {
   parseSingleBatch,
   resolveMultiConnectReadyTimeoutMs,
   resolveMultiPatternNames,
-  resolveSinglePatternNames
+  resolveSinglePatternNames,
+  singleSocketTimeoutMs
 };

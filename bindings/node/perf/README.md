@@ -44,10 +44,13 @@ complete all N replies on the requester. The active window defaults to five
 seconds. The last batch finishes even when its remaining messages fall outside
 the window. Only valid messages received or completed within the active window
 contribute to the five RESULT metrics. Latency is a reference value.
-The first receive, warmup and active batch receives, and the requester's
-completion poll wait indefinitely. `PERF_SINGLE_RCVTIMEO_MS` (default 200 ms)
-bounds blocking waits for the remaining receives that begin after the active
-deadline. Requests use Core's default timeout of 5,000 ms.
+Receives and requester completion waits that start during warmup or active
+measurement wait indefinitely. `PERF_SINGLE_RCVTIMEO_MS` bounds receive waits
+that start after the active deadline, including the first receive of an
+in-progress batch and requester completion waits. Send and receive timeout
+overrides must be positive integers. Their defaults are defined in the
+[single test policy (§7.2)](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout).
+Requests use the [Core request timeout default](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
 `PERF_SINGLE_TIMEOUT_SECONDS` bounds the child process.
 
 ```bash
