@@ -63,6 +63,17 @@ Policy transport matrix:
 - `DEALER_ROUTER`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
 - `ROUTER_ROUTER`: `tcp`, `tls`, `ws`, `wss`, `inproc`, `ipc`
 
+Execution model (policy v3.0, #6740): one process and **one thread** own both
+sockets and repeat batches (send N messages, then receive the same N). Both
+sockets use `SNDHWM 0` and `RCVHWM 0`, so backpressure never blocks the batch;
+the batch size N bounds what queues up. This measures the binding's cost to
+send and receive one message under the same conditions in every language:
+the earlier two-thread layout also measured how a runtime runs two roles in
+parallel (for Python, threads share one GIL: PAIR 64 B took 2,164 ns per
+message with two threads against 1,308 ns for Node, whose sender ran in a
+worker). Throughput under backpressure stays in the multi suite. Policy:
+[PERF_SINGLE_TEST_POLICY.md](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md) §1.
+
 When a selected combination is outside the policy transport matrix, or the
 runtime reports `protocol not supported`, the runner emits
 `UNSUPPORTED,current,...` for that case. Other execution failures remain `fail`
