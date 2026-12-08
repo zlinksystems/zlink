@@ -76,7 +76,7 @@ internal static class ZLinkUdpConnectTokenIssuer
                 case IssueResult.InvalidArgument:
                     throw new ArgumentOutOfRangeException(
                         nameof(lifetimeSeconds),
-                        "UDP connect token lifetime must be between 1 and 3600 seconds."
+                        "UDP connect token lifetime must be between 1 and 60 seconds."
                     );
                 case IssueResult.BadAddress:
                     throw new ArgumentException(AddressError, nameof(spotAddress));
