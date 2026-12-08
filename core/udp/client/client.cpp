@@ -19,6 +19,7 @@
 
 using boost::asio::ip::udp;
 namespace {
+constexpr int ReliableChannel = 0;
 constexpr size_t PacketPrefixBytes = sizeof(uint16_t) + sizeof(uint32_t);
 constexpr size_t MaxUnreliableBody = zlink_udp::InlinePayloadBytes - zlink_udp::ChannelLayer::PrefixBytes;
 #ifdef ZLINK_UDP_TEST_HOOKS
@@ -58,6 +59,7 @@ struct zlink_udp_client {
     uint64_t client_id;
     zlink_udp::ChannelLayer channels;
     uint64_t oversized_unreliable = 0;
+    uint64_t discarded_by_legacy_poll = 0;
 #ifdef ZLINK_UDP_TEST_HOOKS
     std::string capture_path;
     bool captured = false;
@@ -139,23 +141,24 @@ int zlink_udp_client_connect(zlink_udp_client *c, const uint8_t *token, size_t l
         if (!c->client->Connect(c->client_id, copy.data())) return -1;
         c->channels = {};
         c->oversized_unreliable = 0;
+        c->discarded_by_legacy_poll = 0;
         c->ClearEvents();
         c->was_connected = false; c->was_disconnected = false;
         return 0;
     }
     catch (...) { return -1; }
 }
-int zlink_udp_client_send(zlink_udp_client *c, int channel, const uint8_t *data, size_t len) {
-    if (!c || channel != 0 || (len && !data) || len > zlink_udp::MaxPayloadBytes) return -1;
+int zlink_udp_client_send(zlink_udp_client *c, const uint8_t *data, size_t len) {
+    if (!c || (len && !data) || len > zlink_udp::MaxPayloadBytes) return -1;
     try {
         if (!c->client || !c->client->IsConnected()) return -1;
         using Result = zlink_udp::ReliableSendBudget::Result;
         const auto result = c->reliable_send.Submit(len,
             [&]() -> yojimbo::Message * {
-                if (!c->client->CanSendMessage(channel)) return nullptr;
-                return zlink_udp::CreatePayload(*c->client, channel, data, len);
+                if (!c->client->CanSendMessage(ReliableChannel)) return nullptr;
+                return zlink_udp::CreatePayload(*c->client, ReliableChannel, data, len);
             },
-            [&](auto *message) { c->client->SendMessage(channel, message); });
+            [&](auto *message) { c->client->SendMessage(ReliableChannel, message); });
         if (result == Result::Busy) return ZLINK_UDP_SEND_BUSY;
         return result == Result::Sent ? 0 : -1;
     } catch (...) { return -1; }
@@ -263,22 +266,27 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
             data.release();
         }
         c->send_failed = false;
-        zlink_udp::SendPacketsForTick(*c->client);
+        zlink_udp::SendPacketsForTick([&] { c->client->SendPackets(); });
         return c->send_failed ? -1 : 0;
     } catch (...) { return -1; }
 }
+double zlink_udp_client_now(void) {
+    return zlink_udp::Now();
+}
 int zlink_udp_client_update_now(zlink_udp_client *c) {
-    return zlink_udp_client_update(c, zlink_udp::Now());
+    return zlink_udp_client_update(c, zlink_udp_client_now());
 }
 size_t zlink_udp_client_poll(zlink_udp_client *c, zlink_udp_event *events, size_t max) {
     if (!c || (!events && max)) return 0;
     size_t count = 0;
     zlink_udp_packet_event packet{};
     while (count < max && zlink_udp_client_poll_packet(c, &packet, 1)) {
-        if (packet.info.unreliable)
+        if (packet.info.unreliable) {
+            ++c->discarded_by_legacy_poll;
             zlink_udp_event_release(&packet.event);
-        else
+        } else {
             events[count++] = packet.event;
+        }
     }
     return count;
 }
@@ -294,7 +302,8 @@ size_t zlink_udp_client_poll_packet(zlink_udp_client *c, zlink_udp_packet_event 
 zlink_udp_receive_drops zlink_udp_client_get_receive_drops(const zlink_udp_client *c) {
     if (!c) return {};
     const auto &metrics = c->channels.Metrics();
-    return {metrics.stale_sequence, metrics.invalid_frame + c->oversized_unreliable};
+    return {metrics.stale_sequence, metrics.invalid_frame, c->oversized_unreliable,
+            c->discarded_by_legacy_poll};
 }
 const char *zlink_udp_client_disconnect_reason_string(int reason) {
     return yojimbo::GetClientDisconnectReasonString(reason);

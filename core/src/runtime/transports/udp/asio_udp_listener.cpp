@@ -158,7 +158,12 @@ class udp_stream_engine_t final : public i_engine
             send_packets ();
         } catch (const std::bad_alloc &) {
             fail_peer ();
+            return;
         }
+        // The session can destroy the engine when its output has drained.
+        if (_session && _pipe_drained && !has_pending_output ()
+            && _session->is_termination_drain_pending ())
+            _session->finish_termination (false, _pipe_drained);
     }
 
   private:
@@ -175,8 +180,6 @@ class udp_stream_engine_t final : public i_engine
         receive_unreliable ();
         _session->flush ();
         send_reliable ();
-        if (_pipe_drained && !has_pending_output () && _session->is_termination_drain_pending ())
-            _session->finish_termination (false, _pipe_drained);
     }
 
     void send_packets ()
@@ -184,7 +187,8 @@ class udp_stream_engine_t final : public i_engine
         auto &server = *_listener._server;
         // Reserve one of the two packets for channel 1 when a snapshot is queued.
         // Channel 0 keeps its full fragment budget in the other packet.
-        const size_t serialized = _peer->send_from_pending ([&] (auto next_) {
+        bool sent_packet = false;
+        _peer->send_from_pending ([&] (auto next_) {
             bool allocation_failed = false;
             std::vector<uint8_t> wire;
             yojimbo::UnreliablePacketSource source{1, [&] () -> yojimbo::Message * {
@@ -202,13 +206,12 @@ class udp_stream_engine_t final : public i_engine
                 allocation_failed = true;
                 return nullptr;
             }};
-            server.SendPacket (_index, &source);
+            sent_packet = server.SendPacket (_index, &source);
             if (allocation_failed)
                 throw std::bad_alloc ();
             return static_cast<size_t> (source.serializedMessages);
         });
-        for (int round = serialized != 0 ? 1 : 0; round < zlink_udp::MaxSendRoundsPerTick; ++round)
-            server.SendPacket (_index);
+        zlink_udp::SendPacketsForTick ([&] { server.SendPacket (_index); }, sent_packet);
     }
 
     void emit_disconnected (uint64_t reason_)
@@ -296,6 +299,8 @@ class udp_stream_engine_t final : public i_engine
         auto &server = *_listener._server;
         while (server.CanSendMessage (_index, 0)) {
             if (_pending_out.size () == 0 && _session->pull_msg (&_pending_out) != 0) {
+                // A failed pull can leave the pipe delimiter in the output slot.
+                _pending_out.init ();
                 _pipe_drained = true;
                 return;
             }
@@ -326,7 +331,7 @@ class udp_stream_engine_t final : public i_engine
     msg_t _pending_in;
     msg_t _pending_out;
     bool _pipe_drained = false;
-    zlink_udp::ChannelLayer _incoming;
+    zlink_udp::ChannelLayer _incoming{zlink_udp::ChannelClockMilliseconds};
 };
 
 asio_udp_listener_t::asio_udp_listener_t (io_thread_t *io_thread_,
@@ -431,9 +436,10 @@ int asio_udp_listener_t::set_local_address (const char *address_)
 
     _endpoint = uri (local);
     auto transport_config = zlink_udp::Config (config.protocol_id);
-    // Match the Framework UDP transport specification §3.1 issuer lifetime.
+    // The issuer owns the fixed maximum; netcode adds the one-second issuer/netcode clock
+    // difference, so 61 s is accepted and 62 s rejected (docs 02-udp-transport.md:112).
     transport_config.maxConnectTokenLifetime = ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS;
-    _server.reset (new yojimbo::Server (
+    _server.reset (new zlink_udp::FastTickServer (
       _allocator, config.private_key, advertised, transport_config, _adapter,
       zlink_udp::Now ()));
     if (!_server->StartWithTokenValidation (
@@ -458,7 +464,8 @@ void asio_udp_listener_t::process_plug ()
     if (!_stopped) {
         register_term_acks (2);
         wait_for_datagrams ();
-        schedule_tick ();
+        _next_base_tick = clock_t::now () + tick_interval;
+        schedule_tick (_next_base_tick);
     }
 }
 
@@ -487,16 +494,15 @@ void asio_udp_listener_t::process_term (int linger_)
     own_t::process_term (linger_);
 }
 
-void asio_udp_listener_t::schedule_tick ()
+void asio_udp_listener_t::schedule_tick (clock_t::time_point deadline_)
 {
-    _timer.expires_after (tick_interval);
+    _timer.expires_at (deadline_);
     _timer.async_wait ([this] (const boost::system::error_code &error_) {
         if (_stopped || error_) {
             unregister_term_ack ();
             return;
         }
-        tick ();
-        schedule_tick ();
+        tick (clock_t::now ());
     });
 }
 
@@ -522,19 +528,39 @@ void asio_udp_listener_t::receive_datagrams ()
           boost::asio::buffer (buffer), from, 0, error);
         if (error)
             break;
-        _adapter.Push (to_yojimbo (from), buffer.data (), bytes);
+        const auto address = to_yojimbo (from);
+        _fast_tick.ObserveDatagram (*_server, address, buffer.data (), bytes);
+        _adapter.Push (address, buffer.data (), bytes);
     }
 }
 
-void asio_udp_listener_t::tick ()
+void asio_udp_listener_t::tick (clock_t::time_point started_)
 {
-    if (_auth_events != 0 && std::chrono::steady_clock::now () >= _auth_window_end)
-        report_suppressed_token_rejections ();
-    _server->AdvanceTime (zlink_udp::Now ());
-    _server->ReceivePackets ();
-    for (auto *peer : _peers)
-        if (peer)
-            peer->service ();
+    schedule_tick (zlink_udp::FastTickPolicy::RunScheduledTick (
+      started_, _next_base_tick, tick_interval, [this, started_] (bool base_tick) {
+        if (base_tick && _auth_events != 0 && started_ >= _auth_window_end)
+            report_suppressed_token_rejections ();
+
+        const double now = zlink_udp::Now ();
+        _server->AdvanceTime (now);
+        _server->ReceivePackets ();
+
+        bool recent_upload = false;
+        for (std::size_t index = 0; index < _peers.size (); ++index) {
+            auto *peer = _peers[index];
+            if (!peer)
+                continue;
+            const int slot = static_cast<int> (index);
+            recent_upload |= _fast_tick.ObserveReceiveProgress (*_server, slot, now);
+            if (base_tick) {
+                _fast_tick.NoteSent (*_server, slot);
+                peer->service ();
+            } else {
+                _fast_tick.SendFast (*_server, slot, now);
+            }
+        }
+        return recent_upload;
+      }));
 }
 
 void asio_udp_listener_t::send_datagram (const yojimbo::Address &to_,
@@ -572,6 +598,7 @@ void asio_udp_listener_t::connected (int index_)
 
 void asio_udp_listener_t::disconnected (int index_)
 {
+    _fast_tick.Reset (index_);
     auto *peer = std::exchange (_peers[index_], nullptr);
     if (peer) {
         const bool timed_out = _server->GetClientDisconnectReason (index_)

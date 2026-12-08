@@ -23,6 +23,8 @@ class context_t;
 namespace zlink::framework::runtime
 {
 
+class location_auto_connect_host_service_t;
+
 class channel_host_service_t final : public hosted_service_t, public hosted_service_lifecycle_t
 {
   public:
@@ -33,7 +35,8 @@ class channel_host_service_t final : public hosted_service_t, public hosted_serv
                             serializer_registry_t &serializers,
                             std::map<std::string, std::string> advertise_hosts,
                             std::shared_ptr<application_job_queue_t> application_jobs = {},
-                            std::shared_ptr<listener_status_registry_t> listener_statuses = {});
+                            std::shared_ptr<listener_status_registry_t> listener_statuses = {},
+                            const location_auto_connect_host_service_t *auto_connect = nullptr);
     ~channel_host_service_t () override;
 
     task_t<void> start (service_provider_t &services) override;
@@ -53,6 +56,8 @@ class channel_host_service_t final : public hosted_service_t, public hosted_serv
     std::shared_ptr<zlink::context_t> _core_context;
     std::shared_ptr<application_job_queue_t> _application_jobs;
     std::shared_ptr<listener_status_registry_t> _listener_statuses;
+    // The app owns the location host and starts it before this service.
+    const location_auto_connect_host_service_t *_auto_connect;
     service_provider_t *_services = nullptr;
     std::atomic_bool _stop{false};
     std::vector<std::unique_ptr<server_loop_t>> _loops;

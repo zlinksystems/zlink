@@ -16,7 +16,7 @@ int main(int argc, char **argv) {
     if (!f) return 65;
     auto *c = zlink_udp_client_create(std::stoull(argv[3], nullptr, 0), std::stoull(argv[4], nullptr, 0));
     if (!c) return 66;
-    if (zlink_udp_client_send(c, 0, reinterpret_cast<const uint8_t *>("x"), 1) == 0) {
+    if (zlink_udp_client_send(c, reinterpret_cast<const uint8_t *>("x"), 1) == 0) {
         zlink_udp_client_destroy(c); return 67;
     }
     int rc = zlink_udp_client_connect(c, token.data(), token.size());
@@ -38,7 +38,7 @@ int main(int argc, char **argv) {
                     connected = true;
                     if (!sent) {
                         uint8_t reliable[]={'r','l'}, unreliable[]={'u','n'};
-                        if (zlink_udp_client_send(c,0,reliable,sizeof reliable)!=0 || zlink_udp_client_send_unreliable(c,1,0,1,unreliable,sizeof unreliable)!=ZLINK_UDP_SUBMIT_OK) { zlink_udp_event_release(&event); rc=4; goto done; }
+                        if (zlink_udp_client_send(c,reliable,sizeof reliable)!=0 || zlink_udp_client_send_unreliable(c,1,0,1,unreliable,sizeof unreliable)!=ZLINK_UDP_SUBMIT_OK) { zlink_udp_event_release(&event); rc=4; goto done; }
                         reliable[0]=unreliable[0]=0xff; sent=true;
                     }
                 }
@@ -63,7 +63,7 @@ int main(int argc, char **argv) {
             }
             if (hold_connected && connected && std::chrono::steady_clock::now() >= next_heartbeat) {
                 static const uint8_t heartbeat[]={'h','b'};
-                zlink_udp_client_send(c,0,heartbeat,sizeof heartbeat);
+                zlink_udp_client_send(c,heartbeat,sizeof heartbeat);
                 next_heartbeat=std::chrono::steady_clock::now()+std::chrono::milliseconds(100);
             }
             if (connected && expected && sent && received_mask==3 && !hold_connected) break;

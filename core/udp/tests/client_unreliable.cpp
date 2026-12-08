@@ -28,15 +28,17 @@ class LoopbackServerSocket {
 public:
     LoopbackServerSocket() { socket.non_blocking(true); }
 
-    void Receive() {
+    int Receive() {
+        int packets = 0;
         for (;;) {
             uint8_t data[yojimbo::MaxAdapterPacketBytes];
             udp::endpoint from;
             boost::system::error_code error;
             const auto size = socket.receive_from(boost::asio::buffer(data), from, 0, error);
             if (error == boost::asio::error::would_block || error == boost::asio::error::try_again)
-                return;
+                return packets;
             CHECK(!error);
+            ++packets;
             adapter.Push(yojimbo::Address("127.0.0.1", from.port()), data, size);
         }
     }
@@ -131,6 +133,20 @@ public:
 }
 
 int main() {
+    {
+        // Without a challenge from the server, netcode must retry on its native clock.
+        Fixture clock;
+        clock.StartConnection(clock.client.get(), Client);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        int requests = 0;
+        while (requests < 2 && std::chrono::steady_clock::now() < deadline) {
+            CHECK(zlink_udp_client_update_now(clock.client.get()) == 0);
+            requests += clock.transport.Receive();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(requests >= 2);
+    }
+
     Fixture f;
     uint8_t body[891] = {'H', '1'};
     CHECK(zlink_udp_client_send_unreliable(nullptr, 0, 0, 1, body, 2)
@@ -156,7 +172,6 @@ int main() {
 
     CHECK(zlink_udp_client_send_unreliable(f.client.get(), 255, 42, 0, body, 2)
           == ZLINK_UDP_SUBMIT_INVALID_ARGUMENT && errno == EINVAL);
-    CHECK(zlink_udp_client_send(f.client.get(), 1, body, 2) == -1);
     CHECK(zlink_udp_client_send_unreliable(f.client.get(), 255, 42, 1, body, sizeof body)
           == ZLINK_UDP_SUBMIT_MESSAGE_TOO_LARGE && errno == EMSGSIZE);
     CHECK(zlink_udp_client_send_unreliable(f.client.get(), 255, 42, 3, body, 2)
@@ -210,6 +225,16 @@ int main() {
     CHECK(drops.stale_sequence == 3 && drops.invalid_frame == 0);
     f.Send(7, 0, 0, 'g');
     f.ExpectPacket(7, 0, 0, 'g');
+    f.Send(7, 1, 0, 'd');
+    CHECK(f.Until([&] {
+        zlink_udp_event event{};
+        CHECK(zlink_udp_client_poll(f.client.get(), &event, 1) == 0);
+        return zlink_udp_client_get_receive_drops(f.client.get()).discarded_by_legacy_poll == 1;
+    }));
+    const auto legacy_drops = zlink_udp_client_get_receive_drops(f.client.get());
+    CHECK(legacy_drops.invalid_frame == 0 && legacy_drops.oversized_frame == 0);
+    f.Send(7, 2, 0, 'j');
+    f.ExpectPacket(7, 2, 0, 'j');
 
     f.server.DisconnectClient(0);
     CHECK(f.Until([&] {
@@ -221,7 +246,8 @@ int main() {
         return type == ZLINK_UDP_DISCONNECTED;
     }));
     f.Connect();
-    CHECK(zlink_udp_client_get_receive_drops(f.client.get()).stale_sequence == 0);
+    const auto reset_drops = zlink_udp_client_get_receive_drops(f.client.get());
+    CHECK(reset_drops.stale_sequence == 0 && reset_drops.discarded_by_legacy_poll == 0);
     f.Send(255, 0, 0, 'h');
     f.ExpectPacket(255, 0, 0, 'h');
 
@@ -237,14 +263,5 @@ int main() {
         return true;
     }));
 
-    f.Send(255, 1, 0, 'i');
-    zlink_udp_event legacy{};
-    CHECK(!f.Until([&] {
-        if (!zlink_udp_client_poll(f.client.get(), &legacy, 1)) return false;
-        zlink_udp_event_release(&legacy);
-        return true;
-    }, 40));
-    f.Send(255, 2, 0, 'j');
-    f.ExpectPacket(255, 2, 0, 'j');
     return 0;
 }

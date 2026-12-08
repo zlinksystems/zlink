@@ -27,15 +27,14 @@ int main(int argc, char **argv) {
     bool sent = false;
     bool echoed = false;
     while (std::chrono::steady_clock::now() < deadline) {
-        const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        if (zlink_udp_client_update(client, 100.0 + elapsed) != 0) return finish(68);
+        if (zlink_udp_client_update_now(client) != 0) return finish(68);
         zlink_udp_event event{};
         while (zlink_udp_client_poll(client, &event, 1)) {
             if (event.type == ZLINK_UDP_CONNECTED) {
                 connected = true;
                 if (std::ofstream ready(argv[4]); ready) ready.put('1');
                 static const uint8_t payload[] = {'r', 'l'};
-                if (zlink_udp_client_send(client, 0, payload, sizeof(payload)) != 0) {
+                if (zlink_udp_client_send(client, payload, sizeof(payload)) != 0) {
                     zlink_udp_event_release(&event);
                     return finish(69);
                 }
@@ -58,8 +57,7 @@ int main(int argc, char **argv) {
 
     // Hold the slot until the test signals completion, or until the process is stopped.
     while (argc == 6 || !std::ifstream(argv[6])) {
-        const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        if (zlink_udp_client_update(client, 100.0 + elapsed) != 0) return finish(72);
+        if (zlink_udp_client_update_now(client) != 0) return finish(72);
         zlink_udp_event event{};
         while (zlink_udp_client_poll(client, &event, 1)) {
             const bool disconnected = event.type == ZLINK_UDP_DISCONNECTED;

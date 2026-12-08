@@ -127,6 +127,12 @@ echo ""
 echo "Step 4: Installing to output directory..."
 make install
 
+echo "Building and installing the UDP client..."
+cmake -S "$REPO_ROOT/core/udp/unity/native" -B udp-client \
+    -DCMAKE_BUILD_TYPE="$BUILD_TYPE" $CMAKE_ARCH_FLAGS
+cmake --build udp-client --target zlink_udp_client --parallel "$(nproc)"
+cmake --install udp-client --prefix "$PWD/install"
+
 # Merge the full `make install` prefix (lib/cmake/zlink/*.cmake, libzlink.a,
 # lib/pkgconfig/libzlink.pc, the complete include/ tree) into the output
 # directory. This is additive: it sits alongside the flat libzlink.so /

@@ -41,6 +41,7 @@ zlink::session_base_t *zlink::session_base_t::create (class io_thread_t *io_thre
                                                       const options_t &options_,
                                                       address_t *addr_)
 {
+    session_base_t *s = NULL;
     switch (options_.type) {
         case ZLINK_CORE_SOCKET_DEALER:
         case ZLINK_CORE_SOCKET_ROUTER:
@@ -50,12 +51,15 @@ zlink::session_base_t *zlink::session_base_t::create (class io_thread_t *io_thre
         case ZLINK_CORE_SOCKET_XSUB:
         case ZLINK_CORE_SOCKET_PAIR:
         case ZLINK_CORE_SOCKET_STREAM:
-            return new session_base_t (io_thread_, active_, socket_, options_, addr_);
+            s = new (std::nothrow) session_base_t (io_thread_, active_, socket_, options_, addr_);
+            break;
 
         default:
             errno = EINVAL;
             return NULL;
     }
+    alloc_assert (s);
+    return s;
 }
 
 zlink::session_base_t::session_base_t (class io_thread_t *io_thread_,

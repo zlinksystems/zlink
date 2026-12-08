@@ -25,10 +25,17 @@ internal readonly record struct ZlinkUdpPacketInfo(
 );
 
 [StructLayout(LayoutKind.Sequential)]
-internal readonly struct ZlinkUdpReceiveDrops(ulong staleSequence, ulong invalidFrame)
+internal readonly struct ZlinkUdpReceiveDrops(
+    ulong staleSequence,
+    ulong invalidFrame,
+    ulong oversizedFrame,
+    ulong discardedByLegacyPoll
+)
 {
     public readonly ulong StaleSequence = staleSequence;
     public readonly ulong InvalidFrame = invalidFrame;
+    public readonly ulong OversizedFrame = oversizedFrame;
+    public readonly ulong DiscardedByLegacyPoll = discardedByLegacyPoll;
 }
 
 internal interface IZlinkUdpClient : IDisposable
@@ -54,15 +61,20 @@ internal interface IZlinkUdpClient : IDisposable
 internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
 {
     internal const int TokenSize = 2048;
-    private const int ReliableChannel = 0;
     private const int SendBusy = -2;
 
-    private enum SubmitResult
+    internal enum SubmitResult
     {
         Ok = 0,
         NotConnected = 2,
         InvalidArgument = 6,
         MessageTooLarge = 14,
+    }
+
+    internal sealed class SubmitException(SubmitResult result)
+        : IOException($"UDP client submit result: {result} ({(int)result}).")
+    {
+        internal SubmitResult Result { get; } = result;
     }
 
     private readonly long _maxReceiveFrameSize;
@@ -173,8 +185,9 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         throw code switch
         {
             SubmitResult.MessageTooLarge => ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.FrameTooLarge,
-                "The UDP unreliable body exceeds the native send limit."
+                ZlinkStreamErrorCode.ValidationFailed,
+                "The UDP unreliable body exceeds the native send limit.",
+                new SubmitException(code)
             ),
             SubmitResult.InvalidArgument => ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.ValidationFailed,
@@ -216,7 +229,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
                         address,
                         length
                     )
-                : Native.Send(_client, ReliableChannel, address, length);
+                : Native.Send(_client, address, length);
         }
         finally
         {
@@ -287,7 +300,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
             EntryPoint = "zlink_udp_client_send",
             CallingConvention = CallingConvention.Cdecl
         )]
-        internal static extern int Send(IntPtr client, int channel, IntPtr data, UIntPtr length);
+        internal static extern int Send(IntPtr client, IntPtr data, UIntPtr length);
 
         [DllImport(
             Library,

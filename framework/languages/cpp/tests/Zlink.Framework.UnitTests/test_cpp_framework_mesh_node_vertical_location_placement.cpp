@@ -94,7 +94,7 @@ void LocalPlacementIgnoresStaleStoreResult ()
                     == (weight > 0 ? std::nullopt
                                    : std::optional (fw::topology_reason_t::capacity_exceeded)));
         };
-        assert_placement (runtime.snapshot ("vertical-mesh"));
+        assert_placement (*runtime.snapshot ("vertical-mesh"));
         {
             std::unique_lock lock (event_mutex);
             assert (event_ready.wait_for (lock, 2s, [&] {
@@ -111,7 +111,7 @@ void LocalPlacementIgnoresStaleStoreResult ()
         starter.join ();
         std::fprintf (
           stderr, "LocalPlacementIgnoresStaleStoreResult weight=%d stale result applied\n", weight);
-        assert_placement (runtime.snapshot ("vertical-mesh"));
+        assert_placement (*runtime.snapshot ("vertical-mesh"));
         {
             std::lock_guard lock (event_mutex);
             assert_placement (received.back ().status);

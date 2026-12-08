@@ -43,6 +43,11 @@
 
 #define NETCODE_CONNECT_TOKEN_NONCE_BYTES 24
 #define NETCODE_CONNECT_TOKEN_PRIVATE_BYTES 1024
+// Framework UDP transport draft, 02-udp-transport.md:97 (§3.1).
+#define NETCODE_CONNECT_TOKEN_ISSUE_CLOCK_SKEW_SECONDS 5
+// The issuer and netcode read whole-second clocks separately, so the observed lifetime of a
+// 60 s token can be 61 s; 62 s is rejected (02-udp-transport.md:112).
+#define NETCODE_CONNECT_TOKEN_LIFETIME_CLOCK_SKEW_SECONDS 1
 #define NETCODE_CHALLENGE_TOKEN_BYTES 300
 #define NETCODE_VERSION_INFO_BYTES 13
 #define NETCODE_MAX_PACKET_BYTES 1300
@@ -4676,9 +4681,10 @@ void netcode_server_process_connection_request_packet( struct netcode_server_t *
             issued_at |= (uint64_t) user_data[shift] << (8 * shift);
         const unsigned data_bytes = user_data[8] | ( (unsigned) user_data[9] << 8 );
         const uint64_t started_at = server->min_connect_token_expire_timestamp - server->config.max_connect_token_lifetime;
-        if ( data_bytes > NETCODE_USER_DATA_BYTES - 10 || issued_at > current_timestamp + 5
+        if ( data_bytes > NETCODE_USER_DATA_BYTES - 10
+             || issued_at > current_timestamp + NETCODE_CONNECT_TOKEN_ISSUE_CLOCK_SKEW_SECONDS
              || issued_at < started_at || issued_at >= packet->connect_token_expire_timestamp
-             || packet->connect_token_expire_timestamp - issued_at > (uint64_t) server->config.max_connect_token_lifetime )
+             || packet->connect_token_expire_timestamp - issued_at > (uint64_t) server->config.max_connect_token_lifetime + NETCODE_CONNECT_TOKEN_LIFETIME_CLOCK_SKEW_SECONDS )
         {
             if ( server->config.token_rejected_callback )
                 server->config.token_rejected_callback( server->config.callback_context, from );

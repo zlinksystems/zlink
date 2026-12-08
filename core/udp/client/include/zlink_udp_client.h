@@ -37,7 +37,9 @@ typedef struct zlink_udp_packet_event {
 } zlink_udp_packet_event;
 typedef struct zlink_udp_receive_drops {
     uint64_t stale_sequence;
-    uint64_t invalid_frame;
+    uint64_t invalid_frame;             /* Invalid unreliable frame prefix or body. */
+    uint64_t oversized_frame;           /* Unreliable frame exceeds the native size limit. */
+    uint64_t discarded_by_legacy_poll;  /* Unreliable packet consumed by poll instead of poll_packet. */
 } zlink_udp_receive_drops;
 /* Calls are single-threaded and not reentrant. */
 zlink_udp_client *zlink_udp_client_create(uint64_t protocol_id, uint64_t client_id);
@@ -46,9 +48,8 @@ void zlink_udp_client_destroy(zlink_udp_client *client);
 int zlink_udp_client_connect(zlink_udp_client *client, const uint8_t *token, size_t token_len);
 /* Returns 0 after copying and queuing data, -1 on error, or ZLINK_UDP_SEND_BUSY
  * when the channel 0 pending byte budget is full.
- * The connection stays open and the caller can retry after driving update.
- * Only channel 0 (reliable ordered) is accepted. */
-int zlink_udp_client_send(zlink_udp_client *client, int channel, const uint8_t *data, size_t len);
+ * The connection stays open and the caller can retry after driving update. */
+int zlink_udp_client_send(zlink_udp_client *client, const uint8_t *data, size_t len);
 /* Copies header | payload into the latest pending slot for the logical channel (0–255).
  * The header must be nonempty. The body limit is 890 bytes.
  * Invalid header/body returns INVALID_ARGUMENT (EINVAL),
@@ -58,8 +59,11 @@ int zlink_udp_client_send(zlink_udp_client *client, int channel, const uint8_t *
 zlink_udp_submit_result zlink_udp_client_send_unreliable(
     zlink_udp_client *client, uint8_t channel, uint16_t binding_generation,
     uint16_t header_length, const uint8_t *body, size_t body_size);
-/* update drives socket completions and yojimbo. Explicit time is available for
- * deterministic simulation and must be monotonic in the native clock's time domain. */
+/* Reads the native monotonic clock used at client creation, in seconds. */
+double zlink_udp_client_now(void);
+/* Drives socket completions and yojimbo with an explicit simulation time.
+ * Anchor simulation time to zlink_udp_client_now() after creating the client,
+ * and keep successive times monotonic. */
 int zlink_udp_client_update(zlink_udp_client *client, double time_seconds);
 /* Drives the client with the same native monotonic clock used at creation.
  * Use this entry point when the caller does not control simulated time. */

@@ -17,7 +17,7 @@ title: "델타 스냅샷"
 ## 2. 기준 스냅샷과 확인
 
 - 델타는 client가 받았다고 확인한 기준 스냅샷의 틱(`base_tick`)을 기준으로 계산한다. ACK는 같은 match·epoch·연결 세대에서 client가 복원해 보관 중인 틱만 인정하며, 확인된 틱은 단조 증가한다(확정: PM 판정 2026-12-07).
-- 확인은 입력 패킷의 `last_snapshot_tick`을 쓴다. client가 마지막으로 받은 스냅샷의 틱이며, 서버는 이미 이 값으로 RTT 표본을 만든다(`RewindValidator.ObserveInput`, `RewindValidator.cs:70-74`). 새 확인 패킷을 만들지 않는다.
+- 확인은 입력 패킷의 `last_snapshot_tick`을 쓴다. client가 마지막으로 받은 스냅샷의 틱이며, 서버는 이미 이 값으로 RTT 표본을 만든다(`RewindValidator.ObserveInput`, `RewindValidator.cs:70-74`). 새 확인 패킷을 만들지 않는다. 유지 입력은 비신뢰 전송이라 순서가 바뀔 수 있으므로, 서버는 현재 epoch에서 이미 읽은 것보다 목표 틱이 큰 입력의 확인만 읽는다. 확인을 읽는 입력은 결과가 `Accepted` 또는 `Late`인 것이다. 그 밖의 결과(`RateLimited`, `Duplicate` 등)인 입력의 확인은 읽지 않는다.
 - 서버는 수신자마다 확인된 가장 최근 틱을 기준으로 삼고, 그 틱의 상태를 보존한다. 서버가 보존하는 틱 수는 `min(⌈(200밀리초 + 허용 보간 지연) × 초당 틱 수⌉ + 1, 128)`이다. 앞 항은 지연 보상 기록 길이(`RewindValidator.HistoryCapacity`), 128은 client가 보관하는 스냅샷 수이다(확정: PM 판정 2026-12-07).
 
 ## 3. 델타와 전체 스냅샷의 선택
@@ -39,7 +39,8 @@ title: "델타 스냅샷"
 ## 5. client 적용과 복구
 
 - client는 `base_tick`의 상태를 보관하고 있어야 델타를 적용한다. 보관 중인 스냅샷은 최대 128개이며, 틱 번호가 늘어날 때만 보관한다(`plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/NetworkSyncClient.cs:82` `SnapshotCapacity`, `:563-567`, [예측과 롤백 §3](06-prediction-and-rollback.ko.md#3-보간)).
-- 기준을 가지고 있지 않으면 델타를 버리고 입력 패킷의 `last_snapshot_tick`을 `null`로 설정해 전체 재요청을 보낸다. 새 패킷은 없다(확정: PM 판정 2026-12-07). 서버는 ACK가 `null`이면 전체 상태를 보낸다.
+- client는 현재 epoch에서 이미 받은 틱보다 오래되거나 같은 스냅샷을 먼저 버린다.
+- 기준을 가지고 있지 않으면 델타를 버리고, 전체 스냅샷을 받을 때까지 이후 유지 입력마다 `last_snapshot_tick`을 `null`로 보낸다. 새 패킷은 없다(확정: PM 판정 2026-12-07). 서버는 확인된 기준이 있던 수신자에게서 `null`을 읽으면 기준을 버리고 다음 전체 스냅샷을 신뢰 Send로 보낸다([입력과 스냅샷 §6](05-input-and-snapshot.ko.md#6-전송-채널)). 그 전체 스냅샷을 기다리는 동안에도 정기 스냅샷은 계속 보낸다.
 - `Diff`와 `Apply`는 입력 상태를 바꾸지 않고, 반환한 델타와 상태는 보관 기간 동안 불변이다(확정: PM 판정 2026-12-07). 적합성 조건은 `Apply(prev, Diff(prev, cur)) == cur`이며 런타임 체크섬 요구는 없다(확정: PM 판정 2026-12-07).
 
 ## 6. 공개 인터페이스

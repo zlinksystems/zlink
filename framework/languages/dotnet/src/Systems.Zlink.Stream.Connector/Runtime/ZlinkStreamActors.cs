@@ -259,13 +259,12 @@ internal sealed class ZlinkStreamActor(
     internal void SetBindingGeneration(ushort generation) =>
         Volatile.Write(ref _bindingGeneration, generation);
 
-    internal ushort GetUnreliableBindingGeneration() =>
-        IsBound && BindingGeneration is { } generation
-            ? generation
-            : throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.ValidationFailed,
-                $"Actor '{ActorId}' has no current UDP binding generation."
-            );
+    internal ushort GetUnreliableBindingGeneration()
+    {
+        var generation = BindingGeneration;
+        EnsureBound(generation.HasValue);
+        return generation.GetValueOrDefault();
+    }
 
     public IZlinkStreamSendCall Send(ZlinkStreamEncodedPayload payload) =>
         new ZlinkStreamSendBuilder(connector, ResolveName(payload), payload, this);
@@ -302,12 +301,17 @@ internal sealed class ZlinkStreamActor(
 
     internal ushort? CurrentSlot()
     {
-        if (!IsBound)
+        EnsureBound();
+        return slot;
+    }
+
+    private void EnsureBound(bool generationAvailable = true)
+    {
+        if (!IsBound || !generationAvailable)
             throw ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.ValidationFailed,
                 $"Actor '{ActorId}' is no longer bound."
             );
-        return slot;
     }
 
     private string? ResolveName(ZlinkStreamEncodedPayload payload) =>

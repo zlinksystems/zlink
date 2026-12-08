@@ -44,7 +44,7 @@ namespace Zlink.Udp
         [DllImport(Lib)] public static extern IntPtr zlink_udp_client_create(ulong protocolId, ulong clientId);
         [DllImport(Lib)] public static extern void zlink_udp_client_destroy(IntPtr client);
         [DllImport(Lib)] public static extern int zlink_udp_client_connect(IntPtr client, byte[] token, UIntPtr len);
-        [DllImport(Lib)] public static extern int zlink_udp_client_send(IntPtr client, int channel, byte[] data, UIntPtr len);
+        [DllImport(Lib)] public static extern int zlink_udp_client_send(IntPtr client, byte[] data, UIntPtr len);
         [DllImport(Lib)] public static extern int zlink_udp_client_send_unreliable(
             IntPtr client, byte channel, ushort generation, ushort headerLength, byte[] data, UIntPtr len);
         [DllImport(Lib)] public static extern int zlink_udp_client_update_now(IntPtr client);
@@ -67,7 +67,7 @@ namespace Zlink.Udp
             evBuf = Marshal.AllocHGlobal(EvSize * MaxEvents);
         }
         public int Connect(byte[] token) { return Native.zlink_udp_client_connect(handle, token, (UIntPtr)token.Length); }
-        public int Send(int channel, byte[] data) { return Native.zlink_udp_client_send(handle, channel, data, (UIntPtr)data.Length); }
+        public int Send(byte[] data) { return Native.zlink_udp_client_send(handle, data, (UIntPtr)data.Length); }
         // The probe's first data byte is its header. The echo server preserves it.
         public int SendUnreliable(byte channel, byte[] data)
         {

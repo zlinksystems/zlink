@@ -327,20 +327,39 @@ public sealed class test_optimization_guard
     }
 
     [Fact]
-    public void single_request_perf_waits_only_for_backpressured_admission()
+    public void single_request_perf_polls_completions_inline_and_rejects_backpressure()
     {
-        string path = Path.Combine(BindingRoot(), "perf", "single",
-            "Zlink.BindingBench", "src", "PerfReqRep.cs");
-        string source = File.ReadAllText(path);
+        const string file = "PerfReqRep.cs";
+        string source = ReadSourceForOrderedChecks(Path.Combine(BindingRoot(),
+            "perf", "single", "Zlink.BindingBench", "src", file));
 
-        Assert.Contains("RequestSubmission submission = submit(message);", source,
-            StringComparison.Ordinal);
-        Assert.Contains("completionPoller.Add(requester,",
-            source, StringComparison.Ordinal);
-        Assert.Contains("submission.Reply", source,
-            StringComparison.Ordinal);
-        Assert.Contains("completionPoller.Wait(", source,
-            StringComparison.Ordinal);
+        AssertSourceOrder(source, file,
+            "poller.Add(requester, PollEventFlags.PollCompletion, 0);",
+            "return batch.Run(requester, replier, RunBatch);",
+            "void RunBatch()",
+            "RequestSubmission submitted = operation.Async();",
+            "if (submitted.Result != SubmitResult.Ok)",
+            "pending[i] = submitted.Reply;",
+            "while (!completion.IsCompleted && batch.IsBeforeActiveDeadline)",
+            "poller.Wait(events, Timeout.InfiniteTimeSpan);",
+            "if (!completion.IsCompleted)",
+            "poller.Wait(events, TimeSpan.Zero);",
+            "while (!completion.IsCompleted)",
+            "TimeSpan timeout = batch.BatchWaitTimeout();",
+            "if (timeout == TimeSpan.Zero)",
+            "poller.Wait(events, timeout);",
+            "completion.GetAwaiter().GetResult();");
+        // Every non-OK submission, including BACKPRESSURED, fails at the call site.
+        Assert.Matches(
+            @"if \(submitted\.Result != SubmitResult\.Ok\) (?:\{ )?throw new InvalidOperationException\(",
+            source);
+        Assert.DoesNotMatch(@"\b(?:await|async)\b", source);
+        Assert.DoesNotContain(".Admitted", source, StringComparison.Ordinal);
+        Assert.DoesNotContain(".Timeout(", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("RequestTimeout", source, StringComparison.Ordinal);
+        Assert.DoesNotContain(".ContinueWith(", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Task.Run(", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("new Thread(", source, StringComparison.Ordinal);
     }
 
     [Fact]

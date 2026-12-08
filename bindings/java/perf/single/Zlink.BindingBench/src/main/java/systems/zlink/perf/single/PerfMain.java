@@ -2,8 +2,7 @@
 
 package systems.zlink.perf.single;
 
-
-
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.perf.PerfUtil;
 
 public final class PerfMain {
@@ -11,11 +10,19 @@ public final class PerfMain {
     }
 
     public static void main(String[] args) {
+        Thread.currentThread().setName("perf-single");
         PerfUtil.Config config = PerfUtil.parseSingleArgs(args);
         PerfUtil.Result result;
         try {
             result = PerfPatternRegistry.run(config);
         } catch (Throwable failure) {
+            if (failure instanceof ZlinkSubmitException submit) {
+                System.err.printf("Submit failed with %s (errno %d)%n",
+                    submit.getResult(), submit.getNativeErrno());
+            }
+            if ("1".equals(System.getenv("PERF_DEBUG"))) {
+                failure.printStackTrace(System.err);
+            }
             result = PerfUtil.classifyFailure(config, failure);
         }
         String line = result.toLine("current");

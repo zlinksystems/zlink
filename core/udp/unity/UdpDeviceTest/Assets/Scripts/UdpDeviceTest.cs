@@ -130,7 +130,7 @@ public class UdpDeviceTest : MonoBehaviour
             double step = 1.0 / unreliableHz; int guard = 0;
             while (now >= nextUnrel && guard++ < maxUnreliableBurst) { nextUnrel += step; if (client.SendUnreliable((byte)unreliableChannel, MakePayload(seqU++, unreliablePayloadBytes)) == 0) tx1++; }
             if (now >= nextUnrel + 1) nextUnrel = now;
-            if (now >= nextRel) { nextRel += reliableInterval; if (nextRel < now) nextRel = now + reliableInterval; if (client.Send(reliableChannel, MakePayload(seqR++, reliablePayloadBytes)) == 0) tx0++; }
+            if (now >= nextRel) { nextRel += reliableInterval; if (nextRel < now) nextRel = now + reliableInterval; if (client.Send(MakePayload(seqR++, reliablePayloadBytes)) == 0) tx0++; }
         }
         if (now >= nextStat)
         {

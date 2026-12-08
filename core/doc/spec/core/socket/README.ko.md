@@ -846,6 +846,7 @@ socket을 local endpoint에 binding한다. endpoint 문자열은
 - `ws://interface:port` (WebSocket)
 - `wss://interface:port` (TLS 위의 WebSocket; `ZLINK_HAVE_WSS` build에서만)
 - `tls://interface:port` (TLS 암호화 TCP; `ZLINK_HAVE_TLS` build에서만)
+- `udp://interface:port` (접속 토큰 UDP; STREAM PACKET mode bind 전용, `ZLINK_HAVE_UDP` build에서만, [STREAM §4.1](08-stream.ko.md#41-udp-endpoint와-비신뢰-송신))
 
 IP 기반 bind 주소의 주소 부분은 숫자 IP 주소로 먼저 해석한다. 해석되면 NIC의 주소 조회나
 DNS 조회 없이 그 주소를 사용한다. 숫자 IP 주소가 아니면 NIC 이름으로 조회하고, 해당 NIC가

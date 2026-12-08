@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -101,6 +102,14 @@ public sealed partial class StreamConnectorTests
         await outbound.Task.WaitAsync(UdpTestTimeout);
         Assert.Equal(new[] { "first:first", "second:sent" }, received);
         Assert.False(actor.IsBound);
+        var unbound = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
+            await actor
+                .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, "closed"u8.ToArray()))
+                .PacketName("udp-actor")
+                .Unreliable(7)
+                .Async()
+        );
+        Assert.Equal(unbound.Error, missingGeneration.Error);
         var drops = connector.GetUnreliableDropCounts();
         Assert.Equal(1, drops.InvalidKind);
         Assert.Equal(1, drops.AdmissionPush);
@@ -108,6 +117,9 @@ public sealed partial class StreamConnectorTests
         Assert.Equal(2, drops.ActorGenerationUnavailable);
         Assert.Equal(1, drops.BindingGenerationMismatch);
         Assert.Equal((ulong)3, drops.StaleSequence);
+        Assert.Equal((ulong)4, drops.InvalidFrame);
+        Assert.Equal((ulong)5, drops.OversizedFrame);
+        Assert.Equal((ulong)6, drops.DiscardedByLegacyPoll);
 
         void Control(string name, byte[] body, ZlinkUdpPacketInfo? info = null) =>
             native.Events.Enqueue(
@@ -660,6 +672,53 @@ public sealed partial class StreamConnectorTests
         Assert.False(listener.Pending());
     }
 
+    [NativeUdpClientFact]
+    public void NativeUdpOversizeReportsValidationWithNativeCause()
+    {
+        using var native = ZlinkUdpNativeClient.Create(0, 0, 1024);
+        var failure = Assert.Throws<ZlinkStreamException>(() =>
+            native.SendUnreliable(0, 0, 1, new byte[891])
+        );
+
+        Assert.Equal(ZlinkStreamErrorCode.ValidationFailed, failure.Error.Code);
+        Assert.Equal(
+            ZlinkUdpNativeClient.SubmitResult.MessageTooLarge,
+            Assert.IsType<ZlinkUdpNativeClient.SubmitException>(failure.InnerException).Result
+        );
+    }
+
+    [NativeUdpFact]
+    public async Task NativeUdpUpdateUsesTheClockThatCreatedTheClient()
+    {
+        // Run in a fresh test process with its own token so this call starts the native clock.
+        _ = NativeUdpNow();
+        await Task.Delay(TimeSpan.FromSeconds(3));
+        var token = await File.ReadAllBytesAsync(
+            Environment.GetEnvironmentVariable("ZLINK_UDP_TEST_TOKEN_FILE")!
+        );
+        using var client = ZlinkUdpNativeClient.Create(1234567, 2345678, 1024);
+        client.Connect(token);
+
+        var deadline = NativeUdpNow() + 1;
+        while (NativeUdpNow() < deadline)
+        {
+            client.Update();
+            var entry = client.Poll();
+            if (entry.Type == ZlinkUdpEventType.Connected)
+                return;
+            Assert.Equal(ZlinkUdpEventType.None, entry.Type);
+            await Task.Delay(2);
+        }
+        Assert.Fail("The UDP handshake did not complete on the native clock.");
+    }
+
+    [DllImport(
+        "zlink_udp_client",
+        EntryPoint = "zlink_udp_client_now",
+        CallingConvention = CallingConvention.Cdecl
+    )]
+    private static extern double NativeUdpNow();
+
     [NativeUdpFact]
     public async Task NativeUdpServerEchoesReliableStreamFrame()
     {
@@ -703,7 +762,11 @@ public sealed partial class StreamConnectorTests
                 .Unreliable(255)
                 .Async()
         );
-        Assert.Equal(ZlinkStreamErrorCode.FrameTooLarge, oversized.Error.Code);
+        Assert.Equal(ZlinkStreamErrorCode.ValidationFailed, oversized.Error.Code);
+        Assert.Equal(
+            ZlinkUdpNativeClient.SubmitResult.MessageTooLarge,
+            Assert.IsType<ZlinkUdpNativeClient.SubmitException>(oversized.InnerException).Result
+        );
 
         var payload = new byte[1200];
         await connector
@@ -717,6 +780,16 @@ public sealed partial class StreamConnectorTests
             default,
             Assert.IsType<ZlinkStreamConnector>(connector).GetUnreliableDropCounts()
         );
+    }
+
+    public sealed class NativeUdpClientFactAttribute : FactAttribute
+    {
+        public NativeUdpClientFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("ZLINK_UDP_TEST_NATIVE_CLIENT") != "1")
+                Skip =
+                    "Set ZLINK_UDP_TEST_NATIVE_CLIENT when the native client library is available.";
+        }
     }
 
     public sealed class NativeUdpFactAttribute : FactAttribute
@@ -877,7 +950,8 @@ public sealed partial class StreamConnectorTests
             return entry;
         }
 
-        public ZlinkUdpReceiveDrops GetReceiveDrops() => new(staleSequence: 3, invalidFrame: 0);
+        public ZlinkUdpReceiveDrops GetReceiveDrops() =>
+            new(staleSequence: 3, invalidFrame: 4, oversizedFrame: 5, discardedByLegacyPoll: 6);
 
         public bool TrySendReliable(ReadOnlyMemory<byte> frame)
         {
