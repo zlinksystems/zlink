@@ -50,12 +50,15 @@ the binary's `SOCKET_OPTIONS` lines for the sender and receiver.
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` accept positive integers in milliseconds.
 A zero value is a usage error. See
 [single test policy §7.2](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout)
-for the defaults. The first receive blocks. Later receives try a nonblocking
-drain first and block only when no message is ready. Waits that start during
-warmup or active are unbounded. After the active deadline, all pending
-receives share the budget ending at the deadline plus RCVTIMEO.
+for the defaults. The first receive during warmup or active blocks
+indefinitely. Within a batch, later receives try a nonblocking drain first and
+block only when no message is ready. After the active deadline, every receive
+tries the nonblocking drain first, even when the wait budget is exhausted.
+Blocking receives can use only the time remaining until the deadline plus
+RCVTIMEO.
 REQREP uses the [Core request timeout default](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
-Windows IPC cases are recorded as skips.
+Windows IPC cases are recorded as skips. Smoke runs require at least one
+measured result.
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` inherits the receive timeout and
 `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` defaults to 1,000 ms. The runner uses a
 per-case timeout of `max(30, duration*6+15)` seconds, overridable with

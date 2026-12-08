@@ -162,7 +162,7 @@ func TestReceiveBatchDrainsBeforeBlockingAndSharesFinishBudget(t *testing.T) {
 		stats: perfcommon.NewSingleStats(),
 	}
 	wants := []zlink.RecvFlags{
-		zlink.RecvFlagsNone,                          // First message always blocks.
+		zlink.RecvFlagsNone,                          // First active receive blocks.
 		zlink.RecvFlagsDontWait,                      // Second message is ready.
 		zlink.RecvFlagsDontWait, zlink.RecvFlagsNone, // Third message waits in active.
 		zlink.RecvFlagsDontWait, zlink.RecvFlagsNone, // Fourth waits in batch finish.
@@ -208,13 +208,38 @@ func TestReceiveBatchDrainsBeforeBlockingAndSharesFinishBudget(t *testing.T) {
 	}
 
 	window.end = perfcommon.MonotonicNowNs() - int64(40*time.Millisecond)
+	firstReceives := []zlink.RecvFlags{zlink.RecvFlagsDontWait, zlink.RecvFlagsNone}
+	calls = 0
 	window.receiveBatch(1, options, finishTimeout, func(flags zlink.RecvFlags) (bool, error) {
-		if wait, err := options.ReceiveTimeout(); flags != zlink.RecvFlagsNone || err != nil ||
+		if calls >= len(firstReceives) || flags != firstReceives[calls] {
+			t.Fatalf("first receive after deadline tried flags %v at call %d", flags, calls)
+		}
+		calls++
+		if flags == zlink.RecvFlagsDontWait {
+			return false, nil
+		}
+		if wait, err := options.ReceiveTimeout(); err != nil ||
 			wait <= 0 || wait > finishTimeout-40*time.Millisecond {
-			t.Fatalf("first receive after deadline: flags %v, RCVTIMEO %v, %v", flags, wait, err)
+			t.Fatalf("first blocking receive after deadline: RCVTIMEO %v, %v", wait, err)
 		}
 		return true, nil
 	}, nil)
+	if calls != len(firstReceives) {
+		t.Fatalf("first receive after deadline performed %d calls, want %d", calls, len(firstReceives))
+	}
+
+	window.end = perfcommon.MonotonicNowNs() - finishTimeout.Nanoseconds()
+	drained := 0
+	window.receiveBatch(2, options, finishTimeout, func(flags zlink.RecvFlags) (bool, error) {
+		if flags != zlink.RecvFlagsDontWait {
+			t.Fatalf("receive with exhausted budget tried flags %v", flags)
+		}
+		drained++
+		return true, nil
+	}, nil)
+	if drained != 2 {
+		t.Fatalf("drained %d queued messages with exhausted budget, want 2", drained)
+	}
 	if wait := window.receiveWait(window.end+finishTimeout.Nanoseconds(), finishTimeout); wait != 0 {
 		t.Fatalf("receive budget at deadline plus RCVTIMEO: %v", wait)
 	}

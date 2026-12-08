@@ -58,19 +58,10 @@ else
   export ZLINK_CORE_SOURCE="${ZLINK_CORE_SOURCE:-local}"
 fi
 GO_NATIVE_DIR_OVERRIDE=""
-CORE_REVISION="unknown"
-CORE_BUILD_TYPE="unknown"
 if [[ "${ZLINK_CORE_SOURCE}" == "release" ]]; then
   source "${REPO_DIR}/bindings/tools/local_core_runtime.sh"
   CORE_VERSION="${ZLINK_CORE_VERSION}"
   GO_NATIVE_DIR_OVERRIDE="${ZLINK_CORE_PACKAGE_PREFIX}/lib"
-  CORE_REVISION="$(sed -n 's/^[[:space:]]*"revision":[[:space:]]*"\([^"]*\)".*/\1/p' "${core_manifest}" | head -n1)"
-  CORE_REVISION="${CORE_REVISION:-unknown}"
-else
-  CORE_REVISION="$(git -C "${REPO_DIR}/core" rev-parse HEAD 2>/dev/null || printf 'unknown')"
-  if [[ "${CORE_REVISION}" != "unknown" && -n "$(git -C "${REPO_DIR}/core" status --porcelain)" ]]; then
-    CORE_REVISION+="-dirty"
-  fi
 fi
 
 PERF_REPORT_PY="${REPO_DIR}/bindings/python/perf/perf_report.py"
@@ -481,21 +472,12 @@ prepare_core_runtime() {
   echo "Go package runtime: ${runtime}"
   echo "Go package runtime sha256: ${runtime_sha}"
   PERF_CORE_RUNTIME_PATH="$(readlink -f "${runtime}" 2>/dev/null || printf '%s' "${runtime}")"
-  export PERF_CORE_RUNTIME_PATH
-  if [[ "${ZLINK_CORE_SOURCE}" == "local" ]]; then
-    # A copied package runtime has no CMake cache. A runtime linked directly
-    # from a build has one next to it or above the lib directory.
-    local cmake_dir="${PERF_CORE_RUNTIME_PATH%/*}"
-    if [[ "${cmake_dir##*/}" == "lib" && ! -f "${cmake_dir}/CMakeCache.txt" ]]; then
-      cmake_dir="${cmake_dir%/*}"
-    fi
-    if [[ -f "${cmake_dir}/CMakeCache.txt" ]]; then
-      CORE_BUILD_TYPE="$(sed -n 's/^CMAKE_BUILD_TYPE:STRING=//p' "${cmake_dir}/CMakeCache.txt")"
-      CORE_BUILD_TYPE="${CORE_BUILD_TYPE:-unknown}"
-    fi
-  fi
   export LIBRARY_PATH="${native_dir}${LIBRARY_PATH:+:${LIBRARY_PATH}}"
-  export LD_LIBRARY_PATH="${native_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+  if [[ "${PLATFORM}" == "macos" ]]; then
+    export DYLD_LIBRARY_PATH="${native_dir}${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}"
+  else
+    export LD_LIBRARY_PATH="${native_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+  fi
 }
 
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
@@ -703,7 +685,16 @@ PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}" PERF_CORE_VERSION="${CORE_VERSION}" \
     --msg-sizes "${MSG_SIZES}" --runs "${RUNS}" --duration "${DURATION}" \
     --sndtimeo-ms "${PERF_SINGLE_SNDTIMEO_MS}" --rcvtimeo-ms "${PERF_SINGLE_RCVTIMEO_MS}" \
     --pubsub-rcvtimeo-ms "${PERF_SINGLE_PUBSUB_RCVTIMEO_MS}" --timeout-seconds "${TIMEOUT_SECONDS}" \
-    --build-type "${CORE_BUILD_TYPE}" --core-revision "${CORE_REVISION}" \
+    --core-runtime "${PERF_CORE_RUNTIME_PATH:-unknown}" \
     --warmup-ms "${SINGLE_WARMUP_MS}" --batch "${BATCH}" --pin-cpu "${pin_cpu}" \
     --io-threads "${PERF_IO_THREADS:-1}" --fail-fast "${PERF_FAIL_FAST:-0}" \
     --elapsed-seconds "$(($(date +%s) - START_SECONDS))" "${socket_overrides[@]}"
+
+if [[ "${SMOKE}" -eq 1 ]] && ! awk -F, '
+  NF == 7 && $1 == "RESULT" && $2 == "current" && $6 == "throughput" &&
+    $7 ~ /^[0-9]+([.][0-9]+)?$/ && $7 + 0 > 0 { measured = 1 }
+  END { exit !measured }
+' "${RESULTS_FILE}"; then
+  echo "Error: smoke requires at least one measured result." >&2
+  exit 1
+fi

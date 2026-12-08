@@ -87,23 +87,20 @@ func (w batchWindow) receiveBatch(
 	now := perfcommon.MonotonicNowNs()
 	for i := range count {
 		wait := w.receiveWait(now, timeout)
-		if wait == 0 {
-			perfcommon.Must(fmt.Errorf("single batch receive timed out"))
-		}
 		var received bool
-		if i > 0 {
+		if i > 0 || wait >= 0 {
 			ok, err := receive(zlink.RecvFlagsDontWait)
 			perfcommon.Must(err)
 			received = ok
 			if !received {
 				// Refresh the budget after the nonblocking attempt.
 				wait = w.receiveWait(perfcommon.MonotonicNowNs(), timeout)
-				if wait == 0 {
-					perfcommon.Must(fmt.Errorf("single batch receive timed out"))
-				}
 			}
 		}
 		if !received {
+			if wait == 0 {
+				perfcommon.Must(fmt.Errorf("single batch receive timed out"))
+			}
 			if wait > 0 {
 				perfcommon.Must(options.SetReceiveTimeout(wait))
 			}
