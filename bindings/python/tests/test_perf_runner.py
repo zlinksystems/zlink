@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -91,7 +92,16 @@ def single_runner(monkeypatch):
 
     monkeypatch.setattr(runner, "configure_runtime", lambda *_: SimpleNamespace(path="", sha256=""))
     monkeypatch.setattr(runner, "require_binding_runtime", lambda *_: None)
-    monkeypatch.delenv("PERF_FAIL_FAST", raising=False)
+    for option in (
+        "PERF_FAIL_FAST",
+        "PERF_SINGLE_PUBSUB_RCVTIMEO_MS",
+        "PERF_SINGLE_RCVTIMEO_MS",
+        "PERF_SINGLE_SNDTIMEO_MS",
+        "PERF_SINGLE_TIMEOUT_SECONDS",
+        "PERF_CORE_REVISION",
+        "PERF_BUILD_TYPE",
+    ):
+        monkeypatch.delenv(option, raising=False)
     return runner
 
 
@@ -130,8 +140,6 @@ def test_single_runner_renders_metrics_and_keeps_socket_rows_from_failed_runs(
     output = tmp_path / "report.txt"
     monkeypatch.setenv("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES", "1")
     monkeypatch.delenv("PERF_SINGLE_BATCH", raising=False)
-    monkeypatch.delenv("PERF_SINGLE_RCVTIMEO_MS", raising=False)
-    monkeypatch.delenv("PERF_SINGLE_TIMEOUT_SECONDS", raising=False)
     observed_runs = []
     real_run = subprocess.run
 
@@ -140,7 +148,7 @@ def test_single_runner_renders_metrics_and_keeps_socket_rows_from_failed_runs(
             return real_run(command, **kwargs)
         size = int(command[command.index("--msg-size") + 1])
         observed_runs.append(size)
-        socket_rows = "SOCKET_OPTIONS,sender,3,4,1024\nSOCKET_OPTIONS,receiver,3,4,1024\n"
+        socket_rows = "SOCKET_OPTIONS\nSOCKET_OPTIONS,sender,3,4,1024\nSOCKET_OPTIONS,receiver,3,4,1024\n"
         if observed_runs == [64, 256, 64, 256]:
             return subprocess.CompletedProcess(command, 2, "", socket_rows + "child failed, diagnostic\n")
         value = 10 * len(observed_runs)
@@ -168,3 +176,70 @@ def test_single_runner_renders_metrics_and_keeps_socket_rows_from_failed_runs(
         for run in (1, 2):
             for role in ("sender", "receiver"):
                 assert f"| PAIR | tcp | {size} | {run} | {role} | 3 | 4 | 1024 |" in report
+
+
+@pytest.mark.parametrize("variable", (
+    "PERF_SINGLE_SNDTIMEO_MS",
+    "PERF_SINGLE_RCVTIMEO_MS",
+    "PERF_SINGLE_PUBSUB_RCVTIMEO_MS",
+))
+@pytest.mark.parametrize("value", ("0", "-1", "invalid"))
+def test_single_runner_rejects_invalid_socket_timeout(single_runner, monkeypatch, capsys, variable, value):
+    monkeypatch.setenv(variable, value)
+    with pytest.raises(SystemExit) as raised:
+        single_runner.parse_args(["--pattern", "PUBSUB"])
+    assert raised.value.code == 2
+    assert variable in capsys.readouterr().err
+
+
+def test_single_runner_records_windows_ipc_skip(single_runner, monkeypatch):
+    runner = single_runner
+    monkeypatch.setattr(runner, "sys", SimpleNamespace(
+        platform="win32", executable=sys.executable, stderr=sys.stderr,
+    ))
+
+    def verify_renderer_input(command, **_kwargs):
+        assert command[2] == "render-single"
+        cases = Path(command[command.index("--cases") + 1])
+        assert cases.read_text(encoding="utf-8") == "PAIR,ipc,64,skip,windows_ipc_unsupported\n"
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(runner.subprocess, "run", verify_renderer_input)
+    assert runner.main([
+        "--pattern", "PAIR", "--transports", "ipc", "--msg-sizes", "64", "--smoke",
+    ]) == 0
+
+
+def test_single_runner_reports_effective_timeouts_and_build_metadata(single_runner, monkeypatch, tmp_path):
+    runner = single_runner
+    monkeypatch.setenv("PERF_SINGLE_SNDTIMEO_MS", "17")
+    monkeypatch.setenv("PERF_SINGLE_RCVTIMEO_MS", "23")
+    monkeypatch.setenv("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", "31")
+    monkeypatch.setenv("PERF_BUILD_TYPE", "Debug")
+    monkeypatch.setenv("PERF_TRANSPORT_TRANSITION_MS", "0")
+    runtime = SimpleNamespace(path=tmp_path / "lib" / "libzlink.so", sha256="abc")
+    manifest = tmp_path / "share" / "zlink" / "core-package-provenance.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({
+        "runtime": {"sha256": runtime.sha256}, "source": {"revision": "core-release-revision"},
+    }), encoding="utf-8")
+    monkeypatch.setattr(runner, "configure_runtime", lambda *_: runtime)
+    timeouts = []
+
+    def run_case(_env, timeout, *_args):
+        timeouts.append(timeout)
+        return runner.CaseResult("UNSUPPORTED")
+
+    monkeypatch.setattr(runner, "_run_pattern", run_case)
+    output = tmp_path / "report.txt"
+    assert runner.main([
+        "--pattern", "PAIR,PUBSUB", "--transports", "tcp", "--msg-sizes", "64",
+        "--duration", "3", "--smoke", "--output", str(output),
+    ]) == 0
+    assert timeouts == [33, 33]
+    report = output.read_text(encoding="utf-8")
+    assert report.count("- timeout_seconds: 33") == 2
+    assert report.count("- sndtimeo_ms: 17") == 2
+    assert report.count("- rcvtimeo_ms: 23 (PUBSUB: 31 via PERF_SINGLE_PUBSUB_RCVTIMEO_MS)") == 2
+    assert "META,build,Debug" in report
+    assert "META,core_revision,core-release-revision" in report

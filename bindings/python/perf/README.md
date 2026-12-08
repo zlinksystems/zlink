@@ -110,14 +110,15 @@ socket option for it.
 sets the runner pause between transports. See
 [the single policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout)
 for defaults, including the transition from `ws` or `wss` to `inproc`.
-`PERF_SINGLE_SNDTIMEO_MS` defaults to 200 ms.
+`PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` default to 200 ms.
+Both accept values from 1 to 2,147,483,647 ms.
 `PERF_SINGLE_RCVTIMEO_MS` bounds blocking receives while finishing an active
-batch at or after its deadline, including the REQREP replier's receive.
-It defaults to 200 ms, and PUBSUB can override it with
-`PERF_SINGLE_PUBSUB_RCVTIMEO_MS`. The effective receive timeout must be in
-1–2,147,483,647 ms. Blocking receives during warmup and before the active
-deadline use an infinite socket timeout. REQREP uses Core's 5,000 ms default
-request timeout. The runner's case timeout bounds a stalled case.
+batch at or after its deadline. This includes the first receive of a batch and
+the REQREP replier's receive. PUBSUB can override the same bound with
+`PERF_SINGLE_PUBSUB_RCVTIMEO_MS`. Blocking receives during warmup and before
+the active deadline use an infinite socket timeout. REQREP uses the
+[Core default request timeout](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
+The runner's case timeout bounds a stalled case.
 Each socket waits up to `PERF_CONNECT_READY_TIMEOUT_MS` (default 1000 ms) for readiness.
 PUBSUB settles for `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` (default 1000 ms)
 and uses `PERF_SINGLE_PUBSUB_XPUB_NODROP` (default 1).

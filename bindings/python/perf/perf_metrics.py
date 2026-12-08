@@ -19,8 +19,7 @@ SINGLE_MANUAL_OVERRIDES = "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES"
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (warmup).
 SINGLE_WARMUP_MS = 1000
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2 (single socket timeouts).
-SINGLE_DEFAULT_SNDTIMEO_MS = 200
-SINGLE_DEFAULT_RCVTIMEO_MS = 200
+SINGLE_SOCKET_TIMEOUT_MS = 200
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (N_rr, as amended by #6743).
 SINGLE_REQREP_BATCH = {64: 1024, 256: 1024, 1024: 1024, 4096: 466, 16384: 7, 65536: 1}
 HEADER_MAGIC = 0x5A4C4E4B
@@ -47,6 +46,28 @@ def _env_int(name, default):
 
 def env_int(name, default):
     return _env_int(name, default)
+
+
+def _resolve_single_socket_timeout_ms(name):
+    error = f"{name} must be in 1..2147483647 ms"
+    try:
+        timeout_ms = int(os.environ.get(name) or SINGLE_SOCKET_TIMEOUT_MS)
+    except ValueError:
+        raise ValueError(error) from None
+    if not 1 <= timeout_ms <= 2_147_483_647:
+        raise ValueError(error)
+    return timeout_ms
+
+
+def resolve_single_send_timeout_ms():
+    return _resolve_single_socket_timeout_ms("PERF_SINGLE_SNDTIMEO_MS")
+
+
+def resolve_single_recv_timeout_ms(*, pubsub=False):
+    timeout_ms = _resolve_single_socket_timeout_ms("PERF_SINGLE_RCVTIMEO_MS")
+    if pubsub and os.environ.get("PERF_SINGLE_PUBSUB_RCVTIMEO_MS"):
+        return _resolve_single_socket_timeout_ms("PERF_SINGLE_PUBSUB_RCVTIMEO_MS")
+    return timeout_ms
 
 
 def resolve_auto_hwm_profile(zlink_mod, value):

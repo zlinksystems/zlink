@@ -40,7 +40,7 @@ def active_batch(perf_common, monkeypatch):
         monkeypatch.setattr(perf_common, "_MEASUREMENT_PART_COUNT", part_count)
         monkeypatch.setattr(perf_common, "benchmark_run_id", lambda: 7)
         monkeypatch.setattr(perf_common.time, "monotonic_ns", lambda: 102)
-        args = SimpleNamespace(msg_size=64, batch=len(frames))
+        args = SimpleNamespace(msg_size=64, batch=len(frames), finish_timeout_ms=17)
         frames = iter(frames)
         recorded = []
 
@@ -123,12 +123,14 @@ def test_batch_measurement_discards_invalid_shape_and_counts_next_frame(active_b
 
 
 def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common, monkeypatch):
-    args = SimpleNamespace(msg_size=64, batch=3, duration=0.001, transport="tcp")
+    monkeypatch.setenv("PERF_SINGLE_RCVTIMEO_MS", "17")
+    args = perf_common.parse_single_args(
+        ["--msg-size", "64", "--batch", "3", "--duration", "0.001"], pattern="PAIR",
+    )
     monkeypatch.setattr(perf_common, "_MEASUREMENT_PART_COUNT", 2)
     monkeypatch.setattr(perf_common, "SINGLE_WARMUP_MS", 1)
     now = 0
     monkeypatch.setattr(perf_common.time, "monotonic_ns", lambda: now * 100_000)
-    monkeypatch.setenv("PERF_SINGLE_RCVTIMEO_MS", "17")
     results = []
     monkeypatch.setattr(perf_common, "print_result_lines", lambda *args: results.append(args))
 
@@ -165,6 +167,36 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
     assert results[0][:3] == ("PAIR", "tcp", 64)
     assert results[0][3]["throughput"] == 1 / args.duration
     assert results[0][3]["latency"] == 0.9
+
+
+@pytest.mark.parametrize("pattern,timeout_ms", [("PAIR", 17), ("PUBSUB", 29)])
+def test_first_receive_after_deadline_has_batch_timeout(
+    perf_common, monkeypatch, pattern, timeout_ms,
+):
+    monkeypatch.setenv("PERF_SINGLE_RCVTIMEO_MS", "17")
+    monkeypatch.setenv("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", "29")
+    args = perf_common.parse_single_args(["--msg-size", "64", "--batch", "1"], pattern=pattern)
+    deadline_ns = 100
+    now_ns = deadline_ns - 1
+    monkeypatch.setattr(perf_common.time, "monotonic_ns", lambda: now_ns)
+    monkeypatch.setattr(
+        perf_common.SingleMeasurement, "run",
+        lambda _measurement, _pattern, batch: batch(1, 1, deadline_ns),
+    )
+    options = SimpleNamespace(receive_timeout_ms=-1)
+
+    def submit(parts):
+        nonlocal now_ns
+        now_ns = deadline_ns
+
+    def recv_into(storage, *, flags):
+        assert flags == zlink.RecvFlags.NONE
+        assert options.receive_timeout_ms == timeout_ms
+        raise TimeoutError("receiver stalled")
+
+    with pytest.raises(TimeoutError, match="receiver stalled"):
+        perf_common.run_one_way(pattern, args, submit, recv_into, SimpleNamespace(), options)
+    assert options.receive_timeout_ms == -1
 
 
 @pytest.mark.parametrize(
@@ -214,14 +246,25 @@ def test_child_rejects_nonpositive_io_threads(perf_common, monkeypatch, value):
         perf_common.perf_context()
 
 
-@pytest.mark.parametrize("pubsub,name", [
-    (False, "PERF_SINGLE_RCVTIMEO_MS"), (True, "PERF_SINGLE_PUBSUB_RCVTIMEO_MS"),
+@pytest.mark.parametrize("pattern,name", [
+    ("PAIR", "PERF_SINGLE_SNDTIMEO_MS"),
+    ("PAIR", "PERF_SINGLE_RCVTIMEO_MS"),
+    ("PUBSUB", "PERF_SINGLE_PUBSUB_RCVTIMEO_MS"),
 ])
-@pytest.mark.parametrize("value", ["0", "-1", "2147483648"])
-def test_rejects_invalid_receive_timeout(perf_common, monkeypatch, pubsub, name, value):
+@pytest.mark.parametrize("value", ["0", "-1", "2147483648", "invalid"])
+def test_child_rejects_invalid_socket_timeout(perf_common, monkeypatch, capsys, pattern, name, value):
     monkeypatch.setenv(name, value)
-    with pytest.raises(ValueError, match=name):
-        perf_common.resolve_single_recv_timeout_ms(pubsub=pubsub)
+    with pytest.raises(SystemExit, match="2"):
+        perf_common.parse_single_args([], pattern=pattern)
+    assert name in capsys.readouterr().err
+
+
+def test_pubsub_inherits_receive_timeout_when_unset(perf_common, monkeypatch):
+    monkeypatch.setenv("PERF_SINGLE_SNDTIMEO_MS", "1")
+    monkeypatch.setenv("PERF_SINGLE_RCVTIMEO_MS", "1")
+    monkeypatch.delenv("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", raising=False)
+    args = perf_common.parse_single_args([], pattern="PUBSUB")
+    assert args.send_timeout_ms == args.finish_timeout_ms == 1
 
 
 @pytest.mark.parametrize("pattern", ["PAIR", "DEALER_ROUTER_REQREP"])
@@ -285,7 +328,7 @@ def test_connect_pair_sets_both_hwms_before_bind_and_connect(
 
     binder.bind.side_effect = bind
     connector.connect.side_effect = connect
-    args = SimpleNamespace(transport="tcp", batch=466)
+    args = SimpleNamespace(transport="tcp", batch=466, send_timeout_ms=17)
     expected_rows = "".join(
         f"SOCKET_OPTIONS,{role},{readback[0]},{readback[1]},466\n"
         for role in ("sender", "receiver")

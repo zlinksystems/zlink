@@ -11,7 +11,6 @@ from perf_common import (
     parse_single_args,
     perf_context,
     recv_batch_finish,
-    resolve_single_recv_timeout_ms,
 )
 
 from perf_metrics import HEADER_MAGIC, _HEADER_UNPACK_FROM, stamp_single_payload
@@ -51,9 +50,7 @@ def _exchange(
                 raise RuntimeError(f"request submission failed: {submission.result.name}")
 
         for index in range(len(pending)):
-            if not index:
-                recv(storage, flags=block)
-            elif not recv(storage, flags=drain):
+            if not index or not recv(storage, flags=drain):
                 if phase and now_ns() >= deadline_ns:
                     recv_batch_finish(recv, storage, recv_options, finish_timeout_ms)
                 else:
@@ -104,7 +101,7 @@ def _exchange(
 
 
 async def _run_reqrep_pattern(args, pattern, routed_request):
-    finish_timeout_ms = resolve_single_recv_timeout_ms()
+    finish_timeout_ms = args.finish_timeout_ms
     requester_factory = (
         zlink.create_router_socket if routed_request else zlink.create_dealer_socket
     )

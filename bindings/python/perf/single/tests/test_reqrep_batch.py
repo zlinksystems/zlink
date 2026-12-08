@@ -43,7 +43,7 @@ def test_reqrep_submits_then_replies_then_harvests(
     trace = []
     requests = deque()
     completions = deque()
-    times = iter((99, 99, 100, 101))
+    times = iter((98, 99, 99, 100, 101))
 
     def now_ns():
         timestamp = next(times)
@@ -121,7 +121,7 @@ def test_reqrep_submits_then_replies_then_harvests(
     asyncio.run(run())
     assert trace == [
         ("request", b"a"), ("request", b"b"),
-        ("recv", 0), ("reply", b"a"),
+        ("clock", 98), ("recv", 0), ("reply", b"a"),
         ("recv", int(zlink.RecvFlags.DONT_WAIT)), ("clock", 99), ("recv", 0), ("reply", b"b"),
         ("clock", 99),
         ("poll",),
@@ -134,8 +134,9 @@ def test_reqrep_submits_then_replies_then_harvests(
 @pytest.mark.parametrize("phase,recv_timeout,poll_timeouts", [
     (0, -1, [-1]), (1, 17, [17]),
 ])
+@pytest.mark.parametrize("send_crosses_deadline", [False, True])
 def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
-    reqrep, monkeypatch, phase, recv_timeout, poll_timeouts,
+    reqrep, monkeypatch, phase, recv_timeout, poll_timeouts, send_crosses_deadline,
 ):
     deadline_ns = 1_000_000
     now_ns = deadline_ns - 1
@@ -152,6 +153,9 @@ def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
     async def run():
         def request():
             def submit():
+                nonlocal now_ns
+                if send_crosses_deadline:
+                    now_ns = deadline_ns
                 future = asyncio.get_running_loop().create_future()
                 futures.append(future)
                 return zlink.RequestSubmission(zlink.SubmitResult.OK, None, future)
@@ -190,7 +194,8 @@ def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
 
     asyncio.run(run())
     block, drain = zlink.RecvFlags.NONE, zlink.RecvFlags.DONT_WAIT
-    assert recv_trace == [(block, -1), (drain, -1), (block, recv_timeout)]
+    first_timeout = recv_timeout if send_crosses_deadline else -1
+    assert recv_trace == [(block, first_timeout), (drain, -1), (block, recv_timeout)]
     assert poll_trace == poll_timeouts
     assert options.receive_timeout_ms == -1
     assert all(future.cancelled() == bool(phase) for future in futures)

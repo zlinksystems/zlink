@@ -1,5 +1,6 @@
 import argparse
 import csv
+import json
 import math
 import os
 import subprocess
@@ -18,15 +19,14 @@ if str(PERF_DIR) not in sys.path:
 
 from perf_metrics import (
     HEADER_SIZE,
-    SINGLE_DEFAULT_RCVTIMEO_MS,
-    SINGLE_DEFAULT_SNDTIMEO_MS,
     SINGLE_MANUAL_OVERRIDES,
     SINGLE_POLICY_DOC,
     SINGLE_WARMUP_MS,
     build_report_path,
-    env_int,
     parse_result_lines,
     pin_current_process_cpu0,
+    resolve_single_recv_timeout_ms,
+    resolve_single_send_timeout_ms,
     resolve_single_timeout_seconds,
 )
 from perf_report import REQUIRED_METRICS
@@ -134,6 +134,16 @@ def parse_args(argv):
         args.sndbuf = args.buf
     if args.rcvbuf is None:
         args.rcvbuf = args.buf
+    try:
+        args.sndtimeo_ms = resolve_single_send_timeout_ms()
+        args.rcvtimeo_ms = resolve_single_recv_timeout_ms()
+        args.pubsub_rcvtimeo_ms = (
+            resolve_single_recv_timeout_ms(pubsub=True)
+            if "PUBSUB" in args.patterns and os.environ.get("PERF_SINGLE_PUBSUB_RCVTIMEO_MS")
+            else None
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     return args
 
 
@@ -147,7 +157,7 @@ def _capture_stderr(stderr, env):
     socket_rows = []
     diagnostics = []
     for line in (stderr or "").splitlines():
-        if line.startswith("SOCKET_OPTIONS,") or line == "SOCKET_OPTIONS":
+        if line.startswith("SOCKET_OPTIONS,"):
             socket_rows.append(tuple(line.split(",")))
         else:
             diagnostics.append(line)
@@ -236,9 +246,10 @@ def _case_status(cases, runs):
         return "fail", "not run after fail-fast"
     if all(case.status == "OK" for case in cases):
         return "success", ""
-    # The shared renderer excludes unsupported combinations from completion counts.
-    if all(case.status in ("UNSUPPORTED", "SKIP") for case in cases):
+    if all(case.status == "UNSUPPORTED" for case in cases):
         return "unsupported", cases[0].reason
+    if all(case.status == "SKIP" for case in cases):
+        return "skip", cases[0].reason
     return "fail", "inconsistent status across runs"
 
 
@@ -260,7 +271,22 @@ def _write_report_inputs(outcomes, runs, metrics_path, cases_path, sockets_path)
                     )
 
 
-def _render_report(args, env, outcomes, start_time, fail_fast):
+def _core_revision(runtime_info):
+    # A release package records the source revision of the actual shared library.
+    package_prefix = Path(runtime_info.path).parent.parent
+    manifest = package_prefix / "share" / "zlink" / "core-package-provenance.json"
+    try:
+        provenance = json.loads(manifest.read_text(encoding="utf-8"))
+        digest = provenance["runtime"]["sha256"]
+        revision = provenance["source"]["revision"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if digest == runtime_info.sha256 and isinstance(revision, str):
+        return revision.strip()
+    return None
+
+
+def _render_report(args, env, outcomes, start_time, fail_fast, timeout):
     with tempfile.TemporaryDirectory(prefix="python-single-perf-") as temp_dir:
         temp_dir = Path(temp_dir)
         metrics = temp_dir / "metrics.csv"
@@ -275,6 +301,9 @@ def _render_report(args, env, outcomes, start_time, fail_fast):
                 lang="python", suite="single", results_dir=args.results_dir, tag=args.results_tag,
             )
         elapsed = time.perf_counter() - start_time
+        rcvtimeo = str(args.rcvtimeo_ms)
+        if args.pubsub_rcvtimeo_ms is not None:
+            rcvtimeo += f" (PUBSUB: {args.pubsub_rcvtimeo_ms} via PERF_SINGLE_PUBSUB_RCVTIMEO_MS)"
         cmd = [
             sys.executable, str(PERF_DIR / "perf_report.py"), "render-single",
             "--metrics", str(metrics),
@@ -287,15 +316,19 @@ def _render_report(args, env, outcomes, start_time, fail_fast):
             "--msg-sizes", ",".join(map(str, args.msg_sizes)),
             "--runs", str(args.runs),
             "--duration", str(args.duration),
-            "--sndtimeo-ms", str(env_int("PERF_SINGLE_SNDTIMEO_MS", SINGLE_DEFAULT_SNDTIMEO_MS)),
-            "--rcvtimeo-ms", str(env_int("PERF_SINGLE_RCVTIMEO_MS", SINGLE_DEFAULT_RCVTIMEO_MS)),
+            "--sndtimeo-ms", str(args.sndtimeo_ms),
+            "--rcvtimeo-ms", rcvtimeo,
             "--warmup-ms", str(SINGLE_WARMUP_MS),
+            "--timeout-seconds", str(timeout),
+            "--build-type", env.get("PERF_BUILD_TYPE") or "Release",
             f"--results-tag={args.results_tag or ''}",
             "--elapsed-seconds", str(elapsed),
             "--pin-cpu", str(int(args.pin_cpu)),
             "--io-threads", str(args.io_threads),
             "--fail-fast", str(int(fail_fast)),
         ]
+        if env.get("PERF_CORE_REVISION"):
+            cmd.extend(("--core-revision", env["PERF_CORE_REVISION"]))
         if args.output and not args.smoke:
             cmd.append(f"--output={args.output.absolute()}")
         if args.batch is not None:
@@ -320,6 +353,10 @@ def main(argv=None):
     runtime_info = configure_runtime(env, REPO_ROOT)
     require_binding_runtime(args.build_dir)
     env.setdefault("PERF_CORE_RUNTIME", str(runtime_info.path))
+    if not env.get("PERF_CORE_REVISION"):
+        revision = _core_revision(runtime_info)
+        if revision:
+            env["PERF_CORE_REVISION"] = revision
     env["PYTHONPATH"] = str(args.build_dir.resolve())
     env["PERF_IO_THREADS"] = str(args.io_threads)
     if args.batch is not None:
@@ -343,7 +380,7 @@ def main(argv=None):
     for key, case in _run_cases(args, env, timeout, transition_ms, fail_fast):
         outcomes[key].append(case)
 
-    exit_code = _render_report(args, env, outcomes, start_time, fail_fast)
+    exit_code = _render_report(args, env, outcomes, start_time, fail_fast, timeout)
     if args.smoke and exit_code in (0, 1):
         print(f"Smoke completion: status={'complete' if exit_code == 0 else 'partial'}", flush=True)
     elapsed = int(time.perf_counter() - start_time)

@@ -15,8 +15,6 @@ from perf_metrics import (
     HEADER_MAGIC,
     HEADER_SIZE,
     LatencySampler,
-    SINGLE_DEFAULT_RCVTIMEO_MS,
-    SINGLE_DEFAULT_SNDTIMEO_MS,
     SINGLE_MANUAL_OVERRIDES,
     SINGLE_POLICY_DOC,
     SINGLE_REQREP_BATCH,
@@ -29,6 +27,8 @@ from perf_metrics import (
     new_payload,
     print_result_lines,
     resolve_single_connect_ready_timeout_ms,
+    resolve_single_recv_timeout_ms,
+    resolve_single_send_timeout_ms,
     result_metrics,
     stamp_single_payload,
     transport_endpoint,
@@ -66,6 +66,11 @@ def parse_single_args(argv, *, pattern, reqrep=False):
             args.batch = min(SINGLE_BATCH_MAX, max(1, SINGLE_BATCH_BYTE_BUDGET // args.msg_size))
     elif args.batch < 1:
         parser.error("--batch must be >= 1")
+    try:
+        args.send_timeout_ms = resolve_single_send_timeout_ms()
+        args.finish_timeout_ms = resolve_single_recv_timeout_ms(pubsub=pattern == "PUBSUB")
+    except ValueError as exc:
+        parser.error(str(exc))
     return args
 
 
@@ -90,17 +95,7 @@ def perf_context():
     return ctx
 
 
-def resolve_single_recv_timeout_ms(*, pubsub=False):
-    name = "PERF_SINGLE_RCVTIMEO_MS"
-    if pubsub and os.environ.get("PERF_SINGLE_PUBSUB_RCVTIMEO_MS"):
-        name = "PERF_SINGLE_PUBSUB_RCVTIMEO_MS"
-    timeout_ms = env_int(name, SINGLE_DEFAULT_RCVTIMEO_MS)
-    if not 1 <= timeout_ms <= 2_147_483_647:
-        raise ValueError(f"{name} must be in 1..2147483647 ms")
-    return timeout_ms
-
-
-def apply_single_socket_options(*sockets, manual_overrides):
+def apply_single_socket_options(*sockets, manual_overrides, send_timeout_ms):
     send_hwm = recv_hwm = 0
     if manual_overrides:
         hwm = env_int("PERF_SINGLE_HWM", 0)
@@ -108,7 +103,6 @@ def apply_single_socket_options(*sockets, manual_overrides):
         recv_hwm = env_int("PERF_SINGLE_RCVHWM", hwm)
         if env_int("PERF_SINGLE_SNDBUF", -1) != -1 or env_int("PERF_SINGLE_RCVBUF", -1) != -1:
             raise ValueError("Python socket options do not expose SNDBUF or RCVBUF")
-    send_timeout_ms = env_int("PERF_SINGLE_SNDTIMEO_MS", SINGLE_DEFAULT_SNDTIMEO_MS)
     for sock in sockets:
         options = sock.options
         options.linger_ms = 0
@@ -138,7 +132,9 @@ def _wait_connection_ready(monitor, sock, event_mask):
 
 def connect_pair(binder, connector, args, prefix, *, bind_sender=False):
     manual_overrides = os.environ.get(SINGLE_MANUAL_OVERRIDES) == "1"
-    apply_single_socket_options(binder, connector, manual_overrides=manual_overrides)
+    apply_single_socket_options(
+        binder, connector, manual_overrides=manual_overrides, send_timeout_ms=args.send_timeout_ms,
+    )
     transport = args.transport
     endpoint = transport_endpoint(transport, prefix)
     configure_tls_server(binder, transport)
@@ -202,7 +198,7 @@ class SingleMeasurement:
 
 
 def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, routing_probe=False):
-    finish_timeout_ms = resolve_single_recv_timeout_ms(pubsub=pattern == "PUBSUB")
+    finish_timeout_ms = args.finish_timeout_ms
     measurement = SingleMeasurement(args)
     payload = measurement.payload
     run_id = measurement.run_id
@@ -228,9 +224,7 @@ def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, rout
             stamp(payload, phase, run_id, sequence, msg_size)
             submit(outgoing)
         for index in range(batch_size):
-            if not index:
-                recv_into(storage, flags=block)
-            elif not recv_into(storage, flags=drain):
+            if not index or not recv_into(storage, flags=drain):
                 if phase and now_ns() >= deadline_ns:
                     recv_batch_finish(recv_into, storage, recv_options, finish_timeout_ms)
                 else:

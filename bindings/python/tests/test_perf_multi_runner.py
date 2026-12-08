@@ -22,7 +22,7 @@ from perf_metrics import (
     stamp_payload,
     throughput_unit,
 )
-from perf_report import multi_auto_hwm_lines
+from perf_report import multi_auto_hwm_lines, single_auto_hwm_detail_lines
 from perf_runtime import _require_fresh_native_extension, require_binding_runtime
 from perf_multi_common import (
     PERF_MULTI_AUX_POLL_WAIT_MS,
@@ -920,7 +920,7 @@ class PerfMultiRunnerTests(unittest.TestCase):
             throughput_unit("ROUTER_ROUTER", suite="multi"), "Kops/s"
         )
 
-    def test_multi_auto_hwm_table_omits_msg_unit_column(self):
+    def test_auto_hwm_tables_omit_msg_unit_column(self):
         row = {
             "pattern": "ROUTER_ROUTER_SENDSEND",
             "msg_size": "64",
@@ -936,11 +936,19 @@ class PerfMultiRunnerTests(unittest.TestCase):
             "effective_message_bytes": "777",
             "socket_message_slots": "32",
         }
+        single_text = "\n".join(
+            single_auto_hwm_detail_lines(
+                ["ROUTER_ROUTER"], [64], [dict(row, pattern="ROUTER_ROUTER")]
+            )
+        )
         multi_text = "\n".join(
             multi_auto_hwm_lines("ROUTER_ROUTER_SENDSEND", [64], [row])
         )
+        self.assertNotIn("MsgUnit", single_text)
         self.assertNotIn("MsgUnit", multi_text)
+        self.assertNotIn("777", single_text)
         self.assertNotIn("777", multi_text)
+        self.assertIn("Slots", single_text)
 
     def test_all_registers_the_same_seven_canonical_multi_patterns(self):
         self.assertEqual(
