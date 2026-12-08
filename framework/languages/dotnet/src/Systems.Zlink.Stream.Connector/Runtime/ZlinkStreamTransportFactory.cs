@@ -36,7 +36,7 @@ internal static class ZlinkStreamTransportFactory
     public static ValueTask<IZlinkStreamConnection> ConnectAsync(
         ZlinkStreamConnectorOptions options,
         CancellationToken cancellationToken,
-        Func<ulong, ulong, int, IZlinkUdpClient>? createUdpClient = null,
+        Func<ulong, ulong, IZlinkUdpClient>? createUdpClient = null,
         TimeSpan? udpFallbackDelay = null
     )
     {
@@ -58,7 +58,6 @@ internal static class ZlinkStreamTransportFactory
 
         return ZlinkStreamUdpFallback.ConnectAsync(
             udp,
-            options.MaxReceivePayloadSize,
             createUdpClient ?? ZlinkUdpNativeClient.Create,
             token => ConnectStreamOrWebSocketAsync(options, fallback, fallbackTransport, token),
             udpFallbackDelay ?? UdpFallbackDelay,
@@ -91,7 +90,7 @@ internal static class ZlinkStreamTransportFactory
             );
 
             await webSocket.ConnectAsync(endpoint, cancellationToken).ConfigureAwait(false);
-            return new WebSocketConnection(webSocket, options.MaxReceivePayloadSize);
+            return new WebSocketConnection(webSocket);
         }
         catch
         {

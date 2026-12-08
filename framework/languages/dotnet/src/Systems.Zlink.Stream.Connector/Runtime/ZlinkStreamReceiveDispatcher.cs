@@ -153,8 +153,7 @@ internal sealed class ZlinkStreamReceiveDispatcher(
 
         // The receive path decompresses every payload here, once. A payload that does not
         // decompress fails only its packet - the pending request it answers, or else the
-        // error event - and the connection stays (stream-connector spec §9). A result over
-        // the receive limit is FrameTooLarge and ends the connection in the receive loop.
+        // error event - and the connection stays (stream-connector spec §9).
         ReadOnlyMemory<byte> payload;
         try
         {

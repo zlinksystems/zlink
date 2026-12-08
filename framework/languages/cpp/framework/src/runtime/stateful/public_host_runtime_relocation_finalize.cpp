@@ -140,10 +140,11 @@ task_t<bool> public_host_runtime_t::try_finalize_relocation_target (relocation_a
     // Raw identities were installed during target preparation. Reflect the
     // Store-assigned authority before lifecycle opens; User-Spot Join also
     // adopts that authority in its prepared application Actor.
-    const auto join_prepare = _actor_join_relocation_prepare_validator
-                                ? _actor_join_relocation_prepare_validator (attempt.prepare)
-                                : std::optional<bool>{};
-    const auto canonical_application_join = join_prepare && *join_prepare;
+    std::optional<result_t<void>> join_prepare;
+    if (_actor_join_relocation_prepare_validator)
+        join_prepare =
+          co_await _actor_join_relocation_prepare_validator (attempt.prepare, {}, {}, {});
+    const auto canonical_application_join = join_prepare && static_cast<bool> (*join_prepare);
     for (std::size_t index = 0; index != attempt.targets.size (); ++index) {
         const auto &target = attempt.targets[index];
         if (target.kind != stateful::object_kind_t::actor)

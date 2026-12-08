@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -282,13 +283,20 @@ final class ZLinkSpotRetireControl {
     }
 
     interface TargetEndpoint {
-        /** Transfers admission lifetime to the accepted canonical target attempt. */
-        default CompletionStage<Void> beginPrepare(
-                UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
-            return CompletableFuture.completedFuture(null);
+        default ZLinkActorJoinCanonicalAdapter actorJoin() {
+            return null;
         }
 
-        default CompletionStage<Void> endPrepare(UUID relocationId) {
+        /** Reports whether PREPARE took ownership of an Actor Join preparation. */
+        default CompletionStage<Boolean> beginPrepare(
+                UUID relocationId,
+                Instant arrivedAt,
+                CompletionStage<Void> terminal,
+                Runnable superseded) {
+            return CompletableFuture.completedFuture(false);
+        }
+
+        default CompletionStage<Void> endPrepare(UUID relocationId, CompletionStage<Void> terminal) {
             return CompletableFuture.completedFuture(null);
         }
 

@@ -2,7 +2,7 @@
 
 # ZLink Node.js Framework 0.36.0 Release Notes
 
-Framework 0.36.0 uses the Node.js binding 1.29.0 and Core 1.29.0.
+Framework 0.36.0 uses the Node.js binding 1.30.0 and Core 1.30.0.
 
 ## Distribution
 

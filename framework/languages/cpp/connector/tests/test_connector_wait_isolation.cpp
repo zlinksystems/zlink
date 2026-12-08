@@ -38,7 +38,7 @@ int main (int argc, char **argv)
         detail::stream_header_t header;
         header.name = name;
         const auto encoded = detail::header_codec_t{}.encode (header);
-        const auto frame = detail::frame_codec_t::encode (encoded.value (), {'b'}, options);
+        const auto frame = detail::frame_codec_t::encode (encoded.value (), {'b'});
         boost::asio::write (socket, boost::asio::buffer (frame.value ()));
     };
     std::promise<void> started;

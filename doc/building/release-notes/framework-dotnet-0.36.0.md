@@ -2,7 +2,7 @@
 
 # ZLink .NET Framework 0.36.0 Release Notes
 
-Framework 0.36.0 uses the .NET binding 1.29.0 and Core 1.29.0.
+Framework 0.36.0 uses the .NET binding 1.30.0 and Core 1.30.0.
 
 ## Distribution
 
@@ -33,4 +33,4 @@ The release tag is [`framework-dotnet/v0.36.0`](https://github.com/zlink-systems
 ## Behavior Change Candidates
 
 - No confirmed public API breaking change was identified. #6601 moves the UDP issuer files from the Framework package to the binding package. Deployment procedures that directly reference native files in the Framework nupkg should be checked; the effect on users who depend on `Zlink` normally is not confirmed.
-- #6621 removes the send reservation in the .NET binding and leaves close-race decisions to Core. The pinned .NET binding 1.29.0 includes this change; whether users see an error difference has not been confirmed.
+- #6621 removes the send reservation in the .NET binding and leaves close-race decisions to Core. The pinned .NET binding 1.30.0 includes this change; whether users see an error difference has not been confirmed.

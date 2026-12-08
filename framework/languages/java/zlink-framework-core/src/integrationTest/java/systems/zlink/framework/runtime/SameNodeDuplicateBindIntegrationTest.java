@@ -456,7 +456,6 @@ final class SameNodeDuplicateBindIntegrationTest {
                         Duration.ofSeconds(30),
                         3,
                         Duration.ofSeconds(5),
-                        65536,
                         false,
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(5),
