@@ -1752,8 +1752,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
     target_link_libraries(test_cpp_framework_close_failure PRIVATE zlink_framework zlink::cpp Threads::Threads)
     target_link_options(test_cpp_framework_close_failure PRIVATE
-      -Wl,--wrap=zlink_poller_destroy -Wl,--wrap=zlink_close -Wl,--wrap=zlink_poller_wait -Wl,--wrap=zlink_socket -Wl,--wrap=zlink_timer_start)
-    foreach(owner delay-close delay-wait delay-success host-pending-delay delay-after-stop delay-stop-registration-race delay-reap-completed delay-preflight-host-teardown timer-self-close timer-concurrent-close native-channel-continue cleanup-continue cleanup-multiple server-close-lane client-close-lane server-close-retry client-close-retry route dealer timer mesh mesh-close-lane fanout-poller fanout-publisher fanout-subscriber channel-publisher channel-poller host-stop host-timer host-runtime-report timer-destructor stream-worker stream-worker-no-monitoring destructor-publisher destructor-mesh)
+      -Wl,--wrap=zlink_poller_destroy -Wl,--wrap=zlink_close -Wl,--wrap=zlink_poller_wait -Wl,--wrap=zlink_socket -Wl,--wrap=zlink_timer_start
+      -Wl,--wrap=zlink_socket_monitor_open -Wl,--wrap=zlink_monitor_close -Wl,--wrap=zlink_poller_remove)
+    foreach(owner manual-server-monitor-close manual-server-monitor-close-once manual-server-monitor-close-repeated delay-close delay-wait delay-success host-pending-delay delay-after-stop delay-stop-registration-race delay-reap-completed delay-preflight-host-teardown timer-self-close timer-concurrent-close native-channel-continue cleanup-continue cleanup-multiple server-close-lane client-close-lane server-close-retry client-close-retry route dealer timer mesh mesh-close-lane fanout-poller fanout-publisher fanout-subscriber channel-publisher channel-poller host-stop host-timer host-runtime-report timer-destructor stream-worker stream-worker-no-monitoring destructor-publisher destructor-mesh)
       zlink_framework_cpp_add_test(
         NAME test_cpp_framework_close_failure_${owner}
         COMMAND test_cpp_framework_close_failure ${owner}
@@ -2602,6 +2603,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     NAME test_cpp_framework_client_server_manual_snapshot_other_channel_client
     COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-other-channel-client
     LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 60)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_drain
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-drain
+    LABELS "framework-unit;framework-client-server"
+    TIMEOUT 60)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_store_manual_client_drain
+    COMMAND test_cpp_framework_client_server_manual_snapshot --store-server-manual-client-drain
+    LABELS "framework-unit;framework-client-server"
     TIMEOUT 60)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_client_server_manual_snapshot_stop

@@ -21,6 +21,7 @@ struct manual_channel_server_test_access_t
                                          std::unique_ptr<offload_executor_t> executor);
     ~manual_channel_server_test_access_t ();
     void run ();
+    void stop ();
     void signal_activity ();
     std::size_t pending_messages () const;
     std::size_t peer_count () const;

@@ -12,6 +12,7 @@
 #include "runtime/timers/core_timer_drain_loop.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include "runtime/channels/channel_runtime.hpp"
+#include "runtime/channels/channel_host_service_test_access.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/streams/stream_host_service.hpp"
@@ -36,6 +37,18 @@ std::atomic_bool fail_poller{false};
 bool fail_socket = false;
 bool check_close_lane = false;
 bool closed_on_lane = false;
+struct manual_server_close_observation_t
+{
+    void *router = nullptr;
+    void *monitor = nullptr;
+    void *poller = nullptr;
+    int monitor_failures = 0;
+    bool port_removed = false;
+    bool monitor_closed = false;
+    bool router_closed = false;
+    bool poller_destroyed = false;
+};
+manual_server_close_observation_t *manual_server_close = nullptr;
 int socket_attempts = 0;
 int poller_attempts = 0;
 std::atomic_bool observe_delay_wait{false};
@@ -65,6 +78,46 @@ extern "C" void *__wrap_zlink_socket (void *context, zlink_socket_type_t type)
         stream_worker = true;
     return socket;
 }
+extern "C" void *__real_zlink_socket_monitor_open (
+  void *, const zlink_socket_monitor_open_options_t *);
+extern "C" void *__wrap_zlink_socket_monitor_open (
+  void *socket, const zlink_socket_monitor_open_options_t *options)
+{
+    auto *monitor = __real_zlink_socket_monitor_open (socket, options);
+    if (manual_server_close) {
+        manual_server_close->router = socket;
+        manual_server_close->monitor = monitor;
+    }
+    return monitor;
+}
+
+extern "C" zlink_close_result_t __real_zlink_monitor_close (void **);
+extern "C" zlink_close_result_t __wrap_zlink_monitor_close (void **handle)
+{
+    auto *observation = manual_server_close;
+    if (!observation || *handle != observation->monitor)
+        return __real_zlink_monitor_close (handle);
+    if (observation->monitor_failures > 0) {
+        --observation->monitor_failures;
+        errno = EBUSY;
+        return ZLINK_CLOSE_BUSY;
+    }
+    const auto result = __real_zlink_monitor_close (handle);
+    observation->monitor_closed = result == ZLINK_CLOSE_OK;
+    return result;
+}
+
+extern "C" zlink_config_result_t __real_zlink_poller_remove (void *, void *);
+extern "C" zlink_config_result_t __wrap_zlink_poller_remove (void *poller, void *socket)
+{
+    const auto result = __real_zlink_poller_remove (poller, socket);
+    if (manual_server_close && socket == manual_server_close->router) {
+        manual_server_close->poller = poller;
+        manual_server_close->port_removed = result == ZLINK_CONFIG_OK;
+    }
+    return result;
+}
+
 extern "C" zlink_close_result_t __real_zlink_poller_destroy (void **);
 extern "C" zlink_config_result_t __real_zlink_timer_start (void *, uint64_t, uint64_t);
 extern "C" zlink_config_result_t
@@ -83,7 +136,14 @@ extern "C" zlink_close_result_t __wrap_zlink_poller_destroy (void **handle)
     ++poller_attempts;
     if (fail_poller.exchange (false))
         return ZLINK_CLOSE_BUSY;
-    return __real_zlink_poller_destroy (handle);
+    auto *observation = manual_server_close;
+    const bool server_poller = observation && *handle == observation->poller;
+    if (server_poller)
+        assert (observation->port_removed);
+    const auto result = __real_zlink_poller_destroy (handle);
+    if (server_poller)
+        observation->poller_destroyed = result == ZLINK_CLOSE_OK;
+    return result;
 }
 extern "C" zlink_close_result_t __real_zlink_close (void *);
 extern "C" zlink_close_result_t __wrap_zlink_close (void *handle)
@@ -93,7 +153,16 @@ extern "C" zlink_close_result_t __wrap_zlink_close (void *handle)
         closed_on_lane = true;
     if (std::exchange (fail_socket, false))
         return ZLINK_CLOSE_BUSY;
-    return __real_zlink_close (handle);
+    auto *observation = manual_server_close;
+    const bool server_router = observation && handle == observation->router;
+    if (server_router) {
+        assert (observation->port_removed);
+        assert (observation->monitor_closed);
+    }
+    const auto result = __real_zlink_close (handle);
+    if (server_router)
+        observation->router_closed = result == ZLINK_CLOSE_OK;
+    return result;
 }
 
 extern "C" int
@@ -204,10 +273,57 @@ class pending_delay_service_t final : public zlink::framework::hosted_service_t
     std::optional<zlink::framework::task_t<void>> _pending;
 };
 
+void verify_manual_server_monitor_close_order (int failures)
+{
+    using namespace zlink::framework;
+    completion_owner_t completion_owner;
+    auto builder = test::runtime_failure_builder ();
+    builder.channel ("manual-close").enable_server ().bind ("tcp://127.0.0.1:0");
+    auto channel_runtime = detail::channel_runtime_t::from (builder.message_bus ());
+    auto context = std::make_shared<zlink::context_t> ();
+    channel_runtime.bind_core_context (context);
+    service_collection_t services;
+    auto provider = services.build_provider ();
+    serializer_registry_t serializers;
+    handler_registry_t handlers;
+    std::atomic_bool stop{true};
+    auto listeners = std::make_shared<runtime::listener_status_registry_t> ();
+
+    manual_server_close_observation_t observation;
+    manual_server_close = &observation;
+    runtime::manual_channel_server_test_access_t server (
+      builder.message_bus (), channel_runtime.channel_snapshots ().front (), provider, serializers,
+      handlers, stop, context, {}, listeners, std::make_unique<runtime::offload_executor_t> ());
+    assert (observation.router && observation.monitor);
+    observation.monitor_failures = failures;
+    for (int attempt = 0; attempt < failures; ++attempt) {
+        bool failed = false;
+        try {
+            server.stop ();
+        }
+        catch (const zlink::close_error_t &) {
+            failed = true;
+        }
+        assert (failed);
+        assert (observation.port_removed);
+        assert (!observation.router_closed && !observation.poller_destroyed);
+    }
+    server.stop ();
+    assert (observation.monitor_closed && observation.router_closed && observation.poller_destroyed);
+    manual_server_close = nullptr;
+}
+
 int main (int argc, char **argv)
 {
     assert (argc == 2);
     const std::string_view owner = argv[1];
+    if (owner == "manual-server-monitor-close" || owner == "manual-server-monitor-close-once"
+        || owner == "manual-server-monitor-close-repeated") {
+        verify_manual_server_monitor_close_order (
+          owner == "manual-server-monitor-close" ? 0
+          : owner == "manual-server-monitor-close-once" ? 1 : 2);
+        return 0;
+    }
     if (owner == "host-pending-delay") {
         zlink::framework::app_t app;
         auto service = std::make_unique<pending_delay_service_t> (app);
