@@ -174,7 +174,7 @@ public final class Native {
             "zlink_completion_recv",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
                     ValueLayout.ADDRESS, ValueLayout.JAVA_INT));
-    private static final MethodHandle MH_COMPLETION_CLOSE = downcall(
+    private static final MethodHandle MH_COMPLETION_CLOSE = NativeSymbols.downcallWithoutErrno(
             "zlink_completion_close",
             FunctionDescriptor.ofVoid(ValueLayout.ADDRESS));
     private static final MethodHandle MH_SETSOCKOPT = downcall("zlink_set_option",

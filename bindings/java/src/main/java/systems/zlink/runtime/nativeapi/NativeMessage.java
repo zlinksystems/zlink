@@ -5,6 +5,7 @@ import systems.zlink.contracts.errors.ConfigResult;
 import java.lang.foreign.AddressLayout;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -30,10 +31,10 @@ public final class NativeMessage {
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     private static final MethodHandle MH_MSG_COPY = NativeSymbols.downcallCritical("zlink_msg_copy",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
-    private static final MethodHandle MH_MSG_DATA = NativeSymbols.downcallCritical("zlink_msg_data",
-            FunctionDescriptor.of(PAYLOAD_POINTER, ValueLayout.ADDRESS));
-    private static final MethodHandle MH_MSG_SIZE = NativeSymbols.downcallCritical("zlink_msg_size",
-            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
+    private static final MethodHandle MH_MSG_DATA = NativeSymbols.downcallWithoutErrno("zlink_msg_data",
+            FunctionDescriptor.of(PAYLOAD_POINTER, ValueLayout.ADDRESS), Linker.Option.critical(false));
+    private static final MethodHandle MH_MSG_SIZE = NativeSymbols.downcallWithoutErrno("zlink_msg_size",
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.ADDRESS), Linker.Option.critical(false));
     private static final MethodHandle MH_MSG_REFCNT = NativeSymbols.downcallCritical("zlink_msg_refcnt",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
                     ValueLayout.ADDRESS));

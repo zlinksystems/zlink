@@ -45,7 +45,6 @@ final class CompletionOwner implements AutoCloseable {
     private static final int RECV_DONT_WAIT = 1;
     private static final CompletionStage<Void> COMPLETED_ADMISSION =
         CompletableFuture.completedStage(null);
-    private static final AtomicLong NEXT_CONTEXT = new AtomicLong(1L);
     private static final AtomicLong CLOSED_COMPLETIONS = new AtomicLong();
 
     // Thread-local native headers never escape a submit/drain. Public messages
@@ -63,6 +62,13 @@ final class CompletionOwner implements AutoCloseable {
         private MemorySegment parts = arena.allocate(
             2 * NativeLayouts.MESSAGE_LAYOUT.byteSize(),
             NativeLayouts.MESSAGE_LAYOUT.byteAlignment());
+
+        NativeScratch() {
+            // Failure leaves the output empty; close restores it after success.
+            completion.set(ValueLayout.JAVA_INT,
+                NativeLayouts.COMPLETION_STRUCT_SIZE_OFFSET,
+                (int) NativeLayouts.COMPLETION_LAYOUT.byteSize());
+        }
 
         MemorySegment parts(int count) {
             long bytes = Math.multiplyExact((long) count,
@@ -82,6 +88,8 @@ final class CompletionOwner implements AutoCloseable {
     private final SocketCore core;
     private final HashMap<Long, WritableCompletion> earlyWritable =
         new HashMap<>();
+    // Core echoes user context in this socket's completion queue only.
+    private long nextContext = 1L;
     private long[] unpublishedSends = new long[4];
     private int unpublishedSendCount;
     private final ReentrantLock drainLock = new ReentrantLock();
@@ -436,7 +444,7 @@ final class CompletionOwner implements AutoCloseable {
     private long nextContextTokenLocked() {
         long token;
         do {
-            token = NEXT_CONTEXT.getAndIncrement();
+            token = nextContext++;
         } while (token == 0L || pending.containsKey(token));
         return token;
     }
@@ -456,8 +464,7 @@ final class CompletionOwner implements AutoCloseable {
         }
     }
 
-    private void enqueuePublicSettlement(Runnable completion) {
-        PublicSettlement state = new PublicSettlement(completion);
+    private void enqueuePublicSettlement(PublicSettlement state) {
         if (publicSettlementTail == null) {
             publicSettlementHead = state;
         } else {
@@ -476,7 +483,8 @@ final class CompletionOwner implements AutoCloseable {
     private static void completePublicSettlements(PublicSettlement state) {
         while (state != null) {
             PublicSettlement next = state.next;
-            state.completion.run();
+            state.next = null;
+            state.complete();
             state = next;
         }
     }
@@ -515,10 +523,6 @@ final class CompletionOwner implements AutoCloseable {
         MemorySegment handle = socket.handle();
         MemorySegment completion = NATIVE_SCRATCH.get().completion;
         while (true) {
-            completion.fill((byte) 0);
-            completion.set(ValueLayout.JAVA_INT,
-                NativeLayouts.COMPLETION_STRUCT_SIZE_OFFSET,
-                (int) NativeLayouts.COMPLETION_LAYOUT.byteSize());
             int rc = Native.completionRecv(handle, completion, 0);
             if (rc == RecvResult.NO_DATA.value())
                 continue;
@@ -536,10 +540,6 @@ final class CompletionOwner implements AutoCloseable {
         MemorySegment handle = socket.handle();
         MemorySegment completion = NATIVE_SCRATCH.get().completion;
         while (!core.isClosed()) {
-            completion.fill((byte) 0);
-            completion.set(ValueLayout.JAVA_INT,
-                NativeLayouts.COMPLETION_STRUCT_SIZE_OFFSET,
-                (int) NativeLayouts.COMPLETION_LAYOUT.byteSize());
             int rc = Native.completionRecv(handle, completion,
                 RECV_DONT_WAIT);
             if (rc == RecvResult.NO_DATA.value()) {
@@ -643,7 +643,7 @@ final class CompletionOwner implements AutoCloseable {
                         NativeLayouts.COMPLETION_REPLY_COUNT_OFFSET);
                     Message[] replies = InternalAccess
                         .messageFromOwnedMessageVectorShared(parts, count);
-                    outcome = List.copyOf(Arrays.asList(replies));
+                    outcome = List.of(replies);
                 }
             }
             return new RequestCompletion(completionId, outcome);
@@ -902,16 +902,13 @@ final class CompletionOwner implements AutoCloseable {
             implements RequestSubmission {
     }
 
-    private static final class PublicSettlement {
-        private final Runnable completion;
+    private abstract static class PublicSettlement {
         private PublicSettlement next;
 
-        private PublicSettlement(Runnable completion) {
-            this.completion = completion;
-        }
+        abstract void complete();
     }
 
-    private final class Pending<T> {
+    private final class Pending<T> extends PublicSettlement {
         private final long token;
         private final PendingKind kind;
         private final RoutingId target;
@@ -1115,7 +1112,7 @@ final class CompletionOwner implements AutoCloseable {
 
         void abandonSend() {
             if (prepareSettlement(null, null)) {
-                completeFuture();
+                complete();
             }
         }
 
@@ -1152,7 +1149,12 @@ final class CompletionOwner implements AutoCloseable {
 
         private void completeAdmission(boolean inline) {
             if (inline) {
-                enqueuePublicSettlement(() -> admitted.complete(null));
+                enqueuePublicSettlement(new PublicSettlement() {
+                    @Override
+                    void complete() {
+                        admitted.complete(null);
+                    }
+                });
             } else {
                 admitted.complete(null);
             }
@@ -1171,9 +1173,9 @@ final class CompletionOwner implements AutoCloseable {
                 return;
             }
             if (inline) {
-                enqueuePublicSettlement(this::completeFuture);
+                enqueuePublicSettlement(this);
             } else {
-                completeFuture();
+                complete();
             }
         }
 
@@ -1207,7 +1209,8 @@ final class CompletionOwner implements AutoCloseable {
             return true;
         }
 
-        private void completeFuture() {
+        @Override
+        void complete() {
             try {
                 if (terminalFailure != null) {
                     admitted.completeExceptionally(terminalFailure);
@@ -1221,9 +1224,6 @@ final class CompletionOwner implements AutoCloseable {
             } finally {
                 terminalValue = null;
                 terminalFailure = null;
-                synchronized (this) {
-                    notifyAll();
-                }
             }
         }
 
