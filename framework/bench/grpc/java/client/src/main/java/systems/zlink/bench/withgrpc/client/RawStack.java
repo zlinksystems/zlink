@@ -268,8 +268,11 @@ public final class RawStack implements AutoCloseable {
         /** Submits prepared messages and closes them after the binding snapshots them. */
         public RawSubmission submitRaw(PreparedSend prepared) {
             try {
-                var submission =
-                        router.send(peer).message(prepared.submitParts.getFirst()).message(prepared.submitParts.getLast()).submit();
+                var send = router.send(peer);
+                for (Message part : prepared.submitParts) {
+                    send.message(part);
+                }
+                var submission = send.submit();
                 var admitted =
                         submission.result() == SubmitResult.BACKPRESSURED
                                 ? submission.admitted().toCompletableFuture()
