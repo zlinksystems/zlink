@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/stream_liveness_fixture.hpp"
+#include "runtime/dispatch/dispatch_limits.hpp"
 
 #include <future>
 
@@ -11,6 +12,7 @@ void check_reader_expiry (std::string_view transport, std::string_view frame_kin
 {
     const bool partial = frame_kind.starts_with ("partial");
     const bool check_available = frame_kind.ends_with ("-available");
+    const bool delay_message_read = frame_kind == "complete-delayed-read";
     constexpr auto prefix_size = ping_only_client_t::prefix_size;
     with_stream_host (
       transport, 0ms,
@@ -35,20 +37,29 @@ void check_reader_expiry (std::string_view transport, std::string_view frame_kin
           std::promise<void> release_check;
           const auto check_released = release_check.get_future ().share ();
           reader_guard_t check_guard{release_check};
-          rt::stream_host_service_test_access_t::observe_shutdown (
-            host,
-            {[paused, reader_released] (auto, auto connection) {
-                 paused->set_value (connection.socket);
-                 reader_released.wait ();
-             },
-             {},
-             [checking_header, check_released, check_available] (std::size_t remaining) mutable {
-                 if (check_available && checking_header && remaining > prefix_size) {
-                     checking_header->set_value (remaining);
-                     checking_header.reset ();
-                     check_released.wait ();
-                 }
-             }});
+          rt::stream_host_shutdown_test_hooks_t hooks;
+          hooks.registered = [paused, reader_released] (auto, auto connection) {
+              paused->set_value (connection.socket);
+              reader_released.wait ();
+          };
+          hooks.before_tcp_read_expiry_check =
+            [checking_header, check_released, check_available] (std::size_t remaining) mutable {
+                if (check_available && checking_header && remaining > prefix_size) {
+                    checking_header->set_value (remaining);
+                    checking_header.reset ();
+                    check_released.wait ();
+                }
+            };
+          std::future<void> message_read_delayed;
+          if (delay_message_read) {
+              auto delayed = std::make_shared<std::promise<void>> ();
+              message_read_delayed = delayed->get_future ();
+              hooks.before_websocket_message_read = [delayed] {
+                  std::this_thread::sleep_for (rt::dispatch_limits::receive_batch_time + 1ms);
+                  delayed->set_value ();
+              };
+          }
+          rt::stream_host_service_test_access_t::observe_shutdown (host, std::move (hooks));
 
           ping_only_client_t client (endpoint, runtime);
           require (reader_paused.wait_for (5s) == std::future_status::ready,
@@ -89,6 +100,13 @@ void check_reader_expiry (std::string_view transport, std::string_view frame_kin
           while (!peer.pongs && !peer.reason && !peer.closed
                  && steady_clock::now () < result_deadline)
               client.advance ();
+          if (delay_message_read) {
+              require (message_read_delayed.wait_for (0ms) == std::future_status::ready,
+                       "The WebSocket reader did not pause between reads");
+              const auto observe_until = steady_clock::now () + observation_after_release;
+              while (!peer.reason && !peer.closed && steady_clock::now () < observe_until)
+                  client.advance ();
+          }
           std::cout << transport << ' ' << frame_kind << " pongs=" << peer.pongs << " close_reason="
                     << (peer.reason == fw::stream_close_reason_t::heartbeat_timeout
                           ? "HeartbeatTimeout"
@@ -120,9 +138,10 @@ int main (int argc, char **argv)
         const std::string_view frame_kind = argv[2];
         require (
           frame_kind == "complete" || frame_kind == "partial"
+            || (transport == "websocket" && frame_kind == "complete-delayed-read")
             || (transport == "tcp"
                 && (frame_kind == "complete-available" || frame_kind == "partial-available")),
-          "Expected complete or partial, or a TCP available case");
+          "Invalid frame kind for the selected transport");
         check_reader_expiry (transport, frame_kind);
         return 0;
     }

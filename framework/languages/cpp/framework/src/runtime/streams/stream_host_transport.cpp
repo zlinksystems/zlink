@@ -397,10 +397,12 @@ template <typename TStream> void close_stream (TStream &stream) noexcept
     close_stream (stream.next_layer ());
 }
 
-struct tcp_read_progress_t
+struct stream_read_progress_t
 {
-    // A peek has no bytes to consume. An empty value means the socket already
-    // held enough bytes to finish this read when the deadline was checked.
+    // Zero means the remaining byte count is unknown: a peek, or a WebSocket
+    // message whose first byte was already read. An empty value means the
+    // socket already held enough bytes to finish this read when the deadline
+    // was checked.
     std::optional<std::size_t> remaining = 0;
 
     struct posted_settle_t
@@ -422,7 +424,7 @@ void read_exact (TStream &socket,
     const auto cancel = [&socket] { cancel_stream (socket); };
     boost::system::error_code error;
     if constexpr (std::is_same_v<TStream, tcp::socket>) {
-        tcp_read_progress_t read{bytes.size (), {}};
+        stream_read_progress_t read{bytes.size (), {}};
         error = run_stream_async_operation (
           io, stop,
           [&] (auto completion) {
@@ -877,7 +879,7 @@ stream_host_service_t::listener_t::read_frame (TStream &socket,
     std::span<std::uint8_t> unread (prefix);
     if constexpr (std::is_same_v<TStream, tcp::socket>) {
         // A peek distinguishes an idle peer's EOF from packet readiness.
-        tcp_read_progress_t peek;
+        stream_read_progress_t peek;
         const auto ready = run_stream_async_operation (
           io, *_stop,
           [&] (auto completion) {
@@ -934,9 +936,17 @@ stream_host_service_t::listener_t::read_frame (websocket_stream_t &socket,
     if (!reserve ())
         return std::nullopt;
     if (!socket.is_message_done ()) {
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+        if (_shutdown_test_hooks.before_websocket_message_read)
+            _shutdown_test_hooks.before_websocket_message_read ();
+#endif
+        // The message has started. Defer an expired settle until handlers
+        // already queued for this read have run, as for a plain TCP read.
+        stream_read_progress_t message;
         error = run_stream_async_operation (
           io, *_stop, [&] (auto completion) { socket.async_read (buffer, std::move (completion)); },
-          [&socket] { cancel_stream (socket.next_layer ()); }, connection_stop, progress);
+          [&socket] { cancel_stream (socket.next_layer ()); }, connection_stop,
+          [&] { progress (&message); });
         if (error)
             throw boost::system::system_error (error);
     }
@@ -1253,7 +1263,7 @@ void stream_host_service_t::listener_t::handle_stream_connection (
                    || !connection_state->replacement->closing.load (std::memory_order_acquire))) {
             receive_batch_budget_t batch;
             std::optional<session_liveness_t::clock_t::time_point> ready_read_started;
-            const auto progress = [&] (tcp_read_progress_t *read = nullptr) {
+            const auto progress = [&] (stream_read_progress_t *read = nullptr) {
                 const auto now = session_liveness_t::clock_t::now ();
                 if (liveness_timer.expiry () <= now) {
                     if (!ready_read_started)
@@ -1281,7 +1291,7 @@ void stream_host_service_t::listener_t::handle_stream_connection (
                             read->remaining.reset ();
                         } else {
                             read->posted_settle =
-                              std::make_shared<tcp_read_progress_t::posted_settle_t> ();
+                              std::make_shared<stream_read_progress_t::posted_settle_t> ();
                             asio::post (io, [read, settle_receive_turn,
                                              pending = std::weak_ptr (read->posted_settle)] {
                                 // A completed read returns to the reader before the next

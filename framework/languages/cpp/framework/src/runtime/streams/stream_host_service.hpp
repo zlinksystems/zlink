@@ -217,6 +217,7 @@ struct stream_host_shutdown_test_hooks_t
     std::function<void (std::weak_ptr<void>, stream_host_test_connection_t)> registered;
     std::function<void (bool)> before_terminate;
     std::function<void (std::size_t)> before_tcp_read_expiry_check = {};
+    std::function<void ()> before_websocket_message_read = {};
 };
 #endif
 
