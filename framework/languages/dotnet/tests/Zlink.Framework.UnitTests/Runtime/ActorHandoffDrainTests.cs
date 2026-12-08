@@ -240,6 +240,50 @@ public sealed class ActorHandoffDrainTests(Xunit.Abstractions.ITestOutputHelper 
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LongAdmissionDeadline_ExpiresOrReleasesDrainDuringForceStopCleanup(
+        bool expire
+    )
+    {
+        var clock = new ControllableTimeProvider();
+        var admissions = new ZLinkActorHandoffAdmissions(clock);
+        var firstDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1L);
+        var tail = TimeSpan.FromSeconds(1);
+        var request = AdmissionRequest(clock, "long-admission") with
+        {
+            DeadlineUnixTimeMilliseconds = (clock.GetUtcNow() + firstDelay + tail)
+                .ToUnixTimeMilliseconds(),
+        };
+        await admissions.RegisterAsync(request, "room", Reply(request, accepted: true));
+        var drained = admissions.WaitUntilDrainSafeAsync(default);
+        Assert.False(drained.IsCompleted);
+
+        try
+        {
+            if (expire)
+            {
+                var tailScheduled = clock.WaitForNextTimerAsync(tail);
+                clock.Advance(firstDelay);
+                await tailScheduled.WaitAsync(ObservationTimeout);
+                Assert.False(drained.IsCompleted);
+                Assert.NotNull(await admissions.TryGetReplyAsync(request, "room"));
+                clock.Advance(tail);
+                await drained.WaitAsync(ObservationTimeout);
+            }
+        }
+        finally
+        {
+            // ForceStop joins the admission expiry task through generation reset.
+            await admissions.ResetGenerationAsync().AsTask().WaitAsync(ObservationTimeout);
+        }
+
+        await drained.WaitAsync(ObservationTimeout);
+        Assert.Null(await admissions.TryGetReplyAsync(request, "room"));
+        Assert.Equal(0, clock.ActiveTimerCount);
+    }
+
     private static ZLinkRemoteActorAdmissionRequest AdmissionRequest(
         TimeProvider clock,
         string handoffId
