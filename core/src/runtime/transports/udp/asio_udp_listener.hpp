@@ -62,6 +62,7 @@ class asio_udp_listener_t final : public own_t
     uint64_t _auth_events_suppressed = 0;
 #ifdef ZLINK_BUILD_TESTS
     bool _test_fail_inbound_allocation = false;
+    bool _test_disconnect_before_attach = false;
 #endif
     bool _stopped = false;
 };

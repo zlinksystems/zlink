@@ -1337,15 +1337,31 @@ if(WITH_UDP)
   target_include_directories(stream_udp_test_client PUBLIC
     "${UDP_DIR}/client/include" "${UDP_DIR}/issuer/include")
 
-  add_executable(test_stream_udp integration/test_stream_udp.cpp)
-  target_include_directories(test_stream_udp PRIVATE "${UDP_DIR}/external/yojimbo/netcode")
-  target_link_libraries(test_stream_udp PRIVATE libzlink unity stream_udp_test_client
-    ${CMAKE_THREAD_LIBS_INIT})
-  if(WIN32)
-    target_link_libraries(test_stream_udp PRIVATE ws2_32 iphlpapi)
-  endif()
+  foreach(udp_test_target test_stream_udp test_stream_udp_faults)
+    add_executable(${udp_test_target} integration/test_stream_udp.cpp)
+    target_include_directories(${udp_test_target} PRIVATE "${UDP_DIR}/external/yojimbo/netcode")
+    target_link_libraries(${udp_test_target} PRIVATE unity ${CMAKE_THREAD_LIBS_INIT})
+    if(WIN32)
+      target_link_libraries(${udp_test_target} PRIVATE ws2_32 iphlpapi)
+    endif()
+  endforeach()
+
+  target_link_libraries(test_stream_udp PRIVATE libzlink stream_udp_test_client)
   add_test(NAME test_stream_udp COMMAND test_stream_udp)
-  set_tests_properties(test_stream_udp PROPERTIES TIMEOUT 45)
+
+  # Fault injection is available in test-core only. Keep the ordinary UDP
+  # interoperability cases linked to the production library.
+  target_sources(test_stream_udp_faults PRIVATE
+    "${UDP_DIR}/client/client.cpp" "${UDP_DIR}/issuer/issuer.c")
+  target_include_directories(test_stream_udp_faults PRIVATE ${UDP_YOJIMBO_INCLUDE_DIRS}
+    "${UDP_DIR}/crypto/openssl" "${UDP_DIR}/external"
+    "${UDP_DIR}/client/include" "${UDP_DIR}/issuer/include")
+  target_compile_definitions(test_stream_udp_faults PRIVATE
+    ZLINK_UDP_FAULT_TESTS=1 ZLINK_UDP_TEST_CORE_RUNTIME=1)
+  target_link_libraries(test_stream_udp_faults PRIVATE test-core)
+  add_test(NAME test_stream_udp_faults COMMAND test_stream_udp_faults -n
+    "test_udp_inbound_allocation_failure_is_peer_local,test_disconnect_before_udp_engine_attach")
+  set_tests_properties(test_stream_udp test_stream_udp_faults PROPERTIES TIMEOUT 45)
 endif()
 
 # Applied last so that every deadline set above is scaled.

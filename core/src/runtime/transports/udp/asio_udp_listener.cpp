@@ -133,9 +133,9 @@ class udp_stream_engine_t final : public i_engine
     void disconnected (bool timed_out_)
     {
         _peer->close ();
+        emit_disconnected (timed_out_ ? ZLINK_DISCONNECT_TRANSPORT_ERROR
+                                     : ZLINK_DISCONNECT_UNKNOWN);
         if (_session) {
-            emit_disconnected (timed_out_ ? ZLINK_DISCONNECT_TRANSPORT_ERROR
-                                         : ZLINK_DISCONNECT_UNKNOWN);
             _session->engine_error (true, timed_out_ ? timeout_error
                                                      : connection_error);
             delete this;
@@ -213,12 +213,13 @@ class udp_stream_engine_t final : public i_engine
 
     void emit_disconnected (uint64_t reason_)
     {
-        if (!_session || !_session->try_claim_transport_disconnected_event (
-                            _endpoint.connection_id))
-            return;
         blob_t rid;
-        _session->snapshot_peer_routing_id (&rid);
-        _session->get_socket ()->event_disconnected (
+        if (_session) {
+            if (!_session->try_claim_transport_disconnected_event (_endpoint.connection_id))
+                return;
+            _session->snapshot_peer_routing_id (&rid);
+        }
+        _listener._socket->event_disconnected (
           _endpoint, reason_, rid.data (), rid.size ());
     }
 
@@ -444,6 +445,8 @@ int asio_udp_listener_t::set_local_address (const char *address_)
     }
 #ifdef ZLINK_BUILD_TESTS
     _test_fail_inbound_allocation = debug_env_enabled ("ZLINK_TEST_UDP_FAIL_INBOUND_ALLOCATION");
+    _test_disconnect_before_attach =
+      debug_env_enabled ("ZLINK_TEST_UDP_DISCONNECT_BEFORE_ATTACH");
 #endif
     _socket->event_listening (make_unconnected_bind_endpoint_pair (_endpoint),
                               _datagrams.native_handle ());
@@ -561,6 +564,10 @@ void asio_udp_listener_t::connected (int index_)
     launch_child (session);
     send_attach (session, engine.release (), false);
     _socket->event_accepted (_peers[index_]->get_endpoint (), _datagrams.native_handle ());
+#ifdef ZLINK_BUILD_TESTS
+    if (std::exchange (_test_disconnect_before_attach, false))
+        _server->DisconnectClient (index_);
+#endif
 }
 
 void asio_udp_listener_t::disconnected (int index_)

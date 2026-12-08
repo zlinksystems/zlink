@@ -496,6 +496,7 @@ void test_auth_rejection_events_are_bounded ()
     fixture.event (client.get (), ZLINK_EVENT_HANDSHAKE_FAILED_AUTH);
 }
 
+#if defined ZLINK_UDP_FAULT_TESTS
 void test_udp_inbound_allocation_failure_is_peer_local ()
 {
     fixture_t fixture (nullptr, "ZLINK_TEST_UDP_FAIL_INBOUND_ALLOCATION");
@@ -530,6 +531,34 @@ void test_udp_inbound_allocation_failure_is_peer_local ()
         return false;
     });
 }
+
+void test_disconnect_before_udp_engine_attach ()
+{
+    fixture_t fixture (nullptr, "ZLINK_TEST_UDP_DISCONNECT_BEFORE_ATTACH");
+    auto interrupted = connect (1, fixture.token (1, current_key));
+    const auto accepted = fixture.event (interrupted.get (), ZLINK_EVENT_ACCEPTED);
+    TEST_ASSERT_NOT_EQUAL (0, accepted.connection_id);
+    const auto disconnected = fixture.event (interrupted.get (), ZLINK_EVENT_DISCONNECTED);
+    TEST_ASSERT_EQUAL_UINT64 (accepted.connection_id, disconnected.connection_id);
+    TEST_ASSERT_EQUAL_UINT (0, disconnected.routing_id.size);
+
+    auto next = connect (2, fixture.token (2, current_key));
+    fixture.await_client_connected (next.get ());
+    fixture.while_until (next.get (), [&] {
+        zlink_monitor_event_t event = {};
+        while (zlink_socket_monitor_recv (fixture.monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT)
+               == ZLINK_RECV_OK) {
+            if (event.event == ZLINK_EVENT_CONNECTION_READY && event.value > 0) {
+                TEST_ASSERT_NOT_EQUAL (accepted.connection_id, event.connection_id);
+                TEST_ASSERT_NOT_EQUAL (0, event.routing_id.size);
+                return true;
+            }
+        }
+        return false;
+    });
+}
+
+#endif
 
 void test_unreliable_packet_overflow_is_deferred ()
 {
@@ -703,7 +732,10 @@ int main (int argc, char **argv)
     RUN_UDP_TEST (test_unbind_closes_peer_and_releases_port);
     RUN_UDP_TEST (test_unreliable_channels);
     RUN_UDP_TEST (test_unreliable_packet_overflow_is_deferred);
+#if defined ZLINK_UDP_FAULT_TESTS
     RUN_UDP_TEST (test_udp_inbound_allocation_failure_is_peer_local);
+    RUN_UDP_TEST (test_disconnect_before_udp_engine_attach);
+#endif
     RUN_UDP_TEST (test_unreliable_loss_does_not_block_reliable);
     RUN_UDP_TEST (test_reliable_frames_under_five_percent_loss);
     return UNITY_END ();
