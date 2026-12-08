@@ -46,6 +46,8 @@ for (const suite of ['single', 'multi']) {
         PERF_SINGLE_TIMEOUT_SECONDS: '15.9',
         PERF_SINGLE_SNDTIMEO_MS: '71',
         PERF_SINGLE_RCVTIMEO_MS: '73',
+        PERF_SINGLE_PUBSUB_RCVTIMEO_MS: '79',
+        PERF_CORE_BUILD_TYPE: 'RelWithDebInfo',
         PERF_CORE_REVISION: 'test-core-revision',
       },
     });
@@ -67,11 +69,12 @@ for (const suite of ['single', 'multi']) {
         '| PAIR | inproc | 64 | 2 | receiver | 0 | 0 | 2 |',
         '| PAIR | inproc | 64 | 2 | sender | 0 | 0 | 2 |',
       ]);
-      assert.match(report, /^META,build,Release$/m);
+      assert.match(report, /^META,build,RelWithDebInfo$/m);
       assert.match(report, /^META,core_revision,test-core-revision$/m);
       assert.match(report, /^- timeout_seconds: 15$/m);
       assert.match(report, /^- sndtimeo_ms: 71$/m);
       assert.match(report, /^- rcvtimeo_ms: 73$/m);
+      assert.match(report, /^- pubsub_rcvtimeo_ms: 79$/m);
       assert.match(report, /^- warmup_ms: 1000$/m);
       assert.match(report, /^- status: complete$/m);
       assert.equal(report.match(/^RESULT,current,PAIR,inproc,64,/gm)?.length, 5);

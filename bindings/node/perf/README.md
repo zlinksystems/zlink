@@ -47,7 +47,10 @@ contribute to the five RESULT metrics. Latency is a reference value.
 Receives and requester completion waits that start during warmup or active
 measurement wait indefinitely. `PERF_SINGLE_RCVTIMEO_MS` bounds receive waits
 that start after the active deadline, including the first receive of an
-in-progress batch and requester completion waits. Send and receive timeout
+in-progress batch and requester completion waits. These waits share a budget
+that ends at the active deadline plus the receive timeout.
+`PERF_SINGLE_PUBSUB_RCVTIMEO_MS` can override that budget for PUBSUB.
+Send and receive timeout
 overrides must be positive integers. Their defaults are defined in the
 [single test policy (§7.2)](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout).
 Requests use the [Core request timeout default](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).

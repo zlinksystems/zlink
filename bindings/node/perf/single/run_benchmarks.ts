@@ -244,9 +244,7 @@ async function main() {
   options.timeoutSeconds = resolveSingleTimeoutSeconds(options.duration);
   const sendTimeout = singleSocketTimeoutMs('PERF_SINGLE_SNDTIMEO_MS');
   const recvTimeout = singleSocketTimeoutMs('PERF_SINGLE_RCVTIMEO_MS');
-  if (names.includes('PUBSUB')) {
-    singleSocketTimeoutMs('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout);
-  }
+  const pubsubRecvTimeout = singleSocketTimeoutMs('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout);
   const env = buildBinaryEnv(options);
   const repoRoot = path.resolve(__dirname, '../../../../..');
   const renderer = path.join(repoRoot, 'bindings/python/perf/perf_report.py');
@@ -381,9 +379,11 @@ async function main() {
       '--duration', String(options.duration),
       '--sndtimeo-ms', String(sendTimeout),
       '--rcvtimeo-ms', String(recvTimeout),
+      '--pubsub-rcvtimeo-ms', String(pubsubRecvTimeout),
       '--warmup-ms', String(SINGLE_WARMUP_MS),
       '--timeout-seconds', String(options.timeoutSeconds),
-      '--build-type', 'Release',
+      '--build-type', env.PERF_CORE_BUILD_TYPE || 'unknown',
+      '--core-revision', env.PERF_CORE_REVISION || 'unknown',
       '--results-tag', options.resultsTag,
       '--elapsed-seconds', String((performance.now() - startedAt) / 1000),
       '--fail-fast', failFast ? '1' : '0',
@@ -395,7 +395,6 @@ async function main() {
       '--sndbuf', env.PERF_SINGLE_SNDBUF,
       '--rcvbuf', env.PERF_SINGLE_RCVBUF
     ];
-    if (env.PERF_CORE_REVISION) args.push('--core-revision', env.PERF_CORE_REVISION);
     if (env.PERF_SINGLE_BATCH) args.push('--batch', env.PERF_SINGLE_BATCH);
     if (env.PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES === '1') {
       args.push('--allow-manual-socket-overrides');

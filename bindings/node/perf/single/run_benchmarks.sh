@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REPO_ROOT="$(cd "$ROOT_DIR/../.." && pwd)"
+NODE_ADDON_BUILD_TYPE=Release
+NODE_ADDON_PATH="build/${NODE_ADDON_BUILD_TYPE}/zlink.node"
 
 CORE_VERSION_OPTION=""
 PART_COUNT="${PERF_PART_COUNT:-2}"
@@ -61,7 +63,7 @@ CLEAN_BUILD=0
 for arg in "$@"; do
   case "${arg}" in
     --build-dir|--build-dir=*)
-      echo "Error: --build-dir is not supported by the Node perf runner because TypeScript and native artifacts use fixed package paths (dist, dist-tools, build/Release, and prebuilds/<platform>-<arch>)." >&2
+      echo "Error: --build-dir is not supported by the Node perf runner because TypeScript and native artifacts use fixed package paths (dist, dist-tools, ${NODE_ADDON_PATH}, and prebuilds/<platform>-<arch>)." >&2
       exit 1
       ;;
     --reuse-build) REUSE_BUILD=1 ;;
@@ -126,10 +128,10 @@ else
     fi
   done
   PREBUILD_PLATFORM="$(node -p '`${process.platform}-${process.arch}`')"
-  if [ ! -f "$ROOT_DIR/build/Release/zlink.node" ] \
+  if [ ! -f "$ROOT_DIR/$NODE_ADDON_PATH" ] \
       && [ ! -f "$ROOT_DIR/prebuilds/$PREBUILD_PLATFORM/zlink.node" ]; then
     MISSING_BUILD_ARTIFACTS+=(
-      "build/Release/zlink.node or prebuilds/$PREBUILD_PLATFORM/zlink.node"
+      "$NODE_ADDON_PATH or prebuilds/$PREBUILD_PLATFORM/zlink.node"
     )
   fi
   if [ "${#MISSING_BUILD_ARTIFACTS[@]}" -ne 0 ]; then
@@ -152,18 +154,42 @@ if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 0 ]] && find "$REPO_ROOT/core/include" "$
   exit 1
 fi
 
-echo "Perf runtime libzlink: $(realpath "$CORE_RUNTIME")"
-echo "Perf Node runtime: ${NODE_VERSION}"
 export ZLINK_PERF_RUNTIME_LIBZLINK
 ZLINK_PERF_RUNTIME_LIBZLINK="$(realpath "$CORE_RUNTIME")"
+echo "Perf runtime libzlink: ${ZLINK_PERF_RUNTIME_LIBZLINK}"
+echo "Perf Node runtime: ${NODE_VERSION}"
 export PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}"
 export PERF_CORE_VERSION="${ZLINK_CORE_VERSION}"
 export PERF_CORE_RUNTIME="${ZLINK_PERF_RUNTIME_LIBZLINK}"
+
+PERF_CORE_BUILD_TYPE=""
 if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
   PERF_CORE_REVISION="$(node -p "require(process.argv[1]).source?.revision ?? ''" "$core_manifest")"
+  runtime_relative_path="${ZLINK_PERF_RUNTIME_LIBZLINK#"$(realpath "$ZLINK_CORE_PACKAGE_PREFIX")"/}"
+  # Only use a CMake import configuration for the selected runtime.
+  for targets in "$ZLINK_CORE_LIB_DIR"/cmake/zlink/zlinkTargets-*.cmake; do
+    [[ -f "$targets" ]] || continue
+    if grep -Fq "\"\${_IMPORT_PREFIX}/${runtime_relative_path}\"" "$targets"; then
+      if [[ -n "$PERF_CORE_BUILD_TYPE" ]]; then
+        PERF_CORE_BUILD_TYPE=""
+        break
+      fi
+      PERF_CORE_BUILD_TYPE="$(sed -n 's/^# Generated CMake target import file for configuration "\([^"]*\)".*/\1/p' "$targets")"
+    fi
+  done
 else
   PERF_CORE_REVISION="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
+  if [[ -n "$PERF_CORE_REVISION" && -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=normal)" ]]; then
+    PERF_CORE_REVISION+="-dirty"
+  fi
+  core_build_dir="$(dirname "$(dirname "$ZLINK_PERF_RUNTIME_LIBZLINK")")"
+  if [[ "${ZLINK_IS_WINDOWS_NATIVE}" -eq 1 ]]; then
+    core_build_dir="$(dirname "$core_build_dir")"
+  fi
+  if [[ -f "$core_build_dir/CMakeCache.txt" ]]; then
+    PERF_CORE_BUILD_TYPE="$(sed -n 's/^CMAKE_BUILD_TYPE:[^=]*=//p' "$core_build_dir/CMakeCache.txt")"
+  fi
 fi
-export PERF_CORE_REVISION
+export PERF_CORE_BUILD_TYPE PERF_CORE_REVISION
 
 node dist-tools/perf/single/run_benchmarks.js "$@"

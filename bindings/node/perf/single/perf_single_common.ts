@@ -174,31 +174,33 @@ async function withBatchReceiver<T>(
   const recvTimeout = singleSocketTimeoutMs('PERF_SINGLE_RCVTIMEO_MS');
   const finishTimeout = pubsub
     ? singleSocketTimeoutMs('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout) : recvTimeout;
+  const finishBudgetNs = BigInt(finishTimeout) * NS_PER_MS;
   const poller = zlink.createPoller();
   const events = zlink.createPollEvents(1);
-  let finishTimeoutApplied = false;
 
   function receiveTimeout(activeDeadline?: bigint): number {
-    return activeDeadline !== undefined && currentEpochNs() >= activeDeadline ? finishTimeout : -1;
+    if (activeDeadline === undefined) return -1;
+    const now = currentEpochNs();
+    if (now < activeDeadline) return -1;
+    const remaining = activeDeadline + finishBudgetNs - now;
+    return remaining <= 0n ? 0 : Number((remaining + NS_PER_MS - 1n) / NS_PER_MS);
   }
 
   function receiveBlocking(index: number, timeout: number): void {
-    if (!finishTimeoutApplied && timeout !== -1) {
-      receiver.options.recvTimeout = timeout;
-      finishTimeoutApplied = true;
-    }
-    try {
-      if (receive(RecvFlags.None)) return;
-    } catch (error) {
-      if (!(error instanceof zlink.RecvError && error.result === RecvResult.NoData)) throw error;
+    if (timeout !== 0) {
+      if (timeout !== -1) receiver.options.recvTimeout = timeout;
+      try {
+        if (receive(RecvFlags.None)) return;
+      } catch (error) {
+        if (!(error instanceof zlink.RecvError && error.result === RecvResult.NoData)) throw error;
+      }
     }
     throw new Error(`receive timed out at batch message ${index + 1}`);
   }
 
   function receiveBatchRemainder(index: number, activeDeadline?: bigint): void {
     if (receive(RecvFlags.DontWait)) return;
-    const timeout = finishTimeoutApplied ? finishTimeout : receiveTimeout(activeDeadline);
-    receiveBlocking(index, timeout);
+    receiveBlocking(index, receiveTimeout(activeDeadline));
   }
 
   function receiveBatchFirst(activeDeadline?: bigint): void {
