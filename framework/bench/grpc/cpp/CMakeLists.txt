@@ -208,6 +208,6 @@ if(ZLINK_CPP_ABLATION_LADDER)
       bench_cpp_submit_threads_test bench_cpp_ablation_permit_test)
     target_include_directories(${target} PRIVATE
       "${BENCH_REPO_ROOT}/framework/languages/cpp/framework/src"
-      "${BENCH_REPO_ROOT}/framework/runtime/protocol/generated/cpp")
+      "${BENCH_REPO_ROOT}/framework/runtime/wire/generated/cpp")
   endforeach()
 endif()
