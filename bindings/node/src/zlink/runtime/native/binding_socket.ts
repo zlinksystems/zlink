@@ -9,10 +9,10 @@ import type {
   SubscriptionEntry
 } from './binding_types';
 import type {
-  NativeCompletion,
   NativeSubmitResult,
   NativeSyncRequestResult,
 } from '../messaging/completion_owner';
+import type { createNativeCompletion, NativeCompletion } from '../messaging/native_completion';
 
 export interface SocketNativeBinding {
   socketSubmitSend: (
@@ -35,12 +35,14 @@ export interface SocketNativeBinding {
     target: Buffer | null,
     parts: unknown,
     timeoutMs: number,
-    allocator: typeof Buffer.allocUnsafe
+    allocator: typeof Buffer.allocUnsafe,
+    createCompletion: typeof createNativeCompletion
   ) => NativeSyncRequestResult;
   socketCompletionRecv: (
     socket: NativeHandle,
     flags: number,
-    allocator: typeof Buffer.allocUnsafe
+    allocator: typeof Buffer.allocUnsafe,
+    createCompletion: typeof createNativeCompletion
   ) => NativeCompletion | null;
   socketReadableWatchStart: (
     socket: NativeHandle,
