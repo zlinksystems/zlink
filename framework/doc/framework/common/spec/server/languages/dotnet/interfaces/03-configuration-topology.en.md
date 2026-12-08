@@ -258,6 +258,7 @@ public interface IZLinkFanoutChannelBuilder
 public interface IZLinkStreamNodeBuilder
 {
  IZLinkStreamNodeBuilder Bind(string endpoint);
+ IZLinkStreamNodeBuilder SetFallbackEndpoint(string endpoint);
  IZLinkStreamNodeBuilder Bind(int port = 0);
  IZLinkStreamNodeBuilder SetBindHost(string bindHost);
  IZLinkStreamNodeBuilder SetAdvertiseHost(string advertiseHost);

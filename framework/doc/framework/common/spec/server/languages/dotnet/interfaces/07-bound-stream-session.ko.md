@@ -21,6 +21,7 @@ public interface IZLinkBoundSession
 public interface IZLinkBoundSessionSendCall
     : IZLinkMetadataCall<IZLinkBoundSessionSendCall>
 {
+    IZLinkBoundSessionSendCall Unreliable(byte channel);
     ValueTask Async();
 }
 ```

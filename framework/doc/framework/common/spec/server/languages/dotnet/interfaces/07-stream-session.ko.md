@@ -94,6 +94,7 @@ public interface IZLinkSessionClient
 public interface IZLinkSessionSendCall
  : IZLinkMetadataCall<IZLinkSessionSendCall>
 {
+ IZLinkSessionSendCall Unreliable(byte channel);
  IZLinkSessionSendCall Compress();
  ValueTask Async();
 }
