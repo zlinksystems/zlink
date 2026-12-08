@@ -79,18 +79,27 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
         Assert.Equal(new[] { 6UL, 7UL, 13UL }, slow.Snapshots.TakeLast(3).Select(s => s.Anchor.Tick));
         Assert.True(slowClient.TryGetInterpolation(out var recovered) && !recovered.IsHolding);
 
-        // Repeat a future input before its deadline and verify its action changes state once.
+        // Repeat both packets before the deadline and verify the action changes state once.
         var input = new NetworkSyncInputV1<int, int>
         {
             MatchId = MatchSettings.MatchId,
             Epoch = 1,
             TargetTick = 16,
             T1Us = match.Now,
+            Actions = [],
+        };
+        var actions = new NetworkSyncActionsV1<int>
+        {
+            MatchId = input.MatchId,
+            Epoch = input.Epoch,
+            TargetTick = input.TargetTick,
             Actions = [new NetworkSyncAction<int> { ActionId = 0, Payload = 7 }],
         };
         fast.Send(NetworkSyncPackets.Input, input.ToJson());
+        fast.Send(NetworkSyncPackets.Actions, actions.ToJson());
         input.T1Us++;
         fast.Send(NetworkSyncPackets.Input, input.ToJson());
+        fast.Send(NetworkSyncPackets.Actions, actions.ToJson());
         for (ulong tick = 15; tick <= 16; tick++)
             await match.TickAsync(match.TickDeadline(tick));
         await match.AdvanceAsync(825_000);
@@ -108,7 +117,9 @@ public sealed class NetworkProfileTests(ITestOutputHelper output)
 
         input.T1Us = match.Now;
         input.TargetTick = 2;
+        actions.TargetTick = input.TargetTick;
         fast.Send(NetworkSyncPackets.Input, input.ToJson());
+        fast.Send(NetworkSyncPackets.Actions, actions.ToJson());
         for (ulong tick = 1; tick <= 4; tick++)
             await match.TickAsync(match.TickDeadline(tick));
         Assert.Equal(InputDisposition.Rejected, fast.Feedback[input.T1Us].Disposition);

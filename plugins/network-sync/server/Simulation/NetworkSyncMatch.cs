@@ -46,23 +46,19 @@ internal sealed class NetworkSyncMatch<TInput, TAction>
     /// <param name="targetTick">Tick requested by the input message.</param>
     /// <param name="encodedBytes">Actual encoded message size measured by the caller.</param>
     /// <param name="input">Immutable hold input for the target tick.</param>
-    /// <param name="actions">Actions with immutable payloads. The buffer copies the batch on acceptance.</param>
     public InputFeedback SubmitInput(
         string matchId,
         long epoch,
         string actorId,
         long targetTick,
         int encodedBytes,
-        TInput input,
-        ReadOnlySpan<SimulationAction<TAction>> actions = default) =>
-        _inputs.Submit(matchId, epoch, actorId, targetTick, _clock.GetTimestamp(), encodedBytes,
-            input, actions, hasInput: true);
+        TInput input) =>
+        _inputs.SubmitInput(matchId, epoch, actorId, targetTick, _clock.GetTimestamp(), encodedBytes, input);
 
     public InputFeedback SubmitActions(
         string matchId, long epoch, string actorId, long targetTick, int encodedBytes,
         ReadOnlySpan<SimulationAction<TAction>> actions) =>
-        _inputs.Submit(matchId, epoch, actorId, targetTick, _clock.GetTimestamp(), encodedBytes,
-            default!, actions, hasInput: false);
+        _inputs.SubmitActions(matchId, epoch, actorId, targetTick, _clock.GetTimestamp(), encodedBytes, actions);
 
     public WakeupResult Wakeup()
     {

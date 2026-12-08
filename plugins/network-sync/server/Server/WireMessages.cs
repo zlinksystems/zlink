@@ -6,14 +6,25 @@ using Zlink.NetworkSync.Simulation;
 namespace Zlink.NetworkSync.Server;
 
 [ZLinkPacket(NetworkSyncSession.InputPacket)]
-internal sealed record NetworkSyncInputV1<TInput, TAction>(
+internal sealed record NetworkSyncInputV1<TInput>(
     [property: JsonPropertyName("match_id")] string MatchId,
     ulong Epoch,
     [property: JsonPropertyName("target_tick")] ulong TargetTick,
     [property: JsonPropertyName("t1_us")] ulong T1Us,
     [property: JsonPropertyName("last_snapshot_tick")] ulong? LastSnapshotTick,
-    TInput Input,
-    ActionV1<TAction>[] Actions);
+    TInput Input)
+{
+    [JsonRequired]
+    public JsonElement[] Actions
+    {
+        get => [];
+        init
+        {
+            if (value is not { Length: 0 })
+                throw new JsonException("actions must be an empty array.");
+        }
+    }
+}
 
 [ZLinkPacket(NetworkSyncSession.ActionsPacket)]
 internal sealed record NetworkSyncActionsV1<TAction>(

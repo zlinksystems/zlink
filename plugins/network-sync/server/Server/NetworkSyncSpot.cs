@@ -282,7 +282,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         }
     }
 
-    private void ReceiveInput(TActor actor, NetworkSyncInputV1<TInput, TAction> message)
+    private void ReceiveInput(TActor actor, NetworkSyncInputV1<TInput> message)
     {
         var actorId = actor.Context.ActorId;
         if (!_recipients.TryGetValue(actorId, out var recipient))
@@ -290,11 +290,9 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
 
         var arrivedAt = _clock.GetTimestamp();
         var inputEpoch = unchecked((long)message.Epoch);
-        // Rewind samples each acknowledged snapshot once and can use it for an action in a legacy packet.
         recipient.Rewind.ObserveInput(message, _match.LatestTick.Epoch, arrivedAt);
-        var actions = ConvertActions(recipient, message.Actions, arrivedAt);
         var result = _match.SubmitInput(message.MatchId, inputEpoch, actorId,
-            unchecked((long)message.TargetTick), IngressAdmittedSize, message.Input, actions);
+            unchecked((long)message.TargetTick), IngressAdmittedSize, message.Input);
 
         // A late held input can still confirm a snapshot. Keep duplicate and older inputs from changing the ACK.
         if (result.Disposition is InputDisposition.Accepted or InputDisposition.Late)
@@ -306,7 +304,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     private void ReceiveActions(TActor actor, NetworkSyncActionsV1<TAction> message)
     {
         var actorId = actor.Context.ActorId;
-        if (message.Actions is not { Length: > 0 } || !_recipients.TryGetValue(actorId, out var recipient))
+        if (!_recipients.TryGetValue(actorId, out var recipient))
             return;
 
         var actions = ConvertActions(recipient, message.Actions, _clock.GetTimestamp());
@@ -320,9 +318,6 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
     private SimulationAction<TAction>[] ConvertActions(
         SnapshotRecipient<TState> recipient, ActionV1<TAction>[] actions, long arrivedAt)
     {
-        if (actions.Length == 0)
-            return [];
-
         var tick = _match.LatestTick;
         var converted = new SimulationAction<TAction>[actions.Length];
         for (var i = 0; i < converted.Length; i++)
@@ -421,10 +416,10 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>
         }
     }
 
-    private sealed class InputHandler : IZLinkSpotActorSendHandler<TSpot, TActor, NetworkSyncInputV1<TInput, TAction>>
+    private sealed class InputHandler : IZLinkSpotActorSendHandler<TSpot, TActor, NetworkSyncInputV1<TInput>>
     {
         public ValueTask HandleAsync(TSpot spot, TActor actor, IZLinkMessageContext context,
-            NetworkSyncInputV1<TInput, TAction> message, CancellationToken cancellationToken)
+            NetworkSyncInputV1<TInput> message, CancellationToken cancellationToken)
         {
             spot.ReceiveInput(actor, message);
             return ValueTask.CompletedTask;

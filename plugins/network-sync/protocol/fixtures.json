@@ -2,19 +2,25 @@
   {
     "name": "input",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[]}",
     "valid": true
   },
   {
-    "name": "action-view",
+    "name": "input-with-actions",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":\"32768\"}}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "valid": false
+  },
+  {
+    "name": "action-view",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":\"32768\"}}]}",
     "valid": true
   },
   {
     "name": "numeric-fraction-q16",
-    "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":32768}}]}",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":32768}}]}",
     "valid": false
   },
   {
@@ -44,13 +50,13 @@
   {
     "name": "numeric-64",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":1,\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":1,\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[]}",
     "valid": false
   },
   {
     "name": "missing-nullable-required",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[]}",
     "valid": false
   },
   {
@@ -68,13 +74,13 @@
   {
     "name": "overflow",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"18446744073709551616\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"18446744073709551616\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[]}",
     "valid": false
   },
   {
     "name": "leading-zero",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"01\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"01\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[]}",
     "valid": false
   },
   {
@@ -92,7 +98,7 @@
   {
     "name": "negative-unsigned",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"-1\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"-1\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[]}",
     "valid": false
   },
   {
@@ -121,20 +127,20 @@
   },
   {
     "name": "view-reversed-ticks",
-    "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"42\",\"to_tick\":\"41\",\"fraction_q16\":\"1\"}}]}",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"42\",\"to_tick\":\"41\",\"fraction_q16\":\"1\"}}]}",
     "valid": false
   },
   {
     "name": "view-fraction-out-of-range",
-    "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":\"65536\"}}]}",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":\"65536\"}}]}",
     "valid": false
   },
   {
     "name": "action-view-missing",
-    "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true}}]}",
+    "packet": "NetworkSyncActionsV1",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true}}]}",
     "valid": false
   },
   {

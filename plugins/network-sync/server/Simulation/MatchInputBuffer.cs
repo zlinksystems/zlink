@@ -32,76 +32,93 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
         return true;
     }
 
-    public InputFeedback Submit(
-        string inputMatchId,
-        long epoch,
-        string actorId,
-        long targetTick,
-        long receivedAt,
-        int encodedBytes,
-        TInput input,
-        ReadOnlySpan<SimulationAction<TAction>> actions,
-        bool hasInput)
+    public InputFeedback SubmitInput(
+        string inputMatchId, long epoch, string actorId, long targetTick, long receivedAt, int encodedBytes, TInput input)
     {
+        var result = CheckSubmission(inputMatchId, epoch, actorId, targetTick, receivedAt, encodedBytes,
+            isActionBatch: false, out var player);
+        if (result.Disposition != InputDisposition.Accepted)
+            return result;
+
+        player!.Pending.TryGetValue(targetTick, out var pending);
+        if (pending.HasInput)
+            return result with { Disposition = InputDisposition.DuplicateTick };
+
+        player.Pending[targetTick] = pending with { Input = input, HasInput = true };
+        return result;
+    }
+
+    public InputFeedback SubmitActions(
+        string inputMatchId, long epoch, string actorId, long targetTick, long receivedAt, int encodedBytes,
+        ReadOnlySpan<SimulationAction<TAction>> actions)
+    {
+        var result = CheckSubmission(inputMatchId, epoch, actorId, targetTick, receivedAt, encodedBytes,
+            isActionBatch: true, out var player);
+        if (result.Disposition == InputDisposition.Late)
+        {
+            switch (settings.LateActionPolicy)
+            {
+                case NetworkSyncLateActionPolicy.Drop:
+                    var hasAcceptedAction = _lastActionIds.TryGetValue(actorId, out var lastActionId);
+                    long dropped = 0;
+                    foreach (var action in actions)
+                    {
+                        if (!hasAcceptedAction || action.Id > lastActionId)
+                            dropped++;
+                    }
+                    if (dropped != 0)
+                        NetworkSyncMetrics.RecordLateDroppedActions(dropped);
+                    return result;
+
+                case NetworkSyncLateActionPolicy.NextTick:
+                    targetTick = timeline.LatestTick.Tick + 1;
+                    break;
+
+                default:
+                    return result;
+            }
+        }
+        else if (result.Disposition != InputDisposition.Accepted)
+        {
+            return result;
+        }
+
+        var accepted = AcceptActions(actorId, actions);
+        if (accepted.Length == 0)
+            return result with { Disposition = InputDisposition.DuplicateAction };
+
+        player!.Pending.TryGetValue(targetTick, out var pending);
+        player.Pending[targetTick] = pending with { Actions = MergeActions(pending.Actions ?? [], accepted) };
+        return result;
+    }
+
+    private InputFeedback CheckSubmission(
+        string inputMatchId, long epoch, string actorId, long targetTick, long receivedAt, int encodedBytes,
+        bool isActionBatch, out Player? player)
+    {
+        player = null;
         if (!string.Equals(matchId, inputMatchId, StringComparison.Ordinal))
             return new(InputDisposition.WrongMatch);
         if (epoch != timeline.LatestTick.Epoch)
             return new(InputDisposition.WrongEpoch);
-        if (!_players.TryGetValue(actorId, out var player))
+        if (!_players.TryGetValue(actorId, out player))
             return new(InputDisposition.UnknownActor);
         if (encodedBytes <= 0 || encodedBytes > settings.MaxInputBytes)
             return new(InputDisposition.InvalidSize);
         if (targetTick <= 0)
             return new(InputDisposition.InvalidTick);
-        if (!RecordArrival(hasInput ? player.InputArrivals : player.ActionArrivals, receivedAt,
+        if (!RecordArrival(isActionBatch ? player.ActionArrivals : player.InputArrivals, receivedAt,
                 timeline.TimestampFrequency, settings.MaxInputsPerSecond))
             return new(InputDisposition.RateLimited);
 
         var clockMargin = timeline.ClockTicksUntil(targetTick, receivedAt);
         if (clockMargin <= 0)
-        {
-            if (settings.LateActionPolicy == NetworkSyncLateActionPolicy.NextTick && !actions.IsEmpty)
-            {
-                if (!AcceptActions(actorId, actions, out var acceptedActions) || acceptedActions.Length == 0)
-                    return new(InputDisposition.DuplicateAction, timeline.Duration(clockMargin));
-
-                var nextTick = timeline.LatestTick.Tick + 1;
-                player.Pending.TryGetValue(nextTick, out var nextPending);
-                player.Pending[nextTick] = nextPending with
-                {
-                    Actions = MergeActions(nextPending.Actions ?? [], acceptedActions)
-                };
-            }
-            else if (settings.LateActionPolicy == NetworkSyncLateActionPolicy.Drop && !actions.IsEmpty)
-            {
-                var hasAcceptedAction = _lastActionIds.TryGetValue(actorId, out var lastActionId);
-                long dropped = 0;
-                foreach (var action in actions)
-                {
-                    if (!hasAcceptedAction || action.Id > lastActionId)
-                        dropped++;
-                }
-                if (dropped != 0)
-                    NetworkSyncMetrics.RecordLateDroppedActions(dropped);
-            }
             return new(InputDisposition.Late, timeline.Duration(clockMargin));
-        }
         // Bound retained input even when the logical clock advances without a wakeup.
         if (targetTick - timeline.LatestTick.Tick > _futureTicks)
             return new(InputDisposition.TooFarAhead);
 
-        var margin = timeline.Duration(clockMargin);
-        player.Pending.TryGetValue(targetTick, out var pending);
-        if (hasInput && pending.HasInput)
-            return new(InputDisposition.DuplicateTick, margin);
-        if (!AcceptActions(actorId, actions, out var accepted) || (!hasInput && accepted.Length == 0))
-            return new(InputDisposition.DuplicateAction, margin);
-
-        player.Pending[targetTick] = new(
-            hasInput ? input : pending.Input,
-            MergeActions(pending.Actions ?? [], accepted),
-            hasInput || pending.HasInput);
-        return new(InputDisposition.Accepted, margin);
+        return new(InputDisposition.Accepted, timeline.Duration(clockMargin));
     }
 
     private static SimulationAction<TAction>[] MergeActions(
@@ -131,16 +148,11 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
         return merged;
     }
 
-    private bool AcceptActions(
-        string actorId,
-        ReadOnlySpan<SimulationAction<TAction>> actions,
-        out SimulationAction<TAction>[] acceptedActions)
+    private SimulationAction<TAction>[] AcceptActions(
+        string actorId, ReadOnlySpan<SimulationAction<TAction>> actions)
     {
         if (actions.IsEmpty)
-        {
-            acceptedActions = [];
-            return true;
-        }
+            return [];
 
         var hasAcceptedAction = _lastActionIds.TryGetValue(actorId, out var last);
         ulong? latestNewAction = null;
@@ -154,24 +166,18 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
             {
                 if (ContainsActionId(accepted.AsSpan(0, acceptedCount), action.Id))
                     continue;
-                acceptedActions = [];
-                return false;
+                return [];
             }
             accepted[acceptedCount++] = action;
             latestNewAction = action.Id;
         }
 
         if (acceptedCount == 0)
-        {
-            acceptedActions = [];
-        }
-        else
-        {
-            Array.Resize(ref accepted, acceptedCount);
-            acceptedActions = accepted;
-            _lastActionIds[actorId] = latestNewAction!.Value;
-        }
-        return true;
+            return [];
+
+        Array.Resize(ref accepted, acceptedCount);
+        _lastActionIds[actorId] = latestNewAction!.Value;
+        return accepted;
     }
 
     private static bool ContainsActionId(ReadOnlySpan<SimulationAction<TAction>> actions, ulong id)
@@ -232,7 +238,7 @@ internal sealed class MatchInputBuffer<TInput, TAction>(
         }
     }
 
-    private readonly record struct PendingInput(TInput Input, SimulationAction<TAction>[] Actions, bool HasInput);
+    private readonly record struct PendingInput(TInput Input, SimulationAction<TAction>[]? Actions, bool HasInput);
 
     private static bool RecordArrival(Queue<long> arrivals, long timestamp, long window, int limit)
     {

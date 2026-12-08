@@ -16,7 +16,7 @@
     "Snapshot": ["state", "base_tick", "delta"]
   },
   "objects": {
-    "Input": {"match_id": "string", "epoch": "u64", "target_tick": "u64", "t1_us": "u64", "last_snapshot_tick": "u64?", "input": "json", "actions": "Action[]"},
+    "Input": {"match_id": "string", "epoch": "u64", "target_tick": "u64", "t1_us": "u64", "last_snapshot_tick": "u64?", "input": "json", "actions": "empty_array"},
     "Actions": {"match_id": "string", "epoch": "u64", "target_tick": "u64", "actions": "Action[]"},
     "Action": {"action_id": "u64", "payload": "json", "view": "View?"},
     "View": {"from_tick": "u64", "to_tick": "u64", "fraction_q16": "u16"},

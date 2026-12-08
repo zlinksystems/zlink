@@ -9,8 +9,8 @@
 
 ## 송신과 수락
 
-- client는 유지 입력을 `NetworkSyncInputV1`로 비신뢰 채널 0에 보낸다. `actions`는 빈 배열로 보내고, 복원한 최신 snapshot 틱을 `last_snapshot_tick`으로 반복해서 보낸다. 전체 snapshot이 필요하면 이 필드에 `null`을 반복해서 보낸다.
-- client는 일회성 행동을 `NetworkSyncActionsV1`로 신뢰 Send에 제출한다. payload는 `match_id`, `epoch`, `target_tick`과 비어 있지 않은 `actions` 배열이다. 각 행동은 기존 `action_id`, `payload`, 최초 `view`를 담는다. 같은 목표 틱의 유지 입력과 행동은 어느 쪽이 먼저 도착해도 수락할 수 있다. 서버는 기존 행동 ID 및 지각 처리 규칙을 적용한다. 패킷별 ingress 크기 한도는 4,096바이트이며, Actor별 초당 120개 한도를 입력과 행동에 각각 적용한다. 서버는 이전 client의 `Input.actions`도 읽는다. `NetworkSyncActionsV1`을 보내는 client는 해당 패킷을 처리하는 서버와 함께 배포한다.
+- client는 유지 입력을 `NetworkSyncInputV1`로 비신뢰 채널 0에 보낸다. `actions`는 빈 배열이어야 한다. 항목이 하나라도 있으면 서버는 decode 오류로 패킷을 버린다. client는 복원한 최신 snapshot 틱을 `last_snapshot_tick`으로 반복해서 보낸다. 전체 snapshot이 필요하면 이 필드에 `null`을 반복해서 보낸다.
+- client는 일회성 행동을 `NetworkSyncActionsV1`로 신뢰 Send에 제출한다. payload는 `match_id`, `epoch`, `target_tick`과 비어 있지 않은 `actions` 배열이다. 각 행동은 기존 `action_id`, `payload`, 최초 `view`를 담는다. 같은 목표 틱의 유지 입력과 행동은 어느 쪽이 먼저 도착해도 수락할 수 있다. 서버는 기존 행동 ID 및 지각 처리 규칙을 적용한다. 패킷별 ingress 크기 한도는 4,096바이트이며, Actor별 초당 120개 한도를 입력과 행동에 각각 적용한다.
 - 서버는 평상시 전체 및 delta snapshot을 비신뢰 채널 1로 보낸다. 가입·재접속·epoch 변경 후 첫 전체 snapshot과 기준 복구용 전체 snapshot은 신뢰 Send로 보낸다. ACK를 기다리는 동안에도 정기 snapshot을 보낸다. 인코딩한 header와 payload의 합이 890바이트를 넘어 UDP 계층에서 거부된 정기 snapshot은 신뢰 Send로 보내고 `zlink.network_sync.snapshots.oversize_reliable`에 기록한다.
 - 서버는 수락 가능한 입력 중 더 최신 목표 틱에 담긴 ACK만 적용한다. client가 확인한 틱을 서버가 보관하고 있으면 delta 기준으로 쓴다. client는 현재 epoch에서 이미 본 최신 틱보다 오래되거나 같은 snapshot을 버린다. 비신뢰 수정자를 낮춰 처리하는 STREAM 연결은 일반 Send를 쓴다.
 

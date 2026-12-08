@@ -172,7 +172,8 @@ public sealed class NetworkSyncSpotTests
         var spot = new GameSpot();
         var run = Start(spot);
         await run.Join("a");
-        run.Input("a", 1, 1, actions: [new(5, 6, null)]);
+        run.Input("a", 1, 1);
+        run.Actions("a", 1, [new(5, 6, null)]);
         run.Tick(1);
         var action = spot.Steps[0].Players[0].Actions[0];
         Assert.Equal(5UL, action.Id);
@@ -190,7 +191,8 @@ public sealed class NetworkSyncSpotTests
             await run.Join("a");
             run.Tick(2);
             // No acknowledged snapshots yet, so the claimed view time fails validation.
-            run.Input("a", 3, 1, actions: [new(1, 1, new ViewV1 { FromTick = 1, ToTick = 2, FractionQ16 = 100 })]);
+            run.Input("a", 3, 1);
+            run.Actions("a", 3, [new(1, 1, new ViewV1 { FromTick = 1, ToTick = 2, FractionQ16 = 100 })]);
             run.Tick(2);
             var action = spot.Steps.SelectMany(step => step.Players).SelectMany(p => p.ActionsCopy).Single();
             var expected = policy == NetworkSyncRewindFailurePolicy.Reject
@@ -207,7 +209,8 @@ public sealed class NetworkSyncSpotTests
         var spot = new RewindSpot();
         var run = Start(spot);
         await run.Join("a");
-        run.Input("a", 1, 1, actions: [new(1, 1, null)]);
+        run.Input("a", 1, 1);
+        run.Actions("a", 1, [new(1, 1, null)]);
         run.Tick(3);
         Assert.Equal(3, spot.RewindCaptures);
         Assert.Throws<InvalidOperationException>(() => spot.TryMismatchedType());
@@ -594,8 +597,8 @@ public sealed class NetworkSyncSpotTests
         var first = (NetworkSyncSnapshotV1<int>)run.Sent("a")[0]!;
         run.Input("a", run.LatestTick + 1, 1, lastSnapshotTick: first.Anchor.Tick);
         // A rejected input that claims to hold no snapshot must not reset the acknowledged baseline.
-        spot.Deliver(run.Actor("a"), new NetworkSyncInputV1<int, int>(
-            matchId, epoch, (ulong)run.LatestTick + 1, 1, null, 1, []));
+        spot.Deliver(run.Actor("a"), new NetworkSyncInputV1<int>(
+            matchId, epoch, (ulong)run.LatestTick + 1, 1, null, 1));
         spot.State = 100_001;
         var before = run.Sent("a").Count;
         run.Tick(3);
@@ -653,7 +656,10 @@ public sealed class NetworkSyncSpotTests
         var ack = (ulong)run.LatestTick;
         var view = new ViewV1 { FromTick = 3, ToTick = 4, FractionQ16 = 100 };
         foreach (var id in new[] { "a", "b" })
-            run.Input(id, run.LatestTick + 1, 1, lastSnapshotTick: ack, actions: [new(1, 1, view)]);
+        {
+            run.Input(id, run.LatestTick + 1, 1, lastSnapshotTick: ack);
+            run.Actions(id, run.LatestTick + 1, [new(1, 1, view)]);
+        }
         run.Tick(1);
 
         var frames = spot.Steps.Last().Players.ToDictionary(p => p.ActorId, p => p.Actions.Single());
@@ -721,9 +727,11 @@ public sealed class NetworkSyncSpotTests
             }
         }
 
-        public void Input(string id, long targetTick, int input, ulong? lastSnapshotTick = null,
-            ActionV1<int>[]? actions = null) =>
-            spot.Deliver(Actor(id), new NetworkSyncInputV1<int, int>("match", 1, (ulong)targetTick, 1, lastSnapshotTick, input, actions ?? []));
+        public void Input(string id, long targetTick, int input, ulong? lastSnapshotTick = null) =>
+            spot.Deliver(Actor(id), new NetworkSyncInputV1<int>("match", 1, (ulong)targetTick, 1, lastSnapshotTick, input));
+
+        public void Actions(string id, long targetTick, ActionV1<int>[] actions) =>
+            spot.Deliver(Actor(id), new NetworkSyncActionsV1<int>("match", 1, (ulong)targetTick, actions));
     }
 
     public record StepRecord(long Epoch, long Tick, TimeSpan DeltaTime, PlayerRecord[] Players);
@@ -754,9 +762,17 @@ public sealed class NetworkSyncSpotTests
         public void RunTimer() => typeof(NetworkSyncSpot<GameBase, IZLinkActor, int, int, int>)
             .GetMethod("OnTimer", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(this, null);
 
-        public void Deliver(IZLinkActor actor, object message) =>
+        public void Deliver(IZLinkActor actor, object message)
+        {
+            var method = message switch
+            {
+                NetworkSyncInputV1<int> => "ReceiveInput",
+                NetworkSyncActionsV1<int> => "ReceiveActions",
+                _ => throw new ArgumentException("Unknown packet type.", nameof(message)),
+            };
             typeof(NetworkSyncSpot<GameBase, IZLinkActor, int, int, int>)
-                .GetMethod("ReceiveInput", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(this, [actor, message]);
+                .GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(this, [actor, message]);
+        }
 
         protected override NetworkSyncOptions Options
         {

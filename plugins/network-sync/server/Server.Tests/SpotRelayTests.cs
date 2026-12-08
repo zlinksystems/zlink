@@ -37,11 +37,53 @@ public sealed class SpotRelayTests
     public async Task RelayedInputAndSnapshotAdmission(bool delayAdmission, NetworkSyncRewindFailurePolicy policy,
         NetworkSyncActionValidationStatus expectedValidation)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var ct = deadline.Token;
-        using var traces = CaptureFlow();
         var fixture = new MatchFixture(delayAdmission, policy,
             everyTickSnapshots: !delayAdmission && expectedValidation == NetworkSyncActionValidationStatus.Accepted);
+        using var traces = CaptureFlow();
+        await RunRelayAsync(fixture, (client, snapshots, pongs, ct) => delayAdmission
+            ? CheckDelayedAdmissionAsync(client, snapshots, fixture, ct)
+            : CheckLateInputAsync(client, snapshots, pongs, fixture, expectedValidation, ct));
+        // Every Room records rewind history each tick, even while snapshot admission is held.
+        if (delayAdmission)
+            Assert.True(fixture.CaptureCount >= 8, $"CaptureRewind ran {fixture.CaptureCount} times.");
+    }
+
+    [Fact]
+    public async Task InputWithActionsIsDroppedAsDecodeError()
+    {
+        var fixture = new MatchFixture(delayAdmission: false);
+        var decodeErrors = new ConcurrentQueue<string?>();
+        using var traces = CaptureFlow(activity =>
+        {
+            if (activity.OperationName == "zlink.dispatch_error"
+                && Equals(activity.GetTagItem("packet_name"), nameof(NetworkSyncInputV1)))
+                decodeErrors.Enqueue(activity.GetTagItem("reason") as string);
+        });
+
+        await RunRelayAsync(fixture, async (client, snapshots, _, ct) =>
+        {
+            await client.Send(new NetworkSyncInputV1(Match, 1, 1, 123, null, 7, [new(1, 5)])).Async(ct);
+            await client.Send(new InputBarrier()).Async(ct);
+            await fixture.Barriers.Reader.ReadAsync(ct);
+            fixture.Clock.Advance(TimeSpan.FromMilliseconds(100));
+
+            var snapshot = await snapshots.ReadAsync(ct);
+            Assert.True(snapshot.Anchor.Tick >= 1);
+            Assert.Equal(0, snapshot.State);
+            Assert.Null(snapshot.LastActionId);
+            Assert.Null(snapshot.LastAppliedInputTick);
+            Assert.Null(snapshot.InputFeedback);
+            Assert.Empty(fixture.ActionValidations);
+            Assert.Equal("decode_error", Assert.Single(decodeErrors));
+        });
+    }
+
+    private static async Task RunRelayAsync(MatchFixture fixture,
+        Func<IZlinkStreamConnector, ChannelReader<NetworkSyncSnapshotV1>,
+            ChannelReader<NetworkSyncPongV1>, CancellationToken, Task> check)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
         var prefix = $"network-sync:{Guid.NewGuid():N}:";
         await using var match = await StartAsync(prefix, fixture, options =>
             options.AddRouteMesh(Mesh).SetRoutingIdPrefix("match").Listen("tcp://127.0.0.1:0")
@@ -86,10 +128,7 @@ public sealed class SpotRelayTests
             await client.Connect.Async(ct);
             await client.Send(new JoinMatch()).Async(ct);
             await fixture.Joined.Task.WaitAsync(ct);
-            if (delayAdmission)
-                await CheckDelayedAdmissionAsync(client, snapshots.Reader, fixture, ct);
-            else
-                await CheckLateInputAsync(client, snapshots.Reader, pongs.Reader, fixture, expectedValidation, ct);
+            await check(client, snapshots.Reader, pongs.Reader, ct);
         }
         finally
         {
@@ -100,10 +139,6 @@ public sealed class SpotRelayTests
 
         await fixture.Disconnected.Task.WaitAsync(ct);
         Assert.Equal(1, fixture.DisconnectCount);
-        // Every Room is rewindable now, so the history is recorded each tick whether or not admission is held:
-        // by the time the test read step 9, steps 1..8 had each been captured.
-        if (delayAdmission)
-            Assert.True(fixture.CaptureCount >= 8, $"CaptureRewind ran {fixture.CaptureCount} times.");
     }
 
     private static async Task CheckLateInputAsync(
@@ -168,6 +203,8 @@ public sealed class SpotRelayTests
         var actionTargetTick = validView ? snapshot.Anchor.Tick + 1 : 8;
         var fractionQ16 = validView ? ushort.MaxValue : (ushort)32768;
         await client.Send(new NetworkSyncInputV1(Match, 1, actionTargetTick, 456, snapshot.Anchor.Tick, 7,
+            [])).Async(ct);
+        await client.Send(new NetworkSyncActionsV1(Match, 1, actionTargetTick,
             [new TestAction(0, 1, new TestView(fromTick, toTick, fractionQ16)),
              new TestAction(1, 2, new TestView(fromTick, toTick, fractionQ16)),
              new TestAction(2, 2, new TestView(fromTick, toTick, fractionQ16))])).Async(ct);
@@ -292,9 +329,10 @@ public sealed class SpotRelayTests
         }
     }
 
-    private static ActivityListener? CaptureFlow()
+    private static ActivityListener? CaptureFlow(Action<Activity>? observe = null)
     {
-        if (Environment.GetEnvironmentVariable("NETWORK_SYNC_FLOW_LOG") is not { } path)
+        var path = Environment.GetEnvironmentVariable("NETWORK_SYNC_FLOW_LOG");
+        if (path is null && observe is null)
             return null;
 
         var gate = new object();
@@ -304,6 +342,9 @@ public sealed class SpotRelayTests
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
             ActivityStopped = activity =>
             {
+                observe?.Invoke(activity);
+                if (path is null)
+                    return;
                 lock (gate)
                     File.AppendAllText(path, $"{activity.OperationName} {System.Text.Json.JsonSerializer.Serialize(activity.TagObjects)}{Environment.NewLine}");
             },
@@ -549,6 +590,12 @@ public sealed class SpotRelayTests
         [property: JsonPropertyName("t1_us")] ulong T1Us,
         [property: JsonPropertyName("last_snapshot_tick")] ulong? LastSnapshotTick,
         int Input,
+        TestAction[] Actions);
+
+    public sealed record NetworkSyncActionsV1(
+        [property: JsonPropertyName("match_id")] string MatchId,
+        ulong Epoch,
+        [property: JsonPropertyName("target_tick")] ulong TargetTick,
         TestAction[] Actions);
 
     public sealed record NetworkSyncSnapshotV1(

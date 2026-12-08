@@ -33,20 +33,20 @@ public sealed class LateActionMetricsTests
         try
         {
             Assert.Equal(InputDisposition.Late,
-                dropMatch.SubmitInput("drop", dropEpoch, "actor", 1, 20, 3, [new(1, 1), new(2, 2)]).Disposition);
+                dropMatch.SubmitActions("drop", dropEpoch, "actor", 1, 20, [new(1, 1), new(2, 2)]).Disposition);
 
             Assert.Equal(InputDisposition.Accepted,
-                dropMatch.SubmitInput("drop", dropEpoch, "actor", 2, 20, 2, [new(3, 3)]).Disposition);
+                dropMatch.SubmitActions("drop", dropEpoch, "actor", 2, 20, [new(3, 3)]).Disposition);
             clock.Advance(33_334);
             dropMatch.Wakeup();
             Assert.Equal(InputDisposition.Late,
-                dropMatch.SubmitInput("drop", dropEpoch, "actor", 1, 20, 2, [new(3, 3)]).Disposition);
+                dropMatch.SubmitActions("drop", dropEpoch, "actor", 1, 20, [new(3, 3)]).Disposition);
 
             var onTime = new NetworkSyncMatch<int, int>("on-time", clock, new FakeSimulation(clock));
             var onTimeEpoch = onTime.LatestTick.Epoch;
             onTime.AddPlayer("actor");
             Assert.Equal(InputDisposition.Accepted,
-                onTime.SubmitInput("on-time", onTimeEpoch, "actor", 1, 20, 2, [new(1, 1)]).Disposition);
+                onTime.SubmitActions("on-time", onTimeEpoch, "actor", 1, 20, [new(1, 1)]).Disposition);
 
             var nextClock = new FakeClock();
             var nextTick = new NetworkSyncMatch<int, int>("next", nextClock, new FakeSimulation(nextClock),
@@ -55,7 +55,7 @@ public sealed class LateActionMetricsTests
             nextTick.AddPlayer("actor");
             nextClock.Advance(33_334);
             Assert.Equal(InputDisposition.Late,
-                nextTick.SubmitInput("next", nextEpoch, "actor", 1, 20, 2, [new(1, 1)]).Disposition);
+                nextTick.SubmitActions("next", nextEpoch, "actor", 1, 20, [new(1, 1)]).Disposition);
 
             var emptyClock = new FakeClock();
             var empty = new NetworkSyncMatch<int, int>("empty", emptyClock, new FakeSimulation(emptyClock));

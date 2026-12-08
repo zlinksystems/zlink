@@ -22,7 +22,10 @@ def check(value, kind, definition, path):
         if value is None:
             return
         return check(value, kind[:-1], definition, path)
-    if kind.endswith('[]'):
+    if kind == 'empty_array':
+        if value != []:
+            raise ValueError(f'{path}: expected empty array')
+    elif kind.endswith('[]'):
         if not isinstance(value, list):
             raise ValueError(f'{path}: expected array')
         for index, item in enumerate(value):

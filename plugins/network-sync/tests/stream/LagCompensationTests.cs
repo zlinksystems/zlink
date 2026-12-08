@@ -60,16 +60,15 @@ public sealed class LagCompensationTests
         var snapshot = await PrimeAsync(match, peer);
         var controlSnapshot = controlPeer.Snapshots[^1];
         Assert.Equal(snapshot.Anchor.Tick, controlSnapshot.Anchor.Tick);
-        var packet = MakePacket(snapshot, match.Now, 5,
+        SendInputAndAction(peer, snapshot, match.Now, 5,
             new NetworkSyncView { FromTick = snapshot.Anchor.Tick - 6, ToTick = snapshot.Anchor.Tick - 5, FractionQ16 = 32768 });
-        await SendRawAsync(peer, packet);
-        await SendRawAsync(controlPeer, MakePacket(controlSnapshot, match.Now, 6,
+        SendInputAndAction(controlPeer, controlSnapshot, match.Now, 6,
             new NetworkSyncView
             {
                 FromTick = controlSnapshot.Anchor.Tick - 2,
                 ToTick = controlSnapshot.Anchor.Tick - 1,
                 FractionQ16 = 32768,
-            }));
+            });
         await RunUntilShotCountAsync(match, spot, 2);
         var observed = spot.Shots.Single(shot => shot.Shooter == "shooter");
         var claimedTime = (double)snapshot.Anchor.Tick - 5.5;
@@ -105,9 +104,8 @@ public sealed class LagCompensationTests
         Assert.Contains(from, sentTicks);
         Assert.Contains(to, sentTicks);
         Assert.DoesNotContain(from + 1, sentTicks);
-        var packet = MakePacket(snapshot, match.Now, 6,
+        SendInputAndAction(peer, snapshot, match.Now, 6,
             new NetworkSyncView { FromTick = from + 1, ToTick = to, FractionQ16 = 32768 });
-        await SendRawAsync(peer, packet);
         var controlTicks = controlPeer.Snapshots.Select(item => item.Anchor.Tick).Distinct().Order().ToArray();
         var controlTo = controlTicks[^1];
         var controlFrom = controlTo - 2;
@@ -115,8 +113,8 @@ public sealed class LagCompensationTests
         Assert.Equal(from, controlFrom);
         Assert.Contains(controlFrom, controlTicks);
         Assert.Contains(controlTo, controlTicks);
-        await SendRawAsync(controlPeer, MakePacket(controlSnapshot, match.Now, 7,
-            new NetworkSyncView { FromTick = controlFrom, ToTick = controlTo, FractionQ16 = 32768 }));
+        SendInputAndAction(controlPeer, controlSnapshot, match.Now, 7,
+            new NetworkSyncView { FromTick = controlFrom, ToTick = controlTo, FractionQ16 = 32768 });
         await RunUntilShotCountAsync(match, spot, 2);
         var rejected = spot.Shots.Single(shot => shot.Shooter == "shooter");
         Assert.Equal(NetworkSyncActionValidationStatus.Rejected, rejected.Status);
@@ -135,7 +133,7 @@ public sealed class LagCompensationTests
         var firstFrom = firstPeer.Snapshots[^2].Anchor.Tick;
         var firstTo = firstPeer.Snapshots[^1].Anchor.Tick;
         var firstView = new NetworkSyncView { FromTick = firstFrom, ToTick = firstTo, FractionQ16 = 32768 };
-        await SendRawAsync(firstPeer, MakePacket(firstSnapshot, firstMatch.Now, 7, firstView, t1Us: 0));
+        SendInputAndAction(firstPeer, firstSnapshot, firstMatch.Now, 7, firstView, t1Us: 0);
         await RunUntilShotAsync(firstMatch, firstSpot);
         var first = Assert.Single(firstSpot.Shots);
         Assert.Equal(NetworkSyncActionValidationStatus.Accepted, first.Status);
@@ -148,7 +146,7 @@ public sealed class LagCompensationTests
             ToTick = secondPeer.Snapshots[^1].Anchor.Tick,
             FractionQ16 = 32768,
         };
-        await SendRawAsync(secondPeer, MakePacket(secondSnapshot, secondMatch.Now, 7, secondView, t1Us: ulong.MaxValue));
+        SendInputAndAction(secondPeer, secondSnapshot, secondMatch.Now, 7, secondView, t1Us: ulong.MaxValue);
         await RunUntilShotAsync(secondMatch, secondSpot);
         var second = Assert.Single(secondSpot.Shots);
         Assert.Equal(NetworkSyncActionValidationStatus.Accepted, second.Status);
@@ -194,8 +192,10 @@ public sealed class LagCompensationTests
         return peer.Snapshots[^1];
     }
 
-    private static NetworkSyncInputV1<int, int> MakePacket(NetworkSyncSnapshotV1<int> snapshot,
-        ulong now, ulong actionId, NetworkSyncView view, ulong? t1Us = null) => new()
+    private static void SendInputAndAction(VirtualMatch.Peer peer, NetworkSyncSnapshotV1<int> snapshot,
+        ulong now, ulong actionId, NetworkSyncView view, ulong? t1Us = null)
+    {
+        var input = new NetworkSyncInputV1<int, int>
         {
             MatchId = MatchSettings.MatchId,
             Epoch = snapshot.Anchor.Epoch,
@@ -203,13 +203,16 @@ public sealed class LagCompensationTests
             T1Us = t1Us ?? now,
             LastSnapshotTick = snapshot.Anchor.Tick,
             Input = 0,
-            Actions = [new NetworkSyncAction<int> { ActionId = actionId, Payload = 0, View = view }],
+            Actions = [],
         };
-
-    private static Task SendRawAsync(VirtualMatch.Peer peer, NetworkSyncInputV1<int, int> packet)
-    {
-        peer.Send(NetworkSyncPackets.Input, packet.ToJson());
-        return Task.CompletedTask;
+        peer.Send(NetworkSyncPackets.Input, input.ToJson());
+        peer.Send(NetworkSyncPackets.Actions, new NetworkSyncActionsV1<int>
+        {
+            MatchId = input.MatchId,
+            Epoch = input.Epoch,
+            TargetTick = input.TargetTick,
+            Actions = [new NetworkSyncAction<int> { ActionId = actionId, Payload = 0, View = view }],
+        }.ToJson());
     }
 
     private static async Task RunUntilShotAsync(VirtualMatch match, LagMatch spot, ulong firstTick = 15)

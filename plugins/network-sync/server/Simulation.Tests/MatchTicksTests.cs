@@ -85,7 +85,8 @@ public sealed class MatchTicksTests
             new() { OverloadPolicy = NetworkSyncOverloadPolicy.Resync });
         var firstEpoch = match.LatestTick.Epoch;
         match.AddPlayer("actor");
-        match.SubmitInput("match", firstEpoch, "actor", 1, 20, 7, [new(10, 11)]);
+        match.SubmitInput("match", firstEpoch, "actor", 1, 20, 7);
+        match.SubmitActions("match", firstEpoch, "actor", 1, 20, [new(10, 11)]);
         clock.Advance(33_334);
         match.Wakeup();
         match.SubmitInput("match", firstEpoch, "actor", 2, 20, 100);
@@ -109,7 +110,9 @@ public sealed class MatchTicksTests
         Assert.Equal(18, game.State);
         Assert.Null(game.Inputs[^1].LastAppliedInputTick);
         Assert.Equal(InputDisposition.Accepted,
-            match.SubmitInput("match", result.LatestTick.Epoch, "actor", 2, 20, 2, [new(10, 3)]).Disposition);
+            match.SubmitInput("match", result.LatestTick.Epoch, "actor", 2, 20, 2).Disposition);
+        Assert.Equal(InputDisposition.Accepted,
+            match.SubmitActions("match", result.LatestTick.Epoch, "actor", 2, 20, [new(10, 3)]).Disposition);
         clock.Advance(33_333);
         match.Wakeup();
         Assert.Equal(23, game.State);

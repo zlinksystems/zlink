@@ -67,7 +67,7 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
         return true;
     }
 
-    public bool ObserveInput<TInput, TAction>(NetworkSyncInputV1<TInput, TAction> input,
+    public bool ObserveInput<TInput>(NetworkSyncInputV1<TInput> input,
         long currentEpoch, long arrivedAt) =>
         input.LastSnapshotTick is { } tick
         && Observe(currentEpoch, input.MatchId, unchecked((long)input.Epoch), unchecked((long)tick), arrivedAt);
