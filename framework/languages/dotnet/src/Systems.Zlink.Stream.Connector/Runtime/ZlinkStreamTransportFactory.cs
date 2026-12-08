@@ -61,7 +61,7 @@ internal static class ZlinkStreamTransportFactory
             options.MaxReceivePayloadSize,
             createUdpClient ?? ZlinkUdpNativeClient.Create,
             token => ConnectStreamOrWebSocketAsync(options, fallback, fallbackTransport, token),
-            udpFallbackDelay ?? TimeSpan.FromMilliseconds(1500),
+            udpFallbackDelay ?? UdpFallbackDelay,
             cancellationToken
         );
     }
@@ -148,6 +148,10 @@ internal static class ZlinkStreamTransportFactory
 
     private static ZlinkStreamException ConfigurationError(string message) =>
         ZlinkStreamConnector.Error(ZlinkStreamErrorCode.ConfigurationError, message);
+
+    // UDP gets this head start before the tls:// or wss:// attempt joins (zlink-docs
+    // 02-udp-transport.md §6, proposed 1.5 s). Both attempts share the one ConnectTimeout.
+    private static readonly TimeSpan UdpFallbackDelay = TimeSpan.FromMilliseconds(1500);
 
     private const string UdpScheme = "udp";
     private const string TcpScheme = "tcp";

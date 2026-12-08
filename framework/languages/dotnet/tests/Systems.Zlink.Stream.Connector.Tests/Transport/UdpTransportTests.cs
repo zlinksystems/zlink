@@ -53,6 +53,34 @@ public sealed partial class StreamConnectorTests
     }
 
     [Fact]
+    public async Task UdpWriteEndsWhenTheConnectionDisconnectsWhileSendsStayBusy()
+    {
+        var native = new FakeUdpClient { ConnectImmediately = true, BusySends = int.MaxValue };
+        var connection = await UdpStreamConnection.ConnectAsync(
+            native,
+            new byte[2048],
+            CancellationToken.None
+        );
+        try
+        {
+            var write = connection.WriteAsync(new byte[] { 1 }, CancellationToken.None).AsTask();
+            native.Events.Enqueue(new(ZlinkUdpEventType.Disconnected));
+            Assert.Equal(
+                0,
+                await connection
+                    .ReadAsync(new byte[16], CancellationToken.None)
+                    .AsTask()
+                    .WaitAsync(UdpTestTimeout)
+            );
+            await Assert.ThrowsAsync<IOException>(() => write.WaitAsync(UdpTestTimeout));
+        }
+        finally
+        {
+            await connection.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task UdpRejectsTruncatedReliableMessageWithoutJoiningTheNextMessage()
     {
         var native = new FakeUdpClient { ConnectImmediately = true };

@@ -4,6 +4,8 @@ namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
 internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStreamConnection
 {
+    // Client update period. The #6533 scope 3 loss measurements drove the client at a 2 ms tick
+    // (issue #6533 body, scope 3 decision); other periods were not measured.
     private static readonly TimeSpan UpdateInterval = TimeSpan.FromMilliseconds(2);
     private const int ReliableChannel = 0;
 
@@ -13,6 +15,10 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     private ExceptionDispatchInfo? _updateError;
     private TaskCompletionSource<bool>? _nextUpdate;
     private ReadOnlyMemory<byte> _pendingFrame;
+
+    // Set under _clientGate when the reader takes the native Disconnected event. The native
+    // client can keep reporting a busy send after it disconnects, so writers stop on this flag.
+    private bool _disconnected;
 
     public static async ValueTask<IZlinkStreamConnection> ConnectAsync(
         IZlinkUdpClient client,
@@ -89,6 +95,8 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var entry = GetClient().Poll();
+                if (entry.Type == ZlinkUdpEventType.Disconnected)
+                    _disconnected = true;
                 if (entry.Type != ZlinkUdpEventType.None)
                     return entry;
                 updated = NextUpdate();
@@ -136,6 +144,8 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
             lock (_clientGate)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (_disconnected)
+                    throw new IOException("The UDP connection was disconnected.");
                 if (GetClient().TrySendReliable(buffer))
                     return;
                 // The native client releases its send budget while processing ACKs.

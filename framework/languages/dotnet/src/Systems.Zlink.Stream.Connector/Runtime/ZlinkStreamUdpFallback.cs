@@ -94,6 +94,8 @@ internal static class ZlinkStreamUdpFallback
             }
             catch when (winner is not null)
             {
+                // Closing the losing attempt failed; the caller gets that error, so the winner is
+                // closed too rather than handed out with a half-closed loser still pending.
                 await winner.CloseAsync(CancellationToken.None).ConfigureAwait(false);
                 throw;
             }
