@@ -198,7 +198,7 @@ internal static class BenchTransport
             "zlink-framework-dotnet" => new RawBenchTransport(options, frameworkTarget: true),
 #elif ZLINK_DOTNET_LADDER_L1 || ZLINK_DOTNET_LADDER_L2 || ZLINK_DOTNET_LADDER_L3 || ZLINK_DOTNET_LADDER_L4
             "zlink-framework-dotnet"
-                when ladderLevel is "L1" or "L2"
+                when ladderLevel == "L1"
                     || (
                         ladderLevel != "L5_7"
                         && Environment.GetEnvironmentVariable("ZLINK_DOTNET_LADDER_CLIENT") == "raw"
