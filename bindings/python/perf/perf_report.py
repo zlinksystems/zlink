@@ -269,6 +269,56 @@ def _read_metric_case_files(metrics_path, cases_path):
     return rows, cases, patterns, pattern_transports, pattern_sizes
 
 
+def _read_single_metrics(metrics_path, cases, runs):
+    """Read single metrics with value checks; return (rows, value failures per case).
+
+    A value that is not finite and positive is a failure of that case (the runner
+    produced a bad measurement). A metric name outside REQUIRED_METRICS, a duplicate
+    (case, run, metric) row, a run outside 1..runs, or a case missing from the case
+    file is malformed input.
+    """
+    rows = defaultdict(lambda: defaultdict(list))
+    failures = defaultdict(list)
+    seen = set()
+    with open(metrics_path, newline="", encoding="utf-8") as fh:
+        reader = csv.reader(fh)
+        for row in reader:
+            if not row:
+                continue
+            location = f"{metrics_path}:{reader.line_num}"
+            if len(row) != 6:
+                raise ValueError(f"{location}: expected 6 fields")
+            pattern, transport, size_text, run_text, metric, value = row
+            try:
+                size = int(size_text)
+                run = int(run_text)
+            except ValueError as exc:
+                raise ValueError(f"{location}: size and run must be integers") from exc
+            key = (pattern, transport, size)
+            if metric not in REQUIRED_METRICS:
+                raise ValueError(f"{location}: unknown metric {metric}")
+            if key not in cases:
+                raise ValueError(f"{location}: {pattern},{transport},{size} has no case row")
+            if not 1 <= run <= runs:
+                raise ValueError(f"{location}: run {run} outside 1..{runs}")
+            if (key, run, metric) in seen:
+                raise ValueError(f"{location}: duplicate {metric} for run {run}")
+            seen.add((key, run, metric))
+            if value.startswith("invalid:"):
+                rows[key][metric].append(value)
+                continue
+            try:
+                number = float(value)
+            except ValueError:
+                number = math.nan
+            if not math.isfinite(number) or number <= 0:
+                failures[key].append(f"run {run}: invalid {metric} value {value!r}")
+                # Keep the run position; the case already fails on this reason.
+                number = math.nan
+            rows[key][metric].append(number)
+    return rows, failures
+
+
 def _parse_metric_value(value):
     return value if value.startswith("invalid:") else float(value)
 
@@ -497,6 +547,9 @@ def render_single_report(args):
         args.socket_options,
         allow_manual_socket_overrides=args.allow_manual_socket_overrides,
     )
+    rows, value_failures = _read_single_metrics(args.metrics, cases, runs)
+    for key, reasons in value_failures.items():
+        socket_failures.setdefault(key, []).extend(reasons)
     expected = 0
     actual = 0
     lines = []
