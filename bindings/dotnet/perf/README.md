@@ -2,15 +2,11 @@
 
 `bindings/dotnet/perf` is the official performance surface for the .NET
 binding. It exists to measure binding-layer cost, expose regressions, and keep
-scenario shape aligned with `core/perf` without hiding hot-path behavior behind
-extra wrappers.
+scenario shape aligned with the C reference.
 
-This suite follows the binding-wide perf rules in
-[`bindings/README.md`](../../doc/spec/bindings/README.md) and must also be reviewed against:
-
-- [`doc/perf/PERF_POLICY.md`](../../doc/perf/PERF_POLICY.md)
-- [`doc/perf/PERF_SINGLE_TEST_POLICY.md`](../../doc/perf/PERF_SINGLE_TEST_POLICY.md)
-- [`doc/perf/PERF_MULTI_TEST_POLICY.md`](../../doc/perf/PERF_MULTI_TEST_POLICY.md)
+- [Common performance policy](../../../doc/perf/PERF_POLICY.md)
+- [Single performance policy](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md)
+- [Multi performance policy](../../../doc/perf/PERF_MULTI_TEST_POLICY.md)
 
 ## Entrypoints
 
@@ -32,12 +28,12 @@ explicitly; the default is `single`.
 
 The current suite exposes the entrypoints and patterns wired in this
 repository. Single and multi shell entrypoints follow the perf policy surface
-from `bindings/README.md` for CLI names, defaults, result file naming, and the
+for CLI names, defaults, result file naming, and the
 `## Effective Options (start)` report header.
 
 - single:
   - patterns: `PAIR`, `PUBSUB`, `DEALER_DEALER`, `DEALER_ROUTER`, `DEALER_ROUTER_REQREP`, `ROUTER_ROUTER`, `ROUTER_ROUTER_REQREP`
-  - public receive surface: `recv`
+  - public receive surface: `recv` for one-way patterns and request/reply completion for `*_REQREP`
   - default transports: `tcp,tls,ws,wss,inproc,ipc` on Linux and `tcp,tls,ws,wss,inproc` on Windows
   - default sizes: `64,256,1024,4096,16384,65536`
 - multi:
@@ -75,8 +71,47 @@ python3 ./perf/run_comparison.py PAIR --duration 1
 python3 ./perf/run_comparison.py ROUTER_ROUTER --suite multi --duration 1
 ```
 
-The shell runners execute the existing Release benchmark outputs produced by the
-Gate 1 `dotnet build` step.
+The single runner builds the .NET 8 Release benchmark by default. Use
+`--reuse-build` to run an existing output or `--build-dir PATH` to select its
+directory. The runner uses the workspace Core by default and accepts
+`--core-version VERSION` to select a released Core runtime.
+
+### Single measurement
+
+Each pattern, transport, size, and run starts its own process. One application
+thread owns both sockets and sets `SNDHWM=0` and `RCVHWM=0` on each. After
+connection ready and the PUBSUB post-ready settle, the same batch loop warms up
+for 1,000 ms. The active window defaults to 5 seconds. The current batch finishes
+at the deadline. Only valid active messages received before the deadline, or
+valid request/reply completions before it, contribute to the five RESULT
+metrics. Batch latency includes time spent waiting within the batch.
+
+Each one-way batch submits N messages and receives N messages on the same
+thread. Its default is `min(1024, max(1, floor(4 MiB / msg_size)))`.
+Each request/reply batch submits N requests, receives and replies to N requests,
+then completes N replies. Request/reply defaults follow the policy's N_rr table.
+
+| Message size (B) | 64 | 256 | 1024 | 4096 | 16384 | 65536 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Request/reply batch | 1024 | 1024 | 1024 | 466 | 7 | 1 |
+
+REQREP accepts only the sizes in the table. Set `PERF_SINGLE_BATCH` or use
+`--batch N` to override the batch size. The command-line value takes precedence.
+The actual batch appears in the binary's `SOCKET_OPTIONS` line and the report's
+Socket Options table. The default application message has two parts
+`[payload, empty]`. The default context I/O thread count is one.
+
+REQREP uses `PERF_SINGLE_RCVTIMEO_MS` for its request timeout and receive timeout. The value must be a positive integer in milliseconds.
+
+`--part-count 1`, `--io-threads N`, and `PERF_IO_THREADS` also mark diagnostic
+runs. Set `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1` to use debug socket
+overrides. `--send-hwm` and `--recv-hwm` take precedence over `--hwm`. The
+environment equivalents are `PERF_SINGLE_SNDHWM`, `PERF_SINGLE_RCVHWM`, and
+`PERF_SINGLE_HWM`. For OS buffers, use `--buf`, `--sndbuf`, `--rcvbuf`,
+`PERF_SINGLE_SNDBUF`, or `PERF_SINGLE_RCVBUF`.
+
+### Multi measurement
+
 Multi runs spawn separate server/client processes and write raw logs under
 `results/multi/tmp/` before extracting report metrics.
 Managed runs set `DOTNET_TieredCompilation=1`,
@@ -112,9 +147,11 @@ and include the required metrics:
 - `latency_p95`
 - `latency_p99`
 
-The report also includes a markdown summary table for each pattern / transport /
-run group so the output remains readable without dropping the canonical
-`RESULT,current,...` lines.
+The report includes a markdown summary table for each pattern and transport,
+with per-metric medians when a combination is measured more than once. Single
+reports include `## Socket Options` with the batch size and actual send and
+receive HWM for both sockets in each run. The `## Result Data` section contains
+`RESULT,current,...` lines for successful combinations.
 
 ## Review Notes
 

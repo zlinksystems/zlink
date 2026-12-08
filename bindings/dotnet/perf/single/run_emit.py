@@ -1,28 +1,5 @@
 #!/usr/bin/env python3
-"""Single-pattern dotnet benchmark emitter.
-
-This emitter is a byte-faithful port of
-``bindings/c/perf/single/run_comparison.py`` reporting. The ONLY intended
-differences vs the C canonical single report are:
-
-  * ``- lang: dotnet`` (C reports ``- lang: c``); the lang identifier is
-    inherently binding-specific.
-  * measured numeric values (throughput/bandwidth/latency) are produced by
-    the dotnet benchmark binary, not the C benchmark binary.
-
-Every other byte (leading blank line, ``## Effective Options`` keys/order,
-``## PATTERN`` headers, ``Testing``/``Done``/cooldown lines, table header /
-separator / column widths / decimals / units, ``=====`` pattern separators,
-``## Auto-HWM Detail`` tables, ``## Result Data`` ``RESULT,current,`` lines
-with ``.3f`` formatting, ``## Completion`` block and the trailing
-``Saved result file:`` line) matches the C canonical single emitter exactly.
-
-The dotnet benchmark binary is invoked exactly like the C single benchmark:
-one process per (pattern, transport, size, run). All prior dotnet perf fixes
-(8 audit fixes + C-faithful blocking-first-recv / DONTWAIT burst-drain /
-in-flight credit cap) live inside the benchmark .cs sources and are NOT
-touched by this presentation-only emitter.
-"""
+"""Run the .NET single benchmark once per pattern, transport, size, and run."""
 
 from __future__ import annotations
 
@@ -37,7 +14,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 IS_WINDOWS = os.name == "nt"
 EXE_SUFFIX = ".exe" if IS_WINDOWS else ""
@@ -66,13 +43,10 @@ PATTERN_TO_BINARY = {
     "ROUTER_ROUTER_REQREP": "Zlink.BindingBench",
 }
 
-DEFAULT_MSG_SIZES_STANDARD = [64, 256, 1024, 4096, 16384, 65536]
-DEFAULT_MSG_SIZES_STREAM = [64, 256, 1024, 65536]
+DEFAULT_MSG_SIZES = [64, 256, 1024, 4096, 16384, 65536]
 DEFAULT_SOCKET_TRANSPORTS = ["tcp", "tls", "ws", "wss", "inproc"]
 if not IS_WINDOWS:
     DEFAULT_SOCKET_TRANSPORTS.append("ipc")
-STREAM_TRANSPORT_PATTERNS = set()
-STREAM_SIZE_PATTERNS = set()
 
 DEFAULT_RESULTS_DIR = os.path.join(PERF_DIR, "results")
 DEFAULT_MAX_RESULT_FILES = 100
@@ -96,6 +70,15 @@ REQUIRED_RESULT_METRIC_COUNT = len(REQUIRED_RESULT_METRICS)
 PATTERN_SEPARATOR = "==============================================================================="
 
 
+@dataclass(frozen=True)
+class SocketOptions:
+    batch: int
+    sender_sndhwm: int
+    sender_rcvhwm: int
+    receiver_sndhwm: int
+    receiver_rcvhwm: int
+
+
 @dataclass
 class RunOutcome:
     status: str  # success | unsupported | skip | fail
@@ -107,7 +90,7 @@ class RunOutcome:
     reason: str = ""
     warnings: Optional[List[str]] = None
     stderr: str = ""
-    auto_hwm_details: Optional[List[Dict[str, str]]] = None
+    socket_options: Optional[SocketOptions] = None
 
 
 @dataclass
@@ -195,63 +178,29 @@ def parse_env_int(name: str, default: int) -> int:
         return default
 
 
-def resolve_latency_triplet(
-    latency: Optional[float],
-    latency_p95: Optional[float],
-    latency_p99: Optional[float],
-) -> Tuple[Optional[float], Optional[float], Optional[float]]:
-    mean = latency
-    p95 = latency_p95 if latency_p95 is not None else mean
-    if p95 is None:
-        p95 = mean
-    p99 = latency_p99 if latency_p99 is not None else p95
-    if p99 is None:
-        p99 = p95 if p95 is not None else mean
-    return mean, p95, p99
-
-
 def run_command_with_metrics(
     cmd: List[str], env: Dict[str, str], timeout_sec: int
 ) -> Dict[str, object]:
-    started = time.monotonic()
-    proc = subprocess.Popen(
+    with subprocess.Popen(
         cmd,
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-    )
-
-    timed_out = False
-    try:
-        while True:
-            rc = proc.poll()
-            if rc is not None:
-                break
-            if (time.monotonic() - started) > timeout_sec:
-                timed_out = True
-                proc.kill()
-                break
-            time.sleep(0.02)
-
+    ) as proc:
+        timed_out = False
         try:
-            stdout, stderr = proc.communicate(timeout=5)
+            stdout, stderr = proc.communicate(timeout=timeout_sec)
         except subprocess.TimeoutExpired:
             proc.kill()
             stdout, stderr = proc.communicate()
             timed_out = True
-    finally:
-        if proc.poll() is None:
-            proc.kill()
-            stdout, stderr = proc.communicate()
-            timed_out = True
-
-    return {
-        "returncode": proc.returncode,
-        "stdout": stdout or "",
-        "stderr": stderr or "",
-        "timed_out": timed_out,
-    }
+        return {
+            "returncode": proc.returncode,
+            "stdout": stdout,
+            "stderr": stderr,
+            "timed_out": timed_out,
+        }
 
 
 FAIL_FAST = env_flag_enabled("PERF_FAIL_FAST")
@@ -304,149 +253,50 @@ def enforce_file_retention(report_dir: str) -> None:
             pass
 
 
-def select_transports(pattern: str) -> List[str]:
-    base = DEFAULT_SOCKET_TRANSPORTS
+def select_transports() -> List[str]:
     env_transports = parse_env_list("PERF_TRANSPORTS", str)
     if not env_transports:
-        return list(base)
-    return [t for t in base if t in env_transports]
+        return list(DEFAULT_SOCKET_TRANSPORTS)
+    return [transport for transport in DEFAULT_SOCKET_TRANSPORTS if transport in env_transports]
 
 
-def default_msg_sizes_for_pattern(pattern: str) -> List[int]:
-    if pattern in STREAM_SIZE_PATTERNS:
-        return list(DEFAULT_MSG_SIZES_STREAM)
-    return list(DEFAULT_MSG_SIZES_STANDARD)
-
-
-def msg_sizes_for_pattern(pattern: str) -> List[int]:
+def select_msg_sizes() -> List[int]:
     env_sizes = parse_env_list("PERF_MSG_SIZES", int)
-    if env_sizes:
-        return env_sizes
-    return default_msg_sizes_for_pattern(pattern)
+    return list(dict.fromkeys(env_sizes or DEFAULT_MSG_SIZES))
 
 
-def parse_auto_hwm_detail_line(line: str) -> Optional[Dict[str, str]]:
-    stripped = (line or "").strip()
-    if not stripped.startswith("AUTO_HWM_DETAIL,"):
+def parse_socket_options(
+    stderr: str, pattern: str, transport: str, size: int
+) -> Optional[SocketOptions]:
+    prefix = f"SOCKET_OPTIONS,{pattern},{transport},{size},"
+    records = [line.removeprefix(prefix) for line in stderr.splitlines()
+               if line.startswith(prefix)]
+    if len(records) != 1:
         return None
-    fields: Dict[str, str] = {}
-    for item in stripped.split(",")[1:]:
-        if "=" not in item:
-            continue
-        key, value = item.split("=", 1)
-        fields[key.strip()] = value.strip()
-    return fields if fields else None
-
-
-def bytes_to_kb_display(value: str) -> str:
     try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        return "?"
-    if parsed <= 0:
-        return "0"
-    if parsed % 1024 == 0:
-        return str(parsed // 1024)
-    return f"{parsed / 1024.0:.1f}"
-
-
-def auto_hwm_detail_cell_widths(
-    rows: List[Dict[str, str]],
-    columns: Tuple[Tuple[str, str], ...],
-) -> List[int]:
-    widths: List[int] = []
-    for header, key in columns:
-        width = len(header)
-        for row in rows:
-            width = max(width, len(str(row.get(key, "?"))))
-        widths.append(width)
-    return widths
-
-
-def emit_auto_hwm_detail_table(
-    rows: List[Dict[str, str]],
-    pattern: str,
-) -> bool:
-    pattern_rows = [
-        row
-        for row in rows
-        if row.get("pattern", "").upper() == pattern.upper()
-    ]
-    if not pattern_rows:
-        return False
-
-    display_rows: List[Dict[str, str]] = []
-    seen = set()
-    for row in pattern_rows:
-        display = dict(row)
-        display["sndbuf_kb"] = bytes_to_kb_display(row.get("effective_sndbuf", ""))
-        display["rcvbuf_kb"] = bytes_to_kb_display(row.get("effective_rcvbuf", ""))
-        key = tuple(
-            display.get(name, "")
-            for name in (
-                "msg_size",
-                "component",
-                "owner",
-                "socket",
-                "socket_type",
-                "role",
-                "sndhwm",
-                "rcvhwm",
-                "sndbuf_kb",
-                "rcvbuf_kb",
-                "socket_message_slots",
-            )
+        batch, sender_sndhwm, sender_rcvhwm, receiver_sndhwm, receiver_rcvhwm = (
+            int(value) for value in records[0].split(",")
         )
-        if key in seen:
-            continue
-        seen.add(key)
-        display_rows.append(display)
+    except ValueError:
+        return None
+    if batch < 1 or min(sender_sndhwm, sender_rcvhwm, receiver_sndhwm, receiver_rcvhwm) < 0:
+        return None
+    return SocketOptions(batch, sender_sndhwm, sender_rcvhwm, receiver_sndhwm, receiver_rcvhwm)
 
-    if not display_rows:
-        return False
 
-    display_rows.sort(
-        key=lambda row: (
-            int(row.get("msg_size", "0") or "0"),
-            row.get("component", ""),
-            row.get("owner", ""),
-            row.get("socket", ""),
-        )
-    )
-    columns = (
-        ("Size(B)", "msg_size"),
-        ("Component", "component"),
-        ("Owner", "owner"),
-        ("Socket", "socket"),
-        ("Type", "socket_type"),
-        ("Role", "role"),
-        ("SNDHWM", "sndhwm"),
-        ("RCVHWM", "rcvhwm"),
-        ("SNDBUF(KB)", "sndbuf_kb"),
-        ("RCVBUF(KB)", "rcvbuf_kb"),
-        ("Slots", "socket_message_slots"),
-    )
-    widths = auto_hwm_detail_cell_widths(display_rows, columns)
-
-    print("\n## Auto-HWM Detail")
-    print(f"- pattern: {pattern}")
-    header = "| " + " | ".join(
-        f"{columns[index][0]:<{widths[index]}}"
-        for index in range(len(columns))
-    ) + " |"
-    separator = "|-" + "-|-".join("-" * width for width in widths) + "-|"
-    print(header)
-    print(separator)
-    for row in display_rows:
+def emit_socket_options(rows: List[Tuple[str, str, int, int, SocketOptions]]) -> None:
+    print("\n## Socket Options")
+    if not rows:
+        print("- No socket settings reported.")
+        return
+    print("| Pattern | Transport | Size(B) | Run | Batch | Sender SNDHWM | Sender RCVHWM | Receiver SNDHWM | Receiver RCVHWM |")
+    print("|---------|-----------|--------:|----:|------:|--------------:|--------------:|----------------:|----------------:|")
+    for pattern, transport, size, run, options in rows:
         print(
-            "| "
-            + " | ".join(
-                f"{str(row.get(columns[index][1], '?')):<{widths[index]}}"
-                for index in range(len(columns))
-            )
-            + " |"
+            f"| {pattern} | {transport} | {size} | {run} | {options.batch} |"
+            f" {options.sender_sndhwm} | {options.sender_rcvhwm} |"
+            f" {options.receiver_sndhwm} | {options.receiver_rcvhwm} |"
         )
-    return True
 
 
 def emit_result_lines(combo_results: Dict[Tuple[str, str, int], ComboRecord]) -> None:
@@ -506,16 +356,11 @@ def single_table_row_line(
     pattern: str = "",
 ) -> str:
     if status == "success" and record is not None:
-        _, lat_p95, lat_p99 = resolve_latency_triplet(
-            record.latency,
-            record.latency_p95,
-            record.latency_p99,
-        )
         tp_s = format_throughput(pattern, record.throughput)
         bw_s = format_bandwidth(record.bandwidth)
         lat_s = format_latency_ms(record.latency)
-        lat95_s = format_latency_ms(lat_p95 if lat_p95 is not None else 0.0)
-        lat99_s = format_latency_ms(lat_p99 if lat_p99 is not None else 0.0)
+        lat95_s = format_latency_ms(record.latency_p95)
+        lat99_s = format_latency_ms(record.latency_p99)
     elif status == "unsupported":
         tp_s = "UNSUPPORTED"
         bw_s = "UNSUPPORTED"
@@ -615,25 +460,22 @@ def detect_special_status(
     return None
 
 
-def build_bench_cmd(binary_path: str, args: List[str], pin_cpu: bool) -> List[str]:
-    if binary_path.lower().endswith(".dll"):
-        prefix = ["dotnet", binary_path]
-    else:
-        prefix = [binary_path]
-    if IS_WINDOWS:
-        return prefix + list(args)
-    if (
-        pin_cpu
-        or env_flag_enabled("PERF_TASKSET")
-        or os.environ.get("PERF_TASKSET") == "1"
-    ):
-        return ["taskset", "-c", "1"] + prefix + list(args)
-    return prefix + list(args)
+def selected_pin_cpu(requested: bool) -> Optional[int]:
+    if (requested or env_flag_enabled("PERF_TASKSET")) and hasattr(os, "sched_getaffinity"):
+        return min(os.sched_getaffinity(0))
+    return None
 
 
-def resolve_dotnet_binary() -> str:
+def build_bench_cmd(binary_path: str, args: List[str], pin_cpu: Optional[int]) -> List[str]:
+    prefix = ["dotnet", binary_path] if binary_path.lower().endswith(".dll") else [binary_path]
+    if pin_cpu is not None:
+        prefix = ["taskset", "-c", str(pin_cpu)] + prefix
+    return prefix + args
+
+
+def resolve_dotnet_binary(build_dir: str) -> str:
     configuration = env_get("PERF_CONFIGURATION") or "Release"
-    base = os.path.join(
+    base = os.path.abspath(build_dir) if build_dir else os.path.join(
         SCRIPT_DIR,
         "Zlink.BindingBench",
         "bin",
@@ -665,7 +507,7 @@ def run_single_test(
     transport: str,
     size: int,
     timeout_sec: int,
-    pin_cpu: bool,
+    pin_cpu: Optional[int],
 ) -> RunOutcome:
     cmd = build_bench_cmd(binary_path, [pattern, transport, str(size)], pin_cpu)
     env = get_bench_env()
@@ -679,12 +521,8 @@ def run_single_test(
 
     metrics: Dict[str, float] = {}
     warnings: List[str] = []
-    auto_hwm_details: List[Dict[str, str]] = []
+    socket_options = parse_socket_options(stderr, pattern, transport, size)
     for line in stdout.splitlines():
-        auto_hwm_detail = parse_auto_hwm_detail_line(line)
-        if auto_hwm_detail:
-            auto_hwm_details.append(auto_hwm_detail)
-            continue
         parsed, warning = parse_metric_from_result_line(
             line, BENCH_LIB_TAG, pattern, transport, size
         )
@@ -706,44 +544,41 @@ def run_single_test(
             reason="timeout",
             warnings=warnings or None,
             stderr=stderr,
+            socket_options=socket_options,
         )
 
     special = detect_special_status(stdout, BENCH_LIB_TAG, pattern, transport)
     return_code = int(sampled.get("returncode") or 0)
     if return_code != 0:
+        detail = next(
+            (line for line in stderr.splitlines() if line and not line.startswith("SOCKET_OPTIONS,")),
+            "",
+        )
+        reason = f"non_zero_exit_{return_code}"
+        if detail:
+            reason += f" ({detail})"
         return RunOutcome(
             status="fail",
-            reason=f"non_zero_exit_{return_code}",
+            reason=reason,
             warnings=warnings or None,
             stderr=stderr,
+            socket_options=socket_options,
         )
 
-    if "throughput" in metrics and "bandwidth" in metrics and "latency" in metrics:
-        latency_mean, latency_p95, latency_p99 = resolve_latency_triplet(
-            metrics.get("latency"),
-            metrics.get(LATENCY_P95_METRIC),
-            metrics.get(LATENCY_P99_METRIC),
-        )
-        latency_mean = (
-            latency_mean if latency_mean is not None else metrics["latency"]
-        )
-        latency_p95 = (
-            latency_p95 if latency_p95 is not None else metrics["latency"]
-        )
-        latency_p99 = (
-            latency_p99 if latency_p99 is not None else metrics["latency"]
-        )
-        observed = (
-            metrics["throughput"], metrics["bandwidth"], latency_mean,
-            latency_p95, latency_p99,
-        )
-        if (not all(math.isfinite(value) for value in observed)
-                or metrics["throughput"] <= 0
-                or metrics["bandwidth"] <= 0
-                or any(value < 0 for value in observed[2:])):
+    if all(metric in metrics for metric in REQUIRED_RESULT_METRICS):
+        if (not all(math.isfinite(value) and value >= 0 for value in metrics.values())
+                or metrics["throughput"] <= 0 or metrics["bandwidth"] <= 0):
             return RunOutcome(
                 status="fail",
                 reason="invalid_metrics",
+                warnings=warnings or None,
+                stderr=stderr,
+                socket_options=socket_options,
+            )
+        if socket_options is None:
+            return RunOutcome(
+                status="fail",
+                reason="missing_socket_options",
                 warnings=warnings or None,
                 stderr=stderr,
             )
@@ -751,12 +586,12 @@ def run_single_test(
             status="success",
             throughput=metrics["throughput"],
             bandwidth=metrics["bandwidth"],
-            latency=latency_mean,
-            latency_p95=latency_p95,
-            latency_p99=latency_p99,
+            latency=metrics["latency"],
+            latency_p95=metrics[LATENCY_P95_METRIC],
+            latency_p99=metrics[LATENCY_P99_METRIC],
             warnings=warnings or None,
             stderr=stderr,
-            auto_hwm_details=auto_hwm_details or None,
+            socket_options=socket_options,
         )
 
     if special == "unsupported" and not metrics:
@@ -779,6 +614,7 @@ def run_single_test(
         reason="no_data",
         warnings=warnings or None,
         stderr=stderr,
+        socket_options=socket_options,
     )
 
 
@@ -810,6 +646,7 @@ def build_single_option_items(
     patterns: List[str],
     pattern_transports: Dict[str, List[str]],
     pattern_sizes: Dict[str, List[int]],
+    pin_cpu: Optional[int],
 ) -> List[Tuple[str, str]]:
     transports: List[str] = []
     sizes: List[int] = []
@@ -819,16 +656,22 @@ def build_single_option_items(
 
     unique_transports = sorted(set(transports))
     unique_sizes = sorted(set(sizes))
-    manual_socket_overrides = (
-        (env_get("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES") or "")
-        or (env_get("PERF_ALLOW_MANUAL_SOCKET_OVERRIDES") or "")
-    ) == "1"
+    manual_socket_overrides = env_flag_enabled("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES")
     base_hwm = parse_env_int("PERF_SINGLE_HWM", 0) if manual_socket_overrides else 0
     sndhwm = parse_env_int("PERF_SINGLE_SNDHWM", base_hwm) if manual_socket_overrides else 0
     rcvhwm = parse_env_int("PERF_SINGLE_RCVHWM", base_hwm) if manual_socket_overrides else 0
     sndtimeo_ms = parse_env_int("PERF_SINGLE_SNDTIMEO_MS", 200)
     rcvtimeo_ms = parse_env_int("PERF_SINGLE_RCVTIMEO_MS", 200)
     io_threads = max(1, parse_env_int("PERF_IO_THREADS", 1))
+    batch = env_get("PERF_SINGLE_BATCH")
+    part_count = env_get("PERF_PART_COUNT") or "2"
+    diagnostic = bool(
+        batch or part_count == "1" or env_get("PERF_IO_THREADS") or
+        (manual_socket_overrides and any(env_get(name) for name in (
+            "PERF_SINGLE_HWM", "PERF_SINGLE_SNDHWM", "PERF_SINGLE_RCVHWM",
+            "PERF_SINGLE_SNDBUF", "PERF_SINGLE_RCVBUF",
+        )))
+    )
     sndbuf = env_get("PERF_SINGLE_SNDBUF") if manual_socket_overrides else ""
     rcvbuf = env_get("PERF_SINGLE_RCVBUF") if manual_socket_overrides else ""
     items: List[Tuple[str, str]] = [
@@ -836,16 +679,19 @@ def build_single_option_items(
         ("duration_seconds", str(parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5))),
         ("timeout_seconds", str(timeout_sec)),
         ("fail_fast", "1" if FAIL_FAST else "0"),
+        ("pin_cpu", "on" if pin_cpu is not None else "off"),
+        ("diagnostic", "1" if diagnostic else "0"),
         ("io_threads", str(io_threads)),
-        ("hwm", "auto-hwm" if base_hwm <= 0 else str(base_hwm)),
-        ("sndhwm", "auto-hwm" if sndhwm <= 0 else str(sndhwm)),
-        ("rcvhwm", "auto-hwm" if rcvhwm <= 0 else str(rcvhwm)),
+        ("batch", batch or "pattern- and size-based (see Socket Options)"),
+        ("part_count", part_count),
+        ("warmup_ms", "1000"),
+        ("hwm", str(base_hwm)),
+        ("sndhwm", str(sndhwm)),
+        ("rcvhwm", str(rcvhwm)),
         ("sndbuf", sndbuf if sndbuf else "-1"),
         ("rcvbuf", rcvbuf if rcvbuf else "-1"),
         ("sndtimeo_ms", str(sndtimeo_ms)),
         ("rcvtimeo_ms", str(rcvtimeo_ms)),
-        ("ctx_auto_hwm_enable", env_get("PERF_CTX_AUTO_HWM_ENABLE") or "core-default"),
-        ("ctx_auto_hwm_profile", env_get("PERF_CTX_AUTO_HWM_PROFILE") or "balanced"),
         ("patterns", ",".join(patterns)),
         ("transports", ",".join(unique_transports) if unique_transports else "none"),
         ("msg_sizes", ",".join(str(sz) for sz in unique_sizes) if unique_sizes else "none"),
@@ -899,7 +745,13 @@ def main() -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    binary_path = resolve_dotnet_binary()
+    if env_get("PERF_SINGLE_BATCH") and not (
+        1 <= parse_env_int("PERF_SINGLE_BATCH", 0) <= 2_147_483_647
+    ):
+        print("Error: PERF_SINGLE_BATCH must be a positive 32-bit integer.", file=sys.stderr)
+        return 1
+
+    binary_path = resolve_dotnet_binary(args.build_dir)
     if not os.path.isfile(binary_path):
         print(
             "Error: dotnet single benchmark binary not found: "
@@ -924,7 +776,7 @@ def main() -> int:
         result_file = os.path.join(
             result_dir, build_result_filename(args.results_tag)
         )
-    result_parent = os.path.dirname(result_file)
+    result_parent = os.path.dirname(os.path.abspath(result_file))
     if result_parent:
         os.makedirs(result_parent, exist_ok=True)
     result_log_fh = open(result_file, "w", encoding="utf-8", buffering=1)
@@ -937,18 +789,20 @@ def main() -> int:
     pattern_sizes: Dict[str, List[int]] = {}
     requested_combo_count = 0
     for pattern in patterns:
-        transports = select_transports(pattern)
-        sizes = msg_sizes_for_pattern(pattern)
+        transports = select_transports()
+        sizes = select_msg_sizes()
         pattern_transports[pattern] = transports
         pattern_sizes[pattern] = sizes
         requested_combo_count += len(transports) * len(sizes)
 
+    pin_cpu = selected_pin_cpu(args.pin_cpu)
     effective_options = build_single_option_items(
         args,
         timeout_sec,
         patterns,
         pattern_transports,
         pattern_sizes,
+        pin_cpu,
     )
     for key, value in build_meta_items(args.runs):
         print(f"META,{key},{value}")
@@ -957,7 +811,7 @@ def main() -> int:
     all_failures: List[Tuple[str, str, int, str]] = []
     combo_results: Dict[Tuple[str, str, int], ComboRecord] = {}
     run_warnings: List[str] = []
-    auto_hwm_detail_rows: List[Dict[str, str]] = []
+    socket_options_rows: List[Tuple[str, str, int, int, SocketOptions]] = []
     table_lines: List[str] = []
     transport_transition_ms = max(
         0,
@@ -1044,7 +898,7 @@ def main() -> int:
                         transport,
                         size,
                         timeout_sec,
-                        args.pin_cpu,
+                        pin_cpu,
                     )
 
                     if outcome.warnings:
@@ -1052,8 +906,10 @@ def main() -> int:
                             run_warnings.append(
                                 f"{pattern} {transport} {size}B run#{run_no}: {warning}"
                             )
-                    if outcome.auto_hwm_details:
-                        auto_hwm_detail_rows.extend(outcome.auto_hwm_details)
+                    if outcome.socket_options:
+                        socket_options_rows.append(
+                            (pattern, transport, size, run_no, outcome.socket_options)
+                        )
 
                     if outcome.status == "success":
                         t_samples[size].append(outcome.throughput)
@@ -1208,8 +1064,7 @@ def main() -> int:
         for pattern, transport, size, reason in all_failures:
             print(f"- {pattern} current {transport} {size}B: {reason}")
 
-    for pattern in patterns:
-        emit_auto_hwm_detail_table(auto_hwm_detail_rows, pattern)
+    emit_socket_options(socket_options_rows)
 
     unsupported_combo_count = sum(
         1 for record in combo_results.values() if record.status == "unsupported"
@@ -1251,7 +1106,7 @@ def main() -> int:
         for item in run_warnings:
             print(f"- {item}")
 
-    enforce_file_retention(os.path.dirname(result_file))
+    enforce_file_retention(result_parent)
     print(f"\nSaved result file: {result_file} (status={completion_status})")
 
     sys.stdout = orig_stdout
