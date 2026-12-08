@@ -2,14 +2,15 @@
 #include "stream_connect_token_fixture.hpp"
 
 #include "loopback_tcp_endpoint.hpp"
+#include "metric_test_reader.hpp"
 #include "runtime_failure_fixture.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
 #include "runtime/streams/stream_host_service.hpp"
 #include <zlink/framework.hpp>
 #include <zlink/stream_connector.hpp>
 
-#include <atomic>
 #include <future>
+#include <map>
 
 namespace zlink::framework::test::stream_connect_tokens
 {
@@ -18,14 +19,12 @@ namespace
 
 namespace connector = zlink::stream_connector;
 constexpr char websocket_node_name[] = "connect-token-websocket";
-// A packet session name belongs to one STREAM node, so the peer node registers its own name
-// for the same session object.
 constexpr char websocket_session_name[] = "token-session-websocket";
 
 class host_fixture_t
 {
   public:
-    // With websocket_peer, a second node (websocket_node_name) binds ws:// next to the first
+    // With websocket_peer, a second node binds WSS alongside the first
     // node with the same verification settings.
     explicit host_fixture_t (connect_token_verification_options_t verification,
                              bool authentication_name = true,
@@ -41,7 +40,7 @@ class host_fixture_t
               {{"token-session",
                 [this] (service_provider_t &) -> packet_stream_session_t & { return session; }},
                {websocket_session_name,
-                [this] (service_provider_t &) -> packet_stream_session_t & { return session; }}},
+                [this] (service_provider_t &) -> packet_stream_session_t & { return websocket_session; }}},
               1s,
               nullptr,
               {},
@@ -55,6 +54,7 @@ class host_fixture_t
           },
           service_lifetime_t::scoped);
         _provider = _services.build_provider ();
+        _provider.get_required<detail::actor_gateway_runtime_t> ().bind_serializers (_serializers);
     }
 
     void start () { host.start (_provider).result ().value (); }
@@ -72,7 +72,9 @@ class host_fixture_t
         zlink_framework_options_t framework (_services, handlers, _serializers, builder);
         if (websocket_peer)
             framework.add_stream_node (websocket_node_name)
-              .bind ("ws://127.0.0.1:0")
+              .bind ("wss://127.0.0.1:0")
+              .set_tls_server (ZLINK_FRAMEWORK_STREAM_TEST_CERT, ZLINK_FRAMEWORK_STREAM_TEST_KEY,
+                               false)
               .set_connect_token_verification (verification)
               .set_authentication_packet_name (auth_packet)
               .register_session (websocket_session_name);
@@ -99,6 +101,7 @@ class host_fixture_t
 
   public:
     session_t session;
+    session_t websocket_session;
     detail::stream_runtime_t runtime;
     std::shared_ptr<runtime::listener_status_registry_t> listeners =
       std::make_shared<runtime::listener_status_registry_t> ();
@@ -120,16 +123,16 @@ void reject (connect_token_verification_options_t verification,
     require (false, description);
 }
 
-connector::connector_t connect (host_fixture_t &fixture, const char *node, bool tls)
+connector::connector_t connect (host_fixture_t &fixture, const char *node, bool secure)
 {
     connector::connector_options_t client_options;
     client_options.endpoint =
       tests::listener_endpoint (*fixture.listeners, listener_kind_t::stream, node);
     client_options.reconnect.enabled = false;
-    client_options.skip_server_certificate_validation = tls;
+    client_options.skip_server_certificate_validation = secure;
     auto client = connector::connector_factory_t::create (client_options);
     require (static_cast<bool> (client.connect ()),
-             tls ? "TLS test client connected" : "WebSocket test client connected");
+             "Test client connected to " + client_options.endpoint);
     return client;
 }
 
@@ -186,29 +189,25 @@ void wire (bool tls)
 void shared_record ()
 {
     // One server instance keeps one consumption record (02-udp-transport.md:87,115): a TLS node
-    // and a WebSocket node with the same Spot address, key and protocol ID accept a token once.
-    // This handler binds no Actor, so the token stays reserved only while the handler runs and is
-    // not committed; the TLS handler holds that reservation while the WebSocket node presents it.
+    // and a WSS node with the same Spot address, key and protocol ID share a pending reservation.
     dispatch_executor_t executor;
-    host_fixture_t fixture (options (), true, true, {}, {}, true);
     task_completion_source_t<void> reserved;
     task_completion_source_t<void> release;
-    std::atomic<int> calls{0};
+    host_fixture_t fixture (options (), true, true, {}, {}, true);
     fixture.session.handle = [&] (stream_t &active, const message_t &message) -> task_t<void> {
-        const bool first = calls.fetch_add (1) == 0;
         const auto presented = message.decode<std::vector<std::uint8_t>> ();
         if (!active.connect_tokens ().try_verify (presented, client_id))
             throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                          "Authentication failed.");
-        if (first) {
-            reserved.complete (result_t<void>::success ());
-            co_await release.task ();
-        }
+        reserved.complete (result_t<void>::success ());
+        co_await release.task ();
         co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
     };
+    fixture.websocket_session.handle = verify_token;
     fixture.start ();
     const auto token = issue ();
     auto tls = connect (fixture, node_name, true);
+    auto websocket = connect (fixture, websocket_node_name, true);
     auto first = std::async (std::launch::async,
                              [&] { return authenticate (tls, auth_packet, token); });
     const auto entered = reserved.task ().result_for (3s);
@@ -216,16 +215,69 @@ void shared_record ()
         release.complete (result_t<void>::success ());
         require (false, "TLS node reserved the token");
     }
-    auto websocket = connect (fixture, websocket_node_name, false);
     const auto spent = authenticate (websocket, auth_packet, token);
     release.complete (result_t<void>::success ());
     const auto accepted = first.get ();
     require (accepted && accepted.value () == "ok", "TLS node accepted the token");
+    if (spent && spent.value () == "ok")
+        throw std::runtime_error ("WSS node accepted the token reserved by TLS");
     require (!spent && spent.error ()->code == connector::error_code_t::remote_error
                && spent.error ()->message.find ("Authentication failed.") != std::string::npos,
-             "WebSocket node of the same server rejected the token the TLS node reserved");
+             "WSS node of the same server rejected the token the TLS node reserved");
     websocket.close ();
     tls.close ();
+    fixture.host.stop ();
+}
+
+void shared_record_committed ()
+{
+    dispatch_executor_t executor;
+    metric_test::provider_t metrics;
+    host_fixture_t fixture (options (), true, true, {}, {}, true);
+    fixture.host.bind_monitoring (runtime_failure_monitoring ());
+    const auto login = [] (const char *actor_id) {
+        return [actor_id] (stream_t &active, const message_t &message) -> task_t<void> {
+            const auto token = message.decode<std::vector<std::uint8_t>> ();
+            if (!token.empty ()) {
+                if (!active.connect_tokens ().try_verify (token, client_id))
+                    throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                                 "Authentication failed.");
+                const auto actor = detail::actor_ref_access_t::make (
+                  node_rid_t::from_string ("token-actor-owner"), "PlayerActor", actor_id, 1);
+                co_await active.actors ().bind (actor).async ();
+            }
+            co_await active.reply_packet (message_t::from (std::string ("ok"))).async ();
+        };
+    };
+    fixture.session.handle = login ("tls-player");
+    fixture.websocket_session.handle = login ("wss-player");
+    fixture.start ();
+
+    const auto token = issue ();
+    auto tls = connect (fixture, node_name, true);
+    const auto accepted = authenticate (tls, auth_packet, token);
+    require (accepted && accepted.value () == "ok", "TLS node verified the token and bound the Actor");
+    // A reply can reach the client before authentication finishes. The next handler on
+    // the same session runs after the authentication handler completes and commits.
+    const auto completed = tls.request (std::vector<std::uint8_t>{})
+                             .packet_name (other_packet).timeout (3s).submit<std::string> ();
+    require (completed && completed.value () == "ok", "TLS authentication handler completed");
+    tls.close ();
+
+    auto websocket = connect (fixture, websocket_node_name, true);
+    const auto replay = authenticate (websocket, auth_packet, token);
+    if (replay && replay.value () == "ok")
+        throw std::runtime_error ("WSS node accepted the token committed by TLS");
+    require (!replay && replay.error ()->code == connector::error_code_t::remote_error
+               && replay.error ()->message.find ("Authentication failed.") != std::string::npos,
+             "WSS node returned the public authentication error");
+
+    std::map<std::string, int> counts;
+    for (const auto &point : metrics.collect_fields ("zlink.stream.connect_token.validations"))
+        counts[point.at ("result")] += std::stoi (point.at ("value"));
+    require (counts == std::map<std::string, int>{{"accepted", 1}, {"spent", 1}},
+             "Validation metrics recorded one accepted token and one spent token");
+    websocket.close ();
     fixture.host.stop ();
 }
 

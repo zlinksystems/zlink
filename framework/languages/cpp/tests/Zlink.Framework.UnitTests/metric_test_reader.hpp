@@ -12,6 +12,7 @@
 #include <map>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace metric_test
@@ -68,10 +69,12 @@ class provider_t
         return result;
     }
 
-    std::vector<std::map<std::string, std::string>> collect_fields ()
+    std::vector<std::map<std::string, std::string>> collect_fields (std::string_view name = {})
     {
         std::vector<std::map<std::string, std::string>> result;
         for (const auto &metric : collect ()) {
+            if (!name.empty () && metric.instrument_descriptor.name_ != name)
+                continue;
             for (const auto &point : metric.point_data_attr_) {
                 const auto *sum =
                   opentelemetry::nostd::get_if<sdk::SumPointData> (&point.point_data);
