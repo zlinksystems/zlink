@@ -72,6 +72,9 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -327,16 +330,26 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
     @MethodSource("canonicalScenarios")
     void actualHostsUseOneCanonicalOwnerForB1B2D1AndLifecycleOrdering(Scenario scenario)
             throws Exception {
-        runCanonicalJoin(scenario, null);
+        runCanonicalJoin(scenario, null, null);
     }
 
     void runCanonicalJoinWithPreparationExpiry(
             ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler) throws Exception {
-        runCanonicalJoin(Scenario.NORMAL, scheduler);
+        runCanonicalJoin(Scenario.NORMAL, scheduler, null);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void canonicalPrepareArrivalDecidesTakeoverWithDelayedExpiry(boolean late) throws Exception {
+        try (var scheduler = new ZLinkRelocatedTimerRebindTest.ManualScheduler()) {
+            runCanonicalJoin(Scenario.NORMAL, scheduler, late);
+        }
     }
 
     private void runCanonicalJoin(
-            Scenario scenario, ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler)
+            Scenario scenario,
+            ZLinkRelocatedTimerRebindTest.ManualScheduler scheduler,
+            Boolean latePrepare)
             throws Exception {
         currentScenario = scenario;
         nextJoined = new CompletableFuture<>();
@@ -380,6 +393,14 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         relocationStore,
                         sourceRetention);
 
+        var targetNow = new AtomicReference<>(Instant.now());
+        var beginPrepareReached = new CompletableFuture<Void>();
+        var releaseAssembly = new CompletableFuture<Void>();
+        var targetConstruction = new ZLinkFrameworkRuntimeTestAccess.Construction()
+                .spotTimerExecutor(scheduler);
+        if (latePrepare != null) {
+            targetConstruction.spotActivationClock(((InstantSource) targetNow::get).withZone(ZoneOffset.UTC));
+        }
         try (var diagnostics = new JoinFailureDiagnostics();
                 ZLinkFrameworkRuntime targetHost =
                         scheduler == null
@@ -389,8 +410,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                                         new ZLinkJavaBackendAdapterFactory(),
                                         ZLinkHandlerActivator.reflection(),
                                         null,
-                                        new ZLinkFrameworkRuntimeTestAccess.Construction()
-                                                .spotTimerExecutor(scheduler));
+                                        targetConstruction);
                 ZLinkFrameworkRuntime sourceHost =
                         ZLinkFrameworkRuntimeTestAccess.start(sourceOptions);
                 AutoCloseable releaseGates =
@@ -399,6 +419,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             LEAVE_GATE.get().complete(null);
                             LEAVE_SUBMISSION_GATE.get().complete(null);
                             RESTORE_GATE.get().complete(null);
+                            releaseAssembly.complete(null);
                             PUSH_TERMINAL.get().complete(null);
                             releaseSettlement.complete(null);
                         }) {
@@ -649,7 +670,15 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         @Override
                         public CompletionStage<Void> beginPrepare(
                                 UUID id, CompletionStage<Void> terminal, Runnable superseded) {
-                            return endpoint.beginPrepare(id, terminal, superseded);
+                            var begun = endpoint.beginPrepare(id, terminal, superseded);
+                            if (!Boolean.FALSE.equals(latePrepare)) {
+                                return begun;
+                            }
+                            return begun.thenCompose(
+                                    ignored -> {
+                                        beginPrepareReached.complete(null);
+                                        return releaseAssembly;
+                                    });
                         }
 
                         @Override
@@ -784,7 +813,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     sourceQueue.enqueueRelocatable(
                             actorRecord("B1"),
                             () -> {
-                                if (scheduler != null
+                                if ((scheduler != null && !Boolean.FALSE.equals(latePrepare))
                                         || scenario == Scenario.SHUTDOWN_DURING_RESTORE) {
                                     EVENTS.add("source.replay:B1");
                                     return CompletableFuture.completedFuture(null);
@@ -817,23 +846,25 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             actor -> targetSpots.notifySpotActorLifecycle(targetSpot, actor, true),
                             "application/json",
                             new byte[0],
-                            TIMEOUT);
+                            latePrepare == null ? TIMEOUT : Duration.ofMillis(100));
             targetJoin.admitCanonical(admission);
             var expiry = scheduler == null ? null : scheduler.due.remove();
             var expired = new CompletableFuture<Void>();
             var captureStarted = new CompletableFuture<Void>();
             var finishCapture = new CompletableFuture<Void>();
-            if (expiry != null) {
-                assertEquals(
-                        ZLinkActorJoinPrewarmRegistry.IngressRoute.PARKED,
-                        targetJoin.routeIngress(
-                                ACTOR_ID,
-                                sourceRef.generation(),
-                                () ->
-                                        new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
-                                                new byte[0],
-                                                ignored -> fail("parked ingress replied"),
-                                                failure -> expired.complete(null))));
+            if (expiry != null && !Boolean.FALSE.equals(latePrepare)) {
+                if (latePrepare == null) {
+                    assertEquals(
+                            ZLinkActorJoinPrewarmRegistry.IngressRoute.PARKED,
+                            targetJoin.routeIngress(
+                                    ACTOR_ID,
+                                    sourceRef.generation(),
+                                    () ->
+                                            new ZLinkActorJoinPrewarmRegistry.ParkedMessage(
+                                                    new byte[0],
+                                                    ignored -> fail("parked ingress replied"),
+                                                    failure -> expired.complete(null))));
+                }
                 ((TrackingActor) sourceActor).captureGate =
                         () -> {
                             captureStarted.complete(null);
@@ -958,11 +989,17 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             assertFalse(moved.isDone(), "the source turn boundary must own capture admission");
             activeTurn.complete(null);
             blocker.toCompletableFuture().get(1, TimeUnit.SECONDS);
-            if (expiry != null) {
+            if (expiry != null && !Boolean.FALSE.equals(latePrepare)) {
                 try {
                     captureStarted.get(4, TimeUnit.SECONDS);
-                    expiry.run();
-                    expired.get(4, TimeUnit.SECONDS);
+                    if (Boolean.TRUE.equals(latePrepare)) {
+                        targetNow.set(Instant.now().plusSeconds(1));
+                        assertTrue(targetJoin.findPrewarm(relocationId).isPresent());
+                        PUSH_TERMINAL.get().complete(null);
+                    } else {
+                        expiry.run();
+                        expired.get(4, TimeUnit.SECONDS);
+                    }
                 } finally {
                     finishCapture.complete(null);
                 }
@@ -977,7 +1014,17 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 assertEquals(1, EVENTS.stream().filter("source.replay:B1"::equals).count());
                 assertEquals(0, targetCommits.get());
                 assertFalse(EVENTS.contains("target.stage.enter"));
+                assertEquals(0, EVENTS.stream().filter("target.restore"::equals).count());
+                assertTrue(EVENTS.contains("canonical.prepare"));
                 return;
+            }
+            if (Boolean.FALSE.equals(latePrepare)) {
+                beginPrepareReached.get(4, TimeUnit.SECONDS);
+                targetNow.set(Instant.now().plusSeconds(1));
+                expiry.run();
+                assertTrue(targetJoin.findPrewarm(relocationId).isPresent());
+                assertFalse(EVENTS.contains("target.stage.enter"));
+                releaseAssembly.complete(null);
             }
             if (scenario == Scenario.SHUTDOWN_DURING_RESTORE) {
                 RESTORE_ENTERED.get().get(4, TimeUnit.SECONDS);
@@ -1251,6 +1298,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             assertEquals(
                     1, targetCommits.get(), "only the target canonical owner may commit authority");
             link.targetCompletion.get(4, TimeUnit.SECONDS);
+            if (Boolean.FALSE.equals(latePrepare)) {
+                assertEquals(1, EVENTS.stream().filter("target.restore"::equals).count());
+            }
             assertBefore("target.normalize", "target.accepted");
             if (scenario.leaveMode() == LeaveMode.PENDING) {
                 assertInstanceOf(
