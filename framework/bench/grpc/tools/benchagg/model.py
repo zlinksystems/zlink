@@ -126,6 +126,8 @@ class Cell:
     warmup_seconds: float | None = None
     #: Present for raw cells explicitly recorded in quick measurement mode.
     quick_repetitions: int | None = None
+    #: Repetition count recorded by the measurement producer, if present.
+    measurement_repetitions: int | None = None
     streams: dict[str, Any] = field(default_factory=dict)
     submit_concurrency: int | None = None
     target_stats: dict[str, Any] = field(default_factory=dict)

@@ -217,6 +217,11 @@ def cells_from_cell_json(payload: dict[str, Any], run: str, source: str = "") ->
             trigger=trigger,
             warmup_seconds=_warmup_seconds(payload, raw, trigger),
             quick_repetitions=repetitions,
+            measurement_repetitions=(
+                metadata.get("repetitions")
+                if isinstance(metadata, dict) and type(metadata.get("repetitions")) is int
+                else None
+            ),
             submit_concurrency=_submit_concurrency(payload.get("metadata", {}), trigger, origin),
         )
         for name in ("throughput_per_second", "bandwidth_mb_s"):

@@ -22,7 +22,10 @@ import glob
 import json
 import os
 import sys
+from collections import defaultdict
 from dataclasses import asdict
+from math import isfinite
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -33,8 +36,10 @@ from benchagg.analysis import (  # noqa: E402
     ordered_keys,
 )
 from benchagg import quick  # noqa: E402
+from benchagg.model import PATTERNS  # noqa: E402
+from benchagg.quick import LayerMeasurement  # noqa: E402
 from benchagg.model import PAYLOAD_SIZES  # noqa: E402
-from benchagg.readers import ReportError, read_runs  # noqa: E402
+from benchagg.readers import ReportError, discover_run_dirs, read_runs  # noqa: E402
 from benchagg.render import (  # noqa: E402
     render_excluded,
     render_companion_table,
@@ -112,6 +117,64 @@ def build(args):
     sizes = tuple(int(part) for part in args.payload_sizes.split(","))
     judgements = judge_language(rows, args.lang, args.baseline, sizes)
     return run_set, rows, sizes, judgements
+
+
+def summarize_layer(root: str) -> dict[tuple[str, int], LayerMeasurement]:
+    """Classify a layer's measurement and select its §8.4 or §8.2 representative."""
+    groups = defaultdict(list)
+    cells = read_runs(discover_run_dirs(root)).cells
+    for cell in cells:
+        if cell.key.pattern in PATTERNS:
+            groups[cell.key.pattern, cell.key.payload_size].append(cell)
+    if not groups:
+        raise ReportError(f"{root}: no measurement cells found")
+
+    measurements = {}
+    layer_repetitions = set()
+    for key, samples in groups.items():
+        label = f"{root}: {key[0]}@{key[1]}"
+        implementations = {cell.key.implementation for cell in samples}
+        run_dirs = {Path(cell.source).parent.parent for cell in samples}
+        if len(implementations) != 1:
+            raise ReportError(f"{label}: expected one implementation per layer")
+        if len(run_dirs) != len(samples):
+            raise ReportError(f"{label}: multiple results for the same cell in a run")
+        if any(cell.excluded_from_aggregation or not cell.complete for cell in samples):
+            raise ReportError(f"{label}: contains incomplete or excluded results")
+        warmups = {cell.warmup_seconds for cell in samples}
+        if len(warmups) != 1 or None in warmups:
+            raise ReportError(f"{label}: expected one recorded warmup")
+        warmup = warmups.pop()
+        quick_samples = [cell for cell in samples if cell.quick_repetitions is not None]
+        if quick_samples:
+            repetitions = 1
+            if (len(samples) != repetitions or any(
+                    cell.quick_repetitions != repetitions for cell in samples)):
+                raise ReportError(f"{label}: quick measurement requires repetitions {repetitions}")
+            mode = "quick"
+        elif len(samples) == 3 and warmup == 30:
+            repetitions = 3
+            recorded = {cell.measurement_repetitions for cell in samples}
+            if recorded not in ({None}, {repetitions}):
+                raise ReportError(f"{label}: recorded repetitions do not match 3 runs")
+            mode = "full"
+        else:
+            if len(samples) == 1 and not quick_samples:
+                raise ReportError(f"{label}: result is not marked as a quick measurement")
+            raise ReportError(f"{label}: expected §8.4 quick (1 run) or §8.2 full (3 runs, 30s warmup)")
+        layer_repetitions.add(repetitions)
+        if not isfinite(warmup) or warmup <= 0:
+            raise ReportError(f"{label}: expected one recorded warmup")
+        throughputs = [cell.throughput_per_second for cell in samples]
+        if any(value is None or not isfinite(value) or value < 0 for value in throughputs):
+            raise ReportError(f"{label}: invalid throughput")
+        representative = min(throughputs) if mode == "full" else throughputs[0]
+        measurements[key] = LayerMeasurement(
+            implementations.pop(), warmup, repetitions, representative
+        )
+    if len(layer_repetitions) != 1:
+        raise ReportError(f"{root}: measurement type does not match across cells")
+    return measurements
 
 
 def emit(args, run_set, rows, sizes, judgements) -> str:
@@ -235,7 +298,7 @@ def main(argv=None) -> int:
     try:
         if args.quick_measure:
             previous, current = args.quick_measure
-            comparisons = quick.compare_layers(previous, current)
+            comparisons = quick.compare_layers(previous, current, summarize_layer)
             report = quick.render(comparisons, previous, current)
             if args.json_out:
                 data = {

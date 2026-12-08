@@ -25,6 +25,7 @@ class QuickMeasureTest(unittest.TestCase):
                 "schema": "with-grpc-cell-v1",
                 "metadata": {
                     "warmupSeconds": warmup,
+                    **({"repetitions": 3} if not marked and runs == 3 else {}),
                     **({"measurementMode": "quick", "repetitions": runs} if marked else {}),
                 },
                 "cells": [{
@@ -69,6 +70,21 @@ class QuickMeasureTest(unittest.TestCase):
         self.assertEqual(comparison["previous"]["repetitions"], 1)
         self.assertEqual(comparison["current"]["warmup_seconds"], 3)
         self.assertAlmostEqual(comparison["loss_percent"], 15)
+
+    def test_three_run_full_measurement_uses_lowest_throughput(self):
+        self.write_layer("previous", warmup=30, runs=3, throughput=100, marked=False)
+        self.write_layer("current", warmup=30, runs=3, throughput=100, marked=False)
+        for layer, values in (("previous", (100, 110, 90)), ("current", (80, 95, 85))):
+            for run, throughput in enumerate(values, 1):
+                path = self.root / layer / f"run{run}" / "request-serial-64" / "results.json"
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                payload["cells"][0]["throughput_per_second"] = throughput
+                payload["cells"][0]["bandwidth_mb_s"] = throughput * 64 / 1_000_000
+                path.write_text(json.dumps(payload), encoding="utf-8")
+        result = self.compare()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Full measurement (§8.2)", result.stdout)
+        self.assertIn("| request-serial | 64 | 30 | 3 | 90 | 80 | 0.889 | 11.11% |", result.stdout)
 
     def test_unmarked_results_are_rejected(self):
         self.write_layer("previous", marked=False)
