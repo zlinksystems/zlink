@@ -27,7 +27,7 @@ func connectSockets(cfg benchmarkConfig, binder, connector singleSocket, binderR
 		perfcommon.Must(options.SetSendHighWaterMark(cfg.sndHWM))
 		perfcommon.Must(options.SetReceiveHighWaterMark(cfg.rcvHWM))
 		perfcommon.Must(options.SetLinger(0))
-		perfcommon.Must(options.SetSendTimeout(perfcommon.SingleSendTimeout()))
+		perfcommon.Must(options.SetSendTimeout(cfg.sendTimeout))
 		perfcommon.Must(options.SetReceiveTimeout(-1))
 	}
 

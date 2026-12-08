@@ -35,7 +35,7 @@ func runSocketOneWay(
 ) perfcommon.Result {
 	var received zlink.Received
 	defer received.Close()
-	return runOneWay(cfg, receiver.CommonOptions(), perfcommon.SingleReceiveTimeout(), func(payload []byte) {
+	return runOneWay(cfg, receiver.CommonOptions(), func(payload []byte) {
 		requireSubmitted(perfcommon.MeasurementParts(send(), payload).Submit(context.Background()))
 	}, func() {
 		requireReceived(receiver.Recv(&received, zlink.RecvFlagsNone))
@@ -45,13 +45,12 @@ func runSocketOneWay(
 func runOneWay(
 	cfg benchmarkConfig,
 	options *zlink.CommonSocketOptions,
-	timeout time.Duration,
 	send func([]byte),
 	receive func(),
 	parts func() []*zlink.Message,
 ) perfcommon.Result {
 	return runBatches(cfg, send, func(window batchWindow) {
-		window.receiveBatch(cfg.batch, options, timeout, receive, parts)
+		window.receiveBatch(cfg.batch, options, cfg.receiveTimeout, receive, parts)
 	})
 }
 
@@ -63,7 +62,8 @@ type batchWindow struct {
 }
 
 // A wait begun during warmup or active can block indefinitely. Once the
-// active deadline is observed, only the remaining receives use RCVTIMEO.
+// active deadline is observed, all pending receives use RCVTIMEO, including
+// the first receive when sending the batch crossed the deadline.
 func (w batchWindow) receiveBatch(
 	remaining int,
 	options *zlink.CommonSocketOptions,

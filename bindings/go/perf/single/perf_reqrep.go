@@ -20,13 +20,15 @@ func runReqRep(cfg benchmarkConfig, requester zlink.SocketTarget, replier *zlink
 	var received zlink.Received
 	defer received.Close()
 	options := replier.CommonOptions()
-	finishTimeout := perfcommon.SingleReceiveTimeout()
+	finishTimeout := cfg.receiveTimeout
 	receiveAndReply := func() {
 		requireReceived(replier.Recv(&received, zlink.RecvFlagsNone))
 		// Echo malformed requests so every submitted request completes.
 		perfcommon.Must(perfcommon.ReplyMeasurement(&received))
 	}
 	return runRequestBatches(cfg, func(payload []byte) zlink.RequestSubmission {
+		// Preserve the Core default documented in core/doc/spec/core/socket/README.en.md
+		// under Request and reply.
 		submission, err := perfcommon.MeasurementParts(request(), payload).Submit(context.Background())
 		requireSubmitted(submission, err)
 		return submission

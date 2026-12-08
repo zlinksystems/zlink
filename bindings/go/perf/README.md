@@ -46,11 +46,15 @@ setter. Enabled buffer diagnostics requesting a value other than the default
 the actual batch size in **Socket Options**. The shared single renderer reads
 the binary's `SOCKET_OPTIONS` lines for the sender and receiver.
 
-`PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` default to 200 ms.
-Receive waits that start during warmup or active are unbounded. The receive
-timeout applies to waits that start while finishing the current batch after
-the active deadline. REQREP requests use the Core request timeout default
-of 5,000 ms.
+`PERF_SINGLE_SNDTIMEO_MS`, `PERF_SINGLE_RCVTIMEO_MS` and
+`PERF_SINGLE_PUBSUB_RCVTIMEO_MS` accept positive integers in milliseconds.
+A zero value is a usage error. See
+[single test policy §7.2](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout)
+for the defaults. Receive waits that start during warmup or active are
+unbounded. After the active deadline, RCVTIMEO bounds every pending receive,
+including the first receive if sending the batch crossed the deadline.
+REQREP uses the [Core request timeout default](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
+Windows IPC cases are recorded as skips.
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` inherits the receive timeout and
 `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` defaults to 1,000 ms. The runner uses a
 per-case timeout of `max(30, duration*6+15)` seconds, overridable with

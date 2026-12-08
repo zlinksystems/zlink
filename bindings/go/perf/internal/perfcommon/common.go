@@ -358,28 +358,16 @@ func ValidateCommon(transport string, msgSize int) {
 	}
 }
 
-const BenchmarkSocketTimeout = 200 * time.Millisecond
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2 sets the default SNDTIMEO and RCVTIMEO.
+const DefaultSocketTimeoutMS = 200
 
-func singleSocketTimeout(send bool) time.Duration {
-	if send {
-		return durationFromEnv("PERF_SINGLE_SNDTIMEO_MS", BenchmarkSocketTimeout)
-	}
-	return durationFromEnv("PERF_SINGLE_RCVTIMEO_MS", BenchmarkSocketTimeout)
-}
+const BenchmarkSocketTimeout = DefaultSocketTimeoutMS * time.Millisecond
 
 func multiSocketTimeout(send bool) time.Duration {
 	if send {
 		return durationFromEnv("PERF_MULTI_SNDTIMEO_MS", BenchmarkSocketTimeout)
 	}
 	return durationFromEnv("PERF_MULTI_RCVTIMEO_MS", BenchmarkSocketTimeout)
-}
-
-func SingleSendTimeout() time.Duration {
-	return singleSocketTimeout(true)
-}
-
-func SingleReceiveTimeout() time.Duration {
-	return singleSocketTimeout(false)
 }
 
 func MultiSendTimeout() time.Duration {

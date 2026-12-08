@@ -89,10 +89,6 @@ func PollIdle(timeout time.Duration) {
 	}
 }
 
-func SinglePubSubReceiveTimeout() time.Duration {
-	return durationFromEnv("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", SingleReceiveTimeout())
-}
-
 func SingleReadyTimeout() time.Duration {
 	return durationFromEnv("PERF_CONNECT_READY_TIMEOUT_MS", time.Second)
 }

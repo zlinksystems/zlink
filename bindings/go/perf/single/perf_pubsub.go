@@ -24,7 +24,7 @@ func runPubSub(cfg benchmarkConfig, ctx *zlink.Context) perfcommon.Result {
 
 	var received zlink.TopicMessage
 	defer received.Close()
-	return runOneWay(cfg, subscriber.CommonOptions(), perfcommon.SinglePubSubReceiveTimeout(), func(payload []byte) {
+	return runOneWay(cfg, subscriber.CommonOptions(), func(payload []byte) {
 		ok, err := perfcommon.MeasurementParts(publisher.Publish(singlePubSubTopic), payload).Submit(context.Background())
 		perfcommon.Must(err)
 		if !ok {

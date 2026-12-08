@@ -58,10 +58,12 @@ else
   export ZLINK_CORE_SOURCE="${ZLINK_CORE_SOURCE:-local}"
 fi
 GO_NATIVE_DIR_OVERRIDE=""
+CORE_REVISION=""
 if [[ "${ZLINK_CORE_SOURCE}" == "release" ]]; then
   source "${REPO_DIR}/bindings/tools/local_core_runtime.sh"
   CORE_VERSION="${ZLINK_CORE_VERSION}"
   GO_NATIVE_DIR_OVERRIDE="${ZLINK_CORE_PACKAGE_PREFIX}/lib"
+  CORE_REVISION="$(sed -n 's/^[[:space:]]*"revision":[[:space:]]*"\([^"]*\)".*/\1/p' "${core_manifest}" | head -n1)"
 fi
 
 PERF_REPORT_PY="${REPO_DIR}/bindings/python/perf/perf_report.py"
@@ -293,6 +295,7 @@ if ! is_positive_uint "${RUNS}"; then
   exit 1
 fi
 RUNS="$((10#${RUNS}))"
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1 defines the per-case process timeout.
 DEFAULT_TIMEOUT_SECONDS="$((DURATION * 6 + 15))"
 if (( DEFAULT_TIMEOUT_SECONDS < 30 )); then
   DEFAULT_TIMEOUT_SECONDS=30
@@ -302,6 +305,7 @@ if ! is_positive_uint "${TIMEOUT_SECONDS}"; then
   echo "Error: PERF_SINGLE_TIMEOUT_SECONDS must be a positive integer." >&2
   exit 1
 fi
+TIMEOUT_SECONDS="$((10#${TIMEOUT_SECONDS}))"
 if ! is_uint "${TRANSPORT_TRANSITION_MS}"; then
   echo "Error: PERF_TRANSPORT_TRANSITION_MS must be a non-negative integer." >&2
   exit 1
@@ -312,6 +316,11 @@ SINGLE_WARMUP_MS="$(sed -nE 's/^[[:space:]]*singleWarmupMS[[:space:]]*=[[:space:
 SINGLE_WS_TO_INPROC_COOLDOWN_MS="$(sed -nE 's/^const singleWsToInprocCooldownMS[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' "${SINGLE_POLICY_SOURCE}")"
 if ! is_positive_uint "${SINGLE_WARMUP_MS}" || ! is_positive_uint "${SINGLE_WS_TO_INPROC_COOLDOWN_MS}"; then
   echo "Error: could not read single policy constants from ${SINGLE_POLICY_SOURCE}." >&2
+  exit 1
+fi
+DEFAULT_SOCKET_TIMEOUT_MS="$(sed -nE 's/^const DefaultSocketTimeoutMS[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' "${SCRIPT_DIR}/internal/perfcommon/common.go")"
+if ! is_positive_uint "${DEFAULT_SOCKET_TIMEOUT_MS}"; then
+  echo "Error: could not read the default socket timeout from Go." >&2
   exit 1
 fi
 export PERF_SINGLE_BATCH="${BATCH}"
@@ -353,12 +362,17 @@ fi
 if [[ -n "${RCVBUF}" ]]; then
   export PERF_SINGLE_RCVBUF="${RCVBUF}"
 fi
-if [[ -n "${SNDTIMEO_MS}" ]]; then
-  export PERF_SINGLE_SNDTIMEO_MS="${SNDTIMEO_MS}"
-fi
-if [[ -n "${RCVTIMEO_MS}" ]]; then
-  export PERF_SINGLE_RCVTIMEO_MS="${RCVTIMEO_MS}"
-fi
+export PERF_SINGLE_SNDTIMEO_MS="${SNDTIMEO_MS:-${PERF_SINGLE_SNDTIMEO_MS:-${DEFAULT_SOCKET_TIMEOUT_MS}}}"
+export PERF_SINGLE_RCVTIMEO_MS="${RCVTIMEO_MS:-${PERF_SINGLE_RCVTIMEO_MS:-${DEFAULT_SOCKET_TIMEOUT_MS}}}"
+export PERF_SINGLE_PUBSUB_RCVTIMEO_MS="${PERF_SINGLE_PUBSUB_RCVTIMEO_MS:-${PERF_SINGLE_RCVTIMEO_MS}}"
+for name in PERF_SINGLE_SNDTIMEO_MS PERF_SINGLE_RCVTIMEO_MS PERF_SINGLE_PUBSUB_RCVTIMEO_MS; do
+  value="${!name}"
+  if [[ ! "${value}" =~ ^0*[0-9]{1,10}$ ]] || ! (( 10#${value} >= 1 && 10#${value} <= 2147483647 )); then
+    echo "Error: ${name} must be a positive integer in milliseconds within the socket option range." >&2
+    exit 1
+  fi
+  printf -v "${name}" '%d' "$((10#${value}))"
+done
 if [[ -n "${MONITOR_HWM_BYTES}" ]]; then
   export PERF_MONITOR_HWM_BYTES="${MONITOR_HWM_BYTES}"
 fi
@@ -476,10 +490,6 @@ if [[ "${SMOKE}" -eq 0 ]]; then
   mkdir -p "${RESULTS_DIR}"
   cleanup_report_dir "${RESULTS_DIR}"
 fi
-prepare_core_runtime
-build_go_perf_binary
-START_SECONDS="$(date +%s)"
-TOTAL_TIME_ENABLED=1
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/zlink-go-single.XXXXXX")"
 METRICS_FILE="${TMP_DIR}/metrics.csv"
 CASES_FILE="${TMP_DIR}/cases.csv"
@@ -502,10 +512,7 @@ else
   IFS=',' read -r -a PATTERNS <<< "${PATTERN^^}"
 fi
 
-BASE_TRANSPORTS=(tcp tls ws wss inproc)
-if [[ "${PLATFORM}" != "windows" ]]; then
-  BASE_TRANSPORTS+=(ipc)
-fi
+BASE_TRANSPORTS=(tcp tls ws wss inproc ipc)
 if [[ -n "${TRANSPORTS}" ]]; then
   IFS=',' read -r -a REQUESTED_TRANSPORTS <<< "${TRANSPORTS,,}"
   SELECTED_TRANSPORTS=()
@@ -520,6 +527,10 @@ else
 fi
 
 PLAN=()
+runnable_indices=()
+case_status=()
+case_reason=()
+case_runs=()
 declare -A planned=()
 for pattern in "${PATTERNS[@]}"; do
   for transport in "${SELECTED_TRANSPORTS[@]}"; do
@@ -530,8 +541,16 @@ for pattern in "${PATTERNS[@]}"; do
       fi
       key="${pattern},${transport},$((10#${size}))"
       if [[ -z "${planned[${key}]:-}" ]]; then
+        index="${#PLAN[@]}"
         PLAN+=("${key}")
         planned[${key}]=1
+        if [[ "${PLATFORM}" == "windows" && "${transport}" == "ipc" ]]; then
+          case_status[index]="skip"
+          case_reason[index]="SKIP: Windows IPC"
+          case_runs[index]="${RUNS}"
+        else
+          runnable_indices+=("${index}")
+        fi
       fi
     done
   done
@@ -540,6 +559,14 @@ if (( ${#PLAN[@]} == 0 )); then
   echo "Error: the single benchmark plan is empty." >&2
   exit 1
 fi
+
+PERF_CORE_RUNTIME_PATH=""
+if (( ${#runnable_indices[@]} > 0 )); then
+  prepare_core_runtime
+  build_go_perf_binary
+fi
+START_SECONDS="$(date +%s)"
+TOTAL_TIME_ENABLED=1
 
 case_metrics() {
   local key="$1"
@@ -555,12 +582,9 @@ case_metrics() {
   ' "$3"
 }
 
-case_status=()
-case_reason=()
-case_runs=()
 previous_transport=""
 for ((run = 1; run <= RUNS; run++)); do
-  for index in "${!PLAN[@]}"; do
+  for index in "${runnable_indices[@]}"; do
     key="${PLAN[index]}"
     IFS=',' read -r pattern transport size <<< "${key}"
     if [[ -n "${previous_transport}" && "${previous_transport}" != "${transport}" ]]; then
@@ -644,14 +668,19 @@ if [[ "${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}" == "1" ]]; then
 fi
 selected_transports_csv="$(IFS=','; printf '%s' "${SELECTED_TRANSPORTS[*]}")"
 effective_patterns_csv="$(IFS=','; printf '%s' "${PATTERNS[*]}")"
+core_revision_args=()
+if [[ -n "${CORE_REVISION}" && "${CORE_REVISION}" != "unknown" ]]; then
+  core_revision_args=(--core-revision "${CORE_REVISION}")
+fi
 PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}" PERF_CORE_VERSION="${CORE_VERSION}" \
-  PERF_CORE_RUNTIME="${PERF_CORE_RUNTIME_PATH}" \
+  PERF_CORE_RUNTIME="${PERF_CORE_RUNTIME_PATH:-unknown}" \
   python3 "${PERF_REPORT_PY}" render-single \
     --metrics "${METRICS_FILE}" --cases "${CASES_FILE}" --socket-options "${SOCKET_OPTIONS_FILE}" \
     --report "${RESULTS_FILE}" --output "${OUTPUT_FILE}" --results-tag "${RESULTS_TAG}" \
     --lang go --patterns "${effective_patterns_csv}" --transports "${selected_transports_csv}" \
     --msg-sizes "${MSG_SIZES}" --runs "${RUNS}" --duration "${DURATION}" \
-    --sndtimeo-ms "${PERF_SINGLE_SNDTIMEO_MS:-200}" --rcvtimeo-ms "${PERF_SINGLE_RCVTIMEO_MS:-200}" \
+    --sndtimeo-ms "${PERF_SINGLE_SNDTIMEO_MS}" --rcvtimeo-ms "${PERF_SINGLE_RCVTIMEO_MS}" \
+    --timeout-seconds "${TIMEOUT_SECONDS}" --build-type Release "${core_revision_args[@]}" \
     --warmup-ms "${SINGLE_WARMUP_MS}" --batch "${BATCH}" --pin-cpu "${pin_cpu}" \
     --io-threads "${PERF_IO_THREADS:-1}" --fail-fast "${PERF_FAIL_FAST:-0}" \
     --elapsed-seconds "$(($(date +%s) - START_SECONDS))" "${socket_overrides[@]}"

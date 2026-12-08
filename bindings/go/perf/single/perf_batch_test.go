@@ -181,6 +181,40 @@ func TestReceiveTimeoutAppliesOnlyAfterActiveDeadline(t *testing.T) {
 	if waits != 4 {
 		t.Fatalf("batch performed %d receive waits, want 4", waits)
 	}
+
+	if err := options.SetReceiveTimeout(-1); err != nil {
+		t.Fatal(err)
+	}
+	window.end = perfcommon.MonotonicNowNs()
+	waits = 0
+	window.receiveBatch(2, options, finishTimeout, func() {
+		waits++
+		if got, err := options.ReceiveTimeout(); err != nil || got != finishTimeout {
+			t.Fatalf("post-deadline wait %d RCVTIMEO = %v, %v, want %v", waits, got, err, finishTimeout)
+		}
+	}, nil)
+	if waits != 2 {
+		t.Fatalf("post-deadline batch performed %d receive waits, want 2", waits)
+	}
+}
+
+func TestReadSocketTimeoutRejectsInvalidValues(t *testing.T) {
+	const name = "PERF_SINGLE_RCVTIMEO_MS"
+	for _, value := range []string{"0", "-1", "invalid", "2147483648"} {
+		t.Setenv(name, value)
+		if got, err := readSocketTimeout(name, perfcommon.BenchmarkSocketTimeout); err == nil {
+			t.Errorf("%s=%q returned %v with no usage error", name, value, got)
+		}
+	}
+
+	t.Setenv(name, "")
+	if got, err := readSocketTimeout(name, perfcommon.BenchmarkSocketTimeout); err != nil || got != perfcommon.BenchmarkSocketTimeout {
+		t.Fatalf("unset %s returned %v, %v, want %v", name, got, err, perfcommon.BenchmarkSocketTimeout)
+	}
+	t.Setenv(name, "001")
+	if got, err := readSocketTimeout(name, perfcommon.BenchmarkSocketTimeout); err != nil || got != time.Millisecond {
+		t.Fatalf("%s=001 returned %v, %v, want 1ms", name, got, err)
+	}
 }
 
 type orderedSubmission struct {
@@ -239,7 +273,9 @@ func TestRunReqRepCompletesMalformedRequestsAndCountsValidReplies(t *testing.T) 
 		SingleConfig: perfcommon.SingleConfig{
 			Pattern: "DEALER_ROUTER_REQREP", Transport: "inproc", MsgSize: 64, Duration: 200 * time.Millisecond,
 		},
-		batch: 2,
+		batch:          2,
+		sendTimeout:    perfcommon.BenchmarkSocketTimeout,
+		receiveTimeout: perfcommon.BenchmarkSocketTimeout,
 	}
 	ctx, err := perfcommon.NewSingleContext()
 	if err != nil {

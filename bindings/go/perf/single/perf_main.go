@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"zlink.systems/zlink/perf/internal/perfcommon"
 )
@@ -45,6 +46,8 @@ type benchmarkConfig struct {
 	manualOverride bool
 	sndHWM         uint64
 	rcvHWM         uint64
+	sendTimeout    time.Duration
+	receiveTimeout time.Duration
 }
 
 func main() {
@@ -61,7 +64,21 @@ func main() {
 	cfg := benchmarkConfig{
 		SingleConfig: perfcommon.LoadSingleConfig(*pattern, *transport, *msgSize, *duration),
 	}
-	var err error
+	sendTimeout, err := readSocketTimeout("PERF_SINGLE_SNDTIMEO_MS", perfcommon.BenchmarkSocketTimeout)
+	perfcommon.Must(err)
+	receiveTimeout, err := readSocketTimeout("PERF_SINGLE_RCVTIMEO_MS", perfcommon.BenchmarkSocketTimeout)
+	perfcommon.Must(err)
+	pubSubReceiveTimeout, err := readSocketTimeout("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", receiveTimeout)
+	perfcommon.Must(err)
+	cfg.sendTimeout = sendTimeout
+	cfg.receiveTimeout = receiveTimeout
+	if cfg.Pattern == "PUBSUB" {
+		cfg.receiveTimeout = pubSubReceiveTimeout
+	}
+	if runtime.GOOS == "windows" && cfg.Transport == "ipc" {
+		fmt.Printf("SKIP,%s,%s,%d,Windows IPC\n", cfg.Pattern, cfg.Transport, cfg.MsgSize)
+		return
+	}
 	cfg.batch, err = resolveBatch(cfg.Pattern, cfg.MsgSize, *batch)
 	perfcommon.Must(err)
 
@@ -105,6 +122,18 @@ func resolveBatch(pattern string, size int, override string) (int, error) {
 		batch = value
 	}
 	return batch, nil
+}
+
+func readSocketTimeout(name string, fallback time.Duration) (time.Duration, error) {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return fallback, nil
+	}
+	millis, err := strconv.ParseUint(raw, 10, 31)
+	if err != nil || millis == 0 {
+		return 0, fmt.Errorf("%s must be a positive integer in milliseconds within the socket option range", name)
+	}
+	return time.Duration(millis) * time.Millisecond, nil
 }
 
 func readHWM(name string, fallback uint64) uint64 {
