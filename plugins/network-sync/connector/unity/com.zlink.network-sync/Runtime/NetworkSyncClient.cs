@@ -183,7 +183,7 @@ namespace Zlink.NetworkSync
             var registration = codec as IZlinkStreamCodecRegistration;
             if (codec is not null && registration is not
                 ({ Codec: ZlinkStreamCodec.Protobuf, ContentType: "application/x-protobuf" } or
-                 { Codec: ZlinkStreamCodec.MessagePack, ContentType: "application/x-msgpack" }))
+                { Codec: ZlinkStreamCodec.MessagePack, ContentType: "application/x-msgpack" }))
                 throw new ArgumentException("Use the default JSON codec or a registered Protobuf or MessagePack payload codec.", nameof(connector));
 
             _connectionStateHandler = connector.OnConnectionStateChanged(OnConnectionStateChanged);
@@ -477,16 +477,16 @@ namespace Zlink.NetworkSync
 
             NetworkSyncInputV1<TWireInput, TWireAction> InputPacket<TWireInput, TWireAction>(
                 TWireInput wireInput, NetworkSyncAction<TWireAction>[] wireActions, string? contentType = null) => new()
-            {
-                MatchId = _matchId!,
-                Epoch = _epoch!.Value,
-                TargetTick = targetTick,
-                T1Us = sentAt,
-                LastSnapshotTick = FullSnapshotRequired ? null : _lastRestoredSnapshotTick,
-                Input = wireInput,
-                Actions = wireActions,
-                PayloadCodec = contentType,
-            };
+                {
+                    MatchId = _matchId!,
+                    Epoch = _epoch!.Value,
+                    TargetTick = targetTick,
+                    T1Us = sentAt,
+                    LastSnapshotTick = FullSnapshotRequired ? null : _lastRestoredSnapshotTick,
+                    Input = wireInput,
+                    Actions = wireActions,
+                    PayloadCodec = contentType,
+                };
         }
 
         private byte[] EncodeBinary<T>(IZlinkStreamConnector connector, T value)
