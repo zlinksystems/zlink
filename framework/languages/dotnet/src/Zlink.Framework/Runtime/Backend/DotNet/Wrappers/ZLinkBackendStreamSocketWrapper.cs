@@ -1,5 +1,6 @@
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Streams;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
@@ -110,6 +111,9 @@ internal sealed class ZLinkBackendStreamSocketWrapper : IZLinkBackendStreamSocke
             }
 
             var routingId = packet.RoutingId;
+            ZLinkStreamUnreliableMetadata? unreliable = packet.UdpInfo is { } udp
+                ? new ZLinkStreamUnreliableMetadata(udp.Channel, udp.BindingGeneration)
+                : null;
             var header = packet.Header is { } receivedHeader
                 ? Message.From(receivedHeader.AsReadOnlySpan())
                 : null;
@@ -126,7 +130,7 @@ internal sealed class ZLinkBackendStreamSocketWrapper : IZLinkBackendStreamSocke
                 throw;
             }
             packet.Dispose();
-            received = new ZLinkBackendStreamReceive(routingId, header, body);
+            received = new ZLinkBackendStreamReceive(routingId, header, body, unreliable);
             return true;
         }
         catch

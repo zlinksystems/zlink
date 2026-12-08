@@ -14,7 +14,7 @@ internal sealed partial class SocketKernel
         ref var nativeRoutingId = ref routingId.ToNativeRef(ref fallback);
         int rc;
         fixed (byte* bytes = body)
-            rc = NativeMethods.zlink_stream_send_unreliable(handle, ref nativeRoutingId,
+            rc = NativeMethods.zlink_stream_send_unreliable(handle, in nativeRoutingId,
                 channel, bindingGeneration, headerLength, bytes, (nuint)body.Length);
 
         GC.KeepAlive(context);
@@ -29,7 +29,7 @@ internal sealed partial class SocketKernel
         return true;
     }
 
-    internal bool ReceiveStreamPacket(StreamPacket result, RecvFlags flags)
+    internal unsafe bool ReceiveStreamPacket(StreamPacket result, RecvFlags flags)
     {
         ArgumentNullException.ThrowIfNull(result);
         using var call = _handle.ReserveReceive();
@@ -64,13 +64,24 @@ internal sealed partial class SocketKernel
             if (!routingId.HasValue)
                 throw new ZlinkRecvException(RecvResult.InternalError);
 
+            var info = new ZlinkStreamUdpMessageInfo
+            {
+                Size = (uint)sizeof(ZlinkStreamUdpMessageInfo),
+            };
+            rc = NativeMethods.zlink_stream_get_udp_message_info(in header, ref info);
+            if ((ConfigResult)rc != ConfigResult.Ok)
+                throw ZlinkException.CreateConfigException((ConfigResult)rc);
+            StreamUdpMessageInfo? udpInfo = info.Unreliable != 0
+                ? new StreamUdpMessageInfo(info.Sequence, info.BindingGeneration, info.Channel)
+                : null;
+
             var headerMessage = Message.MoveFromNative(ref header);
             Message? bodyMessage = null;
             try
             {
                 bodyMessage = Message.MoveFromNative(ref body);
                 result.CompleteReceive(routingId.Value, headerMessage,
-                    bodyMessage);
+                    bodyMessage, udpInfo);
             }
             catch
             {

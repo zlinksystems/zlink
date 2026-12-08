@@ -13,8 +13,7 @@ namespace zlink
 class udp_stream_peer_t
 {
   public:
-    static constexpr size_t max_unreliable_body =
-      zlink_udp::InlinePayloadBytes - zlink_udp::ChannelLayer::PrefixBytes;
+    static const size_t max_unreliable_body;
 
     int submit (uint8_t channel_, uint16_t generation_, uint16_t header_length_,
                 const void *body_, size_t size_)
@@ -45,7 +44,7 @@ class udp_stream_peer_t
   private:
     std::mutex _mutex;
     bool _connected = true;
-    zlink_udp::ChannelLayer _outgoing{zlink_udp::ChannelClockMilliseconds, 0};
+    zlink_udp::ChannelLayer _outgoing;
 };
 }
 

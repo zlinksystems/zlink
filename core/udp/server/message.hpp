@@ -12,6 +12,7 @@
 #include <chrono>
 
 namespace zlink_udp {
+static constexpr uint32_t MaxPayloadBytes = 65536;
 static const uint32_t MaxWireBytes = MaxPayloadBytes + static_cast<uint32_t>(ChannelLayer::PrefixBytes);
 static constexpr int BlockFragmentBytes = 1024;
 
@@ -95,6 +96,8 @@ YOJIMBO_MESSAGE_FACTORY_START(PayloadFactory, PayloadMessageCount);
 YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadMessageType, PayloadMessage);
 YOJIMBO_DECLARE_MESSAGE_TYPE(PayloadBlockMessageType, PayloadBlockMessage);
 YOJIMBO_MESSAGE_FACTORY_FINISH();
+// Leave room for the message, connection and reliable headers in a 1200-byte packet.
+static constexpr size_t InlinePayloadBytes = 900;
 inline int PayloadType(int channel, size_t size) {
     if (size > MaxPayloadBytes) return -1;
     if (channel != 0 && size > InlinePayloadBytes) return -1;

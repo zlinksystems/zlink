@@ -75,6 +75,9 @@ int set_socket_error (const boost::system::error_code &error_)
 
 namespace zlink
 {
+const size_t udp_stream_peer_t::max_unreliable_body =
+  zlink_udp::InlinePayloadBytes - zlink_udp::ChannelLayer::PrefixBytes;
+
 class udp_stream_engine_t final : public i_engine
 {
   public:
@@ -258,7 +261,7 @@ class udp_stream_engine_t final : public i_engine
     msg_t _pending_in;
     msg_t _pending_out;
     bool _pipe_drained = false;
-    zlink_udp::ChannelLayer _incoming{zlink_udp::ChannelClockMilliseconds};
+    zlink_udp::ChannelLayer _incoming;
 };
 
 asio_udp_listener_t::asio_udp_listener_t (io_thread_t *io_thread_,
