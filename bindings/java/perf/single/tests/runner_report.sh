@@ -33,6 +33,22 @@ fi
 exec "${PERF_TEST_PYTHON}" "$@"
 PYTHON
 
+export PERF_TEST_UNAME="$(command -v uname)" PERF_TEST_TIMEOUTS="${scratch}/timeouts"
+cat > "${scratch}/bin/uname" <<'UNAME'
+#!/usr/bin/env bash
+if [[ "${PERF_TEST_PLATFORM:-}" == windows && "${1:-}" == -s ]]; then
+  printf 'MINGW64_NT\n'
+  exit 0
+fi
+exec "${PERF_TEST_UNAME}" "$@"
+UNAME
+cat > "${scratch}/bin/timeout" <<'TIMEOUT'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >> "${PERF_TEST_TIMEOUTS}"
+shift
+exec "$@"
+TIMEOUT
+
 export PERF_TEST_CASES="${scratch}/cases"
 cat > "${launcher}" <<'LAUNCHER'
 #!/usr/bin/env bash
@@ -71,11 +87,12 @@ for metric in throughput bandwidth latency latency_p95 latency_p99; do
   printf 'RESULT,current,%s,%s,%s,%s,1\n' "${pattern}" "${transport}" "${size}" "${metric}"
 done
 LAUNCHER
-chmod +x "${scratch}/jdk/bin/java" "${scratch}/bin/python3" "${launcher}"
+chmod +x "${scratch}/jdk/bin/java" "${scratch}/bin/"{python3,uname,timeout} "${launcher}"
 
 export JAVA_HOME="${scratch}/jdk" PATH="${scratch}/bin:${PATH}" PYTHONDONTWRITEBYTECODE=1
 export ZLINK_CORE_SOURCE=release ZLINK_CORE_RELEASE_VERSION="${core_version}" ZLINK_CORE_PACKAGE_PREFIX="${prefix}"
 unset PERF_SINGLE_BATCH PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES PERF_SINGLE_RCVTIMEO_MS PERF_SINGLE_PUBSUB_RCVTIMEO_MS
+unset PERF_SINGLE_SNDTIMEO_MS PERF_SINGLE_TIMEOUT_SECONDS
 export PERF_FAIL_FAST=0 PERF_TASKSET=0 PERF_TRANSPORT_TRANSITION_MS=3000
 
 run_report() {
@@ -83,6 +100,7 @@ run_report() {
   shift 2
   : > "${PERF_TEST_SLEEPS}"
   : > "${PERF_TEST_CASES}"
+  : > "${PERF_TEST_TIMEOUTS}"
   bash "${runner}" --reuse-build --build-dir "${scratch}/build" \
     --results-dir "${scratch}/${name}" --duration 1 "$@" > "${scratch}/stdout" 2> "${scratch}/stderr" || status=$?
   if [[ "${status}" != "${expected_status}" ]]; then
@@ -116,9 +134,16 @@ assert_line '- status: complete'
 assert_line '- expected_result_lines: 70'
 assert_line '- actual_result_lines: 70'
 assert_line '- batch: §1.1.3'
+assert_line '- timeout_seconds: 30'
+assert_line 'META,build,Release'
+assert_line 'META,core_revision,unknown'
 assert_line '## Socket Options' "${scratch}/sockets"
 assert_line '| Pattern | Transport | Size(B) | Run | Role | SNDHWM | RCVHWM | Batch |' "${scratch}/sockets"
-assert_line '- warmup_ms: 1000'
+warmup_source="${test_dir}/../Zlink.BindingBench/src/main/java/systems/zlink/perf/single/PerfSingleBatch.java"
+java_warmup_ms="$(sed -nE 's/^[[:space:]]*static final long SINGLE_WARMUP_MS = ([0-9_]+);$/\1/p' "${warmup_source}" | tr -d '_')"
+test -n "${java_warmup_ms}"
+assert_line "- warmup_ms: ${java_warmup_ms}"
+diff -u <(printf '30s\n') <(sort -u "${PERF_TEST_TIMEOUTS}")
 assert_line 'PAIR,inproc,65536,,,,' "${PERF_TEST_CASES}"
 assert_line 'DEALER_ROUTER_REQREP,inproc,65536,,,,' "${PERF_TEST_CASES}"
 assert_line '| PAIR | inproc | 65536 | 1 | sender | 0 | 0 | 17 |' "${scratch}/sockets"
@@ -132,19 +157,27 @@ diff -u "${PERF_TEST_SLEEPS}" <(sed -n 's/^    \[transport cooldown \([0-9]*\)ms
 
 PERF_SINGLE_BATCH=31 PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 PERF_TEST_SNDHWM=7 \
   PERF_SINGLE_RCVTIMEO_MS=23 PERF_SINGLE_PUBSUB_RCVTIMEO_MS=37 \
-  run_report env_override 0 --pattern PUBSUB --transports tcp --msg-sizes 64 --send-hwm 7
+  run_report env_override 0 --pattern 'pair, pubsub' --transports tcp --msg-sizes 64 --send-hwm 7 --duration 3
+assert_line 'PAIR,tcp,64,31,,,7' "${PERF_TEST_CASES}"
 assert_line 'PUBSUB,tcp,64,31,,,7' "${PERF_TEST_CASES}"
 assert_line '- batch: 31'
 assert_line '- rcvtimeo_ms: 37'
 assert_line '- sndhwm: 7'
+assert_line '- timeout_seconds: 33'
+diff -u <(printf '33s\n33s\n') "${PERF_TEST_TIMEOUTS}"
 assert_line '- diagnostic: manual socket overrides allowed' "${scratch}/sockets"
 assert_line '| PUBSUB | tcp | 64 | 1 | sender | 7 | 0 | 17 |' "${scratch}/sockets"
 
-PERF_SINGLE_BATCH=31 PERF_SINGLE_PUBSUB_RCVTIMEO_MS=37 \
+printf '{\n  "version": "%s",\n  "source": {\n    "revision": "abc123"\n  }\n}\n' "${core_version}" \
+  > "${prefix}/share/zlink/core-package-provenance.json"
+PERF_SINGLE_BATCH=31 PERF_SINGLE_PUBSUB_RCVTIMEO_MS=37 PERF_SINGLE_TIMEOUT_SECONDS=4 \
   run_report cli_override 0 --pattern PUBSUB --transports wss,inproc --msg-sizes 64 --batch 11 --rcvtimeo 13
 assert_line 'PUBSUB,wss,64,31,11,13,' "${PERF_TEST_CASES}"
 assert_line '- batch: 11'
 assert_line '- rcvtimeo_ms: 13'
+assert_line '- timeout_seconds: 4'
+assert_line 'META,core_revision,abc123'
+diff -u <(printf '4s\n4s\n') "${PERF_TEST_TIMEOUTS}"
 diff -u <(printf '30000\n') "${PERF_TEST_SLEEPS}"
 assert_line '    [transport cooldown 30000ms]' "${scratch}/stdout"
 
@@ -177,8 +210,28 @@ diff -u /dev/null "${PERF_TEST_SLEEPS}"
 PERF_TEST_SKIP=1 run_report skipped 1 --pattern PAIR --transports tcp --msg-sizes 64
 assert_line '- PAIR current tcp 64B: skip'
 
-PERF_TEST_MISSING_RECEIVER=1 run_report missing_role 2 --pattern PAIR --transports tcp --msg-sizes 64
-grep -Fq 'missing SOCKET_OPTIONS for PAIR,tcp,64, run 1, receiver' "${scratch}/stderr"
+PERF_TEST_PLATFORM=windows run_report windows_ipc 1 --pattern PAIR --transports ipc --msg-sizes 64
+assert_line '      SKIP PAIR ipc 64B (Windows IPC)' "${scratch}/stdout"
+assert_line '- PAIR current ipc 64B: windows_ipc'
+diff -u /dev/null "${PERF_TEST_CASES}"
 
-PERF_TEST_SNDHWM=7 run_report invalid_hwm 2 --pattern PAIR --transports wss --msg-sizes 65536
-grep -Fq 'nonzero HWM' "${scratch}/stderr"
+PERF_TEST_MISSING_RECEIVER=1 run_report missing_role 1 --pattern PAIR --transports tcp --msg-sizes 64
+assert_line '- PAIR current tcp 64B: missing SOCKET_OPTIONS for run 1, receiver'
+assert_line '- status: partial'
+assert_line '- actual_result_lines: 0'
+
+PERF_TEST_SNDHWM=7 run_report invalid_hwm 1 --pattern PAIR --transports wss --msg-sizes 65536
+assert_line '- PAIR current wss 65536B: run 1, sender: nonzero HWM (SNDHWM=7, RCVHWM=0)'
+assert_line '- status: partial'
+
+PERF_TEST_SNDHWM=invalid run_report malformed_hwm 2 --pattern PAIR --transports tcp --msg-sizes 64
+grep -Fq 'SNDHWM and RCVHWM must be integers' "${scratch}/stderr"
+
+for timeout_option in --sndtimeo --rcvtimeo; do
+  status=0
+  bash "${runner}" --reuse-build --build-dir "${scratch}/build" --results-dir "${scratch}/invalid_timeout" \
+    --pattern PAIR --transports tcp --msg-sizes 64 "${timeout_option}" 0 \
+    > "${scratch}/stdout" 2> "${scratch}/stderr" || status=$?
+  test "${status}" = 1
+  grep -Fq 'must be >= 1' "${scratch}/stderr"
+done

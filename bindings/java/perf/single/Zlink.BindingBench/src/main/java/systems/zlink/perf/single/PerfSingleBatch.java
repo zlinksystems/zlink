@@ -146,7 +146,7 @@ final class PerfSingleBatch {
     Duration receiveWaitTimeout() {
         // A wait begun before the active deadline stays unbounded in the
         // benchmark. The runner's case timeout handles a stalled process.
-        if (phase != PerfUtil.PHASE_ACTIVE || finishTimeoutNanos < 0) {
+        if (phase != PerfUtil.PHASE_ACTIVE) {
             return WAIT_FOREVER;
         }
         long elapsed = PerfUtil.nowNs() - deadline;

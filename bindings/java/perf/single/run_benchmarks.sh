@@ -68,12 +68,14 @@ REUSE_BUILD=0
 CLEAN_BUILD=0
 IO_THREADS="${PERF_IO_THREADS:-}"
 socket_args=()
-SNDTIMEO_MS="${PERF_SINGLE_SNDTIMEO_MS:-200}"
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2.
+readonly SINGLE_SOCKET_TIMEOUT_MS=200
+SNDTIMEO_MS="${PERF_SINGLE_SNDTIMEO_MS:-${SINGLE_SOCKET_TIMEOUT_MS}}"
 RCVTIMEO_OPTION=""
 # Keep in sync with PerfSingleBatch.SINGLE_WARMUP_MS (§1.1.3).
 readonly SINGLE_WARMUP_MS=1000
-# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS.
 TRANSPORT_TRANSITION_MS="${PERF_TRANSPORT_TRANSITION_MS:-3000}"
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS.
 readonly SINGLE_WS_TO_INPROC_COOLDOWN_MS=30000
 
 usage() {
@@ -138,7 +140,7 @@ while [[ $# -gt 0 ]]; do
       socket_args+=("$1" "${2:?$1 requires a value}")
       shift
       ;;
-    --sndtimeo|--send-timeout-ms) SNDTIMEO_MS="${2:-}"; shift ;;
+    --sndtimeo|--send-timeout-ms) SNDTIMEO_MS="${2:?$1 requires a value}"; shift ;;
     --rcvtimeo|--recv-timeout-ms) RCVTIMEO_OPTION="${2:?$1 requires a value}"; shift ;;
     --results-dir) RESULTS_ROOT="${2:-}"; shift ;;
     --results-tag) RESULTS_TAG="${2:-}"; shift ;;
@@ -172,6 +174,10 @@ print("process_exit_nonzero")
 PY
 }
 
+trim_csv() {
+  printf '%s' "$1" | awk -F',' '{for (i=1; i<=NF; ++i) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i); printf "%s%s", (i>1?",":""), $i}}'
+}
+
 for numeric_opt in RUNS DURATION; do
   value="${!numeric_opt}"
   if [[ ! "${value}" =~ ^[0-9]+$ || ! "${value}" =~ [1-9] ]]; then
@@ -181,6 +187,7 @@ for numeric_opt in RUNS DURATION; do
   printf -v "${numeric_opt}" '%d' "$((10#${value}))"
 done
 
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
 TIMEOUT_SECONDS="$((DURATION * 6 + 15))"
 if (( TIMEOUT_SECONDS < 30 )); then
   TIMEOUT_SECONDS=30
@@ -191,18 +198,29 @@ if [[ ! "${TIMEOUT_SECONDS}" =~ ^[0-9]+$ || ! "${TIMEOUT_SECONDS}" =~ [1-9] ]]; 
   exit 1
 fi
 
-RCVTIMEO_MS="${RCVTIMEO_OPTION:-${PERF_SINGLE_RCVTIMEO_MS:-200}}"
+RCVTIMEO_MS="${RCVTIMEO_OPTION:-${PERF_SINGLE_RCVTIMEO_MS:-${SINGLE_SOCKET_TIMEOUT_MS}}}"
 PUBSUB_RCVTIMEO_MS="${RCVTIMEO_OPTION:-${PERF_SINGLE_PUBSUB_RCVTIMEO_MS:-${RCVTIMEO_MS}}}"
-for numeric_opt in SNDTIMEO_MS RCVTIMEO_MS TRANSPORT_TRANSITION_MS; do
-  value="${!numeric_opt}"
-  if [[ -n "${value}" && ! "${value}" =~ ^[0-9]+$ ]]; then
-    echo "${numeric_opt,,} must be >= 0" >&2
-    exit 1
-  fi
-done
 
 if [[ "${PATTERN}" == "ALL" ]]; then
   PATTERN="PAIR,PUBSUB,DEALER_DEALER,DEALER_ROUTER,DEALER_ROUTER_REQREP,ROUTER_ROUTER,ROUTER_ROUTER_REQREP"
+fi
+PATTERN="$(trim_csv "${PATTERN}" | tr '[:lower:]' '[:upper:]')"
+report_rcvtimeo_ms="${RCVTIMEO_MS}"
+timeout_options=(SNDTIMEO_MS RCVTIMEO_MS)
+if [[ ",${PATTERN}," == *,PUBSUB,* ]]; then
+  timeout_options+=(PUBSUB_RCVTIMEO_MS)
+  report_rcvtimeo_ms="${PUBSUB_RCVTIMEO_MS}"
+fi
+for numeric_opt in "${timeout_options[@]}"; do
+  value="${!numeric_opt}"
+  if [[ ! "${value}" =~ ^[0-9]+$ || ! "${value}" =~ [1-9] ]]; then
+    echo "${numeric_opt,,} must be >= 1" >&2
+    exit 1
+  fi
+done
+if [[ ! "${TRANSPORT_TRANSITION_MS}" =~ ^[0-9]+$ ]]; then
+  echo "transport_transition_ms must be >= 0" >&2
+  exit 1
 fi
 
 detect_platform() {
@@ -230,10 +248,6 @@ items = [item.strip() for item in sys.argv[1].split(",") if item.strip()]
 allowed = {"tcp", "tls", "ws", "wss", "inproc", "ipc"}
 print(",".join(item for item in items if item in allowed))
 PY
-}
-
-trim_csv() {
-  printf '%s' "$1" | awk -F',' '{for (i=1; i<=NF; ++i) {gsub(/^[[:space:]]+|[[:space:]]+$/, "", $i); printf "%s%s", (i>1?",":""), $i}}'
 }
 
 prune_reports() {
@@ -354,7 +368,6 @@ if command -v timeout >/dev/null 2>&1; then
   runner_cmd=("timeout" "${TIMEOUT_SECONDS}s" "${runner_cmd[@]}")
 fi
 
-PATTERN="$(trim_csv "${PATTERN}" | tr '[:lower:]' '[:upper:]')"
 MSG_SIZES="$(trim_csv "${MSG_SIZES}")"
 TRANSPORTS="$(filter_transports "${TRANSPORTS:-$(default_transports)}")"
 IFS=',' read -r -a patterns <<< "${PATTERN}"
@@ -370,6 +383,11 @@ for pattern in "${patterns[@]}"; do
       echo "    Testing ${transport}:"
     fi
     for size in "${msg_sizes[@]}"; do
+      if [[ "${platform}" == windows && "${transport}" == ipc ]]; then
+        printf '%s,%s,%s,skip,windows_ipc\n' "${pattern}" "${transport}" "${size}" >> "${tmp_cases}"
+        printf '      SKIP %s %s %sB (Windows IPC)\n' "${pattern}" "${transport}" "${size}"
+        continue
+      fi
       if (( stopped )); then
         printf '%s,%s,%s,fail,fail_fast\n' "${pattern}" "${transport}" "${size}" >> "${tmp_cases}"
         continue
@@ -461,15 +479,12 @@ for pattern in "${patterns[@]}"; do
   done
 done
 
-report_rcvtimeo_ms="${RCVTIMEO_MS}"
-if [[ "${PATTERN}" == PUBSUB ]]; then
-  report_rcvtimeo_ms="${PUBSUB_RCVTIMEO_MS}"
-fi
 report_args=(
   --metrics "${tmp_metrics}" --cases "${tmp_cases}" --socket-options "${tmp_socket_options}"
   --report "${report}" --lang java --patterns "${PATTERN}" --transports "${TRANSPORTS}"
   --msg-sizes "${MSG_SIZES}" --runs "${RUNS}" --duration "${DURATION}"
   --sndtimeo-ms "${SNDTIMEO_MS}" --rcvtimeo-ms "${report_rcvtimeo_ms}" --warmup-ms "${SINGLE_WARMUP_MS}"
+  --timeout-seconds "${TIMEOUT_SECONDS}" --build-type Release
   --output "${OUTPUT_PATH}" --results-tag "${RESULTS_TAG}" --fail-fast "${fail_fast}"
   --pin-cpu "${PIN_CPU}" --io-threads "${IO_THREADS}" --batch "${BATCH_OPTION:-${PERF_SINGLE_BATCH:-}}"
   "--hwm=${PERF_SINGLE_HWM:-}" "--send-hwm=${PERF_SINGLE_SNDHWM:-}" "--recv-hwm=${PERF_SINGLE_RCVHWM:-}"
@@ -480,6 +495,25 @@ for ((i=0; i<${#socket_args[@]}; i+=2)); do
 done
 if [[ "${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}" == "1" ]]; then
   report_args+=(--allow-manual-socket-overrides)
+fi
+
+if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
+  core_revision="$(python3 - "${core_manifest}" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as manifest:
+        revision = json.load(manifest).get("source", {}).get("revision")
+except (AttributeError, OSError, ValueError):
+    revision = None
+if isinstance(revision, str) and revision.strip() != "unknown":
+    print(revision.strip())
+PY
+)"
+  if [[ -n "${core_revision}" ]]; then
+    report_args+=(--core-revision "${core_revision}")
+  fi
 fi
 
 report_status=0

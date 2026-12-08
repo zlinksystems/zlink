@@ -52,6 +52,24 @@ class PerfArgsRegressionTest {
     }
 
     @Test
+    void singleSocketTimeoutsMustBePositive() {
+        for (String option : List.of("--sndtimeo", "--rcvtimeo")) {
+            for (String value : List.of("0", "-1")) {
+                var failure = assertThrows(IllegalArgumentException.class,
+                    () -> PerfUtil.parseSingleArgs(new String[] {
+                        "PAIR", "tcp", "64", option, value
+                    }));
+                assertTrue(failure.getMessage().contains("must be >= 1 ms"));
+            }
+        }
+        var config = PerfUtil.parseSingleArgs(new String[] {
+            "PAIR", "tcp", "64", "--sndtimeo", "1", "--rcvtimeo", "1"
+        });
+        assertEquals(1, config.sendTimeoutMs());
+        assertEquals(1, config.recvTimeoutMs());
+    }
+
+    @Test
     void singleBatchDefaultsFollowPolicy() {
         int[] sizes = {64, 256, 1024, 4096, 16384, 65536};
         int[] oneWay = {1024, 1024, 1024, 1024, 256, 64};

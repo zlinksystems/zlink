@@ -124,13 +124,15 @@ Both REQREP patterns accept only the payload sizes listed in
 `--batch N` takes priority over `PERF_SINGLE_BATCH`. Explicit batch or I/O
 thread settings and `--part-count 1` are diagnostic settings.
 
-The receive timeout bounds batch finish after the active deadline, including
-request receives and reply completion in REQREP. Receives during the active
-window wait indefinitely. The runner's case timeout bounds a stalled case.
-Requests use Core's default 5,000 ms timeout.
+Send and receive timeouts must be at least 1 ms. The receive timeout bounds
+batch finish after the active deadline, including request receives and reply
+completion in REQREP. Receives during the active window wait indefinitely.
+The runner's case timeout bounds a stalled case.
+Requests use [Core's default request timeout][core-request-timeout].
 For PUBSUB, an explicit `--rcvtimeo N` takes priority over
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`, which takes priority over the general receive
-timeout. The `PERF_TRANSPORT_TRANSITION_MS` row in
+timeout. When the plan includes PUBSUB, the report displays its effective
+receive timeout. The `PERF_TRANSPORT_TRANSITION_MS` row in
 [the single test policy §7.1][single-timeout-policy] sets the minimum wait
 from `ws` or `wss` to `inproc`. Setting the variable to 0 disables the wait
 for other transitions.
@@ -148,6 +150,7 @@ batch size for each case and run in the report's `Socket Options` section.
 
 [single-batch-policy]: ../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창
 [single-timeout-policy]: ../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout
+[core-request-timeout]: ../../../core/doc/spec/core/socket/README.en.md#request-and-reply
 
 ## Smoke
 

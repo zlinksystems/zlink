@@ -10,6 +10,8 @@ import java.util.Map;
 final class PerfArgs {
     /** Single perf context I/O threads (PERF_SINGLE_TEST_POLICY.md: default 1 for every language). */
     private static final int SINGLE_DEFAULT_IO_THREADS = 1;
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2 (SNDTIMEO and RCVTIMEO).
+    private static final int SINGLE_DEFAULT_SOCKET_TIMEOUT_MS = 200;
     // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (one-way byte budget).
     private static final int SINGLE_BATCH_BYTE_BUDGET = 4 * 1024 * 1024;
     // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (one-way batch maximum).
@@ -39,7 +41,7 @@ final class PerfArgs {
         int buffer = 0;
         Integer sendBuffer = null;
         Integer recvBuffer = null;
-        int sendTimeoutMs = intEnv("PERF_SINGLE_SNDTIMEO_MS", 200);
+        int sendTimeoutMs = intEnv("PERF_SINGLE_SNDTIMEO_MS", SINGLE_DEFAULT_SOCKET_TIMEOUT_MS);
         Integer recvTimeoutMs = null;
         Integer batchSize = null;
         String monitorHwmBytes = null;
@@ -70,10 +72,13 @@ final class PerfArgs {
             throw new IllegalArgumentException("--io-threads and PERF_IO_THREADS must be >= 1");
         }
         if (recvTimeoutMs == null) {
-            recvTimeoutMs = intEnv("PERF_SINGLE_RCVTIMEO_MS", 200);
+            recvTimeoutMs = intEnv("PERF_SINGLE_RCVTIMEO_MS", SINGLE_DEFAULT_SOCKET_TIMEOUT_MS);
             if ("PUBSUB".equals(pattern)) {
                 recvTimeoutMs = intEnv("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", recvTimeoutMs);
             }
+        }
+        if (sendTimeoutMs < 1 || recvTimeoutMs < 1) {
+            throw new IllegalArgumentException("single SNDTIMEO and RCVTIMEO must be >= 1 ms");
         }
         long effectiveSendHwm = sendHwm == null ? unsignedLongEnv("PERF_SINGLE_SNDHWM", hwm) : sendHwm;
         long effectiveRecvHwm = recvHwm == null ? unsignedLongEnv("PERF_SINGLE_RCVHWM", hwm) : recvHwm;
