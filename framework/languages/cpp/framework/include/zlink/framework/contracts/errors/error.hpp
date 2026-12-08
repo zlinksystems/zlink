@@ -160,7 +160,7 @@ inline framework_exception_t detail_make_boundary_exception (detail::boundary_er
 {
     const auto kind =
       state == detail::boundary_error_t::timed_out  ? framework_error_kind_t::deadline_exceeded
-      : state == detail::boundary_error_t::message_size ? framework_error_kind_t::protocol_error
+      : state == detail::boundary_error_t::message_size ? framework_error_kind_t::invalid_operation
       : state == detail::boundary_error_t::shutdown ? framework_error_kind_t::shutting_down
       : state == detail::boundary_error_t::disconnected || state == detail::boundary_error_t::closed
           || state == detail::boundary_error_t::stale_generation

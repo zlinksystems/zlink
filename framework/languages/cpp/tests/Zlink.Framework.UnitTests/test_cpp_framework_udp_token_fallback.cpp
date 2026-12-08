@@ -88,7 +88,8 @@ class udp_relay_t
 class session_t final : public packet_stream_session_t
 {
   public:
-    std::atomic_bool size_error{false};
+    std::atomic_bool session_size_error{false};
+    std::atomic_bool bound_session_size_error{false};
 
     task_t<void> on_connected (stream_t &) override { co_return; }
     task_t<void> on_disconnected (stream_t &) override { co_return; }
@@ -106,13 +107,28 @@ class session_t final : public packet_stream_session_t
               node_rid_t::from_string ("node"), "player", "token-actor", 1);
             co_await stream.actors ().bind (actor).async ();
         }
-        if (context.packet_name == "Oversize") {
+        const bool bound = context.packet_name == "BoundOversize";
+        if (context.packet_name == "Oversize" || bound) {
+            const auto payload = message_t::from (std::string (2048, 'x'));
+            auto submission =
+              bound ? stream.actors ().find ("token-actor").value ().bound_session ()
+                        .send (payload).unreliable (3).async ()
+                    : stream.write_packet (payload).packet_name ("OversizePush")
+                        .unreliable (3).async ();
             try {
-                co_await stream.write_packet (message_t::from (std::string (2048, 'x')))
-                  .packet_name ("OversizePush").unreliable (3).async ();
+                co_await submission;
             }
             catch (const framework_exception_t &error) {
-                size_error = error.code () == std::errc::message_size;
+                const auto result = std::move (submission).result ();
+                const bool valid =
+                  !result && result.error_kind () == framework_error_kind_t::invalid_operation
+                  && error.code () == std::errc::message_size;
+                (bound ? bound_session_size_error : session_size_error) = valid;
+                if (!valid)
+                    std::cerr << context.packet_name
+                              << " must report invalid_operation with message_size, got kind "
+                              << static_cast<int> (error.kind ()) << " and cause " << error.code ()
+                              << '\n';
             }
         }
         co_await stream.reply_packet (message_t::from (std::string ("ok"))).async ();
@@ -324,9 +340,13 @@ try {
             reliable.close ();
         require (udp_request (*udp, runtime, auth_packet, 1, json) == stream_message_kind_t::response,
                  "UDP authentication must accept an unspent token");
-        require (udp_request (*udp, runtime, "Oversize", 3, "{}") == stream_message_kind_t::response
-                   && session.size_error,
-                 "oversize UDP submission must report message_size without closing the session");
+        require (udp_request (*udp, runtime, "Oversize", 3, "{}") == stream_message_kind_t::response,
+                 "oversize UDP session submission must leave the session open");
+        require (udp_request (*udp, runtime, "BoundOversize", 5, "{}")
+                   == stream_message_kind_t::response,
+                 "oversize UDP bound session submission must leave the session open");
+        require (session.session_size_error && session.bound_session_size_error,
+                 "both UDP submissions must report invalid_operation with message_size");
         verify_udp_drops (*udp, runtime, metrics);
         if (!close_loser) {
             require (udp_request (*udp, runtime, "Barrier", 2, "{}")
