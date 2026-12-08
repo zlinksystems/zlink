@@ -20,6 +20,24 @@ struct i_engine;
 struct address_t;
 class zmp_decoder_t;
 
+#ifdef ZLINK_BUILD_TESTS
+enum accepted_progress_test_stage_t
+{
+    accepted_progress_test_disabled,
+    accepted_progress_test_hello_before_acquire,
+    accepted_progress_test_hello_after_acquire,
+    accepted_progress_test_ready_before_release,
+    accepted_progress_test_ready_after_release
+};
+
+// The hook runs on the accepted session's I/O thread.
+typedef void (*accepted_progress_test_hook_fn) (accepted_progress_test_stage_t,
+                                                socket_base_t *);
+void test_set_accepted_progress_hook (accepted_progress_test_hook_fn hook_);
+void invoke_accepted_progress_test_hook (accepted_progress_test_stage_t stage_,
+                                         socket_base_t *socket_);
+#endif
+
 class session_base_t : public own_t, public io_object_t, public i_pipe_events
 {
 #ifdef ZLINK_BUILD_TESTS
