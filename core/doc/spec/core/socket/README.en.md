@@ -899,6 +899,7 @@ Binds the socket to a local endpoint. The endpoint string uses the format
 - `ws://interface:port` (WebSocket)
 - `wss://interface:port` (WebSocket over TLS; only in `ZLINK_HAVE_WSS` builds)
 - `tls://interface:port` (TLS-encrypted TCP; only in `ZLINK_HAVE_TLS` builds)
+- `udp://interface:port` (connect-token UDP; STREAM PACKET-mode bind only, only in `ZLINK_HAVE_UDP` builds, [STREAM §4.1](08-stream.en.md#41-udp-endpoint-and-unreliable-send))
 
 First parse the address portion of an IP-based bind address as a numeric IP
 address. If it parses, use that address without looking up a NIC address or
