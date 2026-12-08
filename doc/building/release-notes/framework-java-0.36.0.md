@@ -2,7 +2,7 @@
 
 # ZLink Java·Kotlin Framework 0.36.0 Release Notes
 
-Framework 0.36.0 uses the Java binding 1.27.0 and Core 1.27.0.
+Framework 0.36.0 uses the Java binding 1.29.0 and Core 1.29.0.
 
 ## Distribution
 
@@ -34,4 +34,4 @@ The release tag is [`framework-java/v0.36.0`](https://github.com/zlink-systems/z
 ## Behavior Change Candidates
 
 - No confirmed public API breaking change was identified. #6607 tries the issuer in this order: `ZLINK_UDP_NATIVE_DIR`, JAR resource, then `java.library.path`. Configurations with different native issuers in both the JAR and `java.library.path` should check compatibility.
-- #6620 removes the send reservation gate in the Java binding and preserves the exception type for a multipart send on a closed socket. The repository pin is 1.27.0; whether that published binding package contains this change and whether users see an error difference are not confirmed.
+- #6620 removes the send reservation gate in the Java binding and preserves the exception type for a multipart send on a closed socket. The pinned Java binding 1.29.0 includes this change; other user-visible error differences have not been confirmed.
