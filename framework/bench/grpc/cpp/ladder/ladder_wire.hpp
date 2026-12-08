@@ -5,6 +5,7 @@
 #include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/wire_format_lite.h>
 #include "ablation_ladder.hpp"
+#include "../common/binding_wire.hpp"
 #include "runtime/dispatch/application_job_queue_capacity.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
@@ -21,14 +22,6 @@ namespace fw = zlink::framework;
 namespace protocol = fw::runtime::protocol;
 namespace messaging = fw::runtime::messaging;
 using payload_t = zlink::framework::bench::withgrpc::BenchPayload;
-
-inline std::string encode_bench_payload (const payload_t &payload)
-{
-    std::string encoded;
-    if (!payload.SerializeToString (&encoded))
-        throw std::runtime_error ("cannot serialize BenchPayload");
-    return encoded;
-}
 
 inline zlink::message_t message (std::span<const std::uint8_t> bytes)
 {
@@ -124,7 +117,7 @@ class encoder_t
         stamp_payload (value.mutable_body ()->data (), size, run, phase, seq);
         body = _level >= 4
           ? fw::detail::encoded_payload_to_raw (_serializer.serialize (value))
-          : message (encode_bench_payload (value));
+          : zlink_cpp_bench::encode_bench_payload_message (value);
         if (_level >= 0 && _level < 2)
             return {message (request_envelope ()), std::move (body)};
         auto header = messaging::client_call_codec_t{}.create_envelope (
@@ -279,9 +272,7 @@ inline void raw_reply (zlink::received_t &received, const payload_t &payload)
       std::span<const char> (envelope, std::strlen (envelope))));
     payload_t reply;
     reply.set_body (payload.body ());
-    const std::string encoded = encode_bench_payload (reply);
-    zlink::message_t echo = zlink::message_t::from (
-      std::as_bytes (std::span<const char> (encoded.data (), encoded.size ())));
+    zlink::message_t echo = zlink_cpp_bench::encode_bench_payload_message (reply);
     // Only canonical service-wire peers get the service reply; L0/L1/L2 clients
     // read the raw two-part reply and do not inspect its header.
     if (!has_service_wire_magic (received.parts ()[0])) {
