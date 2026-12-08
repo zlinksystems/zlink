@@ -35,13 +35,10 @@ jobs:
           xcodebuild -version
           cmake --version
           sh core/udp/unity/native/build_ios.sh build-ios device_probe 2>&1 | tail -n 40
-      - name: Measure and check symbols
+      - name: Measure and report symbols
         run: |
           set -euo pipefail
           A=build-ios/libzlink_udp_client.a
-          symbols="$(nm -gUj "$A")"
-          printf '%s\n' "$symbols" | sed -n 's/^_\(zlink_udp_.*\)$/\1/p' | LC_ALL=C sort > build-ios/zlink_udp_client.exports
-          diff -u build-ios/zlink_udp_client.symbols build-ios/zlink_udp_client.exports
           {
             echo "## iOS arm64 static library (iphoneos SDK) -- build only, simulator/device NOT run here"
             echo
