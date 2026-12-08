@@ -29,8 +29,6 @@ class connect_token_verification_t
            const std::shared_ptr<monitoring_runtime_state_t> &monitoring,
            std::span<const std::shared_ptr<connect_token_verification_t>> started = {});
 
-    static void validate_settings (const connect_token_verification_options_t &options);
-
     ~connect_token_verification_t ();
 
   private:

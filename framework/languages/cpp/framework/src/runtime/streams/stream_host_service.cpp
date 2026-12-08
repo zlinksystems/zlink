@@ -184,8 +184,9 @@ void validate_stream_listener_identity (const stream_snapshot_t &stream,
 {
     const auto endpoint = parse_stream_endpoint (bind_endpoint);
     if (stream_uses_udp (bind_endpoint)) {
-        detail::connect_token_verification_t::validate_settings (
-          stream.authentication.connect_token_verification);
+        if (!stream.authentication.connect_token_verification.enabled)
+            throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                         "Invalid STREAM connect token verification settings");
         return;
     }
     if (!stream_uses_tls (bind_endpoint)
@@ -626,15 +627,15 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
                 }
                 validate_stream_listener_identity (stream, stream.fallback_endpoint, advertise_host);
             }
-            auto connect_token_verification = stream_uses_udp (stream.bind_endpoint)
-              && stream.fallback_endpoint.empty () ? nullptr : detail::connect_token_verification_t::start (
-                stream, _runtime.dispatch_options_ref (), _monitoring, connect_token_verifications);
-            if (connect_token_verification)
-                connect_token_verifications.push_back (connect_token_verification);
-            const auto registration = std::shared_ptr<const stream_snapshot_t> (_streams, &stream);
-            const auto start_listener = [&] (bool fallback) {
-                auto listener = std::make_shared<listener_t> (
-                  _runtime, registration, fallback, connect_token_verification, advertise_host, factory->second, services, _delay_owner,
+           auto verification = detail::connect_token_verification_t::start (
+             stream, _runtime.dispatch_options_ref (), _monitoring, connect_token_verifications);
+           if (verification)
+               connect_token_verifications.push_back (verification);
+           const auto registration = std::shared_ptr<const stream_snapshot_t> (_streams, &stream);
+           const auto start_listener = [&] (bool fallback) {
+               auto listener = std::make_shared<listener_t> (
+                 _runtime, registration, fallback, verification, advertise_host,
+                 factory->second, services, _delay_owner,
                   *this, _drain_flag, _shutdown_cancellation, _monitoring, _runtime_failures,
                   _mesh_node, _core_context, _application_jobs, *_ingress,
                   _session_replacement_callback_timeout, _liveness_io);

@@ -48,17 +48,6 @@ bool canonical_spot_address (std::string_view text)
 
 } // namespace
 
-void connect_token_verification_t::validate_settings (
-  const connect_token_verification_options_t &options)
-{
-    if (!options.enabled || options.key.size () != 32
-        || (options.previous_key && options.previous_key->size () != 32)
-        || !options.protocol_id || !canonical_spot_address (options.spot_address)) {
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "Invalid STREAM connect token verification settings");
-    }
-}
-
 std::shared_ptr<connect_token_verification_t> connect_token_verification_t::start (
   const stream_snapshot_t &stream,
   const dispatch_options_t &dispatch,
@@ -68,7 +57,12 @@ std::shared_ptr<connect_token_verification_t> connect_token_verification_t::star
     const auto &options = stream.authentication.connect_token_verification;
     if (!options.enabled)
         return {};
-    validate_settings (options);
+    if (options.key.size () != 32
+        || (options.previous_key && options.previous_key->size () != 32)
+        || !options.protocol_id || !canonical_spot_address (options.spot_address)) {
+        throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                     "Invalid STREAM connect token verification settings");
+    }
     if (!stream.authentication.packet_name) {
         throw framework_exception_t (
           framework_error_kind_t::protocol_error,
