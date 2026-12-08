@@ -182,6 +182,15 @@ jobs:
           # Reset it now that the guard above has judged the real outcome.
           $global:LASTEXITCODE = 0
 
+      - name: Build and stage the UDP client
+        shell: pwsh
+        run: |
+          cmake -S core/udp/unity/native -B build-win-x64/udp-client -G "Visual Studio 17 2022" -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-win-x64/udp-client --config Release --target zlink_udp_client --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install build-win-x64/udp-client --config Release --prefix core/dist/windows-x64
+
       # libzlink-static compiles its own sources directly on MSVC (see
       # core/CMakeLists.txt's MSVC branch), not through the shared OBJECT
       # library Linux/macOS use, and already has
@@ -310,7 +319,7 @@ jobs:
             pkg-config \
             libssl-dev
 
-      - name: Build and test libzlink
+      - name: Build libzlink and the UDP client, then test libzlink
         run: |
           chmod +x ./core/builds/linux/build.sh
           ./core/builds/linux/build.sh x64 "ON"
@@ -488,7 +497,7 @@ jobs:
             pkg-config \
             libssl-dev
 
-      - name: Build and test libzlink
+      - name: Build libzlink and the UDP client, then test libzlink
         run: |
           chmod +x ./core/builds/linux/build.sh
           ./core/builds/linux/build.sh arm64 "ON"
@@ -559,7 +568,7 @@ jobs:
             pkg-config \
             openssl@3
 
-      - name: Build libzlink
+      - name: Build libzlink and the UDP client, then test libzlink
         run: |
           # Use ARM64 Homebrew for Apple Silicon
           export OPENSSL_ROOT_DIR=$(/opt/homebrew/bin/brew --prefix openssl@3)
@@ -676,13 +685,22 @@ jobs:
       - name: Verify public headers
         run: |
           for platform in windows-x64 linux-x64 linux-arm64 macos-arm64; do
-            for header in zlink.h zlink_enum.h zlink_errno.h; do
+            for header in zlink.h zlink_enum.h zlink_errno.h zlink_udp_client.h; do
               test -f "artifacts/libzlink-${platform}/include/${header}" || {
                 echo "missing public header: ${platform}/include/${header}" >&2
                 exit 1
               }
             done
           done
+
+      - name: Verify UDP client libraries
+        run: |
+          set -euo pipefail
+          test -s artifacts/libzlink-windows-x64/bin/zlink_udp_client.dll
+          test -s artifacts/libzlink-windows-x64/lib/zlink_udp_client.lib
+          test -s artifacts/libzlink-linux-x64/lib/libzlink_udp_client.so
+          test -s artifacts/libzlink-linux-arm64/lib/libzlink_udp_client.so
+          test -s artifacts/libzlink-macos-arm64/lib/libzlink_udp_client.dylib
 
       # Every archive must carry a complete `make install` prefix, not just
       # the flat runtime + headers: bindings/cpp/CMakeLists.txt requires
