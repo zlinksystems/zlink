@@ -343,6 +343,11 @@ is reused. Queries and observations use the same published status, so
 `Sequence` does not depend on whether an observer exists. Values from different
 sources aren't compared. `Sequence` can restart from 1 when the process restarts.
 
+A current-status query provides one complete published status as read-only. The
+field values of a returned status don't change after later publications or after
+the runtime stops. Each language interface defines whether the status is returned
+by value, by reference, or with shared ownership.
+
 **Each item in the change stream is a complete status, not an event
 carrying only some fields.** A general-purpose event DTO combining
 nullable fields isn't provided. If an observer notices a `Sequence` gap, it
