@@ -2,7 +2,7 @@
 
 # ZLink Java·Kotlin Framework 0.36.0 릴리스 노트
 
-Framework 0.36.0은 Java binding 1.27.0과 Core 1.27.0을 사용합니다.
+Framework 0.36.0은 Java binding 1.29.0과 Core 1.29.0을 사용합니다.
 
 ## 배포
 
@@ -34,4 +34,4 @@ dependencies {
 ## 동작 변화 후보
 
 - 확인된 공개 API 파괴 변경은 없습니다. #6607은 `ZLINK_UDP_NATIVE_DIR`, JAR resource, `java.library.path` 순서로 issuer를 찾습니다. JAR와 `java.library.path`에 서로 다른 native issuer가 있는 구성은 호환성을 확인해야 합니다.
-- #6620은 Java binding의 send 예약 gate를 제거하며 닫힌 socket에서 multipart send를 할 때의 예외 종류는 유지합니다. 저장소 pin은 1.27.0입니다. 게시된 binding 패키지에 이 변경이 포함됐는지와 사용자에게 오류 차이가 보이는지는 확인되지 않았습니다.
+- #6620은 Java binding의 send 예약 gate를 제거하며 닫힌 socket에서 multipart send를 할 때의 예외 종류는 유지합니다. 고정된 Java binding 1.29.0에는 이 변경이 포함됩니다. 그 밖의 사용자 오류 차이는 확인되지 않았습니다.
