@@ -79,8 +79,8 @@ func runMultiDealerRouterClient(cfg multiConfig, endpoint string) perfcommon.Res
 	for i, dealer := range dealers {
 		targets[i] = dealer.socket
 	}
-	result := runMultiEcho(cfg, targets, func(index int, message *zlink.Message) (zlink.SendSubmission, error) {
-		return perfcommon.SubmitMeasurementSendSubmission(context.Background(), dealers[index].socket.Send(), message)
+	result := runMultiEcho(cfg, targets, func(index int, payload []byte) (zlink.SendSubmission, error) {
+		return perfcommon.MeasurementParts(dealers[index].socket.Send(), payload).Submit(context.Background())
 	})
 	if len(dealers) > 0 {
 		perfcommon.PrintMultiSocketAutoHWMDetail(

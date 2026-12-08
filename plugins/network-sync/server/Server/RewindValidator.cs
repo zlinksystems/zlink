@@ -2,13 +2,6 @@ using Zlink.NetworkSync.Simulation;
 
 namespace Zlink.NetworkSync.Server;
 
-public enum RewindFailurePolicy
-{
-    Reject,
-    Current,
-    Clamp
-}
-
 /// <summary>Validates client view-time claims against snapshots admitted for one recipient.</summary>
 internal sealed class RewindValidator(string matchId, long timestampFrequency, int tickRate,
     TimeSpan maxInterpolationDelay)
@@ -53,11 +46,17 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
         _youngestSentTick = tick;
     }
 
+    /// <summary>
+    /// The one rule that decides whether an input packet counts: it names this match and the current epoch.
+    /// Delta baseline acknowledgement and RTT sampling both use it.
+    /// </summary>
+    public bool Admits(long currentEpoch, string inputMatchId, long inputEpoch) =>
+        string.Equals(matchId, inputMatchId, StringComparison.Ordinal) && currentEpoch == inputEpoch;
+
     public bool Observe(long epoch, string observedMatchId, long observedEpoch, long snapshotTick, long arrivedAt)
     {
         EnsureEpoch(epoch);
-        if (!string.Equals(matchId, observedMatchId, StringComparison.Ordinal)
-            || epoch != observedEpoch
+        if (!Admits(epoch, observedMatchId, observedEpoch)
             || snapshotTick <= _lastSampleTick
             || !_sentTicks.ContainsKey(snapshotTick))
             return false;
@@ -74,7 +73,7 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
         && Observe(currentEpoch, input.MatchId, unchecked((long)input.Epoch), unchecked((long)tick), arrivedAt);
 
     public NetworkSyncActionValidation Validate(long epoch, long arrivalTick, long claimedTick, long nextTick,
-        double fraction, long now, RewindFailurePolicy policy)
+        double fraction, long now, NetworkSyncRewindFailurePolicy policy)
     {
         EnsureEpoch(epoch);
         PruneSent(now, ToTimestampUnits(MaximumRewind + maxInterpolationDelay));
@@ -96,7 +95,7 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
         var earliestTime = arrivalTick - (double)sampleRtt * tickRate / timestampFrequency
             - maxInterpolationDelay.TotalSeconds * tickRate;
         var earliest = Math.Max(arrivalTick - MaximumRewind.TotalSeconds * tickRate, earliestTime);
-        var claim = claimedTick + Math.Clamp(fraction, 0, 1);
+        var claim = ClaimMoment(claimedTick, nextTick, fraction);
         var valid = sampleRtt != long.MaxValue && sentClaim
             && claimedTick < arrivalTick && nextTick < arrivalTick
             && fraction is >= 0 and < 1 && claim >= earliest;
@@ -105,11 +104,11 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
 
         return policy switch
         {
-            RewindFailurePolicy.Reject => new(NetworkSyncActionValidationStatus.Rejected, arrivalTick, arrivalTick, 0),
-            RewindFailurePolicy.Current => new(NetworkSyncActionValidationStatus.Current, arrivalTick, arrivalTick, 0),
-            RewindFailurePolicy.Clamp when sampleRtt != long.MaxValue && youngestSent >= 0 =>
+            NetworkSyncRewindFailurePolicy.Reject => new(NetworkSyncActionValidationStatus.Rejected, arrivalTick, arrivalTick, 0),
+            NetworkSyncRewindFailurePolicy.Current => new(NetworkSyncActionValidationStatus.Current, arrivalTick, arrivalTick, 0),
+            NetworkSyncRewindFailurePolicy.Clamp when sampleRtt != long.MaxValue && youngestSent >= 0 =>
                 Clamp(claim, Math.Max(oldestSent, (long)Math.Ceiling(earliest)), Math.Min(arrivalTick - 1, youngestSent), arrivalTick),
-            RewindFailurePolicy.Clamp => new(NetworkSyncActionValidationStatus.Clamped, arrivalTick, arrivalTick, 0),
+            NetworkSyncRewindFailurePolicy.Clamp => new(NetworkSyncActionValidationStatus.Clamped, arrivalTick, arrivalTick, 0),
             _ => throw new ArgumentOutOfRangeException(nameof(policy))
         };
     }
@@ -130,6 +129,9 @@ internal sealed class RewindValidator(string matchId, long timestampFrequency, i
         if (_sent.Count == 0)
             _youngestSentTick = -1;
     }
+
+    private static double ClaimMoment(long fromTick, long toTick, double fraction) =>
+        fromTick + ((double)toTick - fromTick) * Math.Clamp(fraction, 0, 1);
 
     private long ToTimestampUnits(TimeSpan duration) =>
         checked((long)((Int128)duration.Ticks * timestampFrequency / TimeSpan.TicksPerSecond));

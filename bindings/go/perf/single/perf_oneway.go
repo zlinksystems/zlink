@@ -19,8 +19,8 @@ func runSingleOneWay(
 	cfg benchmarkConfig,
 	receiver recvSocket,
 	sender zlink.SocketTarget,
-	sendActive func(*zlink.Message) (zlink.SendSubmission, error),
-	sendStop func(*zlink.Message) (zlink.SendSubmission, error),
+	sendActive func([]byte) (zlink.SendSubmission, error),
+	sendStop func([]byte) (zlink.SendSubmission, error),
 ) perfcommon.Result {
 	return runSingleOneWayWithTransient(cfg, receiver, sender, sendActive, sendStop, perfcommon.IsTransient)
 }
@@ -29,15 +29,12 @@ func runSingleOneWayWithTransient(
 	cfg benchmarkConfig,
 	receiver recvSocket,
 	sender zlink.SocketTarget,
-	sendActive func(*zlink.Message) (zlink.SendSubmission, error),
-	sendStop func(*zlink.Message) (zlink.SendSubmission, error),
+	sendActive func([]byte) (zlink.SendSubmission, error),
+	sendStop func([]byte) (zlink.SendSubmission, error),
 	isTransient func(error) bool,
 ) perfcommon.Result {
 	if isTransient == nil {
 		isTransient = perfcommon.IsTransient
-	}
-	if sendStop == nil {
-		sendStop = sendActive
 	}
 	window := perfcommon.NewBenchmarkWindow(cfg.duration)
 	stats := perfcommon.NewStats()
@@ -84,13 +81,12 @@ func runSingleOneWayWithTransient(
 	payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
 	sequence := perfcommon.NextMetricSequence()
 	for time.Now().Before(window.StopAt) {
-		message := perfcommon.NewActiveMessageFromBuffer(payload, sequence)
-		submission, err := sendActive(message)
+		perfcommon.StampActivePayload(payload, sequence)
+		submission, err := sendActive(payload)
 		if err == nil {
 			err = perfcommon.AdmitSubmission(completionPoller, completionEvents, submission)
 		}
 		if err != nil {
-			_ = message.Close()
 			if isTransient(err) {
 				perfcommon.PollIdle(time.Millisecond)
 				continue
@@ -105,8 +101,8 @@ func runSingleOneWayWithTransient(
 	// PERF_SINGLE_TEST_POLICY § 1.4: signal phase end via wire-level
 	// stop token. Managed send handles WRITABLE retry internally; the outer
 	// bound still prevents terminal-phase connection failures from hanging.
-	if !sendStopTokenSingle(func(message *zlink.Message) error {
-		submission, err := sendStop(message)
+	if !sendStopTokenSingle(func(payload []byte) error {
+		submission, err := sendStop(payload)
 		if err != nil {
 			return err
 		}
@@ -215,17 +211,15 @@ func drainSingleOneWayProbe(receiver recvSocket) bool {
 // connection. Managed WRITABLE retry occurs inside Submit. This outer loop is
 // capped by StopTokenSendAttempts for other transient terminal-phase failures;
 // a non-transient error is fatal.
-func sendStopTokenSingle(send func(*zlink.Message) error, isTransient func(error) bool) bool {
+func sendStopTokenSingle(send func([]byte) error, isTransient func(error) bool) bool {
 	if isTransient == nil {
 		isTransient = perfcommon.IsTransient
 	}
 	for attempt := 0; attempt < perfcommon.StopTokenSendAttempts; attempt++ {
-		message := perfcommon.NewMessage(perfcommon.StopToken)
-		err := send(message)
+		err := send(perfcommon.StopToken)
 		if err == nil {
 			return true
 		}
-		_ = message.Close()
 		if !isTransient(err) {
 			if perfDebugEnabled {
 				fmt.Fprintf(os.Stderr, "single stop token send error: %v\n", err)

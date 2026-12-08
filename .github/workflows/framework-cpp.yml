@@ -259,6 +259,23 @@ jobs:
           port="$((4300 + $(printf %s "${RUNNER_NAME}" | cksum | cut -d' ' -f1) % 1000))"
           echo "SCCACHE_SERVER_PORT=${port}" >> "${GITHUB_ENV}"
 
+      # The cache key hashes absolute paths. A version bump moves the checkout packages'
+      # install/<package>/<version> roots, and every translation unit that includes their
+      # headers then misses even when the headers are unchanged (#6699, sccache 0.19:
+      # 20/20 misses after a version-only move, 20/20 hits with these base directories).
+      # The server reads them when it starts, so this runs before the first compile.
+      - name: Strip versioned package roots and the checkout root from sccache keys
+        if: ${{ !inputs.skip_tests }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          roots=("${GITHUB_WORKSPACE}")
+          for root in "${ZLINK_LOCAL_PACKAGE_ROOT}"/install/*/[0-9]*.[0-9]*.[0-9]*/; do
+            roots+=("${root%/}")
+          done
+          (IFS=:; echo "SCCACHE_BASEDIRS=${roots[*]}") | tee -a "${GITHUB_ENV}"
+
       - name: Setup sccache
         if: ${{ !inputs.skip_tests }}
         uses: mozilla-actions/sccache-action@v0.0.9

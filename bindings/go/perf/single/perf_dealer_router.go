@@ -43,16 +43,13 @@ func runDealerRouter(cfg benchmarkConfig) perfcommon.Result {
 		poller := perfcommon.NewSocketPoller(dealer, zlink.PollCompletion)
 		defer poller.Close()
 		events := make([]zlink.PollEvent, 1)
-		_, err := perfcommon.SubmitRoutedMessage(perfcommon.NewMessage(payload), func(message *zlink.Message) error {
-			return perfcommon.SubmitSend(poller, events, dealer.Send().MoveMessage(message))
-		})
-		return err
+		return perfcommon.SubmitSend(poller, events, dealer.Send().Bytes(payload))
 	}, router)
 
-	result := runSingleRoutedOneWay(cfg, router, dealer, func(message *zlink.Message) (zlink.SendSubmission, error) {
-		return perfcommon.SubmitMeasurementSendSubmission(context.Background(), dealer.Send(), message)
-	}, func(message *zlink.Message) (zlink.SendSubmission, error) {
-		return dealer.Send().MoveMessage(message).Submit(context.Background())
+	result := runSingleRoutedOneWay(cfg, router, dealer, func(payload []byte) (zlink.SendSubmission, error) {
+		return perfcommon.MeasurementParts(dealer.Send(), payload).Submit(context.Background())
+	}, func(payload []byte) (zlink.SendSubmission, error) {
+		return dealer.Send().Bytes(payload).Submit(context.Background())
 	})
 	perfcommon.PrintSingleAutoHWMDetail(routerMon, cfg.pattern, cfg.transport, "router", zlink.SocketTypeRouter, cfg.msgSize)
 	perfcommon.PrintSingleAutoHWMDetail(dealerMon, cfg.pattern, cfg.transport, "dealer", zlink.SocketTypeDealer, cfg.msgSize)

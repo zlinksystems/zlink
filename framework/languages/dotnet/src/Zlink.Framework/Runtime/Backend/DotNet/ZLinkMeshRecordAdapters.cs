@@ -172,8 +172,8 @@ internal static class ZLinkMeshRecordAdapters
         Func<IReadOnlyList<Message>, SubmitResult>? directReply = null
     )
     {
-        IReadOnlyList<Message> messages = batch.TakeMessage(index);
-        if (messages.Count == 0)
+        var partCount = batch.GetMessageCount(index);
+        if (partCount == 0)
             return Array.Empty<ZLinkBackendActorPart>();
 
         // Session-relayed sends leave the record's SourceActor empty (the sender
@@ -183,19 +183,29 @@ internal static class ZLinkMeshRecordAdapters
             ? record.SourceActor
             : ownerActor;
         if (actorRef.ActorId is not { Length: > 0 })
-        {
-            ZLinkMessageParts.DisposeAll(messages);
             return Array.Empty<ZLinkBackendActorPart>();
-        }
 
         var actor = actorRef.ToBackend();
         // RequestId is the source-allocated reply route (wire correlation).
         // OperationId remains the independent durable dedupe identity.
         var flags = record.Kind == MeshRecordKind.ActorRequest ? 1u : 0u;
-        var parts = new ZLinkBackendActorPart[messages.Count];
         var sourceSpotId = string.IsNullOrEmpty(record.SourceSpotId)
             ? default
             : ZLinkSpotId.ToNativeRoutingId(record.SourceSpotId);
+        var routeContext = new ZLinkBackendActorRouteContext(
+            record.OperationId,
+            record.MessageFollowHopCount,
+            record.TargetNodeGeneration,
+            record.AuthorityOwnerGeneration,
+            record.OwnerLeaseGeneration,
+            requestId,
+            flags,
+            // Core uses ulong.MaxValue for an unbounded operation.
+            // Framework wire contracts use 0 for the same meaning.
+            DeadlineUnixMs: NormalizeDeadline(record.DeadlineUnixMs)
+        );
+        var parts = new ZLinkBackendActorPart[partCount];
+        var messages = batch.TakeMessage(index);
         for (var i = 0; i < parts.Length; i++)
             parts[i] = new ZLinkBackendActorPart(
                 actor,
@@ -205,18 +215,7 @@ internal static class ZLinkMeshRecordAdapters
                 flags,
                 messages[i],
                 i + 1 < parts.Length,
-                RouteContext: new ZLinkBackendActorRouteContext(
-                    record.OperationId,
-                    record.MessageFollowHopCount,
-                    record.TargetNodeGeneration,
-                    record.AuthorityOwnerGeneration,
-                    record.OwnerLeaseGeneration,
-                    requestId,
-                    flags,
-                    // Core uses ulong.MaxValue for an unbounded operation.
-                    // Framework wire contracts use 0 for the same meaning.
-                    DeadlineUnixMs: NormalizeDeadline(record.DeadlineUnixMs)
-                ),
+                RouteContext: routeContext,
                 SourceNodeGeneration: record.SourceBindingGeneration,
                 RequestSource: requestSource,
                 DirectReply: i == 0 ? directReply : null,

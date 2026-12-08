@@ -3,7 +3,9 @@
 #include "runtime/streams/stream_host_service_internal.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/disconnect_rid.hpp"
+#include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
@@ -308,15 +310,24 @@ void stream_host_service_t::listener_t::run_core_stream ()
                     revents = poll_stream (std::chrono::milliseconds::zero ());
 
                 receive_batch_budget_t batch;
-                while ((revents & pollin) != 0 && !_stop->load (std::memory_order_acquire)) {
-                    // Leave the packet in Core until Framework capacity is
-                    // reserved, preserving Core RCVHWM backpressure.
-                    _core_application_supply->ensure_waiter ();
-                    auto reserved = _core_application_supply->take ();
-                    _core_reader_liveness.observe_permit (reserved.has_value ());
-                    if (!reserved)
-                        break;
-
+                // Defer worker notifications from this poller until the batch ends.
+                // Keep the executor alive through the scope's final dispatch.
+                const auto wake_executor =
+                  ::zlink::framework::detail::stream_dispatch_executor_for_batch ();
+                std::optional<offload_executor_t::deferred_wake_scope_t> wake_scope;
+                if (wake_executor)
+                    wake_scope.emplace (*wake_executor);
+                std::optional<application_job_queue_t::permit_batch_t> permits;
+                if ((revents & pollin) != 0) {
+                    // Request supply only after observing readability. Once the grant
+                    // is spent, return to the poller before requesting more.
+                    _core_application_supply->ensure_waiter (
+                      static_cast<std::uint32_t> (batch.max_messages));
+                    permits = _core_application_supply->take_budget ();
+                    _core_reader_liveness.observe_permit (permits.has_value ());
+                }
+                while (permits && *permits && !_stop->load (std::memory_order_acquire)) {
+                    auto reserved = permits->take ();
                     zlink::stream_packet_t packet;
                     try {
                         if (!_core_socket->recv_packet (packet, zlink::recv_flags_t::dontwait))
@@ -342,7 +353,7 @@ void stream_host_service_t::listener_t::run_core_stream ()
                     const auto header_bytes = packet.header ().size ();
                     const auto payload_bytes = packet.body ().size ();
                     batch.account (6u + header_bytes + payload_bytes);
-                    process_core_packet (packet, std::move (*reserved), received_at);
+                    process_core_packet (packet, std::move (reserved), received_at);
                     if (routing_id) {
                         trace_stream_host ("core-recv", _stream, std::nullopt,
                                            "rid=" + routing_id->to_hex ()
@@ -351,8 +362,9 @@ void stream_host_service_t::listener_t::run_core_stream ()
                     }
                     if (batch.exhausted ())
                         break;
-                    revents = poll_stream (std::chrono::milliseconds::zero ());
                 }
+                permits.reset ();   // unused permits return to the queue
+                wake_scope.reset (); // dispatch pending work once for the batch
                 if ((revents & pollerr) != 0 && (revents & pollin) == 0)
                     break;
 
