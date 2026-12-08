@@ -58,7 +58,6 @@ class app_state_t
                                                          task_t<bool> published);
     void close_framework_resources (service_provider_t &provider) noexcept;
     void stop_hosted_services (const std::vector<hosted_service_t *> &started) noexcept;
-    void destroy_host_resources () noexcept;
 
     template <typename TResult>
     struct lifecycle_waiter_t : public std::enable_shared_from_this<lifecycle_waiter_t<TResult>>
@@ -151,6 +150,11 @@ class app_state_t
         }
     };
 
+    // First data member, so it is destroyed last. The app holds its completion
+    // owner for its whole lifetime: hosted service destruction, Core context
+    // term and member destruction in ~app_state_t all run while it is live
+    // (01-common-runtime §4.1, #4789). run borrows its dispatcher.
+    completion_owner_t completion_owner;
     std::shared_ptr<std::atomic_bool> draining = std::make_shared<std::atomic_bool> (false);
     runtime::host_state_metric_t runtime_state;
     std::function<task_t<bool> ()> startup_publication = [] {

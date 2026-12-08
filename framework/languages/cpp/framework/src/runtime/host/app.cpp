@@ -53,23 +53,12 @@ app_state_t::~app_state_t ()
 {
     delays.stop_and_join ();
     wait_relocation_cleanup ();
-    // Stop the queue before joining workers that may wait on it (idempotent
-    // after run's teardown, which already stopped it).
     if (application_job_queue)
         application_job_queue->stop ();
     if (relocation_operation.worker.joinable ())
         relocation_operation.worker.join ();
     if (termination_operation.worker.joinable ())
         termination_operation.worker.join ();
-    // run destroys these before its completion owner closes. This call does
-    // work only for an app whose run did not reach teardown.
-    destroy_host_resources ();
-}
-
-void app_state_t::destroy_host_resources () noexcept
-{
-    if (application_job_queue)
-        application_job_queue->stop ();
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";
@@ -385,7 +374,7 @@ try {
         std::lock_guard lock (_state->termination_teardown_mutex);
         _state->run_started->store (true, std::memory_order_release);
     }
-    const completion_owner_t completion_owner;
+    // Borrows the dispatcher of the app's completion owner (app_state_t).
     const auto completion_dispatcher = detail::borrow_completion_dispatcher ();
     std::optional<service_provider_t> provider;
     std::vector<hosted_service_t *> started;
@@ -457,9 +446,6 @@ try {
     _state->stop_hosted_services (started);
     if (provider)
         _state->close_framework_resources (*provider);
-    // Spec 05 §14 step 5-6: destroy services and close transport before the
-    // terminal result; the completion owner closes last when run returns.
-    _state->destroy_host_resources ();
     {
         std::lock_guard lock (_state->termination_teardown_mutex);
         _state->run_active = false;
