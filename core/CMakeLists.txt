@@ -258,6 +258,11 @@ if(WITH_UDP)
   target_link_libraries(zlink-udp-objects PRIVATE OpenSSL::Crypto)
   set_target_properties(zlink-udp-objects PROPERTIES POSITION_INDEPENDENT_CODE ON
     C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
+  # These objects are archived into both libzlink and libzlink-static. Under
+  # the global IPO default they become slim LTO objects (.gnu.lto_* only), which
+  # the static archive must not carry (issue #397) and whose symbols the archive
+  # rewrite cannot localize: libzlink.a exported 655 yojimbo symbols.
+  set_target_properties(zlink-udp-objects PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
   get_target_property(UDP_YOJIMBO_INCLUDE_DIRS zlink-udp-objects INTERFACE_INCLUDE_DIRECTORIES)
   set(ZLINK_HAVE_UDP 1)
 endif()
@@ -1446,7 +1451,7 @@ if(BUILD_STATIC
   # runs it. Nothing is lost: STB_GNU_UNIQUE exists to unify those statics
   # across shared objects, and the archive hides them from the consumer either
   # way.
-  foreach(target IN ITEMS objects libzlink-static)
+  foreach(target IN ITEMS objects libzlink-static zlink-udp-objects)
     if(TARGET ${target})
       target_compile_options(${target} PRIVATE
         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CXX_COMPILER_ID:GNU>>:-fno-gnu-unique>)
