@@ -7,6 +7,21 @@ namespace Systems.Zlink;
 /// </summary>
 public sealed partial class StreamSocketOptions : CommonSocketOptions
 {
+    /// <summary>Sets the UDP token keys and protocol ID before binding a UDP endpoint.</summary>
+    /// <param name="privateKey">The current token key.</param>
+    /// <param name="previousPrivateKey">The previous token key, or an empty span.</param>
+    /// <param name="protocolId">The token protocol ID.</param>
+    /// <param name="publicAddress">The numeric IP and port from the token. Required for a wildcard bind.</param>
+    public void ConfigureUdp(ReadOnlySpan<byte> privateKey, ReadOnlySpan<byte> previousPrivateKey,
+        ulong protocolId, string? publicAddress = null)
+    {
+        Socket.SetOption(SocketOptions.StreamUdpPrivateKey, privateKey);
+        Socket.SetOption(SocketOptions.StreamUdpPreviousPrivateKey, previousPrivateKey);
+        Socket.SetOption(SocketOptions.StreamUdpProtocolId, protocolId);
+        if (publicAddress is not null)
+            Socket.SetOption(SocketOptions.StreamUdpPublicAddress, publicAddress);
+    }
+
     /// <summary>Gets or sets the STREAM receive mode.</summary>
     public StreamReceiveMode ReceiveMode
     {

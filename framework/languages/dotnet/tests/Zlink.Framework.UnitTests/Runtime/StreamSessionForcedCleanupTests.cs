@@ -6,13 +6,380 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Configuration.Builders;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Handlers;
 
 namespace Zlink.Framework.UnitTests;
 
 public sealed partial class StreamSessionForcedCleanupTests
 {
+    [Fact]
+    public async Task Udp_unreliable_send_keeps_latest_packet_per_channel()
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var registration = new ZLinkFrameworkRegistration();
+        var runtime = CreateRuntime(provider, registration);
+        var udp = new FakeUdpStream();
+        var socket = new TestStreamSocket { Udp = udp };
+        var routingId = RoutingId.From("udp-peer");
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var client = CreateSendContext(runtime, handlers, socket, routingId, "udp").Client;
+
+        var first = client.Send(new UdpUpdate(1)).Unreliable(0);
+        await first.Async();
+        await client.Send(new UdpUpdate(2)).Unreliable(255).Async();
+        await client.Send(new UdpUpdate(3)).Unreliable(0).Async();
+
+        Assert.Equal(2, udp.Pending.Count);
+        Assert.Equal(3, udp.Pending[(routingId, 0)].Update);
+        Assert.Equal(2, udp.Pending[(routingId, 255)].Update);
+        Assert.All(udp.Pending.Values, packet => Assert.Equal((ushort)0, packet.Generation));
+        Assert.Empty(socket.SentFrames);
+    }
+
+    [Fact]
+    public async Task Udp_unreliable_send_reports_oversize_and_closed_peer()
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var registration = new ZLinkFrameworkRegistration();
+        var runtime = CreateRuntime(provider, registration);
+        var udp = new FakeUdpStream();
+        var socket = new TestStreamSocket { Udp = udp };
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var client = CreateSendContext(runtime, handlers, socket, RoutingId.From("udp-peer"), "udp").Client;
+
+        var size = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            client.Send(new string('x', 890)).Unreliable(12).Async().AsTask()
+        );
+        Assert.True(Assert.IsType<int>(size.ActualValue) > 890);
+
+        udp.Closed = true;
+        var closed = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            client.Send(new UdpUpdate(4)).Unreliable(12).Async().AsTask()
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, closed.Kind);
+        Assert.Equal(
+            ZlinkSubmitException.ErrorCode.NotConnected,
+            Assert.IsType<ZlinkSubmitException>(closed.InnerException).Result
+        );
+        Assert.Empty(udp.Pending);
+        Assert.Empty(socket.SentFrames);
+    }
+
+    [Theory]
+    [InlineData("tcp", 0)]
+    [InlineData("tls", 0)]
+    [InlineData("ws", 0)]
+    [InlineData("wss", 0)]
+    [InlineData("udp", 1)]
+    public async Task Unreliable_send_on_reliable_connection_uses_ordinary_send(
+        string transport, int expectedUdpCalls
+    )
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var registration = new ZLinkFrameworkRegistration();
+        var runtime = CreateRuntime(provider, registration);
+        var udp = new FakeUdpStream { Supported = false };
+        var socket = new TestStreamSocket { Udp = udp };
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var client = CreateSendContext(runtime, handlers, socket, RoutingId.From("reliable-peer"), transport)
+            .Client;
+
+        await client.Send(new UdpUpdate(9)).Unreliable(3).Async();
+
+        Assert.Equal(expectedUdpCalls, udp.SubmitCount);
+        var frame = Assert.Single(socket.SentFrames);
+        Assert.Equal(ZlinkStreamMessageKind.Send, DecodeStreamHeader(frame).Kind);
+        Assert.Equal(new UdpUpdate(9), ReadUpdate(frame));
+
+        static UdpUpdate ReadUpdate(byte[] frame)
+        {
+            Assert.True(ZLinkStreamFrameCodec.TryDecode(frame, out _, out var payload));
+            return DecodeUdpUpdate(payload);
+        }
+    }
+
+    [Theory]
+    [InlineData("tls://127.0.0.1:4001")]
+    [InlineData("wss://127.0.0.1:4001/game")]
+    public void Udp_configures_existing_token_options_before_bind(string fallback)
+    {
+        var registration = UdpRegistration(fallback, out var tokens);
+        ZLinkFrameworkRegistrationValidator.Validate(registration);
+        var udp = new FakeUdpStream();
+        var socket = new TestStreamSocket { Udp = udp };
+
+        var bound = ZLinkStreamRuntimeManager.BindEndpoints(
+            socket, registration.StreamNodes["udp"], registration.NetworkOptions
+        );
+
+        Assert.Same(tokens, udp.Tokens);
+        Assert.Equal("udp://127.0.0.1:4000", bound);
+        Assert.Equal(["configure", bound, fallback], udp.BindOperations);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("tcp://127.0.0.1:4001")]
+    [InlineData("ws://127.0.0.1:4001")]
+    [InlineData("tls:///4001")]
+    public void Udp_rejects_missing_or_insecure_fallback(string? fallback)
+    {
+        var registration = UdpRegistration(fallback, out _);
+        var failure = Assert.Throws<ZLinkConfigurationException>(() =>
+            ZLinkFrameworkRegistrationValidator.Validate(registration)
+        );
+        Assert.Contains("TLS or WSS", failure.Message);
+    }
+
+    [Fact]
+    public void Udp_requires_enabled_connect_token_verification()
+    {
+        var registration = UdpRegistration("tls://127.0.0.1:4001", out var tokens);
+        registration.StreamNodes["udp"].ConnectTokenVerification = tokens with { Enabled = false };
+        var failure = Assert.Throws<ZLinkConfigurationException>(() =>
+            ZLinkFrameworkRegistrationValidator.Validate(registration)
+        );
+        Assert.Contains("requires connect token verification", failure.Message);
+    }
+
+    [Fact]
+    public async Task Udp_local_bound_send_passes_the_owner_slot_and_binding_generation()
+    {
+        await using var provider = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(provider, new ZLinkFrameworkRegistration());
+        var udp = new FakeUdpStream();
+        var socket = new TestStreamSocket { Udp = udp };
+        await using var handlers = new ZLinkScopedHandlerInstanceOwner(provider);
+        var rid = RoutingId.From("udp-bound-peer");
+        var context = CreateSendContext(runtime, handlers, socket, rid, "udp");
+        var actorRef = new ActorRef("udp-bound-actor", 1, "actors", RoutingId.From("actor-owner"));
+        var sessionOwnerRid = RoutingId.From("session-owner");
+        const ulong generation = ushort.MaxValue + 20UL;
+        var bound = new ZLinkSessionActor(context, actorRef.ActorId, rid, "local-binding", slot: 8);
+
+        runtime.BindActorSession(
+            actorRef.ActorId, sessionOwnerRid, rid, bound.BindingToken, generation,
+            actorRef.ObjectGeneration, 1, actorRef.MeshName,
+            ownerLeaseGeneration: 1, sessionOwnerId: "session-owner", sessionOwnerLeaseGeneration: 1
+        );
+        runtime.BindSessionActor(
+            actorRef.ActorId, context, bound.BindingToken, bound, generation,
+            ZLinkSessionBindingRoute.Create(actorRef, "actors", 1, 1, 1),
+            1, sessionOwnerRid, "session-owner", 1
+        );
+        using var frame = Message.From(EncodeJsonFrame(new UdpUpdate(14)));
+        var result = await runtime.SendActorBoundSessionIfCurrentAsync(
+            actorRef.ActorId, bound.BindingToken, [frame], CancellationToken.None, unreliableChannel: 26
+        );
+
+        Assert.Equal(ZLinkOneWaySubmitStatus.Submitted, result.Status);
+        var packet = Assert.Single(udp.Pending).Value;
+        Assert.Equal((14, (ushort)19, (ushort?)8), packet);
+        Assert.Empty(socket.SentFrames);
+    }
+
+    [Fact]
+    public async Task Udp_drops_wrong_binding_generation_and_keeps_session_open()
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        var observed = new UdpReceiveObservation();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(observed)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var socket = new TestStreamSocket();
+        var monitor = new TestSocketMonitor();
+        var runner = new ZLinkRuntimeTaskRunner(
+            runtime.ErrorSink, CancellationToken.None, runtime.ExecutionOwner
+        );
+        var node = new ZLinkStreamNodeRuntime(
+            "udp", provider, socket, monitor, typeof(UdpReceiveSession), runner, "udp"
+        );
+        var rid = RoutingId.From("udp-stale-peer");
+        var drops = 0;
+        using var metrics = new MeterListener();
+        metrics.InstrumentPublished = (instrument, listener) =>
+        {
+            if (instrument.Name == "zlink.stream.unreliable.dropped")
+                listener.EnableMeasurementEvents(instrument);
+        };
+        metrics.SetMeasurementEventCallback<long>((_, count, tags, _) =>
+        {
+            foreach (var tag in tags)
+                if (tag.Key == "reason" && Equals(tag.Value, "stale_binding"))
+                    Interlocked.Add(ref drops, checked((int)count));
+        });
+        metrics.Start();
+
+        try
+        {
+            node.Start();
+            monitor.Emit(new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.ConnectionReady, rid, "local", "remote", 0,
+                MonitorEventFlags.ConnectionReadyEdge
+            ));
+            var context = await observed.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            const string actorId = "udp-actor";
+            const ushort bindingGeneration = 19;
+            var actor = new ZLinkSessionActor(context, actorId, rid, "binding", slot: 4);
+            var route = ZLinkSessionBindingRoute.Create(
+                new ActorRef(actorId, 1, "actors", RoutingId.From("actor-owner")),
+                "actors", 1, 1, 1
+            );
+            runtime.BindSessionActor(
+                actorId,
+                context,
+                actor.BindingToken,
+                actor,
+                bindingGeneration,
+                route,
+                sessionOwnerNodeGeneration: 1,
+                sessionOwnerNodeRid: RoutingId.From("session-owner"),
+                sessionOwnerId: "session-owner",
+                sessionOwnerLeaseGeneration: 1
+            );
+            EmitUnreliable(3, bindingGeneration);       // Slot was never bound.
+            EmitUnreliable(actor.Slot, 18);             // Prior binding generation.
+            EmitUnreliable(actor.Slot, bindingGeneration);
+
+            await observed.Delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Equal([actorId], observed.Actors);
+            Assert.Equal(2, Volatile.Read(ref drops));
+            Assert.Equal(0, socket.DisconnectCount);
+            Assert.Equal(1, node.SessionCount);
+
+            void EmitUnreliable(ushort slot, ushort generation)
+            {
+                var header = new ZlinkStreamHeader(
+                    ZlinkStreamMessageKind.Send, ZlinkStreamCodec.Raw,
+                    ZlinkStreamHeaderFlags.HasActorSlot, null, "UdpUpdate", ZlinkStreamMetadata.Empty,
+                    ActorSlot: slot
+                );
+                socket.EnqueuePacket(
+                    rid, ZLinkStreamProtocolDefaults.EncodeHeader(header).Span, [1],
+                    new ZLinkStreamUnreliableMetadata(7, generation)
+                );
+            }
+        }
+        finally
+        {
+            await node.DisposeAsync();
+            await runner.StopAsync();
+        }
+    }
+
+    private static ZLinkSessionContext CreateSendContext(
+        ZLinkFrameworkRuntime runtime,
+        ZLinkScopedHandlerInstanceOwner handlers,
+        TestStreamSocket socket,
+        RoutingId rid,
+        string transport
+    ) => new(
+        runtime,
+        new ZLinkManagedStream(socket, rid, runtime.Registration.Codecs, transport),
+        new ZLinkSessionHandlerRegistry(handlers),
+        static () => ValueTask.CompletedTask,
+        static _ => ValueTask.CompletedTask
+    );
+
+    private static ZLinkFrameworkRegistration UdpRegistration(
+        string? fallback, out ZLinkConnectTokenVerificationOptions tokens
+    )
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        var stream = new ZLinkFrameworkOptionsBuilder(registration).AddStreamNode("udp");
+        stream.Bind("udp://127.0.0.1:4000").AddSession<DrainRaceSession>();
+        if (fallback is not null)
+            stream.SetFallbackEndpoint(fallback);
+        stream.AuthenticationPacketName = "Login";
+        tokens = new ZLinkConnectTokenVerificationOptions(
+            true, new byte[32], Enumerable.Repeat((byte)1, 32).ToArray(), 42, "127.0.0.1:4000"
+        );
+        stream.ConnectTokenVerification = tokens;
+        return registration;
+    }
+
+    private static readonly System.Text.Json.JsonSerializerOptions UdpJson = new(
+        System.Text.Json.JsonSerializerDefaults.Web
+    );
+
+    private static UdpUpdate DecodeUdpUpdate(ReadOnlySpan<byte> payload) =>
+        System.Text.Json.JsonSerializer.Deserialize<UdpUpdate>(payload, UdpJson)!;
+
+    private sealed record UdpUpdate(int Update);
+
+    private sealed class UdpReceiveObservation
+    {
+        internal TaskCompletionSource<ZLinkSessionContext> Connected { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Delivered { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal ConcurrentQueue<string?> Actors { get; } = new();
+    }
+
+    private sealed class UdpReceiveSession(IZLinkSessionContext context, UdpReceiveObservation observation)
+        : IZLinkSession
+    {
+        public IZLinkSessionContext Context { get; } = context;
+
+        public ValueTask OnConnectedAsync(CancellationToken cancellationToken)
+        {
+            observation.Connected.TrySetResult((ZLinkSessionContext)Context);
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask OnDisconnectedAsync(CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnDispatchAsync(
+            ZLinkSessionDispatchContext dispatch, ZLinkMessage payload, CancellationToken cancellationToken
+        )
+        {
+            observation.Actors.Enqueue(dispatch.Actor?.ActorId);
+            observation.Delivered.TrySetResult();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class FakeUdpStream
+    {
+        public Dictionary<(RoutingId, byte), (int Update, ushort Generation, ushort? Slot)> Pending { get; } = new();
+        public List<string> BindOperations { get; } = [];
+        public ZLinkConnectTokenVerificationOptions? Tokens { get; set; }
+        public bool Supported { get; init; } = true;
+        public bool Closed { get; set; }
+        public int SubmitCount { get; private set; }
+
+        public bool TrySubmit(
+            RoutingId rid, byte channel, ushort generation, ushort headerLength, ReadOnlySpan<byte> body
+        )
+        {
+            SubmitCount++;
+            if (!Supported)
+                return false;
+            if (Closed)
+                throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected);
+            if (body.Length > 890)
+                throw new ArgumentOutOfRangeException(nameof(body), body.Length, "Oversize packet");
+
+            var header = ZLinkStreamProtocolDefaults.DecodeHeader(body[..headerLength].ToArray());
+            Assert.Equal(ZlinkStreamMessageKind.Send, header.Kind);
+            var update = DecodeUdpUpdate(body[headerLength..]);
+            Pending[(rid, channel)] = (update.Update, generation, header.ActorSlot);
+            return true;
+        }
+    }
+
     [Fact]
     public async Task Fatal_pool_failure_ends_stream_source_and_is_reported_once()
     {
@@ -3585,7 +3952,8 @@ public sealed partial class StreamSessionForcedCleanupTests
         private readonly System.Collections.Concurrent.ConcurrentQueue<(
             RoutingId? RoutingId,
             Message Header,
-            Message Payload
+            Message Payload,
+            ZLinkStreamUnreliableMetadata? Unreliable
         )> _receivedPackets = new();
         private TestStreamSocketPoller? _receivePoller;
         private int _recvPacketCount;
@@ -3640,7 +4008,21 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         public bool AllPullsHadPermit => Volatile.Read(ref _pullWithoutPermit) == 0;
 
-        public void Bind(string endpoint) { }
+        public FakeUdpStream? Udp { get; init; }
+
+        public void Bind(string endpoint) => Udp?.BindOperations.Add(endpoint);
+
+        public void ConfigureUdp(ZLinkConnectTokenVerificationOptions options)
+        {
+            var udp = Assert.IsType<FakeUdpStream>(Udp);
+            udp.Tokens = options;
+            udp.BindOperations.Add("configure");
+        }
+
+        public bool TrySendUnreliable(
+            RoutingId routingId, byte channel, ushort bindingGeneration,
+            ushort headerLength, ReadOnlySpan<byte> body
+        ) => Udp?.TrySubmit(routingId, channel, bindingGeneration, headerLength, body) ?? false;
 
         public void SetTlsServer(string certPath, string keyPath, bool requireClientCert) { }
 
@@ -3672,7 +4054,8 @@ public sealed partial class StreamSessionForcedCleanupTests
                 received = new ZLinkBackendStreamReceive(
                     packet.RoutingId,
                     packet.Header,
-                    packet.Payload
+                    packet.Payload,
+                    packet.Unreliable
                 );
                 return true;
             }
@@ -3684,17 +4067,21 @@ public sealed partial class StreamSessionForcedCleanupTests
         public void EnqueuePacket(
             RoutingId routingId,
             ReadOnlySpan<byte> header,
-            ReadOnlySpan<byte> payload
-        ) => EnqueuePacket(routingId, Message.From(header), Message.From(payload));
+            ReadOnlySpan<byte> payload,
+            ZLinkStreamUnreliableMetadata? unreliable = null
+        ) => EnqueuePacket(routingId, Message.From(header), Message.From(payload), unreliable);
 
         public void EnqueueUnidentifiedPacket(
             ReadOnlySpan<byte> header,
             ReadOnlySpan<byte> payload
         ) => EnqueuePacket(null, Message.From(header), Message.From(payload));
 
-        private void EnqueuePacket(RoutingId? routingId, Message header, Message payload)
+        private void EnqueuePacket(
+            RoutingId? routingId, Message header, Message payload,
+            ZLinkStreamUnreliableMetadata? unreliable = null
+        )
         {
-            _receivedPackets.Enqueue((routingId, header, payload));
+            _receivedPackets.Enqueue((routingId, header, payload, unreliable));
             _receivePoller?.Wake();
         }
 

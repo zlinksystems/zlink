@@ -479,10 +479,13 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                             throw new InvalidDataException(
                                 "EMSGSIZE: STREAM packet exceeds MaxMessageSize."
                             );
+                        var unreliable = received.Unreliable;
                         var packet = received.TakePacket();
                         received.Dispose();
                         received = null;
-                        using var frame = new ZLinkStreamInboundFrame(packet.Header, packet.Payload)
+                        using var frame = new ZLinkStreamInboundFrame(
+                            packet.Header, packet.Payload, unreliable
+                        )
                         {
                             ApplicationJobAdmission = admission,
                         };
@@ -594,6 +597,12 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 return true;
             }
 
+            if (frame.Unreliable is not null && decoded.Kind != ZlinkStreamMessageKind.Send)
+            {
+                ZLinkRuntimeMetrics.RecordUnreliableStreamDrop("invalid_kind");
+                return true;
+            }
+
             if (decoded.Kind == ZlinkStreamMessageKind.Control)
             {
                 // Control is transport infrastructure and does not create an application session.
@@ -683,7 +692,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         payload,
                         decoded,
                         frame.ApplicationJobAdmission,
-                        authentication
+                        authentication,
+                        frame.Unreliable
                     )
                     .ConfigureAwait(false);
                 if (admitted)
@@ -776,7 +786,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
         Message payload,
         ZlinkStreamHeader decoded,
         ZLinkApplicationJobQueueLease? applicationJobAdmission,
-        ZLinkAuthenticationAdmission.Lease? authentication
+        ZLinkAuthenticationAdmission.Lease? authentication,
+        ZLinkStreamUnreliableMetadata? unreliable
     )
     {
         applicationJobAdmission?.MarkQueued();
@@ -787,7 +798,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                 payload,
                 decoded,
                 applicationJobAdmission,
-                authentication
+                authentication,
+                unreliable
             );
             return true;
         }
@@ -807,7 +819,8 @@ internal sealed class ZLinkStreamNodeRuntime : IAsyncDisposable
                         payload,
                         decoded,
                         applicationJobAdmission,
-                        authentication
+                        authentication,
+                        unreliable
                     );
                     ownershipTransferred = true;
                 }

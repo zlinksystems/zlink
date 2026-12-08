@@ -32,6 +32,7 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
         string? packetName,
         IReadOnlyDictionary<string, string> metadata,
         TMessage message,
+        byte? unreliableChannel,
         CancellationToken cancellationToken
     )
     {
@@ -48,7 +49,7 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
             message,
             runtime.Registration.Codecs
         );
-        var result = await SubmitFrameAsync(actorId, route, frame, cancellationToken)
+        var result = await SubmitFrameAsync(actorId, route, frame, unreliableChannel, cancellationToken)
             .ConfigureAwait(false);
         if (result.Status == ZLinkOneWaySubmitStatus.Submitted)
             TraceSent(actorId, packetName, frame, route.SessionRid);
@@ -82,6 +83,7 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
         string actorId,
         ZLinkActorBoundSession route,
         byte[] frame,
+        byte? unreliableChannel,
         CancellationToken cancellationToken
     )
     {
@@ -97,7 +99,8 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
                     actorId,
                     route.BindingToken,
                     [message],
-                    terminal.Token
+                    terminal.Token,
+                    unreliableChannel
                 )
                 .ConfigureAwait(false);
         }
@@ -191,6 +194,13 @@ internal sealed class ZLinkBoundSessionSendCall<TMessage>(
 {
     private readonly Dictionary<string, string> _metadata = new(StringComparer.Ordinal);
     private ZLinkOneWayCallGate _submission = new("Bound session send");
+    private byte? _unreliableChannel;
+
+    public IZLinkBoundSessionSendCall Unreliable(byte channel)
+    {
+        _unreliableChannel = channel;
+        return this;
+    }
 
     public IZLinkBoundSessionSendCall Metadata(string key, string value)
     {
@@ -216,6 +226,7 @@ internal sealed class ZLinkBoundSessionSendCall<TMessage>(
                 ZLinkMessageNameResolver.ResolveFromMessage(message),
                 _metadata,
                 message,
+                _unreliableChannel,
                 cancellationToken
             )
             .EnsureAcceptedAsync("Bound session send", ZLinkFrameworkErrorKind.InvalidOperation);

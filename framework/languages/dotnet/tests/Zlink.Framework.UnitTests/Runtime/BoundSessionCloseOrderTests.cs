@@ -241,11 +241,7 @@ public sealed class BoundSessionCloseOrderTests
                     );
                     while (true)
                     {
-                        var frame = await ZlinkStreamFrameCodec.ReadAsync(
-                            connection,
-                            65536,
-                            deadline.Token
-                        );
+                        var frame = await connection.ReadFrameAsync(65536, deadline.Token);
                         var kind = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Kind;
                         if (kind != ZlinkStreamMessageKind.Control)
                             return kind;

@@ -228,6 +228,8 @@ public sealed class ZoneWorldOpsConsoleRegistryTests
 
     private sealed class TestSendCall(Action submit) : IZLinkSessionSendCall
     {
+        public IZLinkSessionSendCall Unreliable(byte channel) => this;
+
         public IZLinkSessionSendCall Metadata(string key, string value) => this;
 
         public IZLinkSessionSendCall Metadata(ZLinkMessageMetadata metadata) => this;

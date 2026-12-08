@@ -266,9 +266,12 @@ internal static class ZLinkSessionOutboundSubmission
 {
     internal static async ValueTask<ZLinkSessionOutboundDelivery> SubmitAsync(
         ZLinkSessionContext context,
-        byte[] frame
+        byte[] frame,
+        byte? unreliableChannel = null,
+        ushort bindingGeneration = 0
     ) =>
-        await context.SubmitOutboundAsync(Message.From(frame)).ConfigureAwait(false)
+        await context.SubmitOutboundAsync(Message.From(frame), unreliableChannel, bindingGeneration)
+            .ConfigureAwait(false)
             ? ZLinkSessionOutboundDelivery.Delivered
             : ZLinkSessionOutboundDelivery.Backpressured;
 }
@@ -605,7 +608,8 @@ internal sealed class ZLinkSessionActorBindingTable
 
     internal async ValueTask<ZLinkSessionOutboundAdmission> AdmitOutboundAsync(
         ZLinkSessionOutboundTenure tenure,
-        byte[] frame
+        byte[] frame,
+        byte? unreliableChannel = null
     )
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -639,7 +643,12 @@ internal sealed class ZLinkSessionActorBindingTable
                     async () =>
                     {
                         var delivery = await ZLinkSessionOutboundSubmission
-                            .SubmitAsync(entry.Context, frameWithActorSlot)
+                            .SubmitAsync(
+                                entry.Context,
+                                frameWithActorSlot,
+                                unreliableChannel,
+                                ZLinkStreamUnreliableMetadata.WireGeneration(entry.BindingGeneration)
+                            )
                             .ConfigureAwait(false);
                         result = new ZLinkSessionOutboundAdmission(
                             ZLinkSessionOutboundAdmissionKind.Immediate,
@@ -2025,6 +2034,27 @@ internal sealed class ZLinkSessionActorBindingTable
                 .Where(entry => ReferenceEquals(entry.Context, context))
                 .Select(static entry => (IZLinkSessionActor)entry.ActorRef)
                 .ToArray();
+        });
+
+    internal ValueTask<ZLinkSessionActor?> FindUnreliableActorAsync(
+        ZLinkSessionContext context,
+        ushort slot,
+        ushort wireGeneration
+    ) =>
+        _lane.RunAsync(() =>
+        {
+            foreach (var bindings in _entries.Values)
+            {
+                if (
+                    bindings.Current is { } entry
+                    && ReferenceEquals(entry.Context, context)
+                    && entry.ActorRef.Slot == slot
+                    && ZLinkStreamUnreliableMetadata.WireGeneration(entry.BindingGeneration)
+                        == wireGeneration
+                )
+                    return entry.ActorRef;
+            }
+            return null;
         });
 
     public ValueTask<ZLinkSessionActor?> FindActorAsync(

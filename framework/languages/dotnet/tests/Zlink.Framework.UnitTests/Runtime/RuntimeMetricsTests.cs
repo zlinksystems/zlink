@@ -271,6 +271,7 @@ public sealed class RuntimeMetricsTests
             ["zlink.stream.connections.active"] = (typeof(UpDownCounter<>), "{connection}"),
             ["zlink.stream.connections.opened"] = (typeof(Counter<>), "{connection}"),
             ["zlink.stream.connections.closed"] = (typeof(Counter<>), "{connection}"),
+            ["zlink.stream.unreliable.dropped"] = (typeof(Counter<>), "{packet}"),
             ["zlink.mesh_node.peers.configured"] = (typeof(ObservableGauge<>), "{peer}"),
             ["zlink.mesh_node.peers.connected"] = (typeof(ObservableGauge<>), "{peer}"),
             ["zlink.mesh_node.peers.ready"] = (typeof(ObservableGauge<>), "{peer}"),

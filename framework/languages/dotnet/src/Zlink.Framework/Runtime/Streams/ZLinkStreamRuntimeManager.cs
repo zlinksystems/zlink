@@ -120,7 +120,9 @@ internal sealed class ZLinkStreamRuntimeManager(
                     monitor: null,
                     streamNodeRegistration.HeaderSessionType,
                     state.TaskRunner,
-                    streamNodeRegistration.TlsServer is null ? "tcp" : "tls",
+                    streamNodeRegistration.BindsUdp
+                        ? "udp"
+                        : streamNodeRegistration.TlsServer is null ? "tcp" : "tls",
                     timeProvider: registration.TimeProvider,
                     actorDispatchEnabled: streamNodeRegistration.ActorDispatchEnabled,
                     maxMessageSize: streamNodeRegistration.SocketConfig.MaxMessageSize,
@@ -154,22 +156,9 @@ internal sealed class ZLinkStreamRuntimeManager(
                 );
 
             socket.ApplySocketConfig(streamNodeRegistration.SocketConfig);
-            var bindEndpoint = ZLinkNetworkEndpointResolver.Bind(
-                streamNodeRegistration.BindEndpoint,
-                streamNodeRegistration.ListenPort,
-                streamNodeRegistration.BindHost,
-                registration.NetworkOptions
+            var boundEndpoint = BindEndpoints(
+                socket, streamNodeRegistration, registration.NetworkOptions
             );
-            socket.Bind(bindEndpoint);
-            var boundEndpoint = socket.GetLastEndpoint();
-            if (string.IsNullOrWhiteSpace(boundEndpoint))
-            {
-                if (streamNodeRegistration.ListenPort == 0)
-                    throw new ZLinkConfigurationException(
-                        $"STREAM node '{streamNodeRegistration.StreamNodeName}' did not report the endpoint selected for port 0."
-                    );
-                boundEndpoint = bindEndpoint;
-            }
             runtime.SetEndpoints(
                 boundEndpoint,
                 ZLinkNetworkEndpointResolver.Advertise(
@@ -203,5 +192,36 @@ internal sealed class ZLinkStreamRuntimeManager(
                 },
                 scheduler: state.TimerScheduler
             );
+    }
+
+    internal static string BindEndpoints(
+        IZLinkBackendStreamSocket socket,
+        ZLinkStreamNodeRegistration streamNode,
+        ZLinkNetworkOptionsModel networkOptions
+    )
+    {
+        var bindEndpoint = ZLinkNetworkEndpointResolver.Bind(
+            streamNode.BindEndpoint,
+            streamNode.ListenPort,
+            streamNode.BindHost,
+            networkOptions
+        );
+        if (streamNode.BindsUdp)
+            socket.ConfigureUdp(streamNode.ConnectTokenVerification);
+        socket.Bind(bindEndpoint);
+
+        var boundEndpoint = socket.GetLastEndpoint();
+        if (string.IsNullOrWhiteSpace(boundEndpoint))
+        {
+            if (streamNode.ListenPort == 0)
+                throw new ZLinkConfigurationException(
+                    $"STREAM node '{streamNode.StreamNodeName}' did not report the endpoint selected for port 0."
+                );
+            boundEndpoint = bindEndpoint;
+        }
+
+        if (streamNode.FallbackEndpoint is { } fallback)
+            socket.Bind(fallback);
+        return boundEndpoint;
     }
 }

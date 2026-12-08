@@ -554,6 +554,10 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         ZLinkSessionContext context
     ) => AwaitStateLane(_sessionBindings.SnapshotActorsAsync(context));
 
+    public ZLinkSessionActor? FindUnreliableSessionActor(
+        ZLinkSessionContext context, ushort slot, ushort wireGeneration
+    ) => AwaitStateLane(_sessionBindings.FindUnreliableActorAsync(context, slot, wireGeneration));
+
     public ZLinkSessionActor? FindSessionActor(ZLinkSessionContext context, string actorId) =>
         AwaitStateLane(_sessionBindings.FindActorAsync(context, actorId));
 
@@ -869,7 +873,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         string actorId,
         string expectedBindingToken,
         IReadOnlyList<Message> parts,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        byte? unreliableChannel = null
     )
     {
         var state = _getState(actorId);
@@ -883,7 +888,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.SkippedNotBound)
             );
         }
-        return SendCurrentAsync(state, actorId, session, parts, cancellationToken);
+        return SendCurrentAsync(state, actorId, session, parts, cancellationToken, unreliableChannel);
     }
 
     private async ValueTask<ZLinkOneWaySubmitResult> SendCurrentAsync(
@@ -891,7 +896,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         string actorId,
         ZLinkActorBoundSession session,
         IReadOnlyList<Message> parts,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        byte? unreliableChannel
     )
     {
         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -902,7 +908,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         {
             localFrame = ConcatParts(parts);
             var admission = await _sessionBindings
-                .AdmitOutboundAsync(OutboundTenure(actorId, session), localFrame)
+                .AdmitOutboundAsync(OutboundTenure(actorId, session), localFrame, unreliableChannel)
                 .ConfigureAwait(false);
             if (admission.Kind == ZLinkSessionOutboundAdmissionKind.Immediate)
             {

@@ -303,7 +303,7 @@ public sealed class StreamPermitLivenessTests
 
         public async ValueTask<(string Name, ZlinkStreamCloseReason? Reason)> ReadAsync()
         {
-            var frame = await ZlinkStreamFrameCodec.ReadAsync(connection, 4096, token);
+            var frame = await connection.ReadFrameAsync(4096, token);
             var header = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header);
             return (
                 header.Name,
@@ -316,22 +316,22 @@ public sealed class StreamPermitLivenessTests
         public ValueTask DisposeAsync() => connection.CloseAsync(CancellationToken.None);
     }
 
-    private sealed class UnixConnection(NetworkStream stream) : IZlinkStreamConnection
+    private sealed class UnixConnection(NetworkStream stream) : ZlinkByteStreamConnection
     {
-        public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token) =>
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token) =>
             stream.ReadAsync(buffer, token);
 
-        public ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token) =>
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token) =>
             stream.WriteAsync(buffer, token);
 
-        public ValueTask CloseAsync(CancellationToken token) => stream.DisposeAsync();
+        public override ValueTask CloseAsync(CancellationToken token) => stream.DisposeAsync();
     }
 
-    private sealed class PairConnection(IPairSocket socket) : IZlinkStreamConnection
+    private sealed class PairConnection(IPairSocket socket) : ZlinkByteStreamConnection
     {
         private ReadOnlyMemory<byte> _remaining;
 
-        public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token)
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token)
         {
             if (_remaining.IsEmpty)
             {
@@ -346,14 +346,14 @@ public sealed class StreamPermitLivenessTests
             return count;
         }
 
-        public ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token)
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken token)
         {
             using var message = Message.From(buffer.Span);
             socket.Send().Message(message).Submit();
             return ValueTask.CompletedTask;
         }
 
-        public ValueTask CloseAsync(CancellationToken token) => socket.DisposeAsync();
+        public override ValueTask CloseAsync(CancellationToken token) => socket.DisposeAsync();
     }
 
     private sealed class InprocBackend : IZLinkBackendAdapterFactory
