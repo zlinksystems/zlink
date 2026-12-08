@@ -167,7 +167,8 @@ ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
 `body_` is the `header | payload` of a PACKET frame, split at `header_length_`. On success the call copies it.
 It is carried on the connection layer's unreliable channel (yojimbo channel 1) as big-endian `version:u8=1 | channel:u8 | seq:u32 | binding_generation:u16 | header_len:u16 | header | payload`
 (the same layout as Framework UDP transport spec §3.3). Each connection keeps only the latest unsent message per `channel_`; a new call replaces the older one.
-That message leaves on the next server send tick. The receiving core drops older packets by the per-channel `seq`, restores the PACKET frame, and hands it to the normal receive path.
+That message leaves on the next server send tick (the connection layer configuration owns the tick period, Framework UDP transport spec §3.4). `channel_` may be any value 0-255 and there is no per-connection channel count limit; the pending memory is at most 256 × (890 + 10) bytes per connection.
+`seq` starts at 0 per channel on each connection, increases by 1, and wraps from `2^32` to 0. The receiving core accepts the first packet of a channel as is; after that it accepts a packet as newer only when `(seq - last accepted seq) mod 2^32` is at least 1 and less than `2^31` (serial number arithmetic). Equal or older packets are dropped and counted. An accepted packet is restored to a PACKET frame and handed to the normal receive path.
 There is no ordering between the reliable and unreliable channels.
 
 `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` returns the largest `body_size_`. The value is 890: the 900-byte inline limit for an unreliable connection-layer message minus the 10-byte unreliable prefix
@@ -183,9 +184,12 @@ It is smaller than the 1000-byte starting point the Framework UDP transport spec
 | No connection for `target_rid_`, or it is closing | `ZLINK_SUBMIT_NOT_CONNECTED` | `ENOTCONN` |
 | `target_rid_` is not a UDP connection (`tcp`, `tls`, `ws`, `wss`) | `ZLINK_SUBMIT_NOT_SUPPORTED` | `ENOTSUP` |
 | Context terminated | `ZLINK_SUBMIT_TERMINATED` | `ETERM` |
+| Called on a core built without `ZLINK_HAVE_UDP` | `ZLINK_SUBMIT_NOT_SUPPORTED` | `ENOTSUP` |
+
+On a core built without `ZLINK_HAVE_UDP`, a `udp://` bind fails like any unsupported transport with `ZLINK_BIND_NOT_SUPPORTED`+`EPROTONOSUPPORT` ([socket common bind](README.en.md)), and setting or getting a UDP stream option fails with `ZLINK_CONFIG_NOT_SUPPORTED`+`ENOTSUP`.
 
 The unreliable send contract for non-UDP connections (a per-channel latest queue until the write, an unreliable frame kind) belongs to the Framework (Framework UDP transport spec §4.1).
-There is no queue wait limit: only the latest message per channel remains and it leaves on the next send tick (16 ms by default), so a limit would have nothing to drop.
+There is no queue wait limit: only the latest message per channel remains and it leaves on the next send tick, so a limit would have nothing to drop.
 This is decided again when the send budget (§3.4) is added.
 
 ## 5. Raw receive
