@@ -378,9 +378,6 @@ scheme → transport 매핑은 [공통 스펙 §3.1](../../32-stream-connector.k
 **`session-closing` frame의 wire 값은 1~6이고 `.NET` enum의 내부 ordinal은 0~5다.** codec이 둘을
 명시적으로 변환하므로 **enum을 정수로 cast해 wire 값으로 사용하지 않는다.**
 
-수신 한도 위반의 terminal 여부, 종료 사유와 reconnect 조건은
-[공통 스펙 §9](../../32-stream-connector.ko.md#9-오류-의미)이 소유한다. `.NET`은 그 오류를
-`ZlinkStreamErrorCode.FrameTooLarge`로 표현한다.
 
 ## 11. Flow
 
@@ -459,3 +456,37 @@ package와 clean consumer가 모두 같은 공개 계약인지 확인한다.
 <!-- framework-adapter-nav:bottom:end -->
 
 입장 대기와 기본 마감은 [공통 스펙 §5.8](../../32-stream-connector.ko.md#58-입장-대기와-자동-재시도)이 정한다.
+
+## 14. Payload 크기와 추가 contract 표면
+
+connector에는 payload 크기 option이 없다. 송신·수신은 크기 때문에 실패하지 않고, UDP 연결에서만 transport 한도(신뢰 64 KiB, 비신뢰 890 bytes)를 넘은 송신이 `ValidationFailed`로 실패한다([공통 스펙 §4.7](../../32-stream-connector.ko.md#47-payload-크기)).
+
+`ZlinkStreamAssert`는 connector 상태에 의존하지 않는 assertion helper다. `Ensure`는 메시지가 공백이면 `ArgumentException`, 조건이 false이면 전달된 메시지의 `InvalidOperationException`을 던진다. `ExpectFailureAsync`는 동작이 성공하면 `InvalidOperationException`, `action`이 `null`이면 `ArgumentNullException`을 던진다. `errorKind`는 오류 코드 이름과 ordinal 비교하며, 불일치하면 원래 예외를 inner exception으로 담은 `InvalidOperationException`을 던진다. `ZlinkStreamException`이 아닌 예외는 그대로 다시 던진다. `ExpectTimeoutAsync`는 `action`이 `null`이면 `ArgumentNullException`, 동작이 성공하면 `InvalidOperationException`을 던진다. `RequestTimeout` 또는 `ConnectTimeout`만 성공으로 취급하며 다른 예외는 전파한다.
+
+```csharp
+public static void Ensure(bool condition, string message);
+public static ValueTask<ZlinkStreamError> ExpectFailureAsync(
+    Func<CancellationToken, ValueTask> action,
+    string? errorKind = null);
+public static ValueTask ExpectTimeoutAsync(Func<CancellationToken, ValueTask> action);
+```
+
+`ZlinkStreamJsonExtensions`는 encoded payload의 JSON 변환을 제공한다. `FromJson<T>`는 payload codec이 JSON이 아니면 `InvalidOperationException`을 던지고, 역직렬화 전에 `ZLinkFrameworkJsonDocument.ValidateDocument`로 문서를 검증한다. `ToJson<T>`는 `ZlinkStreamJsonCodec` 설정으로 직렬화하며 기본값은 framework JSON 설정이다. typed `Send<TPayload>`는 connector 또는 Actor extension이며, 설정된 `PayloadCodec`이 있으면 이를 사용하고 없으면 JSON으로 인코딩한다. 반환된 `ZlinkStreamTypedSendBuilder`에서 packet 이름, metadata 또는 `Compress()`를 설정하고 `Async`로 one-way 전송을 완료한다.
+
+```csharp
+T FromJson<T>(this ZlinkStreamEncodedPayload payload);
+ZlinkStreamEncodedPayload ToJson<T>(this T value);
+ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamConnector connector, TPayload payload);
+ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamActor actor, TPayload payload);
+ZlinkStreamTypedSendBuilder Metadata(ZlinkStreamMetadata metadata);
+ZlinkStreamTypedSendBuilder Compress();
+```
+
+```csharp
+await connector.Send("ready")
+    .PacketName("notice")
+    .Metadata("source", "worker")
+    .Async(cancellationToken);
+```
+
+packet 이름을 생략하면 encoded payload의 `MessageType`이 있을 때 설정된 `NameResolver`가 이름을 정한다. `MessageType`이 없으면 `PacketName`을 지정해야 한다.

@@ -8,7 +8,7 @@
 #include "runtime/locations/sha256.hpp"
 
 #include <nlohmann/json.hpp>
-#include "../../../../../../runtime/protocol/generated/cpp/service_wire_constants.hpp"
+#include "../../../../../../runtime/wire/generated/cpp/service_wire_constants.hpp"
 
 #include <algorithm>
 #include <array>

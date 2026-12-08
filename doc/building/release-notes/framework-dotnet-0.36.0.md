@@ -1,0 +1,36 @@
+[English](./framework-dotnet-0.36.0.md) | [한국어](./framework-dotnet-0.36.0.ko.md)
+
+# ZLink .NET Framework 0.36.0 Release Notes
+
+Framework 0.36.0 uses the .NET binding 1.29.0 and Core 1.29.0.
+
+## Distribution
+
+- The linux-x64 and win-x64 UDP issuer files are included in the `Zlink` binding nupkg under `runtimes/<RID>/native/`. They are not duplicated in the `Zlink.Framework` nupkg. (#6601)
+
+## Defect Fixes
+
+- Rejected remote Actor frames no longer allocate Message wrappers before the session sequence check. (#6691)
+- Receive input validation runs before Message ownership transfer, so validation errors release the Message and payload owner. (#6725)
+
+## Performance
+
+- RouteMesh status reads reuse the existing peer and channel topology projection when membership and public fields have not changed. (#6581)
+
+## Source Builds
+
+- Building the .NET Framework from the repository requires generated wire sources and schema under `framework/runtime/wire`; the project references them through `ZLinkWireDir`; the .NET build instructions run `scripts/wire/fetch-wire.sh` before building. (#6606)
+
+## Install
+
+```xml
+<PackageReference Include="Zlink.Framework" Version="0.36.0" />
+<PackageReference Include="Zlink.HttpClient" Version="0.36.0" />
+```
+
+The release tag is [`framework-dotnet/v0.36.0`](https://github.com/zlink-systems/zlink/releases/tag/framework-dotnet%2Fv0.36.0).
+
+## Behavior Change Candidates
+
+- No confirmed public API breaking change was identified. #6601 moves the UDP issuer files from the Framework package to the binding package. Deployment procedures that directly reference native files in the Framework nupkg should be checked; the effect on users who depend on `Zlink` normally is not confirmed.
+- #6621 removes the send reservation in the .NET binding and leaves close-race decisions to Core. The pinned .NET binding 1.29.0 includes this change; whether users see an error difference has not been confirmed.

@@ -45,6 +45,7 @@ internal static partial class NativeMethods
         "zlink_has",
         "zlink_monitor_close",
         "zlink_monitor_status",
+        "zlink_msg_adopt",
         "zlink_msg_close",
         "zlink_msg_copy",
         "zlink_msg_data",
@@ -204,6 +205,12 @@ internal static partial class NativeMethods
     [DllImport(LibraryName, EntryPoint = "zlink_msg_close",
         CallingConvention = CallingConvention.Cdecl)]
     internal static extern int zlink_msg_close(IntPtr msg);
+
+    [LibraryImport(LibraryName, SetLastError = true)]
+    [SuppressGCTransition]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    internal static partial int zlink_msg_adopt(ref ZlinkMsg dest,
+        ref ZlinkMsg src);
 
     [LibraryImport(LibraryName, SetLastError = true)]
     [SuppressGCTransition]

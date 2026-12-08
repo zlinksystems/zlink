@@ -21,6 +21,7 @@
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/fanout/fanout_subscription.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
+#include "runtime/locations/location_auto_connect_host_service.hpp"
 #include "runtime/transport/listener_identity.hpp"
 
 #include <zlink/Contracts/Core/context.hpp>
@@ -209,7 +210,9 @@ class channel_host_service_t::server_loop_t
             _listener_statuses->update (
               listener_kind_t::client_server, _channel_name,
               transport::advertised_tcp_endpoint (_router->options ().last_endpoint (),
-                                                  std::move (advertise_host), "ClientServer"));
+                                                  std::move (advertise_host), "ClientServer"),
+              std::make_shared<const protocol::client_server_server_admission_t> (
+                _source->descriptor_owned ()));
     }
 
     ~server_loop_t () { stop (); }
@@ -302,6 +305,10 @@ class channel_host_service_t::server_loop_t
     void stop ()
     {
         runtime_failure_collector_t failures;
+        // Remove the published descriptor before closing its source and poller.
+        if (_listener_statuses)
+            failures.capture (
+              [&] { _listener_statuses->remove (listener_kind_t::client_server, _channel_name); });
         if (_source)
             failures.capture ([&] { _source->mailbox ().close (); });
         if (_handler_executor)
@@ -318,9 +325,6 @@ class channel_host_service_t::server_loop_t
                 _router->close ();
                 _router.reset ();
             });
-        if (_listener_statuses)
-            failures.capture (
-              [&] { _listener_statuses->remove (listener_kind_t::client_server, _channel_name); });
         failures.rethrow_if_failed ();
     }
 
@@ -482,7 +486,7 @@ class channel_host_service_t::server_loop_t
               _channel_name, std::move (parts), *_services, *_serializers, *_handlers,
               std::move (record.before_application_handler), std::move (scope),
               _handler_executor.get (), std::move (finish),
-              record.received_at.value_or (std::chrono::system_clock::now ()));
+              record.application_received_at ());
         }
         catch (...) {
             report_dispatch_failure (_runtime, _channel_name, parts, std::current_exception ());
@@ -562,6 +566,10 @@ class channel_host_service_t::server_loop_t
         ++descriptor.descriptor_revision;
         descriptor.weight = static_cast<std::uint32_t> (*peer_weight);
         _source->update_descriptor_owned (std::move (descriptor));
+        if (_listener_statuses)
+            _listener_statuses->update_client_server_descriptor (
+              _channel_name, std::make_shared<const protocol::client_server_server_admission_t> (
+                               _source->descriptor_owned ()));
         _applied_peer_weight = *peer_weight;
     }
 
@@ -852,7 +860,8 @@ channel_host_service_t::channel_host_service_t (
   serializer_registry_t &serializers,
   std::map<std::string, std::string> advertise_hosts,
   std::shared_ptr<application_job_queue_t> application_jobs,
-  std::shared_ptr<listener_status_registry_t> listener_statuses) :
+  std::shared_ptr<listener_status_registry_t> listener_statuses,
+  const location_auto_connect_host_service_t *auto_connect) :
     hosted_service_lifecycle_t (std::move (failures)),
     _bus (std::move (bus)),
     _channels (std::move (channels)),
@@ -866,7 +875,8 @@ channel_host_service_t::channel_host_service_t (
         : std::make_shared<application_job_queue_t> (application_job_queue_configuration_t{
             application_job_queue_profile_t::balanced, std::nullopt, 1,
             static_cast<std::uint32_t> (std::numeric_limits<std::int32_t>::max ())})),
-    _listener_statuses (std::move (listener_statuses))
+    _listener_statuses (std::move (listener_statuses)),
+    _auto_connect (auto_connect)
 {
 }
 
@@ -876,13 +886,11 @@ task_t<void> channel_host_service_t::start (service_provider_t &services)
 {
     _services = &services;
     auto manager = detail::channel_runtime_manager_t::from (_bus);
-    const bool shared_client_server_runtime_active =
-      detail::channel_runtime_t::from (_bus).auto_connect_active ();
     _stop.store (false, std::memory_order_release);
     try {
         for (const auto &channel : _channels) {
-            if (!channel.server.enabled || shared_client_server_runtime_active
-                || channel.server.bind_endpoints.empty ()) {
+            if (!channel.server.enabled || channel.server.bind_endpoints.empty ()
+                || (_auto_connect && _auto_connect->serves_client_server (channel))) {
                 continue;
             }
             const auto advertise_host = _advertise_hosts.find (channel.name);

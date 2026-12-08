@@ -22,6 +22,7 @@ from zlink._native.ffi import (
     ZLINK_SEND_TIMED_OUT,
     ZlinkCompletion,
     ZlinkMsg,
+    lib,
 )
 from zlink._runtime.eventing.poller import NativePoller
 from zlink._runtime.handles.native_support import _native_extension
@@ -71,6 +72,41 @@ def _completion(
 def _native_routing_id_bytes(native):
     size = int(native.size)
     return None if size == 0 else bytes(native.data[:size])
+
+
+@pytest.mark.skipif(_native_extension is None, reason="native extension required")
+def test_native_completion_clone_closes_initialized_prefix_on_failure():
+    native = lib()
+    parts = (ZlinkMsg * 3)()
+    for part in parts:
+        assert native.zlink_msg_init_size(ctypes.byref(part), 128) == 0
+    completion = _completion(ZLINK_COMPLETION_REQUEST)
+    completion.reply_parts = parts
+    completion.reply_part_count = len(parts)
+    closed = []
+
+    class ReplyPart(zlink.Message):
+        def close(self):
+            closed.append(self)
+            super().close()
+
+    storage = iter((ZlinkMsg(),))
+
+    def allocate_storage():
+        try:
+            return next(storage)
+        except StopIteration:
+            raise MemoryError("second reply part") from None
+
+    try:
+        with pytest.raises(MemoryError, match="second reply part"):
+            _native_extension.completion_messages(completion, ReplyPart, allocate_storage)
+        assert len(closed) == 1
+        assert closed[0].size() == 0
+        assert [native.zlink_msg_size(ctypes.byref(part)) for part in parts] == [128] * 3
+    finally:
+        for part in parts:
+            assert native.zlink_msg_close(ctypes.byref(part)) == 0
 
 
 async def _next_event_loop_turn():

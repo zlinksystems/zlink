@@ -5,7 +5,9 @@
 
 #include "core/internal_defs.hpp"
 #include "core/options_owner.hpp"
+#include "core/options.hpp"
 
+#include <new>
 #include <string.h>
 #include <unity.h>
 
@@ -390,6 +392,25 @@ void test_option_owner_map_matches_domains ()
                                                     ZLINK_INTERNAL_OPT_TOPICS_COUNT)));
 }
 
+#ifdef ZLINK_HAVE_UDP
+static void test_udp_option_keys_are_erased_at_destruction ()
+{
+    using udp_options_t = zlink::options_t::stream_udp_options_t;
+    alignas (udp_options_t) unsigned char storage[sizeof (udp_options_t)] = {};
+    auto *options = new (storage) udp_options_t;
+    memset (options->private_key, 0x5a, sizeof options->private_key);
+    memset (options->previous_private_key, 0xa5, sizeof options->previous_private_key);
+    const volatile unsigned char *const current = options->private_key;
+    const volatile unsigned char *const previous = options->previous_private_key;
+    options->~udp_options_t ();
+
+    for (size_t i = 0; i < sizeof options->private_key; ++i) {
+        TEST_ASSERT_EQUAL_UINT8 (0, current[i]);
+        TEST_ASSERT_EQUAL_UINT8 (0, previous[i]);
+    }
+}
+#endif
+
 int main (void)
 {
     setup_test_environment ();
@@ -397,5 +418,8 @@ int main (void)
     UNITY_BEGIN ();
     RUN_TEST (test_typed_raw_socket_options);
     RUN_TEST (test_option_owner_map_matches_domains);
+#ifdef ZLINK_HAVE_UDP
+    RUN_TEST (test_udp_option_keys_are_erased_at_destruction);
+#endif
     return UNITY_END ();
 }

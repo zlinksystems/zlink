@@ -308,8 +308,7 @@ public sealed partial class SessionActorCoordinatorTests
                 ConnectTokenProtocol,
                 ConnectTokenSpot
             ),
-            clock.Now,
-            clock
+            new ZLinkUdpConnectTokenRegistry(ConnectTokenSpot, clock.Now, clock)
         );
         var token = IssueConnectToken(clock);
         var context = ConnectTokenContext(rotated);
@@ -329,8 +328,7 @@ public sealed partial class SessionActorCoordinatorTests
                 ConnectTokenProtocol,
                 ConnectTokenSpot
             ),
-            clock.Now,
-            clock
+            new ZLinkUdpConnectTokenRegistry(ConnectTokenSpot, clock.Now, clock)
         );
 
     private static byte[] IssueConnectToken(TestClock clock) =>

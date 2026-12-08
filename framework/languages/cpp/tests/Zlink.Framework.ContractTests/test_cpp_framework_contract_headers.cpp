@@ -441,7 +441,7 @@ static_assert (std::is_same_v<decltype (std::declval<zlink::framework::mesh_peer
 static_assert (
   std::is_same_v<decltype (std::declval<const zlink::framework::route_mesh_runtime_t &> ()
                              .snapshot (std::declval<std::string> ())),
-                 zlink::framework::mesh_node_snapshot_t>);
+                 std::shared_ptr<const zlink::framework::mesh_node_snapshot_t>>);
 static_assert (
   std::is_same_v<
     decltype (std::declval<zlink::framework::route_mesh_runtime_t &> ().observe (

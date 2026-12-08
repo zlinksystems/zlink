@@ -26,8 +26,13 @@ public static class ChannelEchoOnlyHost
             {
                 var channel = options.AddClientServerChannel(config.channelName!);
                 if (config.source) channel.Client().Connect(config.peerEndpoint!);
-                else channel.Server().Listen(new Uri(config.listenerEndpoint!).Port)
-                    .AddRequestHandler<ChannelEchoHandler, PerfEchoRequest, PerfEchoReply>();
+                else
+                {
+                    var server = channel.Server().Listen(new Uri(config.listenerEndpoint!).Port);
+                    if (config.scenario == "stream-clientserver-comparison" && config.mode == "send")
+                        server.AddSendHandler<ChannelSendHandler, PerfEchoRequest>();
+                    else server.AddRequestHandler<ChannelEchoHandler, PerfEchoRequest, PerfEchoReply>();
+                }
             }
             else throw new ArgumentException("Unsupported channel topology.");
         });

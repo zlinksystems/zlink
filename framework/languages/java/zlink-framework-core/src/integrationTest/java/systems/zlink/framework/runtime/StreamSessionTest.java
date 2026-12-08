@@ -227,6 +227,11 @@ final class StreamSessionTest {
                             Map.of());
             peer.getOutputStream().write(frame(ZLinkStreamHeaderCodec.encode(ping), new byte[0]));
             peer.getOutputStream().write(frame(ZLinkStreamHeaderCodec.encode(bound), boundBody));
+            var generation = new ZLinkStreamHeader(ZLinkStreamMessageKind.CONTROL,
+                    ZLinkStreamCodec.RAW, EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                    Optional.empty(), "$zlink.actor.generation", Map.of());
+            peer.getOutputStream().write(frame(ZLinkStreamHeaderCodec.encode(generation),
+                    new byte[] {1, 0, 1, 0, 1}));
             peer.getOutputStream().flush();
 
             assertBoundControl(client, "player-1");
@@ -1278,10 +1283,18 @@ final class StreamSessionTest {
                                 + java.util.HexFormat.of().formatHex(body));
         ByteBuffer payload = ByteBuffer.wrap(body);
         assertEquals(1, Byte.toUnsignedInt(payload.get()));
-        assertTrue(Short.toUnsignedInt(payload.getShort()) > 0);
+        int slot = Short.toUnsignedInt(payload.getShort());
+        assertTrue(slot > 0);
         int idLength = Byte.toUnsignedInt(payload.get());
         assertEquals(idLength, payload.remaining());
         assertEquals(actorId, new String(body, 4, idLength, StandardCharsets.UTF_8));
+        var generation = ZLinkStreamTestFrames.readSkippingHeartbeatPings(client);
+        assertEquals(ZLinkStreamMessageKind.CONTROL, generation.header().kind());
+        assertEquals("$zlink.actor.generation", generation.header().packetName());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+                ByteBuffer.allocate(5).put((byte) 1).putShort((short) slot)
+                        .putShort((short) 1).array(),
+                generation.body());
     }
 
     private static void assertErrorReply(

@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "coreVersion": "1.27.0",
+  "coreVersion": "1.29.0",
   "headers": [
     {
       "path": "include/zlink.h",
-      "sha256": "9951ded6a760bbf71e4c0c750b3fcb9ece38823f857ebb83a8d37470df0624ba"
+      "sha256": "41e8e7cf8119d70c101502b7297199433d10f195b2b0fa5789dbe4e99a3fcfd8"
     },
     {
       "path": "include/zlink/common.h",
-      "sha256": "cfb16bb3e55d86b172d613d6f002b29220ba87172688b41931cd4986dcf49abb"
+      "sha256": "050b2ae5b035110360d3d716b9b26262024adb8df0182967b4501715026f28fb"
     },
     {
       "path": "include/zlink/core/api.h",
@@ -24,11 +24,11 @@
     },
     {
       "path": "include/zlink/socket/api.h",
-      "sha256": "71dd16c3eb5a3e6f8ba049cb4c2c21b9dd1d30391a52841fec779646c77953c1"
+      "sha256": "673bf07e5f5dd1a364e933cdd46e61aaf67afcea0ee64f1e1b870103ef36c67d"
     },
     {
       "path": "include/zlink_enum.h",
-      "sha256": "644855014d38aad7550a7a2db0cb1642a6fedd7499074676618bbbd211933628"
+      "sha256": "62751236a19408900816d09731548de32245a146440653d115f6ae652fc0acc4"
     },
     {
       "path": "include/zlink_errno.h",
@@ -110,8 +110,8 @@
     "zlink_pub_option_t",
     "zlink_publish",
     "zlink_receive_flow_state_t",
-    "zlink_recv_flags_t",
     "zlink_recv",
+    "zlink_recv_flags_t",
     "zlink_recv_result_t",
     "zlink_reply",
     "zlink_reply_token_t",

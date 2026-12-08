@@ -146,7 +146,7 @@ final class ConnectTokenFixture {
     static ZLinkStreamConnectTokenVerification verification(
             byte[] current, byte[] previous, Clock clock, ZLinkMessageFlowTracer flow) {
         return new ZLinkStreamConnectTokenVerification(
-                options(current, previous, SPOT), "test-stream", clock, flow);
+                options(current, previous, SPOT), "test-stream", clock, flow, List.of());
     }
 
     static ZLinkStreamSessionContextState context(
@@ -166,7 +166,10 @@ final class ConnectTokenFixture {
                                             case "bindActor" ->
                                                     (ZLinkBackendActorBindOperation)
                                                             timeout -> bind;
-                                            case "admitSessionControl", "replyAsync" ->
+                                            case "admitActorBound" ->
+                                                    java.lang.reflect.InvocationHandler.invokeDefault(
+                                                            proxy, method, args);
+                                            case "sendAsync", "replyAsync" ->
                                                     CompletableFuture.completedFuture(null);
                                             case "publishBoundActor" -> null;
                                             case "boundActorBindingGeneration" -> 1L;

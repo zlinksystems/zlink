@@ -21,6 +21,7 @@ cmake -S "${C_DIR}" -B "${BUILD_DIR}" \
   -DZLINK_CORE_DIR="${ZLINK_CORE_PACKAGE_PREFIX:-${ROOT_DIR}/core}" \
   -DZLINK_C_CORE_BUILD_DIR="${CORE_BUILD_DIR}" \
   -DZLINK_C_BUILD_TESTS=ON \
+  -DZLINK_C_REGISTER_CTEST=ON \
   -DZLINK_C_BUILD_SAMPLES=OFF \
   -DZLINK_C_BUILD_BENCHMARKS=ON \
   -DZLINK_C_BUILD_BENCHES=ON \
@@ -37,5 +38,6 @@ cmake --build "${BUILD_DIR}" -j"${BUILD_JOBS}"
 ctest --test-dir "${BUILD_DIR}" --output-on-failure -L contract
 ctest --test-dir "${BUILD_DIR}" --output-on-failure --no-tests=error \
   -L '^perf-(metric|regression)$'
+python3 "${C_DIR}/perf/single/tests/test_run_comparison_policy.py"
 
 "${C_DIR}/samples/run_samples.sh"

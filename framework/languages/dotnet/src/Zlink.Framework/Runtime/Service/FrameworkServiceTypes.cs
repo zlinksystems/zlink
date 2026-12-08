@@ -514,6 +514,12 @@ internal interface ICanonicalRelocationTarget
         CancellationToken cancellationToken
     ) => null;
 
+    ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        RoutingId authenticatedSourceNodeRid,
+        Func<TimeProvider, TimeSpan> captureArrival
+    ) => ValueTask.FromResult<Func<ValueTask>?>(null);
+
     ValueTask<ZLinkServiceWireCodec.RelocationReadyRecord> PrepareAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,
@@ -759,6 +765,12 @@ internal sealed class MeshReceiveBatch : IDisposable
     internal long Bytes { get; private set; }
     public int Count => _entries.Count;
     public MeshReceiveRecord this[int index] => CollectionsMarshal.AsSpan(_entries)[index].Record;
+
+    internal int GetMessageCount(int index)
+    {
+        ref var entry = ref CollectionsMarshal.AsSpan(_entries)[index];
+        return entry.Record.ApplicationPayloadView?.Count ?? entry.Parts.Count;
+    }
 
     public IReadOnlyList<Message> RetainMessage(int index)
     {

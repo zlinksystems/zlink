@@ -14,10 +14,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.binding.spot.*;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -26,14 +25,11 @@ import java.util.concurrent.atomic.*;
 final class ZLinkPlacementDiscoveryTest {
     @RepeatedTest(20)
     void sharedDiscoveryTransitions() throws Exception {
-        var cwd = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        Path fixturePath;
-        for (; ; ) {
-            fixturePath = cwd.resolve("framework/runtime/conformance/route-mesh-placement-v1.json");
-            if (Files.isRegularFile(fixturePath)) break;
-            cwd = Objects.requireNonNull(cwd.getParent(), "Shared placement fixture not found");
-        }
-        var fixture = new ObjectMapper().readTree(fixturePath.toFile());
+        var fixture =
+                new ObjectMapper()
+                        .readTree(
+                                ZLinkWireFiles.conformance("route-mesh-placement-v1.json")
+                                        .toFile());
         for (var kind :
                 List.of(ZLinkPlacementObjectKind.ACTOR, ZLinkPlacementObjectKind.USER_SPOT)) {
             for (var scenario : fixture.get("discoveryTransitions")) {

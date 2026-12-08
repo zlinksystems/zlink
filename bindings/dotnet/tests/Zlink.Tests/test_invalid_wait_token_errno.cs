@@ -11,6 +11,9 @@ public sealed class InvalidWaitTokenErrnoTests
     private const string ScenarioVariable = "ZLINK_DOTNET_INVALID_WAIT_TOKEN";
     private static readonly TimeSpan DrainDeadline = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ScenarioDeadline = TimeSpan.FromSeconds(5);
+    // The child test host start-up is not product behavior. A loaded runner once took over 5 s to start
+    // it (run 47759381789), so this bound only catches a hung child. test_subscription_at.cs has no bound.
+    private static readonly TimeSpan ChildProcessDeadline = TimeSpan.FromSeconds(60);
     private const string ShimSource = """
         #include <dlfcn.h>
         #include <stdlib.h>
@@ -194,7 +197,7 @@ public sealed class InvalidWaitTokenErrnoTests
                     [ScenarioVariable] = scenario,
                     ["ZLINK_LIBRARY_PATH"] = shim
                 }
-            }, ScenarioDeadline);
+            }, ChildProcessDeadline);
         }
         finally
         {

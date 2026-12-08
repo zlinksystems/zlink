@@ -21,7 +21,6 @@ private fun createConnector(endpoint: String): ZLinkStreamConnector {
             Duration.ofSeconds(MESSAGE_SECONDS),
             defaults.maxReconnectAttempts(),
             defaults.connectTimeout(),
-            defaults.maxSendPayloadSize(),
             defaults.heartbeatEnabled(),
             defaults.heartbeatInterval(),
             defaults.heartbeatTimeout(),

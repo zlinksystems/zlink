@@ -39,7 +39,7 @@ internal sealed class ReceivedSendContext(
     RoutingIdSnapshot routingId)
 {
     internal SendSubmission SendAsyncCore(
-        OperationMessageBuffer parts,
+        IReadOnlyList<Message> parts,
         CancellationToken cancellationToken)
     {
         if (sendKernel == null)
@@ -49,12 +49,8 @@ internal sealed class ReceivedSendContext(
         if (!target.HasValue)
             throw new ZlinkSubmitException(SubmitResult.InvalidArgument,
                 (int)ErrorCode.EInval);
-        return parts.IsSingle
-            ? sendKernel.Completion.SendAsync(target.Value,
-                new SingleMessageReadOnlyList(parts.Single),
-                cancellationToken)
-            : sendKernel.Completion.SendAsync(target.Value, parts.Parts,
-                cancellationToken);
+        return sendKernel.Completion.SendAsync(target.Value, parts,
+            cancellationToken);
     }
 
     internal void SendCore(IReadOnlyList<Message> parts)

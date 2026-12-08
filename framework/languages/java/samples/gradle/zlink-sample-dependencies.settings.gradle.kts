@@ -16,7 +16,7 @@ val packageMode = providers.gradleProperty("zlink.samples.packageMode")
     .orElse(frameworkRoot == null)
     .get()
 val frameworkVersionDefault = if (packageMode) {
-    providers.provider { "0.35.0" }
+    providers.provider { "0.36.0" }
 } else {
     val localFrameworkRoot = checkNotNull(frameworkRoot) {
         "Developer mode requires the zlink Java framework source above the samples directory. " +
@@ -48,7 +48,7 @@ if (packageMode && !providers.environmentVariable("ZLINK_JAVA_BINDINGS_SOURCE").
 
 if (packageMode) {
     val bindingsVersion = providers.gradleProperty("zlink.bindingsVersion")
-        .orElse("1.27.0")
+        .orElse("1.29.0")
         .get()
     dependencyResolutionManagement {
         versionCatalogs {

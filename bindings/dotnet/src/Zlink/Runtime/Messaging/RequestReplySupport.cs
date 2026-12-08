@@ -88,21 +88,23 @@ internal static class RequestReplySupport
     {
         int rc;
         int errno;
-        using (var call = socket.ReserveSubmit())
+        var handle = socket.SubmitHandle(out var context);
+        try
         {
             EnsureParts(parts, nameof(parts));
             ZlinkMsg[]? rented = null;
-            var nativeParts = parts.Count <= NativeMessageParts.StackPartLimit
+            int partCount = parts.Count;
+            var nativeParts = partCount <= NativeMessageParts.StackPartLimit
                 ? stackalloc ZlinkMsg[NativeMessageParts.StackPartLimit]
-                : rented = ArrayPool<ZlinkMsg>.Shared.Rent(parts.Count);
+                : rented = ArrayPool<ZlinkMsg>.Shared.Rent(partCount);
             var built = 0;
             try
             {
                 // Core consumes the whole native record on every returned result.
                 // Preserve the managed originals until admission succeeds.
-                for (; built < parts.Count; built++)
+                for (; built < partCount; built++)
                     parts[built].CopyToForSubmit(ref nativeParts[built]);
-                rc = T.Submit(ref submitter, call.Handle, nativeParts[..built]);
+                rc = T.Submit(ref submitter, handle, nativeParts[..built]);
                 errno = NativeMethods.GetLastPInvokeError();
                 built = 0;
             }
@@ -113,6 +115,11 @@ internal static class RequestReplySupport
                 if (rented != null)
                     ArrayPool<ZlinkMsg>.Shared.Return(rented);
             }
+        }
+        finally
+        {
+            GC.KeepAlive(context);
+            GC.KeepAlive(socket);
         }
         if (rc == (int)SubmitResult.Ok)
             ConsumeParts(parts);

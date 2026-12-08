@@ -285,9 +285,7 @@ public final class ContractAccess {
 
         Message sharedCopyOf(Message message);
 
-        Message prepareVectorTarget(Message message);
-
-        void finishVectorMove(Message message, boolean moreFlag);
+        Message adoptVectorPart(Object source, boolean more, boolean pooled);
 
         void resetReusable(Message message);
 
@@ -326,6 +324,8 @@ public final class ContractAccess {
 
         int move(Object destination, Object source);
 
+        int adopt(Object destination, Object source);
+
         int copy(Object destination, Object source);
 
         long size(Object msg);
@@ -334,10 +334,7 @@ public final class ContractAccess {
 
         int refCount(Object msg);
 
-        Message[] materializeVector(Object parts, long count,
-                                    Message[] reusable);
-
-        Message[] materializeVectorShared(Object parts, long count);
+        Message[] materializeVector(Object parts, long count, boolean pooled);
 
         Message materializeSingleVectorShared(Object parts);
 
@@ -852,13 +849,8 @@ public final class ContractAccess {
         return messageAccess().sharedCopyOf(message);
     }
 
-    public static Message messagePrepareVectorTarget(Message message) {
-        return messageAccess().prepareVectorTarget(message);
-    }
-
-    public static void messageFinishVectorMove(Message message,
-                                               boolean moreFlag) {
-        messageAccess().finishVectorMove(message, moreFlag);
+    public static Message messageAdoptVectorPart(Object source, boolean more, boolean pooled) {
+        return messageAccess().adoptVectorPart(source, more, pooled);
     }
 
     public static void messageResetReusable(Message message) {
@@ -933,13 +925,8 @@ public final class ContractAccess {
     }
 
     public static Message[] nativeMessageMaterializeVector(
-        Object parts, long count, Message[] reusable) {
-        return nativeMessageAccess().materializeVector(parts, count, reusable);
-    }
-
-    public static Message[] nativeMessageMaterializeVectorShared(
-        Object parts, long count) {
-        return nativeMessageAccess().materializeVectorShared(parts, count);
+            Object parts, long count, boolean pooled) {
+        return nativeMessageAccess().materializeVector(parts, count, pooled);
     }
 
     public static Message nativeMessageMaterializeSingleVectorShared(

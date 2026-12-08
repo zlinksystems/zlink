@@ -69,8 +69,6 @@ public class SessionEchoOnlyScenario implements ClientControl.Workload {
                         defaults.waitTimeout(),
                         defaults.maxReconnectAttempts(),
                         Duration.ofMillis(workload.setupTimeoutMs()),
-                        defaults.maxSendPayloadSize(),
-                        defaults.maxReceivePayloadSize(),
                         defaults.heartbeatEnabled(),
                         defaults.heartbeatInterval(),
                         defaults.heartbeatTimeout(),

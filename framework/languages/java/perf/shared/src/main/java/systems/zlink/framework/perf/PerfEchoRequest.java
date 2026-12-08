@@ -1,5 +1,7 @@
 package systems.zlink.framework.perf;
 
+import org.jspecify.annotations.Nullable;
+
 // Perf spec §12/§15.2. Decimal strings are application fields, not a message codec; the Framework's default typed JSON
 // serializer carries this record as it is (lowerCamelCase property names, no packet-specific codec).
 public record PerfEchoRequest(
@@ -12,8 +14,8 @@ public record PerfEchoRequest(
         String correlationId,
         String sentTicks,
         String clockDomainId,
-        String returnSpotId,
-        String returnChannel,
+        @Nullable String returnSpotId,
+        @Nullable String returnChannel,
         String payload) {
 
     public PerfEchoRequest withSentTicks(long ticks) {

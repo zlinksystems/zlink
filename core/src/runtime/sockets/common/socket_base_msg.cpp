@@ -56,7 +56,9 @@ int receive_once_guarded (zlink::socket_receive_runtime_t &runtime_,
                           zlink::socket_receive_record_scope_t *record_scope_ = NULL,
                           bool defer_record_scope_ = false)
 {
-    zlink::socket_receive_entry_scope_t entry (runtime_);
+    zlink::socket_receive_attempt_scope_t entry (runtime_);
+    if (unlikely (!entry.admitted ()))
+        return -1;
     if (observed_epoch_out_)
         *observed_epoch_out_ = runtime_.progress_epoch.load (std::memory_order_acquire);
     if (record_scope_ && !defer_record_scope_

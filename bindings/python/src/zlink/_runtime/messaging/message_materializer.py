@@ -43,7 +43,7 @@ class ReceivedMessage:
 
     @classmethod
     def _from_owner(cls, owner, index, routing_id=None):
-        message = cls.__new__(cls)
+        message = _OwnedReceivedMessage.__new__(_OwnedReceivedMessage)
         message._owner = owner
         message._index = index
         message.routing_id = routing_id
@@ -83,8 +83,6 @@ class ReceivedMessage:
         return native
 
     def __len__(self):
-        if self._owner is not None:
-            return self._owner.size(self._index)
         return _msg_size(self._native_msg())
 
     @property
@@ -106,10 +104,8 @@ class ReceivedMessage:
         return _msg_to_bytes(self._native_msg())
 
     def read_into(self, buffer, offset=0):
-        if self._owner is not None:
-            return self._owner.read_into(self._index, buffer, offset)
-
-        return _read_native_msg_into(self._native_msg(), buffer, offset)
+        # Defer the lifetime check until after the buffer exporter has run.
+        return _read_native_msg_into(self._native_msg, buffer, offset)
 
     def close(self):
         if self._closed:
@@ -136,6 +132,21 @@ class ReceivedMessage:
         self.close()
 
 
+class _OwnedReceivedMessage(ReceivedMessage):
+    def __len__(self):
+        return self._owner.size(self._index)
+
+    def read_into(self, buffer, offset=0):
+        return self._owner.read_into(self._index, buffer, offset)
+
+if _native_extension is not None:
+    class _NativeReceivedMessage(_native_extension.ReceivedPartBase, ReceivedMessage):
+        routing_id = None
+
+else:
+    _NativeReceivedMessage = ReceivedMessage
+
+
 class _BaseReceived:
     """Shared parts/lifecycle for received-message containers.
 
@@ -152,9 +163,10 @@ class _BaseReceived:
     @staticmethod
     def _build_parts(owner):
         if _native_extension is not None:
-            return _native_extension.build_received_parts(owner, ReceivedMessage)
+            return _native_extension.build_received_parts(owner, _OwnedReceivedMessage,
+                                                           _NativeReceivedMessage)
         return tuple(
-            ReceivedMessage._from_owner(owner, index)
+            _OwnedReceivedMessage._from_owner(owner, index)
             for index in range(owner._part_count)
         )
 
