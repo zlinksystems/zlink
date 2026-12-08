@@ -69,13 +69,19 @@ set(ZLINK_FRAMEWORK_CPP_COVERAGE_THRESHOLD 80 CACHE STRING
 include_directories(${ZLINK_FRAMEWORK_CPP_DIR}/common/include)
 set(ZLINK_FRAMEWORK_CPP_REPO_ROOT "${ZLINK_FRAMEWORK_CPP_DIR}/../../.." CACHE PATH
   "Path to the zlink repository root")
+set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR "" CACHE PATH
+  "Shared runtime inputs: wire, conformance, protocol (empty: detect from the source layout)")
 # Release staging places the shared runtime inputs next to this CMake project.
+# The layout also sets the Boost default; an explicit runtime directory moves only the runtime inputs.
 if(EXISTS "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/runtime/wire/generated/cpp/service_wire_constants.hpp")
-  set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/runtime")
+  set(_zlink_default_runtime_dir "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/framework/runtime")
   set(_zlink_use_system_boost OFF)
 else()
-  set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR "${ZLINK_FRAMEWORK_CPP_DIR}/runtime")
+  set(_zlink_default_runtime_dir "${ZLINK_FRAMEWORK_CPP_DIR}/runtime")
   set(_zlink_use_system_boost ON)
+endif()
+if(NOT ZLINK_FRAMEWORK_CPP_RUNTIME_DIR)
+  set(ZLINK_FRAMEWORK_CPP_RUNTIME_DIR "${_zlink_default_runtime_dir}")
 endif()
 # zlink-wire output (bash scripts/wire/fetch-wire.sh); every wire path below derives from this.
 set(ZLINK_FRAMEWORK_CPP_WIRE_DIR "${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/wire")
@@ -89,7 +95,7 @@ set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACH
   "Root directory containing local package outputs")
 set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.28.0" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.28.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.29.0" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
 # The binding and Core package prefixes have three sources, in this order: the
 # two ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_*_PREFIX options, the repository's local

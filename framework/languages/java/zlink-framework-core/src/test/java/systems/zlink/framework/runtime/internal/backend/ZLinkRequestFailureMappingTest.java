@@ -8,22 +8,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
-
-import java.nio.file.Files;
-import java.nio.file.Path;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 final class ZLinkRequestFailureMappingTest {
     private static JsonNode fixture() throws Exception {
-        Path current = Path.of("").toAbsolutePath();
-        while (current != null) {
-            Path candidate =
-                    current.resolve(
-                            "framework/runtime/conformance/framework-error-mapping-v1.json");
-            if (Files.isRegularFile(candidate))
-                return new ObjectMapper().readTree(candidate.toFile());
-            current = current.getParent();
-        }
-        throw new IllegalStateException("Framework error mapping fixture not found");
+        return new ObjectMapper()
+                .readTree(ZLinkWireFiles.conformance("framework-error-mapping-v1.json").toFile());
     }
 
     private static ZLinkFrameworkErrorKind kind(JsonNode row) {

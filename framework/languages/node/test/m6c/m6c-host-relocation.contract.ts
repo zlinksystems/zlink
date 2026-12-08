@@ -2472,6 +2472,38 @@ test('singleton Spot inventory matches the shared canonical root', () => {
   assert.equal(digest, golden.expected.sourceInventorySha256);
 });
 
+test('singleton Spot inventory store writes the shared canonical root record', async () => {
+  // Golden E through the production inventory writer: a single-participant
+  // Spot still stores its root record, and that record is the golden root.
+  const golden = require(
+    goldenPath('canonical-wire-regressions-v1.json')
+  ).E;
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const aggregateId = '01234567-89ab-cdef-0123-456789abcdef';
+  const digest = await new ZLinkAggregateInventoryStore(provider).store({
+    aggregateId: { value: aggregateId } as never,
+    aggregateGeneration: 1n,
+    participants: [{
+      authorityKey: { value: golden.input.authorityKey } as never,
+      expectedStoreVersion: { value: golden.input.expectedStoreVersion } as never,
+      ownerTransition: golden.input.ownerTransition,
+      authorityPayload: Buffer.from(golden.input.authorityPayloadHex, 'hex'),
+      membershipMutation: Buffer.from(golden.input.membershipMutationHex, 'hex')
+    }]
+  });
+  assert.equal(digest, golden.expected.digestSha256);
+  const prefix = `zlink:v11:aggregate-inventory:${aggregateId}:1:`;
+  const scanned = await provider.scan({ prefix, limit: 256 });
+  assert.equal(scanned.kind, 'page');
+  const records = scanned.kind === 'page' ? scanned.value.items : [];
+  const root = records.find((item) => item.key.value === `${prefix}root`);
+  assert.ok(
+    root !== undefined,
+    `inventory root record is missing; stored records: ${records.map((item) => item.key.value).join(', ')}`
+  );
+  assert.deepEqual(Buffer.from(root.value.bytes), Buffer.from(golden.expected.rootJcsHex, 'hex'));
+});
+
 test('standalone Actor Join seals and restores without inventory records', async () => {
   const harness = createActorJoinHostHarness({ missingInventory: true });
   try {

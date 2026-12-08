@@ -22,9 +22,9 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptor;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -52,8 +52,7 @@ final class ZLinkSourceRequestOwnerContractTest {
         JsonNode fixture =
                 new ObjectMapper()
                         .readTree(
-                                Path.of(
-                                                "../../../runtime/protocol/fixtures/source-request-owner.json")
+                                ZLinkWireFiles.protocolFixture("source-request-owner.json")
                                         .toFile());
         List<DynamicTest> tests = new ArrayList<>();
         for (JsonNode scenario : fixture.get("cases")) {

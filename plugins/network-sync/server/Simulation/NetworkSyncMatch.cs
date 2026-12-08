@@ -28,7 +28,8 @@ internal sealed class NetworkSyncMatch<TInput, TAction>
         _timeline = new(clock.TimestampFrequency, _settings.TickRate, clock.GetTimestamp());
         _inputs = new(matchId, _timeline, _settings);
         _wakeupBudget = _timeline.BudgetClockTicks(_settings.WakeupBudget);
-        _maxBacklogTicks = (Int128)_settings.MaxBacklog.Ticks * _settings.TickRate / TimeSpan.TicksPerSecond;
+        // At least one tick is allowed so a due tick can always run (04-tick-loop §2).
+        _maxBacklogTicks = Int128.Max(1, (Int128)_settings.MaxBacklog.Ticks * _settings.TickRate / TimeSpan.TicksPerSecond);
     }
 
     public TickContext LatestTick => _timeline.LatestTick;

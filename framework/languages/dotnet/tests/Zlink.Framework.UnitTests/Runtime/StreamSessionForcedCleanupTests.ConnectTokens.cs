@@ -33,8 +33,7 @@ public sealed partial class StreamSessionForcedCleanupTests
         var spot = "127.0.0.1:4000";
         var verification = new ZLinkConnectTokenVerificationRuntime(
             new ZLinkConnectTokenVerificationOptions(true, key, null, protocol, spot),
-            DateTimeOffset.UtcNow.AddSeconds(-1),
-            TimeProvider.System
+            new ZLinkUdpConnectTokenRegistry(spot, DateTimeOffset.UtcNow.AddSeconds(-1))
         );
         var token = ZLinkUdpConnectTokenIssuer.Issue(
             new ZLinkUdpConnectTokenKeys(key),
