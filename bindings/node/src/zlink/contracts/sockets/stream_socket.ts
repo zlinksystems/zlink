@@ -20,7 +20,7 @@ export interface StreamSocket extends Socket {
   send(routingId: RoutingId): SendOperation;
   /** Configure UDP token verification before binding a packet-mode STREAM socket. */
   configureUdp(
-    key: Uint8Array, previousKey: Uint8Array | undefined, protocolId: bigint, publicAddress: string
+    key: Uint8Array, previousKey: Uint8Array | undefined, protocolId: bigint, publicAddress?: string
   ): void;
   /**
    * Submit a UDP message as header bytes followed by payload bytes.

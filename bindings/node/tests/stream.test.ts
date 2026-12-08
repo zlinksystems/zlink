@@ -166,11 +166,16 @@ test('STREAM UDP options and TCP reliable fallback use the same packet socket', 
   try {
     const tcpPort = await reserveTcpPort();
     stream.options.recvMode = zlink.StreamRecvMode.Packet;
-    assert.throws(
-      () => stream.configureUdp(Buffer.alloc(31), undefined, 23n, '127.0.0.1:40100'),
-      (error: Error) => /configuration/i.test(error.message)
-    );
-    stream.configureUdp(Buffer.alloc(32, 5), undefined, 23n, '127.0.0.1:40100');
+    const invalidConfiguration = (error: unknown) =>
+      error instanceof Error && error instanceof zlink.ConfigError && 'result' in error && error.result === zlink.ConfigResult.InvalidArgument;
+    assert.throws(() => stream.configureUdp(Buffer.alloc(31), undefined, 23n), invalidConfiguration);
+    for (const length of [0, 31]) {
+      assert.throws(
+        () => stream.configureUdp(Buffer.alloc(32, 5), Buffer.alloc(length), 23n),
+        invalidConfiguration
+      );
+    }
+    stream.configureUdp(Buffer.alloc(32, 5), undefined, 23n);
     stream.bind('udp://127.0.0.1:0');
     stream.bind(`tcp://127.0.0.1:${tcpPort}`);
 

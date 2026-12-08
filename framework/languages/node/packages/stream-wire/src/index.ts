@@ -115,6 +115,8 @@ const CONTROL_PAYLOAD_VERSION = 1;
 const ACTOR_SLOT_OFFSET = 1;
 const ACTOR_ID_LENGTH_OFFSET = ACTOR_SLOT_OFFSET + UINT16_BYTES;
 const ACTOR_BOUND_PREFIX_BYTES = ACTOR_ID_LENGTH_OFFSET + 1;
+const ACTOR_GENERATION_OFFSET = ACTOR_SLOT_OFFSET + UINT16_BYTES;
+const ACTOR_GENERATION_BYTES = ACTOR_GENERATION_OFFSET + UINT16_BYTES;
 const ACTOR_UNBOUND_BYTES = ACTOR_SLOT_OFFSET + UINT16_BYTES;
 const CLOSING_DIAGNOSTIC_LENGTH_OFFSET = 2;
 const CLOSING_PREFIX_BYTES = CLOSING_DIAGNOSTIC_LENGTH_OFFSET + UINT16_BYTES;
@@ -150,6 +152,21 @@ export function decodeStreamWireActorBoundPayload(payload: Uint8Array): {
   } catch (cause) {
     throw new Error('Actor id is not valid UTF-8.', { cause });
   }
+}
+
+export function encodeStreamWireActorGenerationPayload(
+  actorSlot: number,
+  generation: number
+): Uint8Array {
+  if (!Number.isInteger(actorSlot) || actorSlot < 1 || actorSlot > UINT16_MAX ||
+      !Number.isInteger(generation) || generation < 1 || generation > UINT16_MAX) {
+    throw new RangeError('Actor generation control requires a nonzero 16-bit slot and generation.');
+  }
+  const payload = new Uint8Array(ACTOR_GENERATION_BYTES);
+  payload[0] = CONTROL_PAYLOAD_VERSION;
+  writeUInt16BE(payload, ACTOR_SLOT_OFFSET, actorSlot);
+  writeUInt16BE(payload, ACTOR_GENERATION_OFFSET, generation);
+  return payload;
 }
 
 export function encodeStreamWireActorUnboundPayload(actorSlot: number): Uint8Array {
@@ -230,6 +247,7 @@ export const ZlinkStreamControlPacket = Object.freeze({
   HeartbeatPing: `${ZLINK_STREAM_RESERVED_PACKET_NAME_PREFIX}heartbeat.ping`,
   HeartbeatPong: `${ZLINK_STREAM_RESERVED_PACKET_NAME_PREFIX}heartbeat.pong`,
   ActorBound: `${ZLINK_STREAM_RESERVED_PACKET_NAME_PREFIX}actor.bound`,
+  ActorGeneration: `${ZLINK_STREAM_RESERVED_PACKET_NAME_PREFIX}actor.generation`,
   ActorUnbound: `${ZLINK_STREAM_RESERVED_PACKET_NAME_PREFIX}actor.unbound`,
   SessionClosing: 'session-closing'
 } as const);

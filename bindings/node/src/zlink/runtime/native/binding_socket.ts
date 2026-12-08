@@ -51,7 +51,7 @@ export interface SocketNativeBinding {
   socketReply: (socket: NativeHandle, sourceRid: Buffer, replyToken: bigint, parts: unknown) => void;
   socketStreamConfigureUdp: (
     socket: NativeHandle, key: Buffer, previousKey: Buffer | undefined,
-    protocolId: bigint, publicAddress: string
+    protocolId: bigint, publicAddress?: string
   ) => void;
   socketStreamSendUnreliable: (
     socket: NativeHandle, routingId: Buffer, channel: number,

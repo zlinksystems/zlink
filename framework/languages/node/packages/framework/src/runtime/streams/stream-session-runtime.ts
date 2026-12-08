@@ -163,7 +163,6 @@ export interface ZLinkStreamSessionRuntimeOptions {
   readonly heartbeatTimeoutMs?: number;
   readonly idleTimeoutMs?: number;
   readonly socket: ZLinkBackendStreamSocket;
-  readonly udpEnabled?: boolean;
   readonly nativeSessionService?: StreamSessionService;
   readonly meshCompletions?: ZLinkMeshCompletionTable;
   readonly nativeSessionRouteForMesh?: (meshName: string) => ZLinkNativeSessionRoute | undefined;
@@ -284,8 +283,7 @@ export class ZLinkStreamSessionRuntime {
         this.context.tokenLifecycle.finish(false);
         this.completeAuthenticationRequests();
       },
-      options.diagnosticLease,
-      options.udpEnabled
+      options.diagnosticLease
     );
     this.context = options.bindingRuntime.createSessionContext(
       this.stream,

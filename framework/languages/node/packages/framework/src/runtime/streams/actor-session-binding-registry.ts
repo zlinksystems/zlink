@@ -46,8 +46,7 @@ export interface ZLinkActorSessionBindingActor {
 export interface ZLinkActorSessionBindingContext<TActor extends ZLinkActorSessionBindingActor> {
   readonly routingId?: RoutingId;
   readonly actorSlotControls?: {
-    readonly udpEnabled?: boolean;
-    enqueueBound(actorSlot: number, actorId: string, generation?: number): Promise<void>;
+    enqueueBound(actorSlot: number, actorId: string, generation: number): Promise<void>;
     enqueueUnbound(actorSlot: number): Promise<void>;
   };
   bindLocal(actor: TActor, bindingToken: string, actorSlot?: number, generation?: number): void;
@@ -62,7 +61,7 @@ export interface ZLinkActorSessionRoute<
   readonly actor: TActor;
   readonly bindingToken: string;
   readonly actorSlot?: number;
-  readonly udpSlotAnnouncement?: Promise<void>;
+  readonly slotAnnouncement?: Promise<void>;
   readonly sessionIdentity?: RoutingId;
   readonly activeFrames: ZLinkActorSessionActiveFrames;
   sealId?: string;
@@ -255,12 +254,10 @@ export class ZLinkActorSessionBindingRegistry<
         ? undefined
         : this.issueActorSlot(context);
     // Each new binding receives a slot that has never been used in this session.
-    const udpBindingGeneration = actorSlot !== undefined && controls?.udpEnabled === true
-      ? 1
-      : undefined;
+    const generation = 1;
     commitActor?.();
-    context.bindLocal(actor, bindingToken, actorSlot, udpBindingGeneration);
-    let udpSlotAnnouncement = sameBinding ? previous.udpSlotAnnouncement : undefined;
+    context.bindLocal(actor, bindingToken, actorSlot, actorSlot === undefined ? undefined : generation);
+    let slotAnnouncement = sameBinding ? previous.slotAnnouncement : undefined;
 
     try {
       if (previous !== undefined && !sameBinding) {
@@ -279,9 +276,8 @@ export class ZLinkActorSessionBindingRegistry<
         // Session–Actor binding §5-2: `$zlink.actor.bound` enters the ordered
         // STREAM queue before the slot is published; transport completion is
         // not awaited inside the state lane (execution gate).
-        const announcement = controls!.enqueueBound(actorSlot, actor.actorId, udpBindingGeneration);
-        if (udpBindingGeneration !== undefined) udpSlotAnnouncement = announcement;
-        void announcement.catch(async (error) => {
+        slotAnnouncement = controls!.enqueueBound(actorSlot, actor.actorId, generation);
+        void slotAnnouncement.catch(async (error) => {
             this.errorSink?.()?.reportRuntimeTaskException('session actor bound', error);
             await this.unbind(
               actor.actorId,
@@ -306,7 +302,7 @@ export class ZLinkActorSessionBindingRegistry<
       actor,
       bindingToken,
       actorSlot,
-      udpSlotAnnouncement,
+      slotAnnouncement,
       sessionIdentity: currentSessionIdentity,
       // Accepted frames retain their completion fence across route replacement;
       // the successor's seal must still drain them (Session binding §8.1).
@@ -543,32 +539,20 @@ export class ZLinkActorSessionBindingRegistry<
       new Error(`Actor '${actorId}' session binding was removed while accepted frames were active.`)
     );
     this.clearRouteRelocation(actorId, route);
+    const { actorSlot, slotAnnouncement } = route;
     if (
       termination === ZLinkActorSessionBindingTermination.BindingEnd &&
-      route.actorSlot !== undefined
+      actorSlot !== undefined &&
+      slotAnnouncement !== undefined
     ) {
-      try {
-        const controls = context.actorSlotControls;
-        if (controls !== undefined) {
-          const slot = route.actorSlot;
-          const announcement = route.udpSlotAnnouncement;
-          return announcement === undefined
-            ? controls.enqueueUnbound(slot)
-            : startOutsideStateLane(() =>
-                announcement.then(
-                  () => controls.enqueueUnbound(slot),
-                  (error: unknown) => {
-                    // The announcement already reports its failure. Only failed cleanup leaves a slot open.
-                    if (error instanceof ZLinkActorGenerationCleanupError) {
-                      return controls.enqueueUnbound(slot);
-                    }
-                  }
-                )
-              );
-        }
-      } catch (error) {
-        return Promise.reject(error);
-      }
+      const controls = context.actorSlotControls;
+      const enqueueUnbound = () => controls?.enqueueUnbound(actorSlot);
+      return startOutsideStateLane(() =>
+        slotAnnouncement.then(enqueueUnbound, (error: unknown) => {
+          // Only a failed cleanup leaves the announced slot open.
+          if (error instanceof ZLinkActorGenerationCleanupError) return enqueueUnbound();
+        })
+      );
     }
     return undefined;
   }

@@ -22,6 +22,7 @@ import type {
 } from './RegistrationTypes';
 import type { ZLinkNetworkOptions } from './Builders';
 import { normalizeEndpoint, parseEndpointHostPort } from './EndpointNotation';
+import { isValidListenerPort } from './RegistrationBuilderPolicy';
 import {
   defaultWorkerMaxThreads,
   nodeEffectiveProcessorCount,
@@ -202,7 +203,7 @@ function normalizeConnectTokenVerification(
 
 function isCanonicalSpotAddress(address: string): boolean {
   const parts = /^(\[[^\]]+\]|[^:]+):([1-9][0-9]{0,4})$/.exec(address);
-  if (parts === null || parts[0] !== address || Number(parts[2]) > 65535) return false;
+  if (parts === null || parts[0] !== address || !isValidListenerPort(Number(parts[2]))) return false;
   const host = parts[1]!;
   if (!host.startsWith('[')) return isIP(host) === 4;
   const ip = host.slice(1, -1);
@@ -225,14 +226,17 @@ export function toStreamNodeMap(
       const fallbackEndpoint = streamNode.fallbackEndpoint === undefined
         ? undefined
         : normalizeEndpoint(streamNode.fallbackEndpoint);
-      if (normalized.bind.startsWith('udp://')) {
-        const bind = /^udp:\/\/(\[[^\]]+\]|[^:/@?#\s]+):(\d+)$/.exec(normalized.bind);
-        if (bind === null || Number(bind[2]) > 65535) {
+      const udp = normalized.bind.startsWith('udp://');
+      const udpBind = udp ? parseEndpointHostPort(normalized.bind, 'udp', 'none') : undefined;
+      if (udp) {
+        if (udpBind === undefined || !isValidListenerPort(udpBind.port)) {
           throw new ZLinkConfigurationException('STREAM UDP bind requires a host and port.');
         }
-        const fallback = /^(?:tls|wss):\/\/(\[[^\]]+\]|[^:/@?#\s]+):(\d+)(?:\/[^?#\s]*)?$/
-          .exec(fallbackEndpoint ?? '');
-        if (fallback === null || Number(fallback[2]) < 1 || Number(fallback[2]) > 65535) {
+        const fallback = fallbackEndpoint === undefined
+          ? undefined
+          : parseEndpointHostPort(fallbackEndpoint, 'tls', 'path') ??
+            parseEndpointHostPort(fallbackEndpoint, 'wss', 'path');
+        if (fallback === undefined || fallback.port === 0 || !isValidListenerPort(fallback.port)) {
           throw new ZLinkConfigurationException('STREAM UDP bind requires a TLS or WSS fallback endpoint.');
         }
         if (connectTokenVerification === undefined) {
@@ -265,6 +269,7 @@ export function toStreamNodeMap(
         name,
         {
           ...normalized,
+          ...(udpBind === undefined ? {} : { bindHost: udpBind.host, port: udpBind.port }),
           ...normalizeStreamLiveness(streamNode),
           ...admission,
           fallbackEndpoint,

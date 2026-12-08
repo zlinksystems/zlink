@@ -2997,27 +2997,35 @@ napi_value socket_stream_configure_udp (napi_env env, napi_callback_info info)
     uint64_t protocol = 0;
     bool lossless = false;
     napi_valuetype previous_type;
+    napi_valuetype address_type = napi_undefined;
     size_t address_size = 0;
-    if (argc != 5
+    if (argc < 4
         || napi_get_value_external (env, argv[0], &socket) != napi_ok
         || napi_get_buffer_info (env, argv[1], &key, &key_size) != napi_ok
-        || key_size != 32
         || napi_typeof (env, argv[2], &previous_type) != napi_ok
         || (previous_type != napi_undefined
-            && (napi_get_buffer_info (env, argv[2], &previous, &previous_size) != napi_ok
-                || previous_size != 32))
+            && napi_get_buffer_info (env, argv[2], &previous, &previous_size) != napi_ok)
         || napi_get_value_bigint_uint64 (env, argv[3], &protocol, &lossless) != napi_ok
         || !lossless
-        || napi_get_value_string_utf8 (env, argv[4], NULL, 0, &address_size) != napi_ok
-        || address_size == 0) {
+        || (argc == 5 && napi_typeof (env, argv[4], &address_type) != napi_ok)
+        || (address_type != napi_undefined
+            && napi_get_value_string_utf8 (env, argv[4], NULL, 0, &address_size) != napi_ok)) {
         napi_throw_type_error (env, NULL, "Invalid STREAM UDP configuration");
         return NULL;
     }
 
-    std::vector<char> address (address_size + 1);
-    if (napi_get_value_string_utf8 (
-          env, argv[4], address.data (), address.size (), &address_size) != napi_ok)
-        return NULL;
+    // Only an omitted previous key requests Core's NULL/0 reset.
+    unsigned char empty_previous_key = 0;
+    if (previous_type != napi_undefined && !previous)
+        previous = &empty_previous_key;
+
+    std::vector<char> address;
+    if (address_type != napi_undefined) {
+        address.resize (address_size + 1);
+        if (napi_get_value_string_utf8 (
+              env, argv[4], address.data (), address.size (), &address_size) != napi_ok)
+            return NULL;
+    }
     const struct
     {
         zlink_stream_option_t option;
@@ -3030,6 +3038,8 @@ napi_value socket_stream_configure_udp (napi_env env, napi_callback_info info)
       {ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS, address.data (), address_size}
     };
     for (const auto &option : options) {
+        if (option.option == ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS && address.empty ())
+            continue;
         const int result = zlink_set_stream_option (socket, option.option, option.value, option.size);
         if (result != ZLINK_CONFIG_OK)
             return throw_result_error (env, "STREAM UDP option failed", result);

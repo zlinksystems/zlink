@@ -160,9 +160,7 @@ export class DefaultZLinkSessionSendCall implements ZLinkSessionSendCall {
       this.message
     );
     try {
-      const result = await (this.unreliableChannel === undefined
-        ? this.context.stream.submitRaw(message)
-        : this.context.stream.submitRaw(message, this.unreliableChannel));
+      const result = await this.context.stream.submitRaw(message, this.unreliableChannel);
       requireOneWayCompletion(result, 'STREAM session send');
       this.context.traceFrameWritten?.(ZLinkStreamMessageKind.Send, packetName, undefined);
     } finally {

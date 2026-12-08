@@ -1,7 +1,6 @@
 /**
  * Deterministic endpoint-notation normalization (endpoint 표기 정책),
- * applied identically across all four language bindings so endpoint
- * strings compare equal.
+ * applied to endpoint strings before comparison.
  *
  * `new URL()` cannot represent this domain: it throws on bracketed IPv6
  * literals that carry a zone id (`tcp://[fe80::1%eth0]:80`, even with the
@@ -18,7 +17,7 @@
  * resulting strings with plain `===`.
  *
  * Rules, applied only to authority-bearing schemes
- * (`tcp`, `tls`, `ws`, `wss` -- schemes whose grammar after `scheme://` is
+ * (`tcp`, `tls`, `ws`, `wss`, `udp` -- schemes whose grammar after `scheme://` is
  * `host:port`):
  *  - scheme: lowercased
  *  - host: lowercased (IPv6 zone id is preserved verbatim, not lowercased --
@@ -71,6 +70,18 @@ export function normalizeEndpoint(endpoint: string): string {
     return `${scheme}://${rest}`;
   }
 
+  const { host, port, userInfo, suffix } = splitEndpointAuthority(rest);
+  const normalizedHost = normalizeHost(host);
+  const normalizedPort = normalizePort(port);
+
+  return (
+    `${scheme}://${userInfo}${normalizedHost}` +
+    (normalizedPort.length > 0 ? `:${normalizedPort}` : '') +
+    normalizeSuffix(suffix)
+  );
+}
+
+function splitEndpointAuthority(rest: string) {
   const authorityEnd = findAuthorityEnd(rest);
   const authority = rest.slice(0, authorityEnd);
   const suffix = rest.slice(authorityEnd);
@@ -80,14 +91,7 @@ export function normalizeEndpoint(endpoint: string): string {
   const hostPort = atIndex >= 0 ? authority.slice(atIndex + 1) : authority;
 
   const { host, port } = splitHostPort(hostPort);
-  const normalizedHost = normalizeHost(host);
-  const normalizedPort = normalizePort(port);
-
-  return (
-    `${scheme}://${userInfo}${normalizedHost}` +
-    (normalizedPort.length > 0 ? `:${normalizedPort}` : '') +
-    normalizeSuffix(suffix)
-  );
+  return { host, port, userInfo, suffix };
 }
 
 function findAuthorityEnd(rest: string): number {
@@ -159,7 +163,8 @@ function normalizePort(port: string): string {
  * endpoint whose scheme (case-insensitively) matches `expectedScheme`.
  * `host` has IPv6 brackets stripped (zone id, if any, stays attached).
  * `port` is `0` when absent. Returns `undefined` when the scheme doesn't
- * match or the endpoint isn't parseable.
+ * match or the endpoint isn't parseable. A suffix policy also requires a
+ * nonempty host, an explicit decimal port, and no userinfo, query, or fragment.
  *
  * IPv6-safe by construction (bracket-aware, never `lastIndexOf(':')`) --
  * this replaces `new URL()`-based host/port extraction, which throws on a
@@ -168,17 +173,18 @@ function normalizePort(port: string): string {
  */
 export function parseEndpointHostPort(
   endpoint: string,
-  expectedScheme: string
+  expectedScheme: string,
+  suffixPolicy?: 'none' | 'path'
 ): { host: string; port: number } | undefined {
   const schemeMatch = SCHEME_PATTERN.exec(endpoint.trim());
   if (schemeMatch === null) return undefined;
   if (schemeMatch[1].toLowerCase() !== expectedScheme) return undefined;
-  const rest = schemeMatch[2];
-  const authorityEnd = findAuthorityEnd(rest);
-  const authority = rest.slice(0, authorityEnd);
-  const atIndex = authority.lastIndexOf('@');
-  const hostPort = atIndex >= 0 ? authority.slice(atIndex + 1) : authority;
-  const { host, port } = splitHostPort(hostPort);
+  const { host, port, userInfo, suffix } = splitEndpointAuthority(schemeMatch[2]);
+  if (suffixPolicy !== undefined &&
+      (userInfo !== '' || !/^(?:\[[^\]]+\]|[^:/@?#\s]+)$/.test(host) || !/^\d+$/.test(port) ||
+       (suffix !== '' && (suffixPolicy === 'none' || !/^\/[^?#\s]*$/.test(suffix))))) {
+    return undefined;
+  }
   const bareHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
   return {
     host: bareHost,

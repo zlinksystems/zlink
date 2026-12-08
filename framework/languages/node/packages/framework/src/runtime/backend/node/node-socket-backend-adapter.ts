@@ -15,6 +15,7 @@ import {
   submitBindingAsyncSend,
   submitBindingSyncSend,
   toNativeRoutingId,
+  translateBindingResultError,
   zlink,
   type ZLinkBindingRequestOperation,
   type ZLinkBindingPublishOperation,
@@ -324,7 +325,11 @@ export function wrapSocket<T extends { close(): void }>(
       const stream = nativeInstance as T & {
         sendUnreliable?: (rid: unknown, channel: number, generation: number, headerLength: number, body: Uint8Array) => boolean;
       };
-      return stream.sendUnreliable?.(toNativeRoutingId(rid), channel, generation, headerLength, body) ?? false;
+      try {
+        return stream.sendUnreliable?.(toNativeRoutingId(rid), channel, generation, headerLength, body) ?? false;
+      } catch (error) {
+        throw translateBindingResultError(error, 'submit');
+      }
     },
     recvPacket(packet: unknown, flags?: number): boolean {
       if (!hasStream) throw new TypeError('Packet receive requires a STREAM socket.');

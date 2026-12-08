@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
@@ -316,7 +315,7 @@ export class ZLinkStreamRuntimeManager {
       if (tokenOptions?.enabled === true) {
         const recordKey = [
           tokenOptions.spotAddress!,
-          createHash('sha256').update(tokenOptions.key!).digest('hex'),
+          Buffer.from(tokenOptions.key!).toString('hex'),
           tokenOptions.protocolId!.toString()
         ].join('/');
         let record = connectTokenRecords.get(recordKey);
@@ -355,7 +354,9 @@ export class ZLinkStreamRuntimeManager {
           tlsServer.requireClientCertificate ?? false
         );
       }
-      if (streamNode.fallbackEndpoint !== undefined) {
+      const { fallbackEndpoint } = streamNode;
+      const transport = fallbackEndpoint === undefined ? 'tcp' : 'udp';
+      if (transport === 'udp') {
         socket.configureUdp!(
           tokenOptions!.key!,
           tokenOptions!.previousKey,
@@ -368,9 +369,9 @@ export class ZLinkStreamRuntimeManager {
       const advertisedEndpoint = buildAdvertisedEndpoint(
         boundEndpoint,
         streamNode.advertiseHost,
-        streamNode.fallbackEndpoint === undefined ? 'tcp' : 'udp'
+        transport
       );
-      if (streamNode.fallbackEndpoint !== undefined) socket.bind(streamNode.fallbackEndpoint);
+      if (transport === 'udp') socket.bind(fallbackEndpoint!);
       if (advertisedEndpoint === undefined) {
         throw new ZLinkConfigurationException(
           `STREAM node '${nodeName}' advertised host is incompatible with the bind endpoint, received '${boundEndpoint}'.`
@@ -430,7 +431,6 @@ export class ZLinkStreamRuntimeManager {
         heartbeatTimeoutMs: streamNode.heartbeatTimeoutMs,
         idleTimeoutMs: streamNode.idleTimeoutMs,
         socket,
-        udpEnabled: streamNode.fallbackEndpoint !== undefined,
         createPacket: () => streamAdapter.createStreamPacket(),
         readablePoller,
         applicationJobQueue: this.applicationJobQueue,

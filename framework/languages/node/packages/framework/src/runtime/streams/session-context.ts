@@ -59,8 +59,7 @@ export interface ZLinkSessionContextStream extends ZLinkStream {
   captureBoundSessionSubmission?(actorId: string): (payload: Message) => Promise<ZLinkSubmitResult>;
   writeRaw(payload: Message, flags?: number): boolean;
   submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult>;
-  readonly udpEnabled?: boolean;
-  enqueueActorBound?(actorSlot: number, actorId: string, generation?: number): Promise<void>;
+  enqueueActorBound?(actorSlot: number, actorId: string, generation: number): Promise<void>;
   enqueueActorUnbound?(actorSlot: number): Promise<void>;
 }
 
@@ -392,8 +391,7 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
 
   get actorSlotControls():
     | {
-        readonly udpEnabled?: boolean;
-        enqueueBound(actorSlot: number, actorId: string, generation?: number): Promise<void>;
+        enqueueBound(actorSlot: number, actorId: string, generation: number): Promise<void>;
         enqueueUnbound(actorSlot: number): Promise<void>;
       }
     | undefined {
@@ -404,7 +402,6 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
       return undefined;
     }
     return {
-      udpEnabled: this.stream.udpEnabled,
       enqueueBound: (actorSlot, actorId, generation) =>
         this.stream.enqueueActorBound!(actorSlot, actorId, generation),
       enqueueUnbound: (actorSlot) => this.stream.enqueueActorUnbound!(actorSlot)
@@ -696,15 +693,13 @@ if (isStructuralGuardEnabled()) {
       get(this: DefaultZLinkSessionContext) {
         const controls = controlsGetter.call(this) as
           | {
-              readonly udpEnabled?: boolean;
-        enqueueBound(actorSlot: number, actorId: string, generation?: number): Promise<void>;
+              enqueueBound(actorSlot: number, actorId: string, generation: number): Promise<void>;
               enqueueUnbound(actorSlot: number): Promise<void>;
             }
           | undefined;
         if (controls === undefined) return undefined;
         return {
-          udpEnabled: controls.udpEnabled,
-          enqueueBound: (actorSlot: number, actorId: string, generation?: number) =>
+          enqueueBound: (actorSlot: number, actorId: string, generation: number) =>
             guardStateLaneCompletion(
               trackDiagnosticCompletion(
                 controls.enqueueBound(actorSlot, actorId, generation),

@@ -2,14 +2,14 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const deferred = require('./helpers/deferred.cjs');
 const framework = require('../../packages/framework/dist/internal');
-const { ZLinkManagedStream } = require('../../packages/framework/dist/runtime/streams/managed-stream');
+const { ZLinkManagedStream, submitStreamRaw } = require('../../packages/framework/dist/runtime/streams/managed-stream');
 const {
   DefaultZLinkSessionSendCall,
   DefaultZLinkSessionReplyCall,
   DefaultZLinkBoundSessionSendCall
 } = require('../../packages/framework/dist/runtime/streams/session-calls');
 const {
-  decodeStreamFrame, decodeStreamHeader
+  decodeStreamFrame, decodeStreamHeader, encodeActorGenerationFrame
 } = require('../../packages/framework/dist/runtime/streams/protocol');
 
 class Session {}
@@ -26,7 +26,14 @@ test('UDP bind requires token settings and an encrypted fallback', () => {
     }).streamNodes.get('udp');
   assert.equal(register('UDP://127.0.0.1:0', 'wss://example.com:443/play').fallbackEndpoint,
     'wss://example.com:443/play');
-  for (const fallback of [undefined, 'tcp://127.0.0.1:123', 'ws://127.0.0.1:123']) {
+  const ipv6 = register('UDP://[2001:DB8::1]:040100', 'WSS://Example.COM:00443/play/');
+  assert.equal(ipv6.bind, 'udp://[2001:db8::1]:40100');
+  assert.equal(ipv6.bindHost, '2001:db8::1');
+  assert.equal(ipv6.port, 40100);
+  assert.equal(ipv6.fallbackEndpoint, 'wss://example.com:443/play');
+  for (const fallback of [undefined, 'tcp://127.0.0.1:123', 'ws://127.0.0.1:123',
+    'wss://user@example.com:443/play', 'wss://example.com:443/play?ticket', 'tls://[::1]:0',
+    'tls://[::1]:65536']) {
     assert.throws(() => register('udp://127.0.0.1:0', fallback), { name: 'ZLinkConfigurationException' });
   }
   assert.throws(() => register('udp://127.0.0.1:0', 'tls://127.0.0.1:123', { enabled: false }),
@@ -153,7 +160,7 @@ test('UDP options precede primary and alternate binds and use the verification s
 });
 
 test('unreliable STREAM sends exact header and payload and lowers unsupported connections', async () => {
-  const bytes = encodeStreamFrame(header(7), Buffer.from('{}'));
+  const bytes = encodeStreamFrame(header(), Buffer.from('{}'));
   const frame = ZLinkBufferMessage.from(bytes);
   const received = [];
   const reliable = [];
@@ -163,12 +170,12 @@ test('unreliable STREAM sends exact header and payload and lowers unsupported co
     async submit(_rid, message) { reliable.push(message.data()); }
   }, 'session');
   try {
-    assert.equal((await stream.submitRaw(frame, 0, 3)).status, ZLinkSubmitStatus.Submitted);
+    assert.equal((await stream.submitRaw(frame, 0)).status, ZLinkSubmitStatus.Submitted);
     supported = false;
     assert.equal((await stream.submitRaw(frame, 255)).status, ZLinkSubmitStatus.Submitted);
     const { header: wireHeader } = decodeStreamFrame(bytes);
     assert.deepEqual(received, [
-      ['session', 0, 3, wireHeader.length, Buffer.from(bytes.subarray(6))],
+      ['session', 0, 0, wireHeader.length, Buffer.from(bytes.subarray(6))],
       ['session', 255, 0, wireHeader.length, Buffer.from(bytes.subarray(6))]
     ]);
     assert.deepEqual(reliable.map((data) => Buffer.from(data)), [Buffer.from(bytes)]);
@@ -177,23 +184,103 @@ test('unreliable STREAM sends exact header and payload and lowers unsupported co
   }
 });
 
-test('UDP size and closed session results do not submit a reliable frame', async () => {
-  const bytes = encodeStreamFrame(header(), new Uint8Array(891));
-  const frame = ZLinkBufferMessage.from(bytes);
-  let outcome = new ZLinkBackendResultError('submit', SubmitResult.InvalidArgument, constants.errno.EMSGSIZE);
-  const stream = new ZLinkManagedStream({
+test('unreliable STREAM classifies Core errors like reliable STREAM without a fallback', async () => {
+  const frame = ZLinkBufferMessage.from(encodeStreamFrame(header(), new Uint8Array(891)));
+  let outcome;
+  let reliableAttempts = 0;
+  const socket = {
     sendUnreliable() { throw outcome; },
-    async submit() { assert.fail('unexpected reliable fallback'); }
-  }, 'session');
+    async submit() { ++reliableAttempts; throw outcome; }
+  };
+  const stream = new ZLinkManagedStream(socket, 'session');
   try {
-    await assert.rejects(() => stream.submitRaw(frame, 1), /exceed the Core size limit/);
-    outcome = new ZLinkBackendResultError('submit', SubmitResult.NotConnected, constants.errno.ENOTCONN);
-    await assert.rejects(() => stream.submitRaw(frame, 1), /disconnected/);
-    outcome = new ZLinkBackendResultError('submit', SubmitResult.InvalidArgument, constants.errno.EINVAL);
-    await assert.rejects(() => stream.submitRaw(frame, 1), (error) => error === outcome);
+    for (const [result, errno, status] of [
+      [SubmitResult.NotConnected, constants.errno.ENOTCONN, ZLinkSubmitStatus.RouteNotConnected],
+      [SubmitResult.Terminated, undefined, ZLinkSubmitStatus.Shutdown]
+    ]) {
+      outcome = new ZLinkBackendResultError('submit', result, errno);
+      assert.deepEqual(await stream.submitRaw(frame, 1), { status });
+    }
+    for (const [result, errno] of [
+      [SubmitResult.InvalidArgument, constants.errno.EMSGSIZE],
+      [SubmitResult.InvalidArgument, constants.errno.EINVAL],
+      [SubmitResult.InvalidHandle, constants.errno.EFAULT]
+    ]) {
+      outcome = new ZLinkBackendResultError('submit', result, errno);
+      const reliable = await submitStreamRaw(socket, 'session', frame).catch((error) => error);
+      await assert.rejects(() => stream.submitRaw(frame, 1), {
+        name: reliable.name, kind: reliable.kind, message: reliable.message
+      });
+    }
+    assert.equal(reliableAttempts, 3);
   } finally {
     frame.close();
   }
+});
+
+test('Node STREAM adapter translates binding submit errors for unreliable sends', async () => {
+  const { wrapSocket } = require('../../packages/framework/dist/runtime/backend/node/node-socket-backend-adapter');
+  const { zlink } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-support');
+  const socket = wrapSocket({
+    recvPacket() {},
+    sendUnreliable() {
+      throw new zlink.SubmitError(zlink.SubmitResult.NotConnected, constants.errno.ENOTCONN);
+    },
+    close() {}
+  });
+  const stream = new ZLinkManagedStream(socket, zlink.RoutingId.from(Buffer.from([1])));
+  const frame = ZLinkBufferMessage.from(encodeStreamFrame(header(), new Uint8Array()));
+  try {
+    assert.deepEqual(await stream.submitRaw(frame, 0), { status: ZLinkSubmitStatus.RouteNotConnected });
+  } finally {
+    frame.close();
+    await socket.dispose();
+  }
+});
+
+test('reliable STREAM submission completes without an extra promise turn', async () => {
+  const order = [];
+  const socket = { submit: () => Promise.resolve() };
+  const stream = new ZLinkManagedStream(socket, 'session');
+  await Promise.all([
+    stream.submitRaw(undefined).then(() => order.push('managed')),
+    submitStreamRaw(socket, 'session', undefined).then(() => order.push('direct'))
+  ]);
+  assert.deepEqual(order, ['managed', 'direct']);
+});
+
+test('Actor generation encoder rejects zero and out-of-range wire fields', () => {
+  for (const invalid of [0, -1, 1.5, 65536]) {
+    assert.throws(() => encodeActorGenerationFrame(invalid, 1));
+    assert.throws(() => encodeActorGenerationFrame(1, invalid));
+  }
+});
+
+test('TCP binding submits bound, generation 1, and unbound on the reliable path', async () => {
+  const frames = [];
+  const stream = new ZLinkManagedStream({
+    async submit(_rid, message) {
+      const frame = decodeStreamFrame(message.data());
+      frames.push([decodeStreamHeader(frame.header).name, Buffer.from(frame.payload)]);
+    }
+  }, 'tcp-session');
+  const routes = new framework.ZLinkActorSessionBindingRegistry();
+  const actor = { actorId: 'actor', ref: { actorId: 'actor' } };
+  const context = {
+    routingId: 'tcp-session',
+    actorSlotControls: {
+      enqueueBound: stream.enqueueActorBound.bind(stream),
+      enqueueUnbound: stream.enqueueActorUnbound.bind(stream)
+    },
+    bindLocal() {},
+    unbindLocal() {}
+  };
+  await routes.bind(context, actor, 'binding');
+  await routes.unbind('actor', context, 'binding');
+  assert.deepEqual(frames.map(([name]) => name), [
+    '$zlink.actor.bound', '$zlink.actor.generation', '$zlink.actor.unbound'
+  ]);
+  assert.deepEqual(frames[1][1], Buffer.from([1, 0, 1, 0, 1]));
 });
 
 test('cross-node bound session unreliable modifier sends the regular relay payload', async () => {
@@ -233,7 +320,6 @@ test('UDP dispatch rejects stale and unknown generations and uses the same handl
   const bindingRuntime = new framework.ZLinkStreamBindingRuntime();
   const runtime = new ZLinkStreamSessionRuntime({
     socket: {},
-    udpEnabled: true,
     bindingRuntime,
     metrics: { count(name, value, labels) { drops.push([name, value, labels]); } },
     sessionFactory: (context) => ({
@@ -295,7 +381,6 @@ test('local bound Send uses the generation announced by its binding', async () =
     routingId: 'session',
     stream,
     actorSlotControls: {
-      udpEnabled: true,
       enqueueBound: (...args) =>
         guardStateLaneCompletion(stream.enqueueActorBound(...args), 'binding transport completion'),
       enqueueUnbound: stream.enqueueActorUnbound.bind(stream)
@@ -414,7 +499,6 @@ test('BindingEnd retires a slot even if generation announcement and its cleanup 
   const context = {
     routingId: 'session',
     actorSlotControls: {
-      udpEnabled: true,
       enqueueBound: stream.enqueueActorBound.bind(stream),
       enqueueUnbound: stream.enqueueActorUnbound.bind(stream)
     },
