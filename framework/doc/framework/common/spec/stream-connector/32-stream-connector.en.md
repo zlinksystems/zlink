@@ -239,7 +239,7 @@ payload only. **The payload differs per control packet.**
 | `$zlink.actor.generation` | **Not empty** — see below |
 
 The table lists the payload formats defined today. A receiver first applies
-the header checks in §4.5 and the payload-size check in §4.7. An unlisted
+the header checks in §4.5. An unlisted
 control name that starts with `$zlink.` is a future extension: the receiver
 doesn't interpret its payload or perform an action, ignores the frame, and
 keeps the connection open. The server records the control name, payload
@@ -325,26 +325,24 @@ decode error, so a new field would make older connectors drop the
 connection. As a `$zlink.` extension control, connectors that do not know it
 ignore it (the rule below the table above).
 
-### 4.7 Payload Size Bound
+### 4.7 Payload Size
 
-Send and receive each have a payload bound. **The default is 64KB
-(65536 bytes) for both**, and unlike the metadata bound, it's
-**adjusted with an option.**
+The connector sets no bound on the size of one message. Neither send nor
+receive fails because of size; the size of one message is a content
+decision (decided: CEO 2026-12-08, #6793). Only the server bounds size: a
+client-to-server message over the server's `MaxMessageSize` is not accepted
+and the server closes that connection
+([STREAM session](../server/04-session/01-stream-session.en.md)). The
+connector observes this as a connection close.
 
-| Direction | Default Bound | On Violation |
-|---|---|---|
-| Send | 64KB | Fails as a validation error (§9) **before the transport write** |
-| Receive | 64KB | `FrameTooLarge` (§9) |
-
-**The bound applies only to the payload bytes with the length prefix
-and encoded header subtracted.** On receiving a compressed frame, both
-the wire's compressed payload and the decompression result are each
-compared against the same receive bound. If either exceeds it, it
-isn't delivered to the application handler or request completion. The
-send bound is based on the payload actually written to the transport,
-so a send that requested compression checks the compression result. An
-application that needs a payload larger than 64KB explicitly increases
-this value.
+The only exception is a physical bound set by the transport. On a UDP
+connection ([§3.1](#31-endpoint-scheme--transport)) one reliable message is
+at most 64 KiB (65536 bytes, the connection layer block size) and one
+unreliable message is at most 890 bytes of header plus payload (zlink
+`core/doc/spec/core/socket/08-stream.en.md` §4.1). Over it, the send fails
+before the transport write as `ValidationFailed` (§9) and the connection
+stays open. Data larger than 64 KiB goes over a TCP, TLS or WS connection or
+HTTP.
 
 ## 5. Packet Model
 
@@ -713,7 +711,7 @@ the same across every language.**
 | [Dispatch mode](../server/00-foundation/02-glossary.en.md#dispatch-mode) | `Manual` (§7) |
 | Codec | JSON (§5.4) |
 | Compression | Lz4 (§8) |
-| Send/receive payload bound | [§4.7](#47-payload-size-bound) |
+| Payload size | No bound (UDP has only its transport bound), [§4.7](#47-payload-size) |
 | TLS certificate validation | On — the default of the validation-skip option is off, used only for a test's self-signed certificate |
 
 ### 6.2 Close Reason
@@ -762,7 +760,7 @@ configuration mistake from a connection failure.
 
 - The endpoint/transport match (§3.1), the connect/request/wait
   timeouts, the heartbeat interval and timeout, the reconnect delays,
-  backoff factor, and max attempts, the send/receive payload bounds,
+  backoff factor, and max attempts,
   the codec and compression settings, and the dispatch mode are **all
   checked.** The values checked are the
   ones left after §6.1's defaults are applied. Time values must be
@@ -871,11 +869,10 @@ connector does not wait in its place.
 |---|---|
 | `Disconnected` | No connection, or dropped |
 | `ConfigurationError` | Invalid configuration (scheme mismatch, **a transport the environment doesn't support**, etc.) |
-| `ValidationFailed` | A validation failure — covers pre-send validation (metadata bound exceeded, send payload bound exceeded), option validation for a value outside its allowed range (§6.3), and a violation of a wait surface's observation condition (§10.1) |
+| `ValidationFailed` | A validation failure — covers pre-send validation (metadata bound exceeded, UDP transport size bound exceeded §4.7), option validation for a value outside its allowed range (§6.3), and a violation of a wait surface's observation condition (§10.1) |
 | `RequestTimeout` | No reply within the request timeout |
 | `ConnectTimeout` | Connect time exceeded |
 | `FrameDecodeFailed` | Frame/header decode failure (§4.5), or a structurally valid Error frame's JSON payload doesn't satisfy §5.3 |
-| `FrameTooLarge` | The payload exceeded the receive bound |
 | `SendFailed` | Sending failed |
 | `CompressionFailed` | Compression failure |
 | `DecompressionFailed` | Decompression failure |
@@ -899,12 +896,11 @@ reason, or the reconnect condition.
 | `FrameDecodeFailed` — frame/header | That frame isn't delivered, and the pending request fails | Ended | `ProtocolError` | Applied if the reconnect option is on |
 | `FrameDecodeFailed` — Error JSON payload | The `request_seq` recipient defined by [§5.2](#52-request-correlation) | Kept | None | Not done |
 | `FrameDecodeFailed` — admission metadata | Only that request fails ([§5.8](#58-admission-wait-and-automatic-retry)) | Kept | None | Not done |
-| `FrameTooLarge` | That frame isn't delivered, and the pending request fails | Ended | `ProtocolError` | Applied if the reconnect option is on |
 | `CompressionFailed` | Only that send operation fails | Kept | None | Not done |
 | `DecompressionFailed` | Only that receive packet or pending request fails | Kept | None | Not done |
 | `UserCallbackFailed`, `RemoteError` | Delivered as an error event or the related callback/request | Kept | None | Not done |
 
-When a connection ends because the transport dropped, the heartbeat timed out, a transport write failed, or a frame was `FrameDecodeFailed` or `FrameTooLarge`, the connector delivers that cause as an error event **once**, right after it confirms the ending. A cause observed late on a connection that already ended isn't delivered again. Inside an error handler under `Immediate` dispatch the connector isn't connected, and an operation started there ends with `Disconnected`.
+When a connection ends because the transport dropped, the heartbeat timed out, a transport write failed, or a frame was `FrameDecodeFailed`, the connector delivers that cause as an error event **once**, right after it confirms the ending. A cause observed late on a connection that already ended isn't delivered again. Inside an error handler under `Immediate` dispatch the connector isn't connected, and an operation started there ends with `Disconnected`.
 
 If the transport close fails during close handling, the connection is confirmed closed, the close reason and automatic reconnect policy of the cause that started the close are kept, and the close failure is delivered as a `Disconnected` error event. An explicit close call that finished its cleanup doesn't fail because of the close failure.
 
@@ -1088,7 +1084,7 @@ test name differs, the meaning must be the same.
 | Typed request/reply | Correlation and matching rule follows §5.2 |
 | Error response | The `Error` payload is §5.3's JSON object, and splits into pending failure / stream error depending on `request_seq` presence |
 | Pending request cleanup | On timeout/close/disconnect, every pending fails and is removed (§5.2). A transport write failure ends the connection with close reason `TransportError`; the failed write's operation ends with `SendFailed`, and other in-progress operations end with `Disconnected` (§9) |
-| Payload bound | The send bound applies **before the transport write**, and receive checks the wire payload and decompression result each (§4.7) |
+| Payload size | Neither send nor receive fails because of size. Only the UDP transport bound (reliable 64 KiB, unreliable 890 B) fails **before the transport write** as `ValidationFailed` (§4.7) |
 | Metadata | Bound/duplicate/empty-key validation (§4.4) |
 | Packet name | UTF-8 length limit (§4.2), `$zlink.` prefix reservation (§4.6), the per-language exact interface's default name/override rule |
 | Codec | Connector option injection, codec number sharing, and browser/server dependency separation (§5.4) |

@@ -207,8 +207,7 @@ flag가 없다. `$zlink.actor.bound`와 `$zlink.actor.unbound`의 slot도 contro
 | `$zlink.actor.unbound` | **비어 있지 않다** — 아래 참조 |
 | `$zlink.actor.generation` | **비어 있지 않다** — 아래 참조 |
 
-위 표는 현재 정의된 payload 형식이다. 수신자는 §4.5의 헤더 검사와 §4.7의
-payload 크기 검사를 먼저 적용한다. 검사를 통과한 control 이름이 위 목록에 없더라도
+위 표는 현재 정의된 payload 형식이다. 수신자는 §4.5의 헤더 검사를 먼저 적용한다. 검사를 통과한 control 이름이 위 목록에 없더라도
 `$zlink.`로 시작하면 향후 확장용 control로 취급한다. 수신자는 payload를 해석하거나
 동작을 실행하지 않고 frame을 무시하며 연결을 유지한다. 서버는 runtime의 기존 로그에 debug
 수준으로 control 이름, payload 길이, 상대 session RID를 남긴다. 이 기록은 message-flow event가
@@ -285,21 +284,17 @@ $zlink.actor.generation
 bound payload v1이 길이가 어긋나면 decode error라서 필드를 더하면 옛 connector가 연결을 끊기
 때문이다. 이 control은 `$zlink.` 확장 control이라 모르는 connector는 무시한다(위 표 아래 규칙).
 
-### 4.7 payload 크기 한도
+### 4.7 payload 크기
 
-송신과 수신 각각에 payload 한도가 있다. **기본값은 양쪽 모두 64KB(65536 bytes)** 이며,
-metadata 한도와 달리 **option으로 조절한다.**
+connector는 메시지 한 건의 크기에 한도를 두지 않는다. 송신도 수신도 크기 때문에 실패하지 않는다. 한 건의 크기는
+콘텐츠가 정한다(확정: 대표님 2026-12-08, #6793). 크기 제한은 server만 둔다. server의 `MaxMessageSize`를 넘는
+client→server 메시지는 server가 받지 않고 그 연결을 끊는다([STREAM session](../server/04-session/01-stream-session.ko.md)).
+connector는 이를 연결 종료로 관찰한다.
 
-| 방향 | 기본 한도 | 위반 시 |
-|---|---|---|
-| 송신 | 64KB | **transport write 전에** validation error(§9)로 실패한다 |
-| 수신 | 64KB | `FrameTooLarge`(§9) |
-
-**한도는 length prefix와 encoded header를 뺀 payload 바이트에만 적용한다.** 압축 frame을 수신하면
-wire의 압축된 payload와 압축 해제 결과를 각각 같은 수신 한도와 비교한다. 어느 쪽이든 넘으면
-application handler나 request completion으로 전달하지 않는다. 송신 한도는 실제 transport에 사용하는
-payload를 기준으로 하므로 압축을 요청한 송신은 압축 결과를 검사한다. 64KB보다 큰 payload가 필요한
-애플리케이션은 이 값을 명시적으로 키운다.
+예외는 transport가 정한 물리 한도뿐이다. UDP 연결([§3.1](#31-endpoint-scheme--transport))에서 신뢰 메시지 한 건은 최대
+64 KiB(65536 bytes, 연결 계층 블록 크기)이고, 비신뢰 메시지는 header와 payload를 합쳐 890 bytes(zlink
+`core/doc/spec/core/socket/08-stream.ko.md` §4.1)이다. 넘으면 송신이 transport write 전에 `ValidationFailed`(§9)로 실패하고 연결은
+유지된다. 64 KiB를 넘는 데이터는 TCP·TLS·WS 연결이나 HTTP로 보낸다.
 
 ## 5. Packet 모델
 
@@ -599,7 +594,7 @@ await connector.Close.Async(cancellationToken);    // callback 밖에서는 공�
 | [dispatch mode](../server/00-foundation/02-glossary.ko.md#dispatch-mode) | `Manual`(§7) |
 | codec | JSON(§5.4) |
 | 압축 | Lz4(§8) |
-| 송신·수신 payload 한도 | [§4.7](#47-payload-크기-한도) |
+| payload 크기 | 한도 없음(UDP는 transport 한도만), [§4.7](#47-payload-크기) |
 | TLS 인증서 검증 | 켜짐 — 검증 생략 option의 기본값은 꺼짐이며 테스트의 자체 서명 인증서에만 사용한다 |
 
 ### 6.2 종료 사유
@@ -637,7 +632,7 @@ disconnect 이벤트가 사유를 인자로 함께 전달하는 것은 이 읽�
 구성 실수와 연결 실패를 구분하지 못한다.
 
 - endpoint와 transport의 정합(§3.1), connect·request·wait timeout, heartbeat interval과 timeout,
-  reconnect 지연·backoff 계수·최대 시도, 송신·수신 payload 한도, codec과 압축 설정, dispatch mode를
+  reconnect 지연·backoff 계수·최대 시도, codec과 압축 설정, dispatch mode를
   **모두 확인한다.** §6.1의 기본값을 적용한 뒤의 값을 검증한다. 시간 값은 양수, backoff 계수는
   유한한 양수여야 한다. 켜지 않은 heartbeat·reconnect의 값도 검증한다. 시간 값 사이의 대소 관계는
   요구하지 않는다.
@@ -717,11 +712,10 @@ handler 하나가 종료를 막지 못한다.**
 |---|---|
 | `Disconnected` | 연결이 없거나 끊김 |
 | `ConfigurationError` | 구성이 잘못됨(scheme 불일치, **환경이 지원하지 않는 transport** 등) |
-| `ValidationFailed` | 검증 실패 — 전송 전 검증(metadata 한도 초과, 송신 payload 한도 초과), option 값이 허용 범위를 벗어난 구성 검증(§6.3), 대기 표면의 관측 조건 위반(§10.1)을 함께 덮는다 |
+| `ValidationFailed` | 검증 실패 — 전송 전 검증(metadata 한도 초과, UDP transport 크기 한도 초과 §4.7), option 값이 허용 범위를 벗어난 구성 검증(§6.3), 대기 표면의 관측 조건 위반(§10.1)을 함께 덮는다 |
 | `RequestTimeout` | request timeout 안에 reply를 받지 못함 |
 | `ConnectTimeout` | 연결 시간 초과 |
 | `FrameDecodeFailed` | frame·header decode 실패(§4.5), 또는 구조가 올바른 Error frame의 JSON payload가 §5.3을 충족하지 않음 |
-| `FrameTooLarge` | payload가 수신 한도를 초과 |
 | `SendFailed` | 전송 실패 |
 | `CompressionFailed` | 압축 실패 |
 | `DecompressionFailed` | 압축 해제 실패 |
@@ -743,12 +737,11 @@ terminal 여부, 종료 사유와 reconnect 조건을 바꾸지 않는다.
 | `FrameDecodeFailed` — frame·header | 해당 frame을 전달하지 않고 pending request를 실패시킴 | 종료 | `ProtocolError` | reconnect option이 켜져 있으면 적용 |
 | `FrameDecodeFailed` — Error JSON payload | [§5.2](#52-request-correlation)의 `request_seq` 수신 대상 | 유지 | 없음 | 안 함 |
 | `FrameDecodeFailed` — admission metadata | 해당 request만 실패([§5.8](#58-입장-대기와-자동-재시도)) | 유지 | 없음 | 안 함 |
-| `FrameTooLarge` | 해당 frame을 전달하지 않고 pending request를 실패시킴 | 종료 | `ProtocolError` | reconnect option이 켜져 있으면 적용 |
 | `CompressionFailed` | 해당 송신 operation만 실패 | 유지 | 없음 | 안 함 |
 | `DecompressionFailed` | 해당 수신 packet 또는 pending request만 실패 | 유지 | 없음 | 안 함 |
 | `UserCallbackFailed`, `RemoteError` | 오류 event 또는 관련 callback/request로 전달 | 유지 | 없음 | 안 함 |
 
-transport 끊김, heartbeat timeout, transport write 실패, `FrameDecodeFailed`·`FrameTooLarge`로 연결이 끝나면 connector는 종료를 확정한 직후 그 원인을 오류 event로 **한 번** 전달한다. 이미 끝난 연결에서 늦게 관측한 같은 원인은 다시 전달하지 않는다. `Immediate` dispatch의 오류 handler 안에서 connector는 연결되지 않은 상태이며, 그 안에서 시작한 operation은 `Disconnected`로 끝난다.
+transport 끊김, heartbeat timeout, transport write 실패, `FrameDecodeFailed`로 연결이 끝나면 connector는 종료를 확정한 직후 그 원인을 오류 event로 **한 번** 전달한다. 이미 끝난 연결에서 늦게 관측한 같은 원인은 다시 전달하지 않는다. `Immediate` dispatch의 오류 handler 안에서 connector는 연결되지 않은 상태이며, 그 안에서 시작한 operation은 `Disconnected`로 끝난다.
 
 종료 처리 중 transport close가 실패하면 연결은 닫힌 것으로 확정하고, 종료를 시작한 원인의 종료 사유와 자동 reconnect 정책을 유지하며, close 실패는 `Disconnected` 오류 event로 전달한다. 정리를 마친 명시적 close 호출의 결과는 close 실패 때문에 실패가 되지 않는다.
 
@@ -902,7 +895,7 @@ Unity WebGL UPM package는 새 wire runtime을 만들지 않는다. npm package 
 | typed request/reply | correlation과 매칭 규칙이 §5.2를 따른다 |
 | error 응답 | `Error` payload가 §5.3의 JSON object이고, `request_seq` 유무에 따라 pending 실패와 stream 오류로 달라진다 |
 | pending request 정리 | timeout·close·disconnect에서 pending이 모두 실패하고 제거된다(§5.2). Transport write 실패는 연결을 끝내고 종료 사유를 `TransportError`로 남기며, 실패한 write의 operation은 `SendFailed`, 다른 진행 중 operation은 `Disconnected`로 끝난다(§9) |
-| payload 한도 | 송신 한도가 **transport write 전에** 적용되고, 수신은 wire payload와 압축 해제 결과를 각각 검사한다(§4.7) |
+| payload 크기 | 크기 때문에 송신·수신이 실패하지 않는다. UDP transport 한도(신뢰 64 KiB·비신뢰 890 B)만 **transport write 전에** `ValidationFailed`(§4.7) |
 | metadata | 한도·중복·빈 key 검증(§4.4) |
 | packet name | UTF-8 길이 제한(§4.2), `$zlink.` prefix 예약(§4.6), 언어별 exact interface의 기본 이름·override 규칙 |
 | codec | connector option 주입, codec 번호 공유와 browser/server dependency 분리(§5.4) |
