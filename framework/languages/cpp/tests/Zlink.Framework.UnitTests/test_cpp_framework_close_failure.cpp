@@ -25,8 +25,11 @@
 #include <cassert>
 #include <barrier>
 #include <condition_variable>
+#include <cstdint>
 #include <future>
+#include <limits>
 #include <memory>
+#include <stdexcept>
 #include <string_view>
 
 namespace
@@ -372,12 +375,59 @@ void verify_server_registry_retained_close ()
     manual_server_close = nullptr;
 }
 
+void verify_store_server_registry_start_retry ()
+{
+    using namespace zlink::framework;
+    using namespace runtime::client_server;
+    completion_owner_t completion_owner;
+    auto builder = test::runtime_failure_builder ();
+    builder.channel ("store-start-retry").enable_server ().bind ("tcp://127.0.0.1:0");
+    auto channel_runtime = detail::channel_runtime_t::from (builder.message_bus ());
+    channel_runtime.bind_core_context (std::make_shared<zlink::context_t> ());
+    const auto channel = channel_runtime.channel_snapshots ().front ();
+    zlink::poller_t poller;
+    auto registry = std::make_shared<server_owner_registry_t> (
+      builder.message_bus (), true, std::map<std::string, std::string>{}, nullptr);
+    assert (registry->path_for (channel) == server_owner_registry_t::path_t::store);
+
+    raw_client_server_server_options_t transport;
+    transport.transport_poller = &poller;
+    transport.transport_poller_slot = 1;
+    transport.transport_monitor_slot = 2;
+    auto failing_transport = transport;
+    // Exhaustion is checked after bind and before the listener is published.
+    failing_transport.descriptor.descriptor_revision = std::numeric_limits<std::uint64_t>::max ();
+    const auto closes_before_failure = socket_attempts;
+    try {
+        registry->start (channel, std::move (failing_transport));
+        assert (false && "Store Server start should fail with an exhausted descriptor revision");
+    }
+    catch (const std::overflow_error &error) {
+        assert (std::string_view (error.what ()) == "ClientServer descriptor revision is exhausted");
+    }
+    const auto closes_after_failure = socket_attempts;
+    assert (!registry->published (channel.name));
+
+    const auto server = registry->start (channel, std::move (transport));
+    assert (server);
+    assert (closes_after_failure == closes_before_failure + 1);
+    registry->publish_started (*server);
+    const auto published = registry->published (channel.name);
+    assert (published && published->channel_name == channel.name);
+    registry->finish_stop (channel.name);
+    assert (!registry->published (channel.name));
+}
+
 int main (int argc, char **argv)
 {
     assert (argc == 2);
     const std::string_view owner = argv[1];
     if (owner == "server-registry-retained-close") {
         verify_server_registry_retained_close ();
+        return 0;
+    }
+    if (owner == "store-server-registry-start-retry") {
+        verify_store_server_registry_start_retry ();
         return 0;
     }
     if (owner == "manual-server-monitor-close" || owner == "manual-server-monitor-close-once"
