@@ -633,7 +633,7 @@ export async function submitStreamRaw(
 
 function classifyStreamSubmitError(error: unknown): ZLinkSubmitResult {
   if (isZLinkBackendResultError(error) && error.operation === 'submit') {
-    return classifySubmitResult(error.result, 'STREAM submit', error.phase);
+    return classifySubmitResult(error.result, 'STREAM submit', error.phase, error);
   }
   throw error;
 }

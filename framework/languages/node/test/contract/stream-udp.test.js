@@ -238,6 +238,59 @@ test('Node STREAM adapter translates binding submit errors for unreliable sends'
   }
 });
 
+test('oversized unreliable Send preserves the Core error for session and bound session', async (t) => {
+  const { wrapSocket } = require('../../packages/framework/dist/runtime/backend/node/node-socket-backend-adapter');
+  const { zlink } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-support');
+  const { ZLinkFrameworkErrorKind, ZLinkFrameworkException } = require('../../packages/framework/dist');
+  const { ZLinkBoundSessionService } = require('../../packages/framework/dist/runtime/streams/bound-session-service');
+  const { ZLinkStreamFrameMessageFactory } = require('../../packages/framework/dist/runtime/streams/stream-frame-factory');
+  const failure = new zlink.SubmitError(zlink.SubmitResult.InvalidArgument, constants.errno.EMSGSIZE);
+  const sendUnreliable = t.mock.fn((_rid, _channel, _generation, _headerLength, body) => {
+    assert.ok(body.byteLength > 890);
+    throw failure;
+  });
+  const send = t.mock.fn();
+  const socket = wrapSocket({ recvPacket() {}, sendUnreliable, send, close() {} });
+  t.after(() => socket.dispose());
+
+  const routingId = zlink.RoutingId.from(Buffer.from([1]));
+  const stream = new ZLinkManagedStream(socket, routingId);
+  const frames = new ZLinkStreamFrameMessageFactory({ flowCreationEnabled: () => false });
+  const routes = new framework.ZLinkActorSessionBindingRegistry();
+  const service = new ZLinkBoundSessionService(routes, frames, {});
+  const actor = { actorId: 'actor', ref: { actorId: 'actor' } };
+  await routes.bind({
+    routingId,
+    stream,
+    actorSlotControls: { async enqueueBound() {} },
+    bindLocal() {},
+    udpBindingGenerationForSlot: () => 1
+  }, actor, 'binding');
+
+  const message = { value: 'x'.repeat(891) };
+  for (const [name, call] of [
+    ['session', new DefaultZLinkSessionSendCall({
+      stream, createJsonFrameMessage: frames.createJsonFrameMessage.bind(frames)
+    }, message)],
+    ['bound session', new DefaultZLinkBoundSessionSendCall(service, actor.actorId, message)]
+  ]) {
+    await t.test(name, async () => {
+      const attempts = sendUnreliable.mock.callCount();
+      await assert.rejects(() => call.packetName('Snapshot').unreliable(0).submit(), (error) => {
+        assert.ok(error instanceof ZLinkFrameworkException);
+        assert.equal(error.kind, ZLinkFrameworkErrorKind.InvalidOperation);
+        assert.ok(error.cause instanceof ZLinkBackendResultError);
+        assert.equal(error.cause.result, SubmitResult.InvalidArgument);
+        assert.equal(error.cause.nativeErrno, constants.errno.EMSGSIZE);
+        assert.equal(error.cause.cause, failure);
+        return true;
+      });
+      assert.equal(sendUnreliable.mock.callCount(), attempts + 1);
+      assert.equal(send.mock.callCount(), 0);
+    });
+  }
+});
+
 test('reliable STREAM submission completes without an extra promise turn', async () => {
   const order = [];
   const socket = { submit: () => Promise.resolve() };
