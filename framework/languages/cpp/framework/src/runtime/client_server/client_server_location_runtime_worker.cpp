@@ -341,17 +341,9 @@ task_t<bool> client_server_location_runtime_t::publish_servers_task (location_wr
             continue;
         }
 
-        auto admission = co_await server->owner->descriptor_task ();
-        if (admission.descriptor_revision == std::numeric_limits<std::uint64_t>::max ())
-            throw std::overflow_error ("ClientServer descriptor revision is exhausted");
-        if (server->published_descriptor) {
-            ++admission.descriptor_revision;
-            admission.weight = static_cast<std::uint32_t> (weight);
-            admission.state = client_server_service_state (state);
-            co_await server->owner->update_descriptor_task (admission);
-        }
-        admission.weight = static_cast<std::uint32_t> (weight);
-        admission.state = client_server_service_state (state);
+        const auto raw = server->owner.lock ();
+        auto admission = co_await raw->revise_descriptor_task (client_server_service_state (state),
+                                                               static_cast<std::uint32_t> (weight));
         auto descriptor = to_descriptor (admission, *owner);
         const auto written = co_await _locations->descriptor_write_confirmed (
           [store = _store, descriptor, new_owner] {
@@ -546,6 +538,7 @@ task_t<void> client_server_location_runtime_t::pump ()
         const auto start = _server_pump_cursor % _server_pump_snapshot.size ();
         for (std::size_t offset = 0; offset < _server_pump_snapshot.size (); ++offset) {
             auto &server = *_server_pump_snapshot[(start + offset) % _server_pump_snapshot.size ()];
+            const auto raw = server.owner.lock ();
             std::shared_ptr<pump_task_state_t> current;
             {
                 std::lock_guard dispatch_lock (_server_progress_mutex);
@@ -575,7 +568,7 @@ task_t<void> client_server_location_runtime_t::pump ()
                     }
                     if (installed) {
                         auto task = std::make_shared<task_t<bool>> (pump_server_transport (
-                          server.owner, now, _application_jobs,
+                          raw, now, _application_jobs,
                           std::make_shared<application_job_queue_t::permit_t> (
                             std::move (*reserved)),
                           {}, &_channel_runtime.dispatch_options_ref ()));
@@ -631,7 +624,7 @@ client_server_location_runtime_t::run_worker_turn ()
             }
         }
         for (auto &[_, server] : _servers)
-            result.servers.push_back (server->owner);
+            result.servers.push_back (server->owner.lock ());
         for (const auto &waiter : _ready_waiters) {
             if (waiter->deadline
                 && (!result.ready_deadline || *waiter->deadline < *result.ready_deadline))

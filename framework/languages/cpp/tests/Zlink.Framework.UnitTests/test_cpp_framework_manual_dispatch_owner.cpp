@@ -400,7 +400,7 @@ struct native_manual_fixture_t
         held = dynamic_cast<fw::test::manual_internal_scheduler_t *> (executor);
         server = std::make_unique<fw::runtime::manual_channel_server_test_access_t> (
           builder.message_bus (), runtime.channel_snapshots ().front (), provider, serializers,
-          handlers, stopping, context, jobs, listeners, std::move (worker));
+          handlers, stopping, jobs, listeners, std::move (worker));
         client = std::make_unique<zlink::dealer_socket_t> (*context);
         completions = std::make_unique<fw::test::completion_poller_driver_t> (*client);
         client->connect (listeners->find (fw::listener_kind_t::client_server, "manual")->endpoint);

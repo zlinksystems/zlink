@@ -141,7 +141,8 @@ client_server_location_runtime_t::client_server_location_runtime_t (
   std::function<framework_runtime_state_t ()> framework_state,
   std::map<std::string, std::string> advertise_hosts,
   std::shared_ptr<listener_status_registry_t> listener_statuses,
-  std::shared_ptr<application_job_queue_t> application_jobs) :
+  std::shared_ptr<application_job_queue_t> application_jobs,
+  std::shared_ptr<server_owner_registry_t> server_owners) :
     _bus (std::move (bus)),
     _channel_runtime (detail::channel_runtime_t::from (_bus)),
     _channels (std::move (channels)),
@@ -159,8 +160,12 @@ client_server_location_runtime_t::client_server_location_runtime_t (
             application_job_queue_profile_t::balanced,
             static_cast<std::uint32_t> (std::numeric_limits<std::int32_t>::max ()), 1,
             static_cast<std::uint32_t> (std::numeric_limits<std::int32_t>::max ())})),
-    _advertise_hosts (std::move (advertise_hosts)),
-    _listener_statuses (std::move (listener_statuses))
+    _server_owners (server_owners
+                      ? std::move (server_owners)
+                      : std::make_shared<server_owner_registry_t> (_bus,
+                                                                   _locations != nullptr,
+                                                                   std::move (advertise_hosts),
+                                                                   std::move (listener_statuses)))
 {
     std::erase_if (_channels, [] (const auto &channel) {
         return !channel.server.enabled && !channel.client.enabled;
@@ -174,26 +179,19 @@ client_server_location_runtime_t::~client_server_location_runtime_t () noexcept
         for (const auto &[name, _] : _clients)
             _channel_runtime.unbind_client_server_transport (name);
         failures->retain ([poller = std::move (_transport_poller), servers = std::move (_servers),
-                           clients = std::move (_clients),
+                           server_owners = _server_owners, clients = std::move (_clients),
                            supply = std::move (_application_supply)] () mutable {
             runtime_failure_collector_t failures;
             failures.capture ([&] { runtime_failure_collector_t::close_resources (supply); });
             for (auto &[_, channel] : clients)
                 for (auto &[__, connection] : channel->connections)
                     failures.capture ([&] { connection.owner->close (); });
-            for (auto &[_, server] : servers)
-                failures.capture ([&] { server->owner->close (); });
+            for (const auto &[name, _] : servers)
+                failures.capture ([&] { server_owners->finish_stop (name); });
             failures.rethrow_if_failed ();
             runtime_failure_collector_t::close_resources (poller);
         });
     }
-}
-
-bool client_server_location_runtime_t::serves (const channel_snapshot_t &channel) const noexcept
-{
-    // Server listeners publish descriptors, so they need the Store; without one
-    // the manual server listener belongs to channel_host_service_t.
-    return _locations && channel.server.enabled && !channel.server.bind_endpoints.empty ();
 }
 
 bool client_server_location_runtime_t::connects (const channel_snapshot_t &channel) noexcept
@@ -205,7 +203,8 @@ bool client_server_location_runtime_t::connects (const channel_snapshot_t &chann
 bool client_server_location_runtime_t::empty () const noexcept
 {
     return std::none_of (_channels.begin (), _channels.end (), [this] (const auto &channel) {
-        return serves (channel) || connects (channel);
+        return _server_owners->path_for (channel) == server_owner_registry_t::path_t::store
+               || connects (channel);
     });
 }
 
@@ -230,15 +229,10 @@ client_server_location_runtime_t::snapshot_source_locked (const std::string &cha
     if (client != _clients.end ()) {
         source.connections.reserve (client->second->connections.size ());
         for (const auto &[key, connection] : client->second->connections)
-            source.connections.push_back ({connection.descriptor, connection.owner});
+            source.connections.push_back (
+              {connection.descriptor, connection.owner, key.starts_with ("manual|")});
     }
-    const auto local_server = _servers.find (channel_name);
-    if (local_server != _servers.end ())
-        source.local_server = local_server->second->owner;
-    else if (_listener_statuses) {
-        if (const auto published = _listener_statuses->client_server_descriptor (channel_name))
-            source.local_admission = *published;
-    }
+    source.local_admission = _server_owners->published (channel_name);
     const auto sequence = _snapshot_sequences.find (channel_name);
     source.sequence = sequence == _snapshot_sequences.end () ? 0 : sequence->second;
     return source;
@@ -278,8 +272,6 @@ client_server_location_runtime_t::build_snapshot_task (snapshot_source_t source)
 {
     for (auto &connection : source.connections)
         connection.transport = co_await connection.owner->snapshot_status_task ();
-    if (source.local_server)
-        source.local_admission = co_await source.local_server->descriptor_task ();
     co_return build_snapshot (std::move (source));
 }
 
@@ -293,11 +285,15 @@ client_server_location_runtime_t::build_snapshot (snapshot_source_t source) cons
     result.channel_name = std::move (source.channel_name);
     result.observed_at = std::chrono::system_clock::now ();
     result.local_role = source.role;
-    result.targets.reserve (source.connections.size () + source.local_admission.has_value ());
+    result.targets.reserve (source.connections.size ()
+                            + static_cast<bool> (source.local_admission));
     for (const auto &connection : source.connections) {
+        const auto state = connection.manual && connection.transport.server_rid
+                             ? client_server_framework_state (connection.transport.server_state)
+                             : connection.descriptor.state;
         const auto peer = detail::project_topology_peer (
-          connection.transport.server_rid.value_or (connection.descriptor.server_rid),
-          connection.descriptor.state, connection.transport.ready, connection.transport.connecting,
+          connection.transport.server_rid.value_or (connection.descriptor.server_rid), state,
+          connection.transport.ready, connection.transport.connecting,
           topology_reason_t::no_ready_target);
         result.targets.push_back (
           {peer.node_rid, connection.descriptor.weight, peer.state, peer.unavailable_reason});
@@ -473,7 +469,7 @@ void client_server_location_runtime_t::start ()
         _application_supply = std::make_unique<application_supply_slot_t> (
           _application_jobs, [wake = _wake_timer] { wake->signal (); });
         for (const auto &channel : _channels) {
-            if (serves (channel))
+            if (_server_owners->path_for (channel) == server_owner_registry_t::path_t::store)
                 start_server (channel, owner);
             if (connects (channel))
                 start_client (channel);
@@ -497,29 +493,16 @@ void client_server_location_runtime_t::start_server (
   const channel_snapshot_t &channel, const std::optional<location_owner_token_t> &publication_owner)
 {
     _locations->register_metric_scope ("channel", channel.name);
-    protocol::client_server_server_admission_t admission;
-    admission.channel_name = channel.name;
-    admission.server_routing_id = server_routing_id (channel);
-    admission.lifecycle_generation = make_lifecycle_generation ();
-    admission.weight = static_cast<std::uint32_t> (channel.server.service_weight);
-    admission.state = mesh::service_node_state_t::preparing;
-    admission.security_identity = std::string (default_security_identity);
-    admission.effective_max_message_bytes = effective_max_message_bytes (channel.server);
-    admission.advertised_endpoint =
-      zlink::framework::detail::client_server_bind_endpoint (channel.server);
-
-    const auto advertise = _advertise_hosts.find (channel.name);
-    raw_client_server_server_options_t options{admission,
-                                               advertise == _advertise_hosts.end ()
-                                                 ? std::nullopt
-                                                 : std::optional<std::string> (advertise->second)};
-    options.transport_poller = _transport_poller.get ();
-    options.transport_poller_slot = next_transport_poller_slot ();
-    options.transport_monitor_slot = next_transport_poller_slot ();
-    options.application_jobs = _application_jobs;
-    options.runtime_failures = _channel_runtime.runtime_failures ();
-    auto raw = std::make_shared<raw_client_server_server_t> (std::move (options),
-                                                             _channel_runtime.core_context ());
+    raw_client_server_server_options_t transport;
+    transport.transport_poller = _transport_poller.get ();
+    transport.transport_poller_slot = next_transport_poller_slot ();
+    transport.transport_monitor_slot = next_transport_poller_slot ();
+    transport.application_jobs = _application_jobs;
+    auto entry = std::make_unique<server_entry_t> ();
+    entry->capability = channel.server;
+    auto &server = *_servers.emplace (channel.name, std::move (entry)).first->second;
+    auto raw = _server_owners->start (channel, std::move (transport));
+    server.owner = raw;
     raw->mailbox ().bind_application_dispatch (
       {},
       [this, weak = std::weak_ptr<raw_client_server_server_t> (raw)] (const std::string &owner) {
@@ -559,12 +542,8 @@ void client_server_location_runtime_t::start_server (
               _channel_runtime.runtime_failures ()->report (std::current_exception ());
           }
       });
-    raw->start ();
-    auto entry = std::make_unique<server_entry_t> ();
-    entry->capability = channel.server;
-    entry->owner = std::move (raw);
     if (publication_owner) {
-        auto descriptor = to_descriptor (entry->owner->descriptor (), *publication_owner);
+        auto descriptor = to_descriptor (raw->descriptor (), *publication_owner);
         const auto stored = infrastructure_result ([&] {
                                 return _locations->descriptor_write_confirmed ([&] {
                                     return _store->update_client_server (
@@ -572,12 +551,9 @@ void client_server_location_runtime_t::start_server (
                                 });
                             }).value ();
         if (stored)
-            entry->published_descriptor = std::move (descriptor);
+            server.published_descriptor = std::move (descriptor);
     }
-    const auto endpoint = entry->owner->endpoint ();
-    _servers.emplace (channel.name, std::move (entry));
-    if (_listener_statuses)
-        _listener_statuses->update (listener_kind_t::client_server, channel.name, endpoint);
+    _server_owners->publish_started (*raw);
 }
 
 void client_server_location_runtime_t::start_client (const channel_snapshot_t &channel)
@@ -883,8 +859,9 @@ void client_server_location_runtime_t::seal_application_dispatch () noexcept
         _lane
           .run_checked ([this, &servers] {
               servers.reserve (_servers.size ());
-              for (auto &[_, server] : _servers)
-                  servers.push_back (server->owner);
+              for (const auto &[_, server] : _servers)
+                  if (auto owner = server->owner.lock ())
+                      servers.push_back (std::move (owner));
           })
           .get ();
         std::lock_guard dispatch_lock (_server_progress_mutex);
@@ -910,8 +887,9 @@ bool client_server_location_runtime_t::wait_for_accepted_callbacks_until (
         _lane
           .run_checked ([this, &servers] {
               servers.reserve (_servers.size ());
-              for (auto &[_, server] : _servers)
-                  servers.push_back ({server->owner, server.get (), {}});
+              for (const auto &[_, server] : _servers)
+                  if (auto owner = server->owner.lock ())
+                      servers.push_back ({std::move (owner), server.get (), {}});
           })
           .get ();
         {
@@ -1052,25 +1030,21 @@ void client_server_location_runtime_t::stop_servers (std::chrono::steady_clock::
       })
       .get ();
     for (auto &[channel_name, server] : servers) {
-        server->owner->mailbox ().bind_application_dispatch ({}, {});
-        if (!server->published_descriptor) {
-            failures.capture ([&] { server->owner->close (); });
-            if (_listener_statuses)
-                failures.capture ([&] {
-                    _listener_statuses->remove (listener_kind_t::client_server, channel_name);
-                });
-            continue;
-        }
-        failures.capture ([&] {
-            auto admission = server->owner->descriptor ();
-            if (admission.state != mesh::service_node_state_t::draining) {
-                ++admission.descriptor_revision;
-                admission.state = mesh::service_node_state_t::draining;
-                admission.weight = 0;
-                auto draining = *server->published_descriptor;
-                draining.descriptor_revision = admission.descriptor_revision;
-                draining.state = framework_runtime_state_t::draining;
-                draining.weight = 0;
+        if (const auto raw = server->owner.lock ())
+            raw->mailbox ().bind_application_dispatch ({}, {});
+        if (server->published_descriptor) {
+            failures.capture ([&] {
+                const auto raw = server->owner.lock ();
+                if (!raw
+                    || server->published_descriptor->state == framework_runtime_state_t::draining)
+                    return;
+                const auto admission =
+                  raw->revise_descriptor_task (mesh::service_node_state_t::draining, 0)
+                    .result ()
+                    .value ();
+                auto draining =
+                  to_descriptor (admission, {server->published_descriptor->owner_id,
+                                             server->published_descriptor->lease_generation});
                 const auto written =
                   infrastructure_result ([this, draining, deadline] {
                       return _locations->descriptor_write_confirmed (
@@ -1082,24 +1056,21 @@ void client_server_location_runtime_t::stop_servers (std::chrono::steady_clock::
                   }).value ();
                 if (written)
                     server->published_descriptor = std::move (draining);
-            }
-        });
-        failures.capture ([&] {
-            (void) infrastructure_result ([this, descriptor = *server->published_descriptor,
-                                           deadline] {
-                return _locations->descriptor_write_confirmed (
-                  [store = _store, descriptor] {
-                      return store->remove_client_server (
-                        {descriptor.channel_name, descriptor.server_rid},
-                        {descriptor.owner_id, descriptor.lease_generation});
-                  },
-                  std::chrono::steady_clock::now, std::stop_token{}, deadline);
-            }).value ();
-        });
-        failures.capture ([&] { server->owner->close (); });
-        if (_listener_statuses)
-            failures.capture (
-              [&] { _listener_statuses->remove (listener_kind_t::client_server, channel_name); });
+            });
+            failures.capture ([&] {
+                (void) infrastructure_result ([this, descriptor = *server->published_descriptor,
+                                               deadline] {
+                    return _locations->descriptor_write_confirmed (
+                      [store = _store, descriptor] {
+                          return store->remove_client_server (
+                            {descriptor.channel_name, descriptor.server_rid},
+                            {descriptor.owner_id, descriptor.lease_generation});
+                      },
+                      std::chrono::steady_clock::now, std::stop_token{}, deadline);
+                }).value ();
+            });
+        }
+        failures.capture ([&] { _server_owners->finish_stop (channel_name); });
     }
     failures.rethrow_if_failed ();
     _lane
@@ -1126,16 +1097,6 @@ client_server_location_runtime_t::client_routing_id (const channel_snapshot_t &c
         return channel.client.routing_id->to_bytes ();
     return zlink::routing_id_t::from (channel.name
                                       + ":client:" + std::to_string (make_lifecycle_generation ()))
-      .to_bytes ();
-}
-
-std::vector<std::uint8_t>
-client_server_location_runtime_t::server_routing_id (const channel_snapshot_t &channel)
-{
-    if (channel.server.routing_id)
-        return channel.server.routing_id->to_bytes ();
-    return zlink::routing_id_t::from (channel.name
-                                      + ":server:" + std::to_string (make_lifecycle_generation ()))
       .to_bytes ();
 }
 
