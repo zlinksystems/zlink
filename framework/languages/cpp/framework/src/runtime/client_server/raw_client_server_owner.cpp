@@ -5,6 +5,7 @@
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/application_job_receive_flow.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
+#include "runtime/channels/channel_socket_options.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 #include "runtime/transport/listener_identity.hpp"
@@ -27,6 +28,7 @@
 #include <random>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace zlink::framework::runtime::client_server
@@ -155,15 +157,20 @@ namespace
 {
 template <class Port, class Socket>
 void close_client_server_resources (Port &port,
-                                    zlink::poller_t *transport_poller,
+                                    zlink::poller_t *&monitor_poller,
                                     std::unique_ptr<zlink::socket_monitor_t> &monitor,
                                     Socket &socket)
 {
     runtime_failure_collector_t failures;
     failures.capture ([&] { runtime_failure_collector_t::close_resources (port); });
     // The monitor leaves the transport poller before it closes.
-    if (!monitor || !transport_poller
-        || failures.capture ([&] { (void) transport_poller->remove (*monitor); }))
+    if (monitor_poller) {
+        failures.capture ([&] {
+            (void) monitor_poller->remove (*monitor);
+            monitor_poller = nullptr;
+        });
+    }
+    if (!monitor_poller)
         failures.capture ([&] { runtime_failure_collector_t::close_resources (monitor); });
     if (!port && !monitor)
         failures.capture ([&] { runtime_failure_collector_t::close_resources (socket); });
@@ -199,9 +206,8 @@ raw_client_server_server_t::raw_client_server_server_t (
 {
     if (!_options.runtime_failures)
         throw std::invalid_argument ("A host runtime failure collector is required");
-    if (_options.descriptor.channel_name.empty ()
-        || _options.descriptor.server_routing_id.empty ()) {
-        throw std::invalid_argument ("ClientServer server channel and routing id are required");
+    if (_options.descriptor.channel_name.empty ()) {
+        throw std::invalid_argument ("ClientServer server channel is required");
     }
 }
 
@@ -210,8 +216,8 @@ raw_client_server_server_t::~raw_client_server_server_t () noexcept
     if (!_options.runtime_failures->capture ([&] { close (); })) {
         _options.runtime_failures->retain (
           [context = std::move (_context), socket_mutex = std::move (_socket_mutex),
-           socket = std::move (_router), poller = _options.transport_poller,
-           monitor = std::move (_monitor), port = std::move (_port)] () mutable {
+           socket = std::move (_router), poller = _monitor_poller, monitor = std::move (_monitor),
+           port = std::move (_port)] () mutable {
               // Keep the native context and the port's borrowed mutex alive.
               (void) context;
               (void) socket_mutex;
@@ -220,71 +226,69 @@ raw_client_server_server_t::~raw_client_server_server_t () noexcept
     }
 }
 
-void raw_client_server_server_t::start ()
+void raw_client_server_server_t::start (const channel_capability_snapshot_t *manual_options)
 {
-    return _lane
-      .run_checked ([this] {
-          if (_closed) {
-              throw std::logic_error ("ClientServer server cannot restart after close");
-          }
-          if (_port) {
-              return;
-          }
-          auto router = std::make_unique<zlink::router_socket_t> (*_context);
-          router->options ().handover (true);
-          router->options ().mandatory (true);
-          router->options ().linger (std::chrono::milliseconds (0));
-          router->options ().max_message_size (
-            zlink::byte_size_t::bytes (_options.descriptor.effective_max_message_bytes));
-          trace_client_server_lazy ("server-socket-options", [&] {
-              return "endpoint=" + _options.descriptor.advertised_endpoint + " max_message_bytes="
-                     + std::to_string (router->options ().max_message_size ().bytes ());
-          });
-          router->set_routing_id (
-            zlink::routing_id_t::from (_options.descriptor.server_routing_id));
-          application_job_queue_t::receive_flow_registration_t receive_flow_registration;
-          if (_options.application_jobs) {
-              receive_flow_registration = _options.application_jobs->register_receive_flow_socket (
-                [socket = router.get ()] (application_job_queue_pressure_state_t state) {
-                    return apply_application_job_receive_flow_state (*socket, state);
-                });
-          }
-          auto monitor = std::make_unique<zlink::socket_monitor_t> (router->monitor_open (
-            zlink::monitor_event::connection_ready | zlink::monitor_event::disconnected));
-          router->bind (_options.descriptor.advertised_endpoint);
-          _options.descriptor.advertised_endpoint = transport::advertised_tcp_endpoint (
-            router->options ().last_endpoint (), _options.advertise_host, "ClientServer");
-          if (_options.descriptor.descriptor_revision
-              == std::numeric_limits<std::uint64_t>::max ()) {
-              throw std::overflow_error ("ClientServer descriptor revision is exhausted");
-          }
-          ++_options.descriptor.descriptor_revision;
-          _options.descriptor.state = mesh::service_node_state_t::serving;
-          // Monitor events wake the transport poller's owner; drains read them without waiting.
-          if (_options.transport_poller)
-              _options.transport_poller->add (*monitor, zlink::poll_event_flag_t::pollin,
-                                              _options.transport_monitor_slot);
-          _port = std::make_shared<detail::backend::raw_route_port_t> (
-            *router, _socket_mutex, zlink::poll_event_flag_t::pollin, _options.transport_poller,
-            _options.transport_poller_slot);
-          _monitor = std::move (monitor);
-          _router = std::move (router);
-          _receive_flow_registration = std::move (receive_flow_registration);
-      })
-      .get ();
-}
+    _lane.run_sync_result ([this, manual_options] {
+        if (_closed)
+            throw std::logic_error ("ClientServer server cannot restart after close");
+        if (_port)
+            return;
 
-void raw_client_server_server_t::start (zlink::router_socket_t &socket)
-{
-    _lane
-      .run_checked ([this, &socket] {
-          if (_closed || _port)
-              throw std::logic_error ("ClientServer source is already started or closed");
-          _port = std::make_shared<detail::backend::raw_route_port_t> (
-            socket, _socket_mutex, zlink::poll_event_flag_t::pollin, _options.transport_poller,
-            _options.transport_poller_slot);
-      })
-      .get ();
+        _router = std::make_unique<zlink::router_socket_t> (*_context);
+        if (manual_options) {
+            detail::apply_weighted_channel_socket_options (*_router, *manual_options);
+        } else {
+            _router->options ().handover (true);
+            _router->options ().mandatory (true);
+            _router->options ().linger (std::chrono::milliseconds (0));
+            _router->options ().max_message_size (
+              zlink::byte_size_t::bytes (_options.descriptor.effective_max_message_bytes));
+            trace_client_server_lazy ("server-socket-options", [&] {
+                return "endpoint=" + _options.descriptor.advertised_endpoint + " max_message_bytes="
+                       + std::to_string (_router->options ().max_message_size ().bytes ());
+            });
+        }
+        if (!_options.descriptor.server_routing_id.empty ())
+            _router->set_routing_id (
+              zlink::routing_id_t::from (_options.descriptor.server_routing_id));
+        else if (!manual_options)
+            throw std::invalid_argument ("ClientServer server routing id is required");
+        if (_options.application_jobs) {
+            _receive_flow_registration = _options.application_jobs->register_receive_flow_socket (
+              [socket = _router.get ()] (application_job_queue_pressure_state_t state) {
+                  return apply_application_job_receive_flow_state (*socket, state);
+              });
+        }
+        auto events = zlink::monitor_event::connection_ready | zlink::monitor_event::disconnected;
+        if (manual_options) {
+            events = events | zlink::monitor_event::connected | zlink::monitor_event::accepted
+                     | zlink::monitor_event::closed
+                     | zlink::monitor_event::handshake_failed_no_detail
+                     | zlink::monitor_event::handshake_failed_protocol
+                     | zlink::monitor_event::handshake_failed_auth;
+        }
+        _monitor = std::make_unique<zlink::socket_monitor_t> (_router->monitor_open (events));
+        _router->bind (_options.descriptor.advertised_endpoint);
+        if (manual_options) {
+            auto rid = zlink::routing_id_t::from ("server");
+            _router->get_routing_id (rid);
+            _options.descriptor.server_routing_id = rid.to_bytes ();
+        }
+        _options.descriptor.advertised_endpoint = transport::advertised_tcp_endpoint (
+          _router->options ().last_endpoint (), _options.advertise_host, "ClientServer");
+        if (_options.descriptor.descriptor_revision == std::numeric_limits<std::uint64_t>::max ())
+            throw std::overflow_error ("ClientServer descriptor revision is exhausted");
+        ++_options.descriptor.descriptor_revision;
+        _options.descriptor.state = mesh::service_node_state_t::serving;
+        if (_options.transport_poller) {
+            _options.transport_poller->add (*_monitor, zlink::poll_event_flag_t::pollin,
+                                            _options.transport_monitor_slot);
+            _monitor_poller = _options.transport_poller;
+        }
+        _port = std::make_shared<detail::backend::raw_route_port_t> (
+          *_router, _socket_mutex, zlink::poll_event_flag_t::pollin, _options.transport_poller,
+          _options.transport_poller_slot);
+    });
 }
 
 std::optional<zlink::poll_event_flag_t>
@@ -308,20 +312,20 @@ void raw_client_server_server_t::close ()
                            _mailbox.close ();
                            // _port stays published: off-lane readers (reply, receive) read it, and
                            // the port itself rejects work once closed.
-                           return std::tuple{_port, std::move (_monitor), std::move (_router)};
+                           return std::tuple{_port, std::exchange (_monitor_poller, nullptr),
+                                             std::move (_monitor), std::move (_router)};
                        })
                        .get ();
     std::exception_ptr failure;
     try {
-        close_client_server_resources (std::get<0> (resources), _options.transport_poller,
-                                       std::get<1> (resources), std::get<2> (resources));
+        std::apply (close_client_server_resources<decltype (_port), decltype (_router)>, resources);
     }
     catch (const std::exception &) {
         failure = std::current_exception ();
     }
     _lane
       .run_checked ([this, &resources, &failure] {
-          std::tie (std::ignore, _monitor, _router) = std::move (resources);
+          std::tie (std::ignore, _monitor_poller, _monitor, _router) = std::move (resources);
           _closed = !failure;
       })
       .get ();
@@ -374,6 +378,47 @@ void raw_client_server_server_t::update_descriptor_owned (
     _options.descriptor.state = descriptor.state;
     _options.descriptor.effective_max_message_bytes = descriptor.effective_max_message_bytes;
     _descriptor_update_pending = true;
+    if (_options.publish_descriptor)
+        _options.publish_descriptor (_options.descriptor);
+}
+
+protocol::client_server_server_admission_t raw_client_server_server_t::revise_descriptor_owned (
+  std::optional<mesh::service_node_state_t> state, std::optional<std::uint32_t> weight)
+{
+    auto descriptor = descriptor_owned ();
+    const auto next_state = state.value_or (descriptor.state);
+    const auto next_weight = weight.value_or (descriptor.weight);
+    if (next_state != descriptor.state || next_weight != descriptor.weight) {
+        if (descriptor.descriptor_revision == std::numeric_limits<std::uint64_t>::max ())
+            throw std::overflow_error ("ClientServer descriptor revision is exhausted");
+        ++descriptor.descriptor_revision;
+        descriptor.state = next_state;
+        descriptor.weight = next_weight;
+        update_descriptor_owned (descriptor);
+    }
+    return descriptor;
+}
+
+void raw_client_server_server_t::set_descriptor_weight (std::uint32_t weight)
+{
+    _lane.run_sync_result (
+      [this, weight] { (void) revise_descriptor_owned (std::nullopt, weight); });
+}
+
+void raw_client_server_server_t::publish_draining ()
+{
+    _lane.run_sync_result ([this] {
+        (void) revise_descriptor_owned (mesh::service_node_state_t::draining, std::nullopt);
+        send_descriptor_update_owned ();
+    });
+}
+
+task_t<protocol::client_server_server_admission_t>
+raw_client_server_server_t::revise_descriptor_task (mesh::service_node_state_t state,
+                                                    std::uint32_t weight)
+{
+    return _lane.run_task (
+      [this, state, weight] { return revise_descriptor_owned (state, weight); });
 }
 
 mesh::service_mailbox_t &raw_client_server_server_t::mailbox () noexcept
@@ -412,11 +457,16 @@ std::size_t raw_client_server_server_t::drain_monitor_events_owned (
                    + " value=" + std::to_string (event->value) + " local=" + event->local_addr
                    + " remote=" + event->remote_addr;
         });
-        observe_monitor_event (*event);
+        observe_monitor_event_owned (*event);
     }
 }
 
 void raw_client_server_server_t::observe_monitor_event (const zlink::monitor_event_t &event)
+{
+    _lane.run_sync_result ([this, &event] { observe_monitor_event_owned (event); });
+}
+
+void raw_client_server_server_t::observe_monitor_event_owned (const zlink::monitor_event_t &event)
 {
     if (!event.routing_id) {
         return;
@@ -534,9 +584,11 @@ raw_client_server_server_t::consume_control (const zlink::received_t &received)
     if (received.parts ().empty ()
         || !is_service_control_frame (protocol::message_bytes (received.parts ().front ())))
         return std::nullopt;
-    zlink::received_t control = received;
-    return process_control_received (std::move (control),
-                                     mesh::service_liveness_registry_t::clock_t::now ());
+    return _lane.run_sync_result ([this, &received] {
+        zlink::received_t control = received;
+        return process_control_received (std::move (control),
+                                         mesh::service_liveness_registry_t::clock_t::now ());
+    });
 }
 
 client_server_pump_result_t raw_client_server_server_t::process_control_received (
@@ -684,8 +736,10 @@ bool raw_client_server_server_t::record_application_activity_in_owner (
 void raw_client_server_server_t::record_application_activity (
   const std::vector<received_application_record_t> &records)
 {
-    for (const auto &received : records)
-        (void) record_application_activity_in_owner (received);
+    _lane.run_sync_result ([this, &records] {
+        for (const auto &received : records)
+            (void) record_application_activity_in_owner (received);
+    });
 }
 
 task_t<client_server_pump_result_t> raw_client_server_server_t::enqueue_application_records (
@@ -803,6 +857,20 @@ mesh::service_liveness_tick_t raw_client_server_server_t::tick_liveness_owned (
   mesh::service_liveness_registry_t::clock_t::time_point now)
 {
     auto tick = _liveness.tick_owned (now);
+    send_descriptor_update_owned ();
+    if (_port) {
+        for (const auto &probe : tick.probes) {
+            const detail::backend::raw_message_t message{
+              protocol::encode_liveness (protocol::command::livenessProbe, probe.probe_id)};
+            observe_control_submission (_port->submit_send (probe.node_routing_id, message),
+                                        _options.runtime_failures);
+        }
+    }
+    return tick;
+}
+
+void raw_client_server_server_t::send_descriptor_update_owned ()
+{
     if (_descriptor_update_pending) {
         _descriptor_update_pending = false;
         if (_port) {
@@ -815,15 +883,22 @@ mesh::service_liveness_tick_t raw_client_server_server_t::tick_liveness_owned (
                                                 _options.runtime_failures);
         }
     }
-    if (_port) {
-        for (const auto &probe : tick.probes) {
-            const detail::backend::raw_message_t message{
-              protocol::encode_liveness (protocol::command::livenessProbe, probe.probe_id)};
-            observe_control_submission (_port->submit_send (probe.node_routing_id, message),
-                                        _options.runtime_failures);
-        }
-    }
-    return tick;
+}
+
+std::optional<mesh::service_liveness_registry_t::clock_t::time_point>
+raw_client_server_server_t::advance_liveness (
+  mesh::service_liveness_registry_t::clock_t::time_point now)
+{
+    return _lane.run_sync_result ([this, now] {
+        (void) tick_liveness_owned (now);
+        return next_liveness_activity_owned ();
+    });
+}
+
+std::optional<mesh::service_liveness_registry_t::clock_t::time_point>
+raw_client_server_server_t::next_liveness_activity ()
+{
+    return _lane.run_sync_result ([this] { return next_liveness_activity_owned (); });
 }
 
 task_t<std::optional<mesh::service_liveness_registry_t::clock_t::time_point>>
@@ -945,8 +1020,8 @@ raw_client_server_client_t::~raw_client_server_client_t () noexcept
     if (!_options.runtime_failures->capture ([&] { close (); })) {
         _options.runtime_failures->retain (
           [context = std::move (_context), socket_mutex = std::move (_socket_mutex),
-           socket = std::move (_dealer), poller = _options.transport_poller,
-           monitor = std::move (_monitor), port = std::move (_port)] () mutable {
+           socket = std::move (_dealer), poller = _monitor_poller, monitor = std::move (_monitor),
+           port = std::move (_port)] () mutable {
               // Keep the native context and the port's borrowed mutex alive.
               (void) context;
               (void) socket_mutex;
@@ -965,6 +1040,7 @@ task_t<void> raw_client_server_client_t::start_task (transport_turn_t transport_
     std::unique_ptr<zlink::dealer_socket_t> dealer;
     std::unique_ptr<zlink::socket_monitor_t> monitor;
     decltype (_port) port;
+    zlink::poller_t *monitor_poller = nullptr;
     const bool starting = co_await _lane.run_task ([&] {
         if (_port) {
             return false;
@@ -991,9 +1067,11 @@ task_t<void> raw_client_server_client_t::start_task (transport_turn_t transport_
         co_return;
     const auto register_transport = [&] {
         // Monitor events wake the transport poller's owner; drains read them without waiting.
-        if (_options.transport_poller)
+        if (_options.transport_poller) {
             _options.transport_poller->add (*monitor, zlink::poll_event_flag_t::pollin,
                                             _options.transport_monitor_slot);
+            monitor_poller = _options.transport_poller;
+        }
         port = std::make_shared<detail::backend::raw_dealer_port_t> (
           *dealer, _socket_mutex, _options.transport_poller, _options.transport_poller_slot, &_lane,
           _options.control_reply_parked);
@@ -1005,6 +1083,7 @@ task_t<void> raw_client_server_client_t::start_task (transport_turn_t transport_
     co_await _lane.run_task ([&] {
         _port = std::move (port);
         _monitor = std::move (monitor);
+        _monitor_poller = monitor_poller;
         _dealer = std::move (dealer);
         return true;
     });
@@ -1017,16 +1096,18 @@ void raw_client_server_client_t::close ()
 
 task_t<void> raw_client_server_client_t::close_task (transport_turn_t transport_turn)
 {
-    std::tuple<decltype (_port), decltype (_monitor), decltype (_dealer)> resources;
+    std::tuple<decltype (_port), zlink::poller_t *, decltype (_monitor), decltype (_dealer)>
+      resources;
     co_await _lane.run_task ([this, &resources] {
-        resources = std::tuple{std::move (_port), std::move (_monitor), std::move (_dealer)};
+        resources = std::tuple{std::move (_port), std::exchange (_monitor_poller, nullptr),
+                               std::move (_monitor), std::move (_dealer)};
         return true;
     });
     std::exception_ptr failure;
     try {
         const auto close_transport = [&] {
-            close_client_server_resources (std::get<0> (resources), _options.transport_poller,
-                                           std::get<1> (resources), std::get<2> (resources));
+            std::apply (close_client_server_resources<decltype (_port), decltype (_dealer)>,
+                        resources);
         };
         if (transport_turn)
             co_await transport_turn (close_transport);
@@ -1037,7 +1118,7 @@ task_t<void> raw_client_server_client_t::close_task (transport_turn_t transport_
         failure = std::current_exception ();
     }
     co_await _lane.run_task ([this, &resources, &failure] {
-        std::tie (_port, _monitor, _dealer) = std::move (resources);
+        std::tie (_port, _monitor_poller, _monitor, _dealer) = std::move (resources);
         if (!failure) {
             _ready = false;
             _closed = true;
@@ -1058,6 +1139,11 @@ task_t<bool> raw_client_server_client_t::ready_task () const
     return _lane.run_task ([this] { return _ready; });
 }
 
+bool raw_client_server_client_t::selectable_owned () const noexcept
+{
+    return _ready && _options.expected_server.state == mesh::service_node_state_t::serving;
+}
+
 task_t<raw_client_server_client_t::pump_status_t>
 raw_client_server_client_t::pump_status_task () const
 {
@@ -1066,7 +1152,7 @@ raw_client_server_client_t::pump_status_task () const
         const auto request_visit = _port ? _port->next_request_deadline () : std::nullopt;
         if (request_visit && (!next || *request_visit < *next))
             next = request_visit;
-        return pump_status_t{_ready, next};
+        return pump_status_t{selectable_owned (), next};
     });
 }
 
@@ -1074,7 +1160,8 @@ task_t<raw_client_server_client_t::snapshot_status_t>
 raw_client_server_client_t::snapshot_status_task () const
 {
     return _lane.run_task ([this] {
-        snapshot_status_t status{_ready, !_closed && static_cast<bool> (_dealer), std::nullopt};
+        snapshot_status_t status{_ready, !_closed && static_cast<bool> (_dealer), std::nullopt,
+                                 _options.expected_server.state};
         // A manual connection learns its Server RID on the first accepted admission.
         const auto &rid = _options.expected_server.server_routing_id;
         if (!rid.empty ())
@@ -1549,7 +1636,7 @@ raw_client_server_client_t::send (std::string packet_name,
             std::string channel;
             bool ready = false;
         } value;
-        value.ready = _ready;
+        value.ready = selectable_owned ();
         if (value.ready) {
             value.port = _port;
             value.channel = _options.admission.channel_name;
@@ -1616,7 +1703,7 @@ raw_client_server_client_t::request (std::string packet_name,
             bool ready = false;
             mesh::service_liveness_registry_t::connection_t admission;
         } value;
-        value.ready = _ready && static_cast<bool> (_port);
+        value.ready = selectable_owned () && static_cast<bool> (_port);
         if (value.ready) {
             value.port = _port;
             value.channel = _options.admission.channel_name;

@@ -9,6 +9,7 @@
 
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/framework/contracts/errors/error.hpp>
+#include <zlink/framework/contracts/channels/channel.hpp>
 #include "runtime/foundation/operation_registry.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
@@ -112,6 +113,7 @@ struct raw_client_server_server_options_t
     std::uintptr_t transport_monitor_slot = 0;
     std::shared_ptr<application_job_queue_t> application_jobs;
     std::shared_ptr<runtime_failure_collector_t> runtime_failures;
+    std::function<void (const protocol::client_server_server_admission_t &)> publish_descriptor;
 };
 
 class raw_client_server_server_t
@@ -123,23 +125,22 @@ class raw_client_server_server_t
       runtime::offload_executor_t *infrastructure_executor = nullptr);
     ~raw_client_server_server_t () noexcept;
 
-    void start ();
-    // The source retains the socket and monitor; this owner retains control/liveness.
-    void start (zlink::router_socket_t &socket);
+    void start (const channel_capability_snapshot_t *manual_options = nullptr);
+    zlink::router_socket_t &router () const noexcept { return *_router; }
+    zlink::socket_monitor_t &monitor () const noexcept { return *_monitor; }
     std::optional<zlink::poll_event_flag_t> poll (std::chrono::milliseconds timeout,
                                                   bool accept_application_receive = true);
     void signal_activity () noexcept;
     std::optional<client_server_pump_result_t> consume_control (const zlink::received_t &received);
     void record_application_activity (const std::vector<received_application_record_t> &records);
     void observe_monitor_event (const zlink::monitor_event_t &event);
-    // Caller owns the receive state: the manual ingress thread, or an
-    // automatic transport turn already serialized by this raw owner's lane.
-    protocol::client_server_server_admission_t descriptor_owned () const;
-    void update_descriptor_owned (protocol::client_server_server_admission_t descriptor);
-    mesh::service_liveness_tick_t
-    tick_liveness_owned (mesh::service_liveness_registry_t::clock_t::time_point now);
     std::optional<mesh::service_liveness_registry_t::clock_t::time_point>
-    next_liveness_activity_owned () const;
+    advance_liveness (mesh::service_liveness_registry_t::clock_t::time_point now);
+    std::optional<mesh::service_liveness_registry_t::clock_t::time_point> next_liveness_activity ();
+    void set_descriptor_weight (std::uint32_t weight);
+    void publish_draining ();
+    task_t<protocol::client_server_server_admission_t>
+    revise_descriptor_task (mesh::service_node_state_t state, std::uint32_t weight);
     void close ();
     std::string endpoint () const;
     protocol::client_server_server_admission_t descriptor () const;
@@ -172,6 +173,17 @@ class raw_client_server_server_t
                         const framework_exception_t &error);
 
   private:
+    protocol::client_server_server_admission_t descriptor_owned () const;
+    void update_descriptor_owned (protocol::client_server_server_admission_t descriptor);
+    protocol::client_server_server_admission_t
+    revise_descriptor_owned (std::optional<mesh::service_node_state_t> state,
+                             std::optional<std::uint32_t> weight);
+    void send_descriptor_update_owned ();
+    void observe_monitor_event_owned (const zlink::monitor_event_t &event);
+    mesh::service_liveness_tick_t
+    tick_liveness_owned (mesh::service_liveness_registry_t::clock_t::time_point now);
+    std::optional<mesh::service_liveness_registry_t::clock_t::time_point>
+    next_liveness_activity_owned () const;
     std::size_t
     drain_monitor_events_owned (mesh::service_liveness_registry_t::clock_t::time_point now);
     bool record_application_activity_in_owner (const received_application_record_t &received);
@@ -200,6 +212,7 @@ class raw_client_server_server_t
     std::unique_ptr<zlink::router_socket_t> _router;
     application_job_queue_t::receive_flow_registration_t _receive_flow_registration;
     std::unique_ptr<zlink::socket_monitor_t> _monitor;
+    zlink::poller_t *_monitor_poller = nullptr;
     //  start() sets _port on the lane before any record is received, and close()
     //  keeps it: the port decides whether it is closed. A reply reads it off the
     //  lane because its record passed through the mailbox mutex after start().
@@ -256,6 +269,7 @@ class raw_client_server_client_t
         bool ready = false;
         bool connecting = false;
         std::optional<zlink::routing_id_t> server_rid;
+        mesh::service_node_state_t server_state = mesh::service_node_state_t::preparing;
     };
     task_t<snapshot_status_t> snapshot_status_task () const;
     task_t<std::size_t>
@@ -284,6 +298,7 @@ class raw_client_server_client_t
     std::size_t pending_request_count () const noexcept;
 
   private:
+    bool selectable_owned () const noexcept;
     struct control_reply_state_t;
 
     task_t<void>
@@ -305,6 +320,7 @@ class raw_client_server_client_t
     std::shared_ptr<zlink::context_t> _context;
     std::unique_ptr<zlink::dealer_socket_t> _dealer;
     std::unique_ptr<zlink::socket_monitor_t> _monitor;
+    zlink::poller_t *_monitor_poller = nullptr;
     std::shared_ptr<detail::backend::raw_dealer_port_t> _port;
     std::shared_ptr<control_reply_state_t> _control_replies;
     std::atomic_size_t _pending_requests{0};

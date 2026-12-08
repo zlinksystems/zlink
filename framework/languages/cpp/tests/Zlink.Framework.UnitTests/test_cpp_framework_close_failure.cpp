@@ -293,7 +293,7 @@ void verify_manual_server_monitor_close_order (int failures)
     manual_server_close = &observation;
     runtime::manual_channel_server_test_access_t server (
       builder.message_bus (), channel_runtime.channel_snapshots ().front (), provider, serializers,
-      handlers, stop, context, {}, listeners, std::make_unique<runtime::offload_executor_t> ());
+      handlers, stop, {}, listeners, std::make_unique<runtime::offload_executor_t> ());
     assert (observation.router && observation.monitor);
     observation.monitor_failures = failures;
     for (int attempt = 0; attempt < failures; ++attempt) {

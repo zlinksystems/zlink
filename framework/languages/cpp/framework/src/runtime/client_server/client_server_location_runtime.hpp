@@ -3,7 +3,7 @@
 
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/runtime_observation.hpp"
-#include "runtime/diagnostics/listener_status_registry.hpp"
+#include "runtime/client_server/server_owner_registry.hpp"
 #include "runtime/dispatch/receive_batch_budget.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include <runtime/locations/location_repository.hpp>
@@ -65,7 +65,8 @@ class client_server_location_runtime_t final : public client_server_runtime_t
       std::function<framework_runtime_state_t ()> framework_state,
       std::map<std::string, std::string> advertise_hosts = {},
       std::shared_ptr<listener_status_registry_t> listener_statuses = {},
-      std::shared_ptr<application_job_queue_t> application_jobs = {});
+      std::shared_ptr<application_job_queue_t> application_jobs = {},
+      std::shared_ptr<server_owner_registry_t> server_owners = {});
     ~client_server_location_runtime_t () noexcept;
 
     client_server_location_runtime_t (const client_server_location_runtime_t &) = delete;
@@ -78,7 +79,6 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     void request_stop () noexcept;
     void stop (std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt);
     bool empty () const noexcept;
-    bool serves (const channel_snapshot_t &channel) const noexcept;
     bool publish_descriptor_state (framework_runtime_state_t state) noexcept;
     task_t<bool> republish_after_store_recovery (
       location_write_intent_t intent = location_write_intent_t::new_claim);
@@ -158,7 +158,6 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     static std::uint32_t
     effective_max_message_bytes (const channel_capability_snapshot_t &capability);
     static std::vector<std::uint8_t> client_routing_id (const channel_snapshot_t &channel);
-    static std::vector<std::uint8_t> server_routing_id (const channel_snapshot_t &channel);
     static protocol::client_server_server_admission_t
     to_admission (const client_server_server_descriptor_t &descriptor,
                   std::uint32_t effective_max_message_bytes);
@@ -192,8 +191,7 @@ class client_server_location_runtime_t final : public client_server_runtime_t
     const handler_registry_t *_handlers;
     std::shared_ptr<application_job_queue_t> _application_jobs;
     std::unique_ptr<application_supply_slot_t> _application_supply;
-    std::map<std::string, std::string> _advertise_hosts;
-    std::shared_ptr<listener_status_registry_t> _listener_statuses;
+    std::shared_ptr<server_owner_registry_t> _server_owners;
 
     mutable runtime::state_lane_t _lane;
     std::map<std::string, std::unique_ptr<server_entry_t>> _servers;
