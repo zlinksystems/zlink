@@ -17,7 +17,7 @@ title: "델타 스냅샷"
 ## 2. 기준 스냅샷과 확인
 
 - 델타는 client가 받았다고 확인한 기준 스냅샷의 틱(`base_tick`)을 기준으로 계산한다. ACK는 같은 match·epoch·연결 세대에서 client가 복원해 보관 중인 틱만 인정하며, 확인된 틱은 단조 증가한다(확정: PM 판정 2026-12-07).
-- 확인은 입력 패킷의 `last_snapshot_tick`을 쓴다. client가 마지막으로 받은 스냅샷의 틱이며, 서버는 이미 이 값으로 RTT 표본을 만든다(`RewindValidator.ObserveInput`, `RewindValidator.cs:70-74`). 새 확인 패킷을 만들지 않는다. 유지 입력은 비신뢰 전송이라 순서가 바뀔 수 있으므로, 서버는 현재 epoch에서 이미 읽은 것보다 목표 틱이 큰 입력의 확인만 읽는다. 받아들이지 않은 입력(`Late` 등)의 확인도 읽는다.
+- 확인은 입력 패킷의 `last_snapshot_tick`을 쓴다. client가 마지막으로 받은 스냅샷의 틱이며, 서버는 이미 이 값으로 RTT 표본을 만든다(`RewindValidator.ObserveInput`, `RewindValidator.cs:70-74`). 새 확인 패킷을 만들지 않는다. 유지 입력은 비신뢰 전송이라 순서가 바뀔 수 있으므로, 서버는 현재 epoch에서 이미 읽은 것보다 목표 틱이 큰 입력의 확인만 읽는다. 확인을 읽는 입력은 결과가 `Accepted` 또는 `Late`인 것이다. 그 밖의 결과(`RateLimited`, `Duplicate` 등)인 입력의 확인은 읽지 않는다.
 - 서버는 수신자마다 확인된 가장 최근 틱을 기준으로 삼고, 그 틱의 상태를 보존한다. 서버가 보존하는 틱 수는 `min(⌈(200밀리초 + 허용 보간 지연) × 초당 틱 수⌉ + 1, 128)`이다. 앞 항은 지연 보상 기록 길이(`RewindValidator.HistoryCapacity`), 128은 client가 보관하는 스냅샷 수이다(확정: PM 판정 2026-12-07).
 
 ## 3. 델타와 전체 스냅샷의 선택
