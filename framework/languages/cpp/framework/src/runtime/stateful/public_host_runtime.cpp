@@ -580,9 +580,7 @@ void public_host_runtime_t::start ()
         _instance_activation_metrics.connect (_options.mesh.metric_provider);
         auto configured = _objects.configure_population_metrics (_options.mesh.descriptor.mesh_name,
                                                                  _options.mesh.metric_provider);
-        auto owner = std::make_unique<completion_owner_t> ();
         _transport->start ();
-        _completion_owner = std::move (owner);
         _started = true;
         return configured;
     });
@@ -628,10 +626,7 @@ void public_host_runtime_t::close () noexcept
     _transport->close ();
     (void) _objects.retire_population_metrics_async ();
     _local_dispatch_completion_lane.run_sync ([&] { _local_application_dispatches.clear (); });
-    _lifecycle_configuration_lane.run_sync ([&] {
-        _completion_owner.reset ();
-        _closing = false;
-    });
+    _lifecycle_configuration_lane.run_sync ([&] { _closing = false; });
 }
 
 void public_host_runtime_t::configure_peer_reconcile (

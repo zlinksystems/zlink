@@ -58,6 +58,7 @@ class app_state_t
                                                          task_t<bool> published);
     void close_framework_resources (service_provider_t &provider) noexcept;
     void stop_hosted_services (const std::vector<hosted_service_t *> &started) noexcept;
+    void destroy_host_resources () noexcept;
 
     template <typename TResult>
     struct lifecycle_waiter_t : public std::enable_shared_from_this<lifecycle_waiter_t<TResult>>

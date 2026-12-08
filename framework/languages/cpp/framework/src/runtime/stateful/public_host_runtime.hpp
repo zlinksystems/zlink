@@ -1587,7 +1587,6 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     mutable runtime::state_lane_t _spot_actor_index_lane;
 
     std::atomic<std::uint64_t> _next_operation{1};
-    std::unique_ptr<completion_owner_t> _completion_owner;
     bool _started = false;
     bool _closing = false;
     std::function<std::chrono::steady_clock::time_point ()> _location_execution_clock;
