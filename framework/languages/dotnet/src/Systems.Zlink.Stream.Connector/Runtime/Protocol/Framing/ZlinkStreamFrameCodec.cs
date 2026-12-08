@@ -52,7 +52,7 @@ internal static class ZlinkStreamFrameCodec
     {
         if (headerLength > ushort.MaxValue)
             throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.FrameTooLarge,
+                ZlinkStreamErrorCode.ValidationFailed,
                 "Header exceeds u16 header_size."
             );
 
@@ -113,8 +113,8 @@ internal static class ZlinkStreamFrameCodec
         var bodySize = checked((long)headerSize + payloadSize);
         if (bodySize > int.MaxValue)
             throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.FrameTooLarge,
-                "Frame body exceeds supported in-memory size."
+                ZlinkStreamErrorCode.FrameDecodeFailed,
+                "Frame length exceeds the platform array range."
             );
 
         var header = new byte[headerSize];

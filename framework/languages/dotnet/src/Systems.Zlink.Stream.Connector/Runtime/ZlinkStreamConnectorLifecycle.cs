@@ -781,7 +781,7 @@ internal sealed class ZlinkStreamConnectorLifecycle(
     }
 
     private static ZlinkStreamCloseReason MapCloseReason(ZlinkStreamError error) =>
-        error.Code is ZlinkStreamErrorCode.FrameDecodeFailed or ZlinkStreamErrorCode.FrameTooLarge
+        error.Code is ZlinkStreamErrorCode.FrameDecodeFailed
             ? ZlinkStreamCloseReason.ProtocolError
             : ZlinkStreamCloseReason.TransportError;
 
