@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/channel_messaging_messages.hpp"
 #include "../support/network_probe_fixture.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include <zlink/framework.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -20,6 +22,128 @@ namespace protocol = zlink::framework::runtime::protocol;
 
 namespace
 {
+
+class running_manual_client_server_app_t
+{
+  public:
+    explicit running_manual_client_server_app_t (zlink::framework::app_t &app) :
+        _app (app),
+        _thread ([this] { _exit_code = _app.run (0, nullptr); })
+    {
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!_app.is_ready () && std::chrono::steady_clock::now () < deadline)
+            std::this_thread::sleep_for (1ms);
+        assert (_app.runtime_state () == zlink::framework::framework_runtime_state_t::serving);
+    }
+
+    ~running_manual_client_server_app_t ()
+    {
+        _app.request_stop ();
+        _thread.join ();
+        assert (_exit_code == 0);
+    }
+
+  private:
+    zlink::framework::app_t &_app;
+    int _exit_code = -1;
+    std::thread _thread;
+};
+
+using framework_channel_messaging_fixture::request_t;
+using framework_channel_messaging_fixture::reply_t;
+
+constexpr char server_channel[] = "manual-snapshot-server";
+constexpr char other_client_channel[] = "manual-snapshot-client";
+
+struct manual_listener_request_handler_t
+{
+    using request_type = request_t;
+    using reply_type = reply_t;
+
+    reply_t handle (const request_t &request) { return {request.value + 1}; }
+};
+
+bool verify_manual_client_server_listener_with_client (const char *client_channel)
+{
+    using namespace zlink::framework;
+
+    auto peer = app_t::create ();
+    peer.add_zlink_framework ([client_channel] (zlink_framework_options_t &options) {
+        options.handlers ().group ("peer").add_send<network_probe_handler_t> ();
+        options.add_client_server_channel (client_channel)
+          .server ()
+          .listen ()
+          .add_handler_group ("peer");
+    });
+    auto peer_services = peer.advanced ().services ().build_provider ();
+    assert (!peer_services.get<location_repository_t> ());
+    running_manual_client_server_app_t running_peer (peer);
+    const auto peer_endpoint = peer_services.get_required<framework_runtime_t> ()
+                                 .listener_status (listener_kind_t::client_server, client_channel)
+                                 .endpoint;
+
+    auto mixed = app_t::create ();
+    mixed.add_zlink_framework ([client_channel, peer_endpoint] (zlink_framework_options_t &options) {
+        options.handlers ().group ("mixed").add<manual_listener_request_handler_t> ();
+        options.add_client_server_channel (server_channel)
+          .server ()
+          .listen ()
+          .add_handler_group ("mixed");
+        options.add_client_server_channel (client_channel).client ().connect (peer_endpoint);
+    });
+    auto mixed_services = mixed.advanced ().services ().build_provider ();
+    assert (!mixed_services.get<location_repository_t> ());
+    running_manual_client_server_app_t running_mixed (mixed);
+
+    std::string local_endpoint;
+    try {
+        local_endpoint = mixed_services.get_required<framework_runtime_t> ()
+                           .listener_status (listener_kind_t::client_server, server_channel)
+                           .endpoint;
+    }
+    catch (const framework_exception_t &error) {
+        if (error.kind () != framework_error_kind_t::not_configured)
+            throw;
+        std::fprintf (
+          stderr,
+          "Manual Server '%s' has no local listener (not_configured) after the app entered "
+          "serving with manual Client '%s' and no Location Store. Check whether "
+          "auto_connect_active caused the manual host to skip Server startup.\n",
+          server_channel, client_channel);
+        return false;
+    }
+    assert (!local_endpoint.empty () && local_endpoint != peer_endpoint);
+
+    auto external = app_t::create ();
+    external.add_zlink_framework ([local_endpoint] (zlink_framework_options_t &options) {
+        options.add_client_server_channel (server_channel).client ().connect (local_endpoint);
+    });
+    auto external_services = external.advanced ().services ().build_provider ();
+    assert (!external_services.get<location_repository_t> ());
+    running_manual_client_server_app_t running_external (external);
+    const auto &external_runtime = external_services.get_required<client_server_runtime_t> ();
+    const auto deadline = std::chrono::steady_clock::now () + 5s;
+    while (!external_runtime.is_ready (server_channel)
+           && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::sleep_for (1ms);
+    assert (external_runtime.is_ready (server_channel));
+
+    auto &channels = external_services.get_required<channel_client_t> ();
+    auto reply = channels.request_to_channel (server_channel, request_t{41}).async<reply_t> ();
+    const auto result = reply.result_for (5s);
+    assert (result && result->value ().value == 42);
+
+    const auto external_snapshot = external_runtime.snapshot (server_channel);
+    assert (external_snapshot.targets.size () == 1);
+    assert (external_snapshot.targets.front ().state == peer_state_t::ready);
+    const auto local_rid = external_snapshot.targets.front ().node_rid;
+    const auto mixed_snapshot =
+      mixed_services.get_required<client_server_runtime_t> ().snapshot (server_channel);
+    assert (std::count_if (mixed_snapshot.targets.begin (), mixed_snapshot.targets.end (),
+                           [&] (const auto &target) { return target.node_rid == local_rid; })
+            == 1);
+    return true;
+}
 
 void verify_manual_client_server_listener_snapshot ()
 {
@@ -205,12 +329,19 @@ int main (int argc, char **argv)
         verify_manual_client_server_snapshot_during_stop ();
         verify_manual_client_server_concurrent_snapshots ();
         verify_manual_snapshot_registry_raw_wait_cycle ();
-        return 0;
+        const bool same_channel_ok = verify_manual_client_server_listener_with_client (server_channel);
+        const bool other_channel_ok =
+          verify_manual_client_server_listener_with_client (other_client_channel);
+        return same_channel_ok && other_channel_ok ? 0 : 1;
     }
     if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot") {
         verify_manual_client_server_listener_snapshot ();
         return 0;
     }
+    if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot-same-channel-client")
+        return verify_manual_client_server_listener_with_client (server_channel) ? 0 : 1;
+    if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot-other-channel-client")
+        return verify_manual_client_server_listener_with_client (other_client_channel) ? 0 : 1;
     if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot-stop") {
         verify_manual_client_server_snapshot_during_stop ();
         return 0;
