@@ -370,7 +370,7 @@ status                = (expected_result_lines == actual_result_lines) ? "comple
 
 정책:
 
-- single 전 패턴의 테스트 mode는 recv이다.
+- one-way 패턴의 테스트 mode는 recv, `*_REQREP` 패턴은 request-reply다.
 - 기존 `DEALER_ROUTER`, `ROUTER_ROUTER`의 mode를 바꾸거나 옵션으로 request-reply를
   섞으면 안 된다. request-reply는 별도 `*_REQREP` 패턴으로만 측정한다.
 
@@ -400,9 +400,10 @@ perf는 추가 precondition(`FILTER_APPLIED`, quorum 완화)을 두지 않는다
 | 방향 | 패턴 | throughput 단위 |
 |------|------|----------------|
 | one-way (단방향) | PAIR, PUBSUB, DEALER_DEALER, DEALER_ROUTER, ROUTER_ROUTER | `msg/s` |
+| request-reply (왕복) | DEALER_ROUTER_REQREP, ROUTER_ROUTER_REQREP | `ops/s` |
 
 > **구현 참고**: single runner는 **Kmsg/s** 단위로 출력하고, bandwidth는
-> `throughput × size / 1,000,000`으로 계산한다. single에는 왕복(`ops/s`) 패턴이 없다.
+> `throughput × size / 1,000,000`으로 계산한다. `*_REQREP`는 왕복 완료 수를 같은 형식으로 출력한다.
 
 ### 6.2 표준 메시지 크기
 
