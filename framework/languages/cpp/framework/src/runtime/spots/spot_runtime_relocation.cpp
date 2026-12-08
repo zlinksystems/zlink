@@ -1186,6 +1186,7 @@ task_t<bool> spot_node_runtime_t::consume_actor_join_recovery_async (
         if (!co_await coordinator->begin_commit_async (
               handoff, admission->source_actor, admission->target_spot_id, deadline, cancellation))
             throw rejected ();
+
         std::exception_ptr install_error;
         try {
             const auto installed = co_await state->lane.run_task ([&] {

@@ -195,7 +195,9 @@ struct service_mailbox_record_t
     service_mailbox_settlement_t transferred;
     // Read once by the publication owner before the mailbox accepts the record.
     std::optional<request_source_t> source_original = std::nullopt;
-    std::optional<std::chrono::system_clock::time_point> received_at;
+    // Application receive metadata is UTC. Infrastructure admission compares monotonic times.
+    std::variant<std::monostate, std::chrono::system_clock::time_point,
+                 std::chrono::steady_clock::time_point> received_at;
 
     static service_mailbox_record_t
     from_parts (std::string owner,
@@ -432,6 +434,9 @@ class service_mailbox_t
     bool release (service_mailbox_claim_t &claim);
     void close ();
 
+    // Includes originals in claimed slots that the infrastructure consumer has retained.
+    bool any_pending_infrastructure (
+      const std::function<bool (const service_mailbox_record_t &)> &matches) const;
     std::size_t pending_messages (service_mailbox_domain_t domain) const;
     std::size_t pending_bytes (service_mailbox_domain_t domain) const;
 

@@ -452,9 +452,12 @@ class actor_transfer_coordinator_t
     session_relocation_admission (const std::string &transfer_id);
     std::vector<handoff_packet_t> fail_commit (const std::string &transfer_id, bool reconcile);
     void complete_commit (const std::string &transfer_id);
+    using pending_restore_t =
+      std::function<bool (const std::string &, const pending_actor_admission_t &)>;
     task_t<actor_transfer_cleanup_snapshot_t>
     cleanup_expired_async (std::chrono::steady_clock::time_point now,
-                           std::vector<std::string> blocked_candidates);
+                           std::vector<std::string> blocked_candidates,
+                           pending_restore_t has_pending_restore = {});
     task_t<std::vector<discarded_actor_admission_t>> discard_unclaimed_admissions_async ();
     std::size_t pending_count () const;
     // True when an admission expiry, a reconcile, or a Message Follow route
@@ -490,10 +493,11 @@ class actor_transfer_coordinator_t
     remove_message_follow_on_lane (const std::string &actor_key,
                                    const runtime::protocol::actor_route_fence_t &source_fence,
                                    const runtime::protocol::actor_route_fence_t &target_fence);
-    begin_commit_result_t begin_commit_on_lane (
-      const std::string &transfer_id, const actor_ref_t &source_actor,
-      const spot_id_t &target_spot_id,
-      std::optional<std::chrono::steady_clock::time_point> deadline);
+    begin_commit_result_t begin_commit_on_lane (const std::string &transfer_id,
+                                                const actor_ref_t &source_actor,
+                                                const spot_id_t &target_spot_id,
+                                                std::chrono::steady_clock::time_point deadline,
+                                                std::stop_token cancellation);
     backlog_result_t complete_commit_and_take_backlog_on_lane (const std::string &transfer_id,
                                                                const actor_ref_t &source_actor,
                                                                const spot_id_t &target_spot_id);
@@ -551,10 +555,14 @@ class actor_transfer_coordinator_t
       const runtime::protocol::actor_route_fence_t &source_fence,
       std::chrono::steady_clock::time_point now) const;
     actor_transfer_cleanup_snapshot_t
-    cleanup_expired_on_lane (std::chrono::steady_clock::time_point now,
-                             const std::vector<std::string> &blocked_candidates);
+    cleanup_expired_on_lane (
+      std::chrono::steady_clock::time_point now,
+      const std::vector<std::string> &blocked_candidates,
+      const pending_restore_t &has_pending_restore);
     std::vector<discarded_actor_admission_t>
-    take_unclaimed_admissions_on_lane (std::optional<std::chrono::steady_clock::time_point> now);
+    take_unclaimed_admissions_on_lane (
+      std::optional<std::chrono::steady_clock::time_point> now,
+      const pending_restore_t &has_pending_restore = {});
     actor_transfer_dispatch_state_snapshot_t
     project_dispatch_state_unlocked (const std::string &actor_key,
                                      const runtime::protocol::actor_route_fence_t *source_fence,
