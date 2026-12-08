@@ -252,6 +252,11 @@ def _read_metric_case_files(metrics_path, cases_path):
             except ValueError:
                 rows[key][metric].append(math.nan)
 
+    _add_case_rows(cases_path, cases, patterns, pattern_transports, pattern_sizes)
+    return rows, cases, patterns, pattern_transports, pattern_sizes
+
+
+def _add_case_rows(cases_path, cases, patterns, pattern_transports, pattern_sizes):
     with open(cases_path, newline="", encoding="utf-8") as fh:
         reader = csv.reader(fh)
         for pattern, transport, size, status, reason in reader:
@@ -263,10 +268,8 @@ def _read_metric_case_files(metrics_path, cases_path):
                 pattern_transports[pattern].append(transport)
             if size not in pattern_sizes[pattern]:
                 pattern_sizes[pattern].append(size)
-
     for pattern in pattern_sizes:
         pattern_sizes[pattern].sort()
-    return rows, cases, patterns, pattern_transports, pattern_sizes
 
 
 def _read_single_metrics(metrics_path, cases, runs):
@@ -304,9 +307,6 @@ def _read_single_metrics(metrics_path, cases, runs):
             if (key, run, metric) in seen:
                 raise ValueError(f"{location}: duplicate {metric} for run {run}")
             seen.add((key, run, metric))
-            if value.startswith("invalid:"):
-                rows[key][metric].append(value)
-                continue
             try:
                 number = float(value)
             except ValueError:
@@ -534,9 +534,10 @@ def resolve_core_runtime_meta(path) -> tuple[str, str]:
 
 
 def render_single_report(args):
-    rows, cases, patterns, pattern_transports, pattern_sizes = _read_metric_case_files(
-        args.metrics, args.cases
-    )
+    # Single reads the plan from the case file only; metrics are read once below.
+    cases, patterns = {}, []
+    pattern_transports, pattern_sizes = defaultdict(list), defaultdict(list)
+    _add_case_rows(args.cases, cases, patterns, pattern_transports, pattern_sizes)
     if not cases:
         raise ValueError(f"{args.cases}: empty case input")
     cases = {key: (status.strip().lower(), reason) for key, (status, reason) in cases.items()}
