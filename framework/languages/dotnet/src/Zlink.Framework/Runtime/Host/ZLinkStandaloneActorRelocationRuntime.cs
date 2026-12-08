@@ -1249,8 +1249,9 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
     }
 
     internal ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
-        ZLinkServiceWireCodec.RelocationPrepareRecord prepare
-    ) => runtime.ClaimCanonicalRoutedActorJoinRestoreAsync(prepare);
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        Func<TimeProvider, TimeSpan> captureArrival
+    ) => runtime.ClaimCanonicalRoutedActorJoinRestoreAsync(prepare, captureArrival);
 
     internal async ValueTask StageTargetAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,

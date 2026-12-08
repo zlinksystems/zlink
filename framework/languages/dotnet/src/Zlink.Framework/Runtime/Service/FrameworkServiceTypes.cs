@@ -516,7 +516,8 @@ internal interface ICanonicalRelocationTarget
 
     ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
-        RoutingId authenticatedSourceNodeRid
+        RoutingId authenticatedSourceNodeRid,
+        Func<TimeProvider, TimeSpan> captureArrival
     ) => ValueTask.FromResult<Func<ValueTask>?>(null);
 
     ValueTask<ZLinkServiceWireCodec.RelocationReadyRecord> PrepareAsync(

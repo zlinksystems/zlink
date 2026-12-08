@@ -151,9 +151,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
 
-        var expiryArmed = expireDuringRestore || holdAdmissionLane
-            ? clock.WaitForNextTimerAsync(preparationTimeout, occurrences: 2)
-            : Task.CompletedTask;
+        var expiryArmed =
+            expireDuringRestore || holdAdmissionLane
+                ? clock.WaitForNextTimerAsync(preparationTimeout, occurrences: 2)
+                : Task.CompletedTask;
         var releaseAdmissionLane = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );

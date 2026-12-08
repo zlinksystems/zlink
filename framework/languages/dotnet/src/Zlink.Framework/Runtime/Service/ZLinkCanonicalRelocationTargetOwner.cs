@@ -46,12 +46,13 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
 
     public ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
-        RoutingId authenticatedSourceNodeRid
+        RoutingId authenticatedSourceNodeRid,
+        Func<TimeProvider, TimeSpan> captureArrival
     )
     {
         ValidateAttempt(prepare, authenticatedSourceNodeRid);
         return prepare.Object.Kind == 1 && standaloneActorRuntime is not null
-            ? standaloneActorRuntime.ClaimJoinPreparationAsync(prepare)
+            ? standaloneActorRuntime.ClaimJoinPreparationAsync(prepare, captureArrival)
             : ValueTask.FromResult<Func<ValueTask>?>(null);
     }
 

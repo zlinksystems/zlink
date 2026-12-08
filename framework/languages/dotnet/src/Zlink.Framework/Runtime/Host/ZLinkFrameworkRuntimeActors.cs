@@ -874,8 +874,14 @@ internal sealed partial class ZLinkFrameworkRuntime
     }
 
     internal ValueTask<Func<ValueTask>?> ClaimCanonicalRoutedActorJoinRestoreAsync(
-        ZLinkServiceWireCodec.RelocationPrepareRecord prepare
-    ) => _actorHandoffAdmissions.ClaimRestoreAsync(prepare, ReleaseActorJoinPrewarm);
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        Func<TimeProvider, TimeSpan> captureArrival
+    ) =>
+        _actorHandoffAdmissions.ReceiveRestoreAsync(
+            prepare,
+            ReleaseActorJoinPrewarm,
+            captureArrival
+        );
 
     internal ValueTask ValidateCanonicalRoutedActorJoinRestoreAsync(
         string spotId,

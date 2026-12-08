@@ -5577,8 +5577,9 @@ internal sealed class CanonicalRelocationTransportProbe
 
         public ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
             ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
-            RoutingId authenticatedSourceNodeRid
-        ) => inner.ClaimJoinPreparationAsync(prepare, authenticatedSourceNodeRid);
+            RoutingId authenticatedSourceNodeRid,
+            Func<TimeProvider, TimeSpan> captureArrival
+        ) => inner.ClaimJoinPreparationAsync(prepare, authenticatedSourceNodeRid, captureArrival);
 
         internal void FailNextNativeReply()
         {

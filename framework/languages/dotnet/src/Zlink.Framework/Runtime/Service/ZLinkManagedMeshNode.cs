@@ -8245,7 +8245,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Received, "prepare_received");
-        var target = RunState(() => _canonicalRelocationTarget);
+        var target = _canonicalRelocationTarget;
         if (target is null || sourceGeneration != prepare.SourceNodeGeneration)
         {
             Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceNodeRid);
@@ -8320,7 +8320,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         // Same-identity requests share assembly and target preparation (spec
         // 28 §4.3), but each native request retains its own READY reply leg.
-        // Enter the admission lane on receipt, before scheduling the reply leg
+        // Submit the receipt to the admission lane before scheduling the reply leg
         // or processing chunks. The shared task makes exact retries join the same work.
         _ = preparation.Ready.Value;
         TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Admitted, "prepare_accepted");
@@ -8351,7 +8351,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         var stop = _stop?.Token ?? CancellationToken.None;
         var releasePreparation = await target
-            .ClaimJoinPreparationAsync(prepare, sourceNodeRid)
+            .ClaimJoinPreparationAsync(
+                prepare,
+                sourceNodeRid,
+                static clock => clock.GetElapsedTime(0, clock.GetTimestamp())
+            )
             .ConfigureAwait(false);
         try
         {
