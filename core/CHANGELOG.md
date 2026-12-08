@@ -12,6 +12,14 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+## [1.30.0]
+
+### Changed
+
+- Request submit failure cleanup sets the returned result and `errno` from one value; behavior is unchanged (#6730).
+
+Public API and ABI are unchanged; linker SOVERSION remains 0.
+
 ## [1.29.0]
 
 ### Fixed
