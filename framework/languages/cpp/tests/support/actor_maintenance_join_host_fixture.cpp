@@ -311,9 +311,9 @@ bool peer_ready (fw::route_mesh_runtime_t &routes, std::string_view peer_rid, st
 {
     const auto ready = [&] {
         const auto snapshot = routes.snapshot (mesh_name);
-        return snapshot.ready_peer_count >= count
+        return snapshot->ready_peer_count >= count
                && std::any_of (
-                 snapshot.peers.begin (), snapshot.peers.end (), [&] (const auto &peer) {
+                 snapshot->peers.begin (), snapshot->peers.end (), [&] (const auto &peer) {
                      return peer.state == fw::peer_state_t::ready
                             && (peer_rid.empty () || peer.node_rid.to_string () == peer_rid);
                  });

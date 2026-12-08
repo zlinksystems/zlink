@@ -90,7 +90,7 @@ class play_peer_route_readiness_service_t final : public hosted_service_t
                                 peer_node_name = _peer_node_name] () mutable {
             while (!state->stopping.load (std::memory_order_acquire)) {
                 report_if_ready (
-                  state, node_name, expected_peer, peer_node_name, runtime->snapshot (mesh_name));
+                  state, node_name, expected_peer, peer_node_name, *runtime->snapshot (mesh_name));
                 if (state->reported.load (std::memory_order_acquire))
                     return;
                 std::this_thread::sleep_for (std::chrono::milliseconds (50));
@@ -176,7 +176,7 @@ class route_mesh_readiness_service_t final : public hosted_service_t
             const observed_status_t<mesh_node_snapshot_t> &observed) {
               report_if_ready (state, node_name, label, target_rids, observed.status);
           });
-        report_if_ready (state, _node_name, _label, _target_rids, runtime.snapshot (_mesh_name));
+        report_if_ready (state, _node_name, _label, _target_rids, *runtime.snapshot (_mesh_name));
         co_return;
     }
 

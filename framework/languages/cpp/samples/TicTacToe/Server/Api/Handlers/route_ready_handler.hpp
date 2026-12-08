@@ -27,14 +27,14 @@ class route_ready_handler_t
             return {.status = 400, .body = R"({"error":"targetRid is required"})"};
 
         const auto snapshot = _runtime.snapshot (sample_names_t::game_spot_node);
-        for (const auto &peer : snapshot.peers) {
+        for (const auto &peer : snapshot->peers) {
             if (peer.node_rid.to_string () == found->second && peer.state == peer_state_t::ready)
                 return {
                   .body = nlohmann::json{{"ready", true}, {"targetRid", found->second}}.dump ()};
         }
 
         nlohmann::json peers = nlohmann::json::array ();
-        for (const auto &peer : snapshot.peers)
+        for (const auto &peer : snapshot->peers)
             peers.push_back (
               {{"rid", peer.node_rid.to_string ()}, {"state", static_cast<int> (peer.state)}});
         return {.status = 503,

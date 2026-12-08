@@ -3,215 +3,91 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
-	"runtime"
-	"strconv"
 	"time"
 
 	zlink "zlink.systems/zlink"
 	"zlink.systems/zlink/perf/internal/perfcommon"
 )
 
-func runSingleReqRep(
-	cfg benchmarkConfig,
-	requester zlink.SocketTarget,
-	requesterMonitor *zlink.SocketMonitor,
-	replier *zlink.RouterSocket,
-	request func() zlink.RequestOp,
-	sendStop func(*zlink.Poller, []zlink.PollEvent, []byte) (bool, error),
-) perfcommon.Result {
-	localStop := make(chan struct{})
-	replierDone := make(chan error, 1)
-	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		replierDone <- runReqRepReplier(replier, localStop)
-	}()
+func runReqRep(cfg benchmarkConfig, requester zlink.SocketTarget, replier *zlink.RouterSocket, request func() zlink.RequestOp) perfcommon.Result {
+	poller := perfcommon.NewSocketPoller(requester, zlink.PollCompletion)
+	defer poller.Close()
+	ready, cancel := context.WithCancel(context.Background())
+	cancel()
+	completion := requestCompletion{poller: poller, ready: ready, finishTimeout: cfg.receiveTimeout}
 
-	stats := perfcommon.NewStats()
-	activeAt := time.Now()
-	stopAt := activeAt.Add(cfg.duration)
-	timeout := reqRepDurationFromEnv("PERF_SINGLE_REQREP_TIMEOUT_MS", 200*time.Millisecond)
-
-	status, err := requesterMonitor.Status()
-	perfcommon.Must(err)
-	hwmBytes := status.AutoHwmAppliedSndHwmBytes
-	if hwmBytes == 0 {
-		options, ok := requester.(interface {
-			CommonOptions() *zlink.CommonSocketOptions
-		})
-		if !ok {
-			perfcommon.Must(fmt.Errorf("single reqrep requester has no common socket options"))
-		}
-		hwmBytes, err = options.CommonOptions().SendHighWaterMark()
-		perfcommon.Must(err)
-	}
-	if hwmBytes == 0 {
-		perfcommon.Must(fmt.Errorf("single reqrep requester reports no send HWM"))
-	}
-	wireSize := max(cfg.msgSize, perfcommon.MetricHeaderSize)
-	windowBytes := hwmBytes / uint64(wireSize)
-	if windowBytes == 0 {
-		windowBytes = 1
-	}
-	maxInt := uint64(^uint(0) >> 1)
-	if windowBytes > maxInt {
-		windowBytes = maxInt
-	}
-	admissionWindow := int(windowBytes)
-
-	completionPoller, err := zlink.NewPoller()
-	perfcommon.Must(err)
-	defer completionPoller.Close()
-	// PollCompletion makes this public poller the completion-drain owner. The
-	// requester goroutine that submits requests also calls Wait.
-	perfcommon.Must(completionPoller.AddSocket(requester, zlink.PollCompletion, 0))
-	completionEvents := make([]zlink.PollEvent, 1)
-	pending := make([]zlink.RequestSubmission, 0, admissionWindow)
-	payloadBuffer := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
-	// Reply first checks whether its completion is already published. A canceled
-	// context therefore makes the same-goroutine pending scan nonblocking.
-	readyContext, cancelReady := context.WithCancel(context.Background())
-	cancelReady()
-
-	submitOne := func() {
-		perfcommon.StampWindowPayload(payloadBuffer, activeAt)
-		submission, err := perfcommon.MeasurementParts(request(), payloadBuffer).Timeout(timeout).Submit(context.Background())
-		perfcommon.Must(err)
-		if submission.Result() != zlink.SubmitOK && submission.Result() != zlink.SubmitBackpressured {
-			perfcommon.Must(fmt.Errorf("single reqrep request returned submit result %d", submission.Result()))
-		}
-		pending = append(pending, submission)
-	}
-
-	processCompletion := func(parts []*zlink.Message, completionErr error, completedAt time.Time, completedNs int64) {
-		if completionErr != nil {
-			zlink.MultipartClose(parts)
-			var requestErr *zlink.RequestError
-			if errors.As(completionErr, &requestErr) && requestErr.Result == zlink.RequestTimedOut {
-				return
-			}
-			perfcommon.Must(completionErr)
-		}
-		reply, payloadErr := perfcommon.MeasurementPayload(parts)
-		if payloadErr == nil && completedAt.Before(stopAt) {
-			if sent, valid := perfcommon.SentTimestampNsFromMessagePhase(reply, cfg.msgSize, perfcommon.PhaseActive); valid && completedNs >= sent {
-				stats.AddCount()
-				// PERF_SINGLE_TEST_POLICY.md 1.1.4: request-reply latency is the
-				// whole round trip, from the request submission stamp to this
-				// reply completion. The C reference records the same interval
-				// undivided (bindings/c/perf/single/common/perf_single_reqrep.hpp
-				// request_completion_callback).
-				stats.AddLatencySampleNs(float64(completedNs - sent))
-			}
-		}
-		zlink.MultipartClose(parts)
-	}
-
-	settleReady := func() {
-		keep := 0
-		for _, submission := range pending {
-			parts, replyErr := submission.Reply(readyContext)
-			if errors.Is(replyErr, context.Canceled) {
-				pending[keep] = submission
-				keep++
-				continue
-			}
-			processCompletion(parts, replyErr, time.Now(), perfcommon.MonotonicNowNs())
-		}
-		pending = pending[:keep]
-	}
-
-	progressCompletions := func(wait time.Duration) {
-		ready, waitErr := completionPoller.Wait(completionEvents, wait)
-		perfcommon.Must(waitErr)
-		if ready > 0 {
-			settleReady()
-		}
-	}
-
-	for time.Now().Before(stopAt) {
-		submittedSinceProgress := 0
-		for time.Now().Before(stopAt) && len(pending) < admissionWindow {
-			submitOne()
-			submittedSinceProgress++
-			if submittedSinceProgress >= 64 {
-				submittedSinceProgress = 0
-				progressCompletions(0)
-			}
-		}
-		wait := 50 * time.Millisecond
-		if remaining := time.Until(stopAt); remaining < wait {
-			wait = max(remaining, 0)
-		}
-		progressCompletions(wait)
-	}
-	for len(pending) > 0 {
-		progressCompletions(50 * time.Millisecond)
-	}
-
-	if !sendReqRepStop(func(payload []byte) (bool, error) {
-		return sendStop(completionPoller, completionEvents, payload)
-	}) {
-		close(localStop)
-	}
-	perfcommon.Must(<-replierDone)
-	return stats.Snapshot(cfg.duration, cfg.msgSize)
-}
-
-func runReqRepReplier(replier *zlink.RouterSocket, localStop <-chan struct{}) error {
 	var received zlink.Received
 	defer received.Close()
+	options := replier.CommonOptions()
+	receiveAndReply := func(flags zlink.RecvFlags) (bool, error) {
+		ok, err := replier.Recv(&received, flags)
+		if err != nil || !ok {
+			return ok, err
+		}
+		// Echo malformed requests so every submitted request completes.
+		return true, perfcommon.ReplyMeasurement(&received)
+	}
+	return runRequestBatches(cfg, func(payload []byte) zlink.RequestSubmission {
+		// Preserve the Core default documented in core/doc/spec/core/socket/README.en.md
+		// under Request and reply.
+		submission, err := perfcommon.MeasurementParts(request(), payload).Submit(context.Background())
+		requireSubmitted(submission, err)
+		return submission
+	}, func(window batchWindow, count int) {
+		window.receiveBatch(count, options, cfg.receiveTimeout, receiveAndReply, nil)
+	}, completion.reply)
+}
+
+type requestCompletion struct {
+	poller interface {
+		Wait([]zlink.PollEvent, time.Duration) (int, error)
+	}
+	events        [1]zlink.PollEvent
+	ready         context.Context
+	finishTimeout time.Duration
+}
+
+func (c *requestCompletion) reply(window batchWindow, submission zlink.RequestSubmission) ([]*zlink.Message, error) {
 	for {
-		select {
-		case <-localStop:
-			return nil
-		default:
+		// Reply checks for a published result before consulting the canceled context.
+		// Only the benchmark thread polls to advance completion.
+		parts, err := submission.Reply(c.ready)
+		if !errors.Is(err, context.Canceled) {
+			return parts, err
 		}
-		ok, err := replier.Recv(&received, zlink.RecvFlagsNone)
+		timeout := window.receiveWait(perfcommon.MonotonicNowNs(), c.finishTimeout)
+		n, err := c.poller.Wait(c.events[:], timeout)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if !ok {
-			continue
+		// The poller truncates to milliseconds. Fail only after an empty
+		// nonblocking poll, including when the finish budget is exhausted.
+		if n == 0 && timeout >= 0 && timeout < time.Millisecond {
+			return nil, errors.New("single batch completion timed out")
 		}
-		parts := received.Parts()
-		if len(parts) == 1 && perfcommon.IsStopTokenMessage(parts[0]) {
-			return nil
-		}
-		if _, valid := received.ReplyToken(); !valid {
-			return fmt.Errorf("single reqrep request has no reply token")
-		}
-		if _, err := perfcommon.MeasurementPayload(parts); err != nil {
-			return err
-		}
-		if err := perfcommon.ReplyMeasurement(&received); err != nil {
-			return err
-		}
-		_ = received.Close()
 	}
 }
 
-func sendReqRepStop(send func([]byte) (bool, error)) bool {
-	for attempt := 0; attempt < perfcommon.StopTokenSendAttempts; attempt++ {
-		sent, err := send(perfcommon.StopToken)
-		if err == nil && sent {
-			return true
+func runRequestBatches(
+	cfg benchmarkConfig,
+	submit func([]byte) zlink.RequestSubmission,
+	receiveAndReply func(batchWindow, int),
+	complete func(batchWindow, zlink.RequestSubmission) ([]*zlink.Message, error),
+) perfcommon.Result {
+	pending := make([]zlink.RequestSubmission, 0, cfg.batch)
+	return runBatches(cfg, func(payload []byte) {
+		pending = append(pending, submit(payload))
+	}, func(window batchWindow) {
+		receiveAndReply(window, len(pending))
+		for _, submission := range pending {
+			parts, err := complete(window, submission)
+			perfcommon.Must(err)
+			if window.stats != nil {
+				window.record(parts, perfcommon.MonotonicNowNs(), window.start)
+			}
+			zlink.MultipartClose(parts)
 		}
-		perfcommon.PollIdle(perfcommon.StopTokenSendBackoff)
-	}
-	return false
-}
-
-func reqRepDurationFromEnv(name string, fallback time.Duration) time.Duration {
-	raw := os.Getenv(name)
-	if raw == "" {
-		return fallback
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || value <= 0 {
-		return fallback
-	}
-	return time.Duration(value) * time.Millisecond
+		clear(pending)
+		pending = pending[:0]
+	})
 }
