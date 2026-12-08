@@ -11,7 +11,7 @@ export class ZlinkStreamFrameCodec {
     try {
       return encodeStreamWireFrame(header, payload);
     } catch (cause) {
-      throw connectorError(ZlinkStreamErrorCode.FrameTooLarge, 'Frame is too large.', cause);
+      throw connectorError(ZlinkStreamErrorCode.ValidationFailed, 'Frame cannot be encoded.', cause);
     }
   }
 

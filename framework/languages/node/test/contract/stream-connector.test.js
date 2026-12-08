@@ -71,6 +71,24 @@ test('stream header and frame codec follow dotnet binary layout', () => {
   assert.deepEqual([...decodedFrame.payload], [1, 2, 3]);
 });
 
+test('stream frame codec classifies outbound and inbound length failures', () => {
+  const { ZlinkStreamFrameCodec } = protocolCodecs;
+  const { ValidationFailed, FrameDecodeFailed } = connector.ZlinkStreamErrorCode;
+  const payload = new Uint8Array([1]);
+  const maxHeaderLength = 0xffff;
+  const frame = ZlinkStreamFrameCodec.encode(new Uint8Array(maxHeaderLength), payload);
+  assert.equal(ZlinkStreamFrameCodec.decode(frame).header.length, maxHeaderLength);
+
+  assert.throws(
+    () => ZlinkStreamFrameCodec.encode(new Uint8Array(maxHeaderLength + 1), payload),
+    (error) => error instanceof connector.ZlinkStreamException && error.error.code === ValidationFailed
+  );
+  assert.throws(
+    () => ZlinkStreamFrameCodec.decode(frame.subarray(0, -1)),
+    (error) => error instanceof connector.ZlinkStreamException && error.error.code === FrameDecodeFailed
+  );
+});
+
 test('stream header codec round-trips actor slots and rejects malformed slot fields', () => {
   const encoded = protocolCodecs.ZlinkStreamHeaderCodec.encode({
     kind: connector.ZlinkStreamMessageKind.Send,

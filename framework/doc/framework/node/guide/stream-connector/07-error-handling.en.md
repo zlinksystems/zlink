@@ -71,11 +71,10 @@ const errors = connector.onErrorReceived(error => {
 |---|---|
 | `Disconnected` | There is no connection, or it dropped |
 | `ConfigurationError` | The configuration is wrong — endpoint scheme against transport, a transport the runtime does not support |
-| `ValidationFailed` | A pre-send check, an option range check, or an observation condition of a wait surface did not hold |
+| `ValidationFailed` | A pre-send check (such as the metadata limit, UDP transport limit, or frame length field range), an option range check, or an observation condition of a wait surface did not hold |
 | `RequestTimeout` | The wait for an answer ran out of time |
 | `ConnectTimeout` | The wait for a connection ran out of time |
 | `FrameDecodeFailed` | A frame or header could not be decoded |
-| `FrameTooLarge` | A received payload exceeded the receive limit |
 | `SendFailed` | The transmission failed |
 | `CompressionFailed` | Compression failed |
 | `DecompressionFailed` | Decompression failed |
@@ -106,7 +105,7 @@ handling.
 | `Disconnected` caused by close | the call in progress fails | closed; the close reason is client close | no |
 | `SendFailed` — request sequence exhausted | only that call fails | kept | no |
 | `SendFailed` — transport write failed | only that write's call fails with `SendFailed`; other calls in progress fail with `Disconnected` | ends; close reason is `TransportError` | applies it when enabled |
-| `FrameDecodeFailed` (frame or header) · `FrameTooLarge` | the frame is not delivered and pending requests fail | ends; the close reason is a protocol error | applies it when enabled |
+| `FrameDecodeFailed` (frame or header) | the frame is not delivered and pending requests fail | ends; the close reason is a protocol error | applies it when enabled |
 | `CompressionFailed` | only that send fails | kept | no |
 | `DecompressionFailed` | only that received packet or pending request fails | kept | no |
 | `UserCallbackFailed` · `RemoteError` | delivered as an error event or to the related call | kept | no |
@@ -126,9 +125,8 @@ back. Packets whose value expires with time are not sent again.
 sent again. The server may have processed it already and only the answer was late, so a request that
 must not be processed twice is made recognizable on the server side.
 
-**Receive limit exceeded.** A received payload over the receive limit is not delivered and the
-connection ends with the close reason protocol error. If the server is configured to send larger
-packets, raise the receive limit in [Connector Options](03-connector-options.en.md).
+**Server message size limit exceeded.** If a client sends a message above the server's
+`MaxMessageSize`, the server closes the connection and the connector observes a connection close.
 
 **Server error answer.** An error answer from the server fails that request, and one that matches no
 request is delivered as an error event. The connection is kept, so other packets are unaffected.

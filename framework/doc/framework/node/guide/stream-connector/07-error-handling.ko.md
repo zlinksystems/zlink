@@ -68,11 +68,10 @@ const errors = connector.onErrorReceived(error => {
 |---|---|
 | `Disconnected` | 연결이 없거나 끊겼다 |
 | `ConfigurationError` | 구성이 잘못됐다. endpoint scheme과 transport 충돌, 환경이 지원하지 않는 transport 등 |
-| `ValidationFailed` | 전송 전 검증, option 값 범위 검증, 대기 표면의 관측 조건이 어긋났다 |
+| `ValidationFailed` | 전송 전 검증(metadata 한도, UDP 전송 한도, frame 길이 필드 범위 등), option 값 범위 검증, 대기 표면의 관측 조건이 어긋났다 |
 | `RequestTimeout` | 응답을 기다리다 시간이 초과됐다 |
 | `ConnectTimeout` | 연결을 기다리다 시간이 초과됐다 |
 | `FrameDecodeFailed` | frame이나 header를 해석하지 못했다 |
-| `FrameTooLarge` | 받은 payload가 수신 한도를 넘었다 |
 | `SendFailed` | 전송에 실패했다 |
 | `CompressionFailed` | 압축에 실패했다 |
 | `DecompressionFailed` | 압축 해제에 실패했다 |
@@ -100,7 +99,7 @@ const errors = connector.onErrorReceived(error => {
 | 종료로 생긴 `Disconnected` | 진행 중인 호출 실패 | 종료, 종료 사유는 client가 닫음 | 하지 않는다 |
 | `SendFailed` — request sequence 고갈 | 그 호출만 실패 | 유지 | 하지 않는다 |
 | `SendFailed` — transport 쓰기 실패 | 그 쓰기의 호출만 `SendFailed`로 실패하고 나머지 진행 중인 호출은 `Disconnected`로 실패 | 종료, 종료 사유는 `TransportError` | 켜져 있으면 적용한다 |
-| `FrameDecodeFailed`(frame·header) · `FrameTooLarge` | 그 frame을 전달하지 않고 대기 중인 request를 실패시킴 | 종료, 종료 사유는 프로토콜 오류 | 켜져 있으면 적용한다 |
+| `FrameDecodeFailed`(frame·header) | 그 frame을 전달하지 않고 대기 중인 request를 실패시킴 | 종료, 종료 사유는 프로토콜 오류 | 켜져 있으면 적용한다 |
 | `CompressionFailed` | 그 송신만 실패 | 유지 | 하지 않는다 |
 | `DecompressionFailed` | 그 수신 packet 또는 대기 중인 request만 실패 | 유지 | 하지 않는다 |
 | `UserCallbackFailed` · `RemoteError` | 오류 이벤트나 관련 호출로 전달 | 유지 | 하지 않는다 |
@@ -119,10 +118,8 @@ const errors = connector.onErrorReceived(error => {
 다만 서버가 이미 처리한 뒤 응답만 늦어졌을 수 있으므로, 두 번 처리되면 안 되는 요청은 서버 쪽에서
 같은 요청을 구분할 수 있게 만든다.
 
-**수신 한도 초과.** 받은 payload가 수신 한도를 넘으면 그 frame을 전달하지 않고 연결이 끝나며,
-종료 사유는 프로토콜 오류다.
-서버가 더 큰 packet을 보낼 수 있는 구성이라면
-[Connector 옵션](03-connector-options.ko.md)에서 수신 한도를 키운다.
+**서버의 메시지 크기 한도 초과.** 클라이언트가 보낸 메시지가 서버의 `MaxMessageSize`를
+넘으면 서버가 연결을 끊고 connector는 연결 종료로 관찰한다.
 
 **서버 오류 응답.** 서버가 오류 응답을 보내면 그 request가 실패하고, 어느 request에도 맞지 않으면
 오류 이벤트로 전달한다. 연결은 그대로 유지되므로 다른 packet은 영향을 받지 않는다.
@@ -136,5 +133,5 @@ const errors = connector.onErrorReceived(error => {
 ## 7. 관련 장
 
 - 연결이 끝난 이유 확인 — [연결 생명주기](06-lifecycle.ko.md)
-- 한도와 검증 시점 — [Connector 옵션](03-connector-options.ko.md)
+- 옵션 검증 시점 — [Connector 옵션](03-connector-options.ko.md)
 - 송신 실패가 나는 자리 — [packet 송신](04-sending.ko.md)

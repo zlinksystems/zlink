@@ -105,9 +105,12 @@ be in flight and each completes on its own regardless of arrival order. Answers 
 name.
 
 The codec that turns a payload into bytes is chosen once when the connector is created, and the
-default is JSON. The send and receive payload limits are 64KB each and are adjustable through
-options. Metadata is the place for small values such as a trace id or a locale, and the whole of
-it cannot exceed 1024 bytes.
+default is JSON. Metadata holds small values such as a trace ID or locale and can be up to 1024
+bytes in total.
+
+The server's `MaxMessageSize` sets the message size policy. If a client sends a message above that
+value, the server closes the connection and the connector observes a connection close. See
+[Sending Packets](04-sending.en.md#7-size-limits) for UDP transport limits.
 
 ## 6. Published Artifacts
 

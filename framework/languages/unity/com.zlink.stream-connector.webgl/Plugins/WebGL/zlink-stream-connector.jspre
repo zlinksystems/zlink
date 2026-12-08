@@ -79,9 +79,6 @@ var ZlinkStreamConnectorBundle = (() => {
     const resultDiff = sizeOfDiff === 0 ? 0 : readLittleEndian(payload, 1, sizeOfDiff);
     return { data, resultDiff, resultLength: data.length + resultDiff };
   }
-  function lz4PickledLength(payload) {
-    return payload.length === 0 ? 0 : readLz4Pickle(payload).resultLength;
-  }
   function lz4UnpicklePayload(payload, maxSize) {
     const maxDecompressedSize = maxSize != null ? maxSize : defaultMaxDecompressedPayloadSize;
     if (payload.length === 0) {
@@ -596,9 +593,6 @@ var ZlinkStreamConnectorBundle = (() => {
   function lz4PickleUncompressed2(payload) {
     return lz4PickleUncompressed(payload);
   }
-  function lz4PickledLength2(payload) {
-    return lz4PickledLength(payload);
-  }
   function lz4UnpicklePayload2(payload, maxDecompressedSize) {
     return lz4UnpicklePayload(payload, maxDecompressedSize != null ? maxDecompressedSize : defaultMaxDecompressedPayloadSize);
   }
@@ -730,7 +724,6 @@ var ZlinkStreamConnectorBundle = (() => {
     ZlinkStreamErrorCode2["RequestTimeout"] = "requestTimeout";
     ZlinkStreamErrorCode2["ConnectTimeout"] = "connectTimeout";
     ZlinkStreamErrorCode2["FrameDecodeFailed"] = "frameDecodeFailed";
-    ZlinkStreamErrorCode2["FrameTooLarge"] = "frameTooLarge";
     ZlinkStreamErrorCode2["SendFailed"] = "sendFailed";
     ZlinkStreamErrorCode2["CompressionFailed"] = "compressionFailed";
     ZlinkStreamErrorCode2["DecompressionFailed"] = "decompressionFailed";
@@ -1678,14 +1671,8 @@ var ZlinkStreamConnectorBundle = (() => {
     compress(payload) {
       return lz4PickleUncompressed2(payload);
     },
-    decompress(payload, maxDecompressedSize) {
-      if (lz4PickledLength2(payload) > maxDecompressedSize) {
-        throw connectorError(
-          "frameTooLarge" /* FrameTooLarge */,
-          "LZ4 decoded payload exceeds MaxReceivePayloadSize."
-        );
-      }
-      return lz4UnpicklePayload2(payload, maxDecompressedSize);
+    decompress(payload) {
+      return lz4UnpicklePayload2(payload, Infinity);
     }
   };
   function compressPayload(payload, compression, compressionCodec) {
@@ -1702,7 +1689,7 @@ var ZlinkStreamConnectorBundle = (() => {
       throw connectorError("compressionFailed" /* CompressionFailed */, "Compression failed.", cause);
     }
   }
-  function decompressIfNeeded(header, payload, compression, compressionCodec, maxDecompressedSize) {
+  function decompressIfNeeded(header, payload, compression, compressionCodec) {
     if ((header.flags & 4 /* PayloadCompressed */) === 0) {
       return payload;
     }
@@ -1713,20 +1700,12 @@ var ZlinkStreamConnectorBundle = (() => {
         "Compression codec is not configured."
       );
     }
-    let decompressed;
     try {
-      decompressed = codec.decompress(payload, maxDecompressedSize);
+      return codec.decompress(payload);
     } catch (cause) {
       if (cause instanceof ZlinkStreamException) throw cause;
       throw connectorError("decompressionFailed" /* DecompressionFailed */, "Decompression failed.", cause);
     }
-    if (decompressed.length > maxDecompressedSize) {
-      throw connectorError(
-        "frameTooLarge" /* FrameTooLarge */,
-        "Decompressed payload exceeds MaxReceivePayloadSize."
-      );
-    }
-    return decompressed;
   }
   function resolveCompressionCodec(compression, compressionCodec) {
     if (compression === "none" /* None */) {
@@ -1735,183 +1714,13 @@ var ZlinkStreamConnectorBundle = (() => {
     return compressionCodec != null ? compressionCodec : zlinkStreamLz4CompressionCodec;
   }
 
-  // packages/stream-connector/src/Contracts/ZlinkStreamConnectorOptions.ts
-  var ZLINK_STREAM_DEFAULT_PAYLOAD_BYTES = 64 * 1024;
-
-  // packages/stream-connector/src/Runtime/Transport/ZlinkStreamEndpoint.ts
-  function inferTransport(endpoint) {
-    const url = parseEndpoint(endpoint);
-    switch (url.protocol) {
-      case "ws:":
-        return "webSocket" /* WebSocket */;
-      case "wss:":
-        return "webSocketSecure" /* WebSocketSecure */;
-      default:
-        throw connectorError(
-          "configurationError" /* ConfigurationError */,
-          "The TypeScript Stream Connector supports only ws:// and wss:// endpoints."
-        );
-    }
-  }
-  function parseEndpoint(endpoint) {
-    try {
-      return new URL(endpoint);
-    } catch (cause) {
-      throw connectorError("configurationError" /* ConfigurationError */, "Endpoint is invalid.", cause);
-    }
-  }
-
-  // packages/stream-connector/src/Runtime/ZlinkStreamConnectorOptions.ts
-  var DEFAULT_CONNECT_TIMEOUT_MS = 5e3;
-  var DEFAULT_REQUEST_TIMEOUT_MS = 3e4;
-  var DEFAULT_WAIT_TIMEOUT_MS = 5e3;
-  var DEFAULT_HEARTBEAT_INTERVAL_MS = 1e3;
-  var DEFAULT_HEARTBEAT_TIMEOUT_MS = 5e3;
-  var DEFAULT_RECONNECT_INITIAL_DELAY_MS = 250;
-  var DEFAULT_RECONNECT_MAX_DELAY_MS = 5e3;
-  var DEFAULT_RECONNECT_BACKOFF_FACTOR = 2;
-  var DEFAULT_RECONNECT_MAX_ATTEMPTS = 3;
-  function normalizeOptions(options, defaultTransportFactory) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x, _y, _z;
-    const endpoint = options.endpoint;
-    if (endpoint.trim().length === 0) {
-      throw connectorError("configurationError" /* ConfigurationError */, "Endpoint must not be empty.");
-    }
-    const inferredTransport = inferTransport(endpoint);
-    if (options.transport !== void 0 && options.transport !== inferredTransport) {
-      throw connectorError(
-        "configurationError" /* ConfigurationError */,
-        "Configured transport conflicts with endpoint scheme."
-      );
-    }
-    const normalized = {
-      endpoint,
-      transport: inferredTransport,
-      connectTimeoutMs: (_a = options.connectTimeoutMs) != null ? _a : DEFAULT_CONNECT_TIMEOUT_MS,
-      requestTimeoutMs: (_b = options.requestTimeoutMs) != null ? _b : DEFAULT_REQUEST_TIMEOUT_MS,
-      maxAdmissionWaitMs: options.maxAdmissionWaitMs,
-      waitTimeoutMs: (_c = options.waitTimeoutMs) != null ? _c : DEFAULT_WAIT_TIMEOUT_MS,
-      heartbeat: {
-        enabled: (_e = (_d = options.heartbeat) == null ? void 0 : _d.enabled) != null ? _e : true,
-        intervalMs: (_g = (_f = options.heartbeat) == null ? void 0 : _f.intervalMs) != null ? _g : DEFAULT_HEARTBEAT_INTERVAL_MS,
-        timeoutMs: (_i = (_h = options.heartbeat) == null ? void 0 : _h.timeoutMs) != null ? _i : DEFAULT_HEARTBEAT_TIMEOUT_MS
-      },
-      reconnect: {
-        enabled: (_k = (_j = options.reconnect) == null ? void 0 : _j.enabled) != null ? _k : true,
-        initialDelayMs: (_m = (_l = options.reconnect) == null ? void 0 : _l.initialDelayMs) != null ? _m : DEFAULT_RECONNECT_INITIAL_DELAY_MS,
-        maxDelayMs: (_o = (_n = options.reconnect) == null ? void 0 : _n.maxDelayMs) != null ? _o : DEFAULT_RECONNECT_MAX_DELAY_MS,
-        backoffFactor: (_q = (_p = options.reconnect) == null ? void 0 : _p.backoffFactor) != null ? _q : DEFAULT_RECONNECT_BACKOFF_FACTOR,
-        maxAttempts: ((_r = options.reconnect) == null ? void 0 : _r.maxAttempts) === void 0 ? DEFAULT_RECONNECT_MAX_ATTEMPTS : options.reconnect.maxAttempts
-      },
-      maxSendPayloadSize: (_s = options.maxSendPayloadSize) != null ? _s : ZLINK_STREAM_DEFAULT_PAYLOAD_BYTES,
-      maxReceivePayloadSize: (_t = options.maxReceivePayloadSize) != null ? _t : ZLINK_STREAM_DEFAULT_PAYLOAD_BYTES,
-      dispatchMode: (_u = options.dispatchMode) != null ? _u : "manual" /* Manual */,
-      compression: (_v = options.compression) != null ? _v : "lz4" /* Lz4 */,
-      compressionCodec: options.compressionCodec,
-      nameResolver: (_w = options.nameResolver) != null ? _w : defaultPacketNameResolver,
-      transportFactory: (_x = options.transportFactory) != null ? _x : defaultTransportFactory,
-      codec: options.codec
-    };
-    validatePositive(normalized.connectTimeoutMs, "ConnectTimeout");
-    validatePositive(normalized.requestTimeoutMs, "RequestTimeout");
-    if (normalized.maxAdmissionWaitMs !== void 0) {
-      validatePositive(normalized.maxAdmissionWaitMs, "MaxAdmissionWait");
-    }
-    validatePositive(normalized.waitTimeoutMs, "WaitTimeout");
-    validatePositive(normalized.maxSendPayloadSize, "MaxSendPayloadSize");
-    validatePositive(normalized.maxReceivePayloadSize, "MaxReceivePayloadSize");
-    validateHeartbeat(normalized.heartbeat);
-    validateReconnect(normalized.reconnect);
-    if (((_y = options.heartbeat) == null ? void 0 : _y.enabled) !== void 0 && typeof options.heartbeat.enabled !== "boolean") {
-      throw connectorError(
-        "validationFailed" /* ValidationFailed */,
-        "Heartbeat enabled must be boolean."
-      );
-    }
-    if (((_z = options.reconnect) == null ? void 0 : _z.enabled) !== void 0 && typeof options.reconnect.enabled !== "boolean") {
-      throw connectorError(
-        "validationFailed" /* ValidationFailed */,
-        "Reconnect enabled must be boolean."
-      );
-    }
-    if (options.compressionCodec !== void 0 && !hasMethods(options.compressionCodec, "compress", "decompress")) {
-      throw connectorError("validationFailed" /* ValidationFailed */, "Compression codec is invalid.");
-    }
-    if (options.codec !== void 0 && !hasMethods(options.codec, "encode", "decode")) {
-      throw connectorError("validationFailed" /* ValidationFailed */, "Payload codec is invalid.");
-    }
-    if (options.nameResolver !== void 0 && !hasMethods(options.nameResolver, "resolve")) {
-      throw connectorError("validationFailed" /* ValidationFailed */, "Packet name resolver is invalid.");
-    }
-    if (options.transportFactory !== void 0 && !hasMethods(options.transportFactory, "connect")) {
-      throw connectorError("validationFailed" /* ValidationFailed */, "Transport factory is invalid.");
-    }
-    if (!Object.values(ZlinkStreamDispatchMode).includes(normalized.dispatchMode)) {
-      throw connectorError("validationFailed" /* ValidationFailed */, "DispatchMode is invalid.");
-    }
-    if (!Object.values(ZlinkStreamCompression).includes(normalized.compression)) {
-      throw connectorError("validationFailed" /* ValidationFailed */, "Compression is invalid.");
-    }
-    validateCompressionCodec(normalized);
-    return normalized;
-  }
-  var defaultPacketNameResolver = {
-    resolve(payloadType) {
-      const declared = payloadType.packetName;
-      if (typeof declared === "string" && declared.length > 0) {
-        return declared;
-      }
-      return payloadType.name;
-    }
-  };
-  function validateCompressionCodec(options) {
-    const compression = options.compression;
-    if (compression === "none" /* None */) {
-      if (options.compressionCodec !== void 0) {
-        throw connectorError(
-          "configurationError" /* ConfigurationError */,
-          "compressionCodec cannot be set when compression is none."
-        );
-      }
-    }
-  }
-  function validatePositive(value, name) {
-    if (!Number.isFinite(value) || value <= 0) {
-      throw connectorError("validationFailed" /* ValidationFailed */, `${name} must be positive.`);
-    }
-  }
-  function hasMethods(value, ...names) {
-    if (value === null || typeof value !== "object") return false;
-    const candidate = value;
-    return names.every((name) => typeof candidate[name] === "function");
-  }
-  function validateHeartbeat(options) {
-    const intervalMs = options.intervalMs;
-    const timeoutMs = options.timeoutMs;
-    validatePositive(intervalMs, "Heartbeat interval");
-    validatePositive(timeoutMs, "Heartbeat timeout");
-  }
-  function validateReconnect(options) {
-    validatePositive(options.initialDelayMs, "Reconnect InitialDelay");
-    validatePositive(options.maxDelayMs, "Reconnect MaxDelay");
-    validatePositive(options.backoffFactor, "Reconnect BackoffFactor");
-    const maxAttempts = options.maxAttempts;
-    if (maxAttempts !== null && !(Number.isFinite(maxAttempts) && maxAttempts > 0)) {
-      throw connectorError(
-        "validationFailed" /* ValidationFailed */,
-        "Reconnect MaxAttempts must be null or positive."
-      );
-    }
-  }
-
   // packages/stream-connector/src/Runtime/Protocol/ZlinkStreamFrameCodec.ts
   var ZlinkStreamFrameCodec = class {
-    static encode(header, payload, maxPayloadSize) {
-      validatePayload(payload.length, maxPayloadSize != null ? maxPayloadSize : ZLINK_STREAM_DEFAULT_PAYLOAD_BYTES);
+    static encode(header, payload) {
       try {
         return encodeStreamWireFrame(header, payload);
       } catch (cause) {
-        throw connectorError("frameTooLarge" /* FrameTooLarge */, "Frame is too large.", cause);
+        throw connectorError("validationFailed" /* ValidationFailed */, "Frame cannot be encoded.", cause);
       }
     }
     static decode(frame) {
@@ -1933,14 +1742,6 @@ var ZlinkStreamConnectorBundle = (() => {
       throw connectorError(
         "frameDecodeFailed" /* FrameDecodeFailed */,
         cause instanceof Error ? cause.message : "Frame length does not match prefix."
-      );
-    }
-  }
-  function validatePayload(payloadLength, maxPayloadSize) {
-    if (payloadLength > maxPayloadSize) {
-      throw connectorError(
-        "validationFailed" /* ValidationFailed */,
-        "Payload exceeds MaxSendPayloadSize."
       );
     }
   }
@@ -2161,11 +1962,7 @@ var ZlinkStreamConnectorBundle = (() => {
       const payloadOffset = ZLINK_STREAM_FRAME_PREFIX_BYTES + headerLength;
       const original = frame.subarray(ZLINK_STREAM_FRAME_PREFIX_BYTES, payloadOffset);
       const header = ticket === void 0 ? ZlinkStreamHeaderCodec.encodeRetryHeader(original, requestSeq) : this.encodeTicketHeader(original, requestSeq, ticket);
-      return ZlinkStreamFrameCodec.encode(
-        header,
-        frame.subarray(payloadOffset),
-        this.options.maxSendPayloadSize
-      );
+      return ZlinkStreamFrameCodec.encode(header, frame.subarray(payloadOffset));
     }
     encodeTicketHeader(original, requestSeq, ticket) {
       const header = ZlinkStreamHeaderCodec.decode(original);
@@ -2196,34 +1993,182 @@ var ZlinkStreamConnectorBundle = (() => {
       };
     }
     decodeFrames(chunk) {
-      return splitZlinkStreamFrames(chunk).map((frame) => {
-        const decoded = this.decode(frame);
-        if (decoded.payload.length > this.options.maxReceivePayloadSize) {
-          throw connectorError(
-            "frameTooLarge" /* FrameTooLarge */,
-            "Payload exceeds MaxReceivePayloadSize."
-          );
-        }
-        return decoded;
-      });
+      return splitZlinkStreamFrames(chunk).map((frame) => this.decode(frame));
     }
     decodePayload(header, payload) {
       return decompressIfNeeded(
         header,
         payload,
         this.options.compression,
-        this.options.compressionCodec,
-        this.options.maxReceivePayloadSize
+        this.options.compressionCodec
       );
     }
     encodeFrame(header, payload) {
-      return ZlinkStreamFrameCodec.encode(
-        ZlinkStreamHeaderCodec.encode(header),
-        payload,
-        this.options.maxSendPayloadSize
-      );
+      return ZlinkStreamFrameCodec.encode(ZlinkStreamHeaderCodec.encode(header), payload);
     }
   };
+
+  // packages/stream-connector/src/Runtime/Transport/ZlinkStreamEndpoint.ts
+  function inferTransport(endpoint) {
+    const url = parseEndpoint(endpoint);
+    switch (url.protocol) {
+      case "ws:":
+        return "webSocket" /* WebSocket */;
+      case "wss:":
+        return "webSocketSecure" /* WebSocketSecure */;
+      default:
+        throw connectorError(
+          "configurationError" /* ConfigurationError */,
+          "The TypeScript Stream Connector supports only ws:// and wss:// endpoints."
+        );
+    }
+  }
+  function parseEndpoint(endpoint) {
+    try {
+      return new URL(endpoint);
+    } catch (cause) {
+      throw connectorError("configurationError" /* ConfigurationError */, "Endpoint is invalid.", cause);
+    }
+  }
+
+  // packages/stream-connector/src/Runtime/ZlinkStreamConnectorOptions.ts
+  var DEFAULT_CONNECT_TIMEOUT_MS = 5e3;
+  var DEFAULT_REQUEST_TIMEOUT_MS = 3e4;
+  var DEFAULT_WAIT_TIMEOUT_MS = 5e3;
+  var DEFAULT_HEARTBEAT_INTERVAL_MS = 1e3;
+  var DEFAULT_HEARTBEAT_TIMEOUT_MS = 5e3;
+  var DEFAULT_RECONNECT_INITIAL_DELAY_MS = 250;
+  var DEFAULT_RECONNECT_MAX_DELAY_MS = 5e3;
+  var DEFAULT_RECONNECT_BACKOFF_FACTOR = 2;
+  var DEFAULT_RECONNECT_MAX_ATTEMPTS = 3;
+  function normalizeOptions(options, defaultTransportFactory) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n, _o, _p, _q, _r, _s, _t, _u, _v, _w, _x;
+    const endpoint = options.endpoint;
+    if (endpoint.trim().length === 0) {
+      throw connectorError("configurationError" /* ConfigurationError */, "Endpoint must not be empty.");
+    }
+    const inferredTransport = inferTransport(endpoint);
+    if (options.transport !== void 0 && options.transport !== inferredTransport) {
+      throw connectorError(
+        "configurationError" /* ConfigurationError */,
+        "Configured transport conflicts with endpoint scheme."
+      );
+    }
+    const normalized = {
+      endpoint,
+      transport: inferredTransport,
+      connectTimeoutMs: (_a = options.connectTimeoutMs) != null ? _a : DEFAULT_CONNECT_TIMEOUT_MS,
+      requestTimeoutMs: (_b = options.requestTimeoutMs) != null ? _b : DEFAULT_REQUEST_TIMEOUT_MS,
+      maxAdmissionWaitMs: options.maxAdmissionWaitMs,
+      waitTimeoutMs: (_c = options.waitTimeoutMs) != null ? _c : DEFAULT_WAIT_TIMEOUT_MS,
+      heartbeat: {
+        enabled: (_e = (_d = options.heartbeat) == null ? void 0 : _d.enabled) != null ? _e : true,
+        intervalMs: (_g = (_f = options.heartbeat) == null ? void 0 : _f.intervalMs) != null ? _g : DEFAULT_HEARTBEAT_INTERVAL_MS,
+        timeoutMs: (_i = (_h = options.heartbeat) == null ? void 0 : _h.timeoutMs) != null ? _i : DEFAULT_HEARTBEAT_TIMEOUT_MS
+      },
+      reconnect: {
+        enabled: (_k = (_j = options.reconnect) == null ? void 0 : _j.enabled) != null ? _k : true,
+        initialDelayMs: (_m = (_l = options.reconnect) == null ? void 0 : _l.initialDelayMs) != null ? _m : DEFAULT_RECONNECT_INITIAL_DELAY_MS,
+        maxDelayMs: (_o = (_n = options.reconnect) == null ? void 0 : _n.maxDelayMs) != null ? _o : DEFAULT_RECONNECT_MAX_DELAY_MS,
+        backoffFactor: (_q = (_p = options.reconnect) == null ? void 0 : _p.backoffFactor) != null ? _q : DEFAULT_RECONNECT_BACKOFF_FACTOR,
+        maxAttempts: ((_r = options.reconnect) == null ? void 0 : _r.maxAttempts) === void 0 ? DEFAULT_RECONNECT_MAX_ATTEMPTS : options.reconnect.maxAttempts
+      },
+      dispatchMode: (_s = options.dispatchMode) != null ? _s : "manual" /* Manual */,
+      compression: (_t = options.compression) != null ? _t : "lz4" /* Lz4 */,
+      compressionCodec: options.compressionCodec,
+      nameResolver: (_u = options.nameResolver) != null ? _u : defaultPacketNameResolver,
+      transportFactory: (_v = options.transportFactory) != null ? _v : defaultTransportFactory,
+      codec: options.codec
+    };
+    validatePositive(normalized.connectTimeoutMs, "ConnectTimeout");
+    validatePositive(normalized.requestTimeoutMs, "RequestTimeout");
+    if (normalized.maxAdmissionWaitMs !== void 0) {
+      validatePositive(normalized.maxAdmissionWaitMs, "MaxAdmissionWait");
+    }
+    validatePositive(normalized.waitTimeoutMs, "WaitTimeout");
+    validateHeartbeat(normalized.heartbeat);
+    validateReconnect(normalized.reconnect);
+    if (((_w = options.heartbeat) == null ? void 0 : _w.enabled) !== void 0 && typeof options.heartbeat.enabled !== "boolean") {
+      throw connectorError(
+        "validationFailed" /* ValidationFailed */,
+        "Heartbeat enabled must be boolean."
+      );
+    }
+    if (((_x = options.reconnect) == null ? void 0 : _x.enabled) !== void 0 && typeof options.reconnect.enabled !== "boolean") {
+      throw connectorError(
+        "validationFailed" /* ValidationFailed */,
+        "Reconnect enabled must be boolean."
+      );
+    }
+    if (options.compressionCodec !== void 0 && !hasMethods(options.compressionCodec, "compress", "decompress")) {
+      throw connectorError("validationFailed" /* ValidationFailed */, "Compression codec is invalid.");
+    }
+    if (options.codec !== void 0 && !hasMethods(options.codec, "encode", "decode")) {
+      throw connectorError("validationFailed" /* ValidationFailed */, "Payload codec is invalid.");
+    }
+    if (options.nameResolver !== void 0 && !hasMethods(options.nameResolver, "resolve")) {
+      throw connectorError("validationFailed" /* ValidationFailed */, "Packet name resolver is invalid.");
+    }
+    if (options.transportFactory !== void 0 && !hasMethods(options.transportFactory, "connect")) {
+      throw connectorError("validationFailed" /* ValidationFailed */, "Transport factory is invalid.");
+    }
+    if (!Object.values(ZlinkStreamDispatchMode).includes(normalized.dispatchMode)) {
+      throw connectorError("validationFailed" /* ValidationFailed */, "DispatchMode is invalid.");
+    }
+    if (!Object.values(ZlinkStreamCompression).includes(normalized.compression)) {
+      throw connectorError("validationFailed" /* ValidationFailed */, "Compression is invalid.");
+    }
+    validateCompressionCodec(normalized);
+    return normalized;
+  }
+  var defaultPacketNameResolver = {
+    resolve(payloadType) {
+      const declared = payloadType.packetName;
+      if (typeof declared === "string" && declared.length > 0) {
+        return declared;
+      }
+      return payloadType.name;
+    }
+  };
+  function validateCompressionCodec(options) {
+    const compression = options.compression;
+    if (compression === "none" /* None */) {
+      if (options.compressionCodec !== void 0) {
+        throw connectorError(
+          "configurationError" /* ConfigurationError */,
+          "compressionCodec cannot be set when compression is none."
+        );
+      }
+    }
+  }
+  function validatePositive(value, name) {
+    if (!Number.isFinite(value) || value <= 0) {
+      throw connectorError("validationFailed" /* ValidationFailed */, `${name} must be positive.`);
+    }
+  }
+  function hasMethods(value, ...names) {
+    if (value === null || typeof value !== "object") return false;
+    const candidate = value;
+    return names.every((name) => typeof candidate[name] === "function");
+  }
+  function validateHeartbeat(options) {
+    const intervalMs = options.intervalMs;
+    const timeoutMs = options.timeoutMs;
+    validatePositive(intervalMs, "Heartbeat interval");
+    validatePositive(timeoutMs, "Heartbeat timeout");
+  }
+  function validateReconnect(options) {
+    validatePositive(options.initialDelayMs, "Reconnect InitialDelay");
+    validatePositive(options.maxDelayMs, "Reconnect MaxDelay");
+    validatePositive(options.backoffFactor, "Reconnect BackoffFactor");
+    const maxAttempts = options.maxAttempts;
+    if (maxAttempts !== null && !(Number.isFinite(maxAttempts) && maxAttempts > 0)) {
+      throw connectorError(
+        "validationFailed" /* ValidationFailed */,
+        "Reconnect MaxAttempts must be null or positive."
+      );
+    }
+  }
 
   // packages/stream-connector/src/Runtime/ZlinkStreamPendingRequests.ts
   var MAX_TIMER_DELAY_MS = 2147483647;
@@ -3217,7 +3162,7 @@ var ZlinkStreamConnectorBundle = (() => {
 
   // packages/stream-connector/src/Runtime/ZlinkStreamReceiveDispatcher.ts
   function closeReasonFor(error) {
-    return error.code === "frameDecodeFailed" /* FrameDecodeFailed */ || error.code === "frameTooLarge" /* FrameTooLarge */ ? "ProtocolError" : "TransportError";
+    return error.code === "frameDecodeFailed" /* FrameDecodeFailed */ ? "ProtocolError" : "TransportError";
   }
   var ZlinkStreamConnectionEnd = class extends Error {
     constructor(error) {
@@ -3293,27 +3238,6 @@ var ZlinkStreamConnectorBundle = (() => {
       }
       return { available: true, inbound: true };
     }
-    /**
-     * Spec stream-connector 32 §4.7 and §9: a decompressed payload over the
-     * receive limit is `FrameTooLarge` and ends the connection as a protocol
-     * error, like a wire payload over the limit. A payload that does not
-     * decompress fails only its packet.
-     */
-    decodePayload(header, payload) {
-      try {
-        return this.protocol.decodePayload(header, payload);
-      } catch (cause) {
-        const error = toStreamError(
-          cause,
-          "decompressionFailed" /* DecompressionFailed */,
-          "Decompression failed."
-        );
-        if (error.code === "frameTooLarge" /* FrameTooLarge */) {
-          throw new ZlinkStreamConnectionEnd(error);
-        }
-        throw cause;
-      }
-    }
     async dispatch(connection, header, payload, signal) {
       if (header.kind === 5 /* Control */) {
         await this.dispatchControl(connection, header, payload, signal);
@@ -3323,7 +3247,7 @@ var ZlinkStreamConnectorBundle = (() => {
         this.pendingRequests.receiveQueuePush(
           header.name,
           header.codec,
-          () => this.decodePayload(header, payload)
+          () => this.protocol.decodePayload(header, payload)
         );
         return;
       }
@@ -3332,7 +3256,7 @@ var ZlinkStreamConnectorBundle = (() => {
         if (this.pendingRequests.resolveEnqueue(
           header.requestSeq,
           header.codec,
-          () => this.decodePayload(header, payload)
+          () => this.protocol.decodePayload(header, payload)
         ))
           return;
         try {
@@ -3340,7 +3264,7 @@ var ZlinkStreamConnectorBundle = (() => {
             header.requestSeq,
             () => ({
               codec: header.codec,
-              payload: this.decodePayload(header, payload)
+              payload: this.protocol.decodePayload(header, payload)
             }),
             header.metadata
           );
@@ -3363,7 +3287,7 @@ var ZlinkStreamConnectorBundle = (() => {
         let retryAfter;
         let queueRequired;
         try {
-          const remote = decodeRemoteError(this.decodePayload(header, payload));
+          const remote = decodeRemoteError(this.protocol.decodePayload(header, payload));
           error = remote;
           if (remote.cause.code === "unavailable") {
             retryAfter = header.metadata.get(ADMISSION_RETRY_AFTER);
@@ -3393,7 +3317,7 @@ var ZlinkStreamConnectorBundle = (() => {
           {
             name: header.name,
             metadata: header.metadata,
-            payload: { codec: header.codec, payload: this.decodePayload(header, payload) },
+            payload: { codec: header.codec, payload: this.protocol.decodePayload(header, payload) },
             actorId: actor == null ? void 0 : actor.actorId,
             [zlinkStreamActorBinding]: actor
           },
