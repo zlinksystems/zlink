@@ -11,7 +11,9 @@ import zlink
 
 @pytest.fixture
 def perf_common(monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "perf" / "single"))
+    perf_dir = Path(__file__).resolve().parents[1] / "perf"
+    monkeypatch.syspath_prepend(str(perf_dir))
+    monkeypatch.syspath_prepend(str(perf_dir / "single"))
     import perf_common
 
     return perf_common
@@ -133,7 +135,6 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
     submitted = []
     arrivals = iter((8, 9, 10, 19, 20, 21))
     calls = []
-    failed_drain = False
     options = SimpleNamespace(receive_timeout_ms=-1)
 
     def submit(parts):
@@ -141,11 +142,10 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
         submitted.append(tuple(bytes(part) for part in parts))
 
     def recv_into(storage, *, flags):
-        nonlocal now, failed_drain
+        nonlocal now
         calls.append((flags, options.receive_timeout_ms))
         assert submitted
-        if now == 19 and flags == zlink.RecvFlags.DONT_WAIT and not failed_drain:
-            failed_drain = True
+        if now in (19, 20) and flags == zlink.RecvFlags.DONT_WAIT:
             return False
         storage.parts = tuple(Part(part) for part in submitted.pop(0))
         now = next(arrivals)
@@ -156,7 +156,8 @@ def test_batch_finishes_past_deadline_without_counting_late_messages(perf_common
     block, drain = zlink.RecvFlags.NONE, zlink.RecvFlags.DONT_WAIT
     assert calls == [
         "send", "send", "send", (block, -1), (drain, -1), (drain, -1),
-        "send", "send", "send", (block, -1), (drain, -1), (block, 17), (drain, -1),
+        "send", "send", "send", (block, -1), (drain, -1), (block, -1),
+        (drain, -1), (block, 17),
     ]
     assert not submitted
     assert options.receive_timeout_ms == -1
@@ -285,11 +286,14 @@ def test_connect_pair_sets_both_hwms_before_bind_and_connect(
     binder.bind.side_effect = bind
     connector.connect.side_effect = connect
     args = SimpleNamespace(transport="tcp", batch=466)
+    expected_rows = "".join(
+        f"SOCKET_OPTIONS,{role},{readback[0]},{readback[1]},466\n"
+        for role in ("sender", "receiver")
+    )
     if should_fail:
         with pytest.raises(RuntimeError, match=r"expected single socket HWM \(0, 0\)"):
             perf_common.connect_pair(binder, connector, args, "test")
-        assert capsys.readouterr().err == ""
     else:
         perf_common.connect_pair(binder, connector, args, "test")
-        assert capsys.readouterr().err == f"SOCKET_OPTIONS,{readback[0]},{readback[1]},466\n"
+    assert capsys.readouterr().err == expected_rows
     assert calls == ["bind", "connect"]

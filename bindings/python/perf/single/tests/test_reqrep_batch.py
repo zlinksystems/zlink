@@ -43,11 +43,11 @@ def test_reqrep_submits_then_replies_then_harvests(
     trace = []
     requests = deque()
     completions = deque()
-    times = iter((100, 101))
+    times = iter((99, 99, 100, 101))
 
     def now_ns():
         timestamp = next(times)
-        trace.append(("completion", timestamp))
+        trace.append(("clock", timestamp))
         return timestamp
 
     monkeypatch.setattr(reqrep, "time", SimpleNamespace(monotonic_ns=now_ns))
@@ -112,20 +112,88 @@ def test_reqrep_submits_then_replies_then_harvests(
             return 1
 
         reqrep._exchange(
-            request, recv, Received(), SimpleNamespace(wait=wait), object(),
+            request, recv, SimpleNamespace(receive_timeout_ms=-1),
+            Received(), SimpleNamespace(wait=wait), object(),
             measurement=measurement, phase=1, first_sequence=1, deadline_ns=deadline_ns,
+            finish_timeout_ms=17,
         )
 
     asyncio.run(run())
     assert trace == [
         ("request", b"a"), ("request", b"b"),
         ("recv", 0), ("reply", b"a"),
-        ("recv", int(zlink.RecvFlags.DONT_WAIT)), ("recv", 0), ("reply", b"b"),
+        ("recv", int(zlink.RecvFlags.DONT_WAIT)), ("clock", 99), ("recv", 0), ("reply", b"b"),
+        ("clock", 99),
         ("poll",),
-        ("completion", 100), ("close", b"a"), ("close tail",),
-        ("completion", 101), ("close", b"b"), ("close tail",),
+        ("clock", 100), ("close", b"a"), ("close tail",),
+        ("clock", 101), ("close", b"b"), ("close tail",),
     ]
     assert samples == expected_samples
+
+
+@pytest.mark.parametrize("phase,recv_timeout,poll_timeouts", [
+    (0, -1, [-1]), (1, 17, [17]),
+])
+def test_reqrep_after_deadline_bounds_replier_and_completion_only_in_active(
+    reqrep, monkeypatch, phase, recv_timeout, poll_timeouts,
+):
+    deadline_ns = 1_000_000
+    now_ns = deadline_ns - 1
+    monkeypatch.setattr(reqrep, "time", SimpleNamespace(monotonic_ns=lambda: now_ns))
+    futures = []
+    recv_trace = []
+    poll_trace = []
+    options = SimpleNamespace(receive_timeout_ms=-1)
+    measurement = SimpleNamespace(
+        payload=bytearray(64), run_id=7, args=SimpleNamespace(msg_size=64, batch=2),
+        sampler=SimpleNamespace(add=lambda _: pytest.fail("sampled a late completion")),
+    )
+
+    async def run():
+        def request():
+            def submit():
+                future = asyncio.get_running_loop().create_future()
+                futures.append(future)
+                return zlink.RequestSubmission(zlink.SubmitResult.OK, None, future)
+
+            return Request(submit)
+
+        def recv(storage, *, flags):
+            nonlocal now_ns
+            recv_trace.append((flags, options.receive_timeout_ms))
+            now_ns = deadline_ns
+            return flags != zlink.RecvFlags.DONT_WAIT
+
+        def wait(events, timeout_ms):
+            nonlocal now_ns
+            poll_trace.append(timeout_ms)
+            if timeout_ms == -1:
+                for future in futures:
+                    future.set_result(())
+                return 1
+            now_ns += timeout_ms * 1_000_000
+            return 0
+
+        def exchange():
+            storage = SimpleNamespace(parts=(), reply=lambda: Request(lambda: None))
+            reqrep._exchange(
+                request, recv, options, storage, SimpleNamespace(wait=wait), object(),
+                measurement=measurement, phase=phase, first_sequence=1, deadline_ns=deadline_ns,
+                finish_timeout_ms=17,
+            )
+
+        if phase:
+            with pytest.raises(TimeoutError, match="batch completion"):
+                exchange()
+        else:
+            exchange()
+
+    asyncio.run(run())
+    block, drain = zlink.RecvFlags.NONE, zlink.RecvFlags.DONT_WAIT
+    assert recv_trace == [(block, -1), (drain, -1), (block, recv_timeout)]
+    assert poll_trace == poll_timeouts
+    assert options.receive_timeout_ms == -1
+    assert all(future.cancelled() == bool(phase) for future in futures)
 
 
 def test_reqrep_stops_at_first_backpressured_submission(reqrep, monkeypatch):
@@ -156,8 +224,9 @@ def test_reqrep_stops_at_first_backpressured_submission(reqrep, monkeypatch):
         )
         with pytest.raises(RuntimeError, match="BACKPRESSURED"):
             reqrep._exchange(
-                request, recv, object(), SimpleNamespace(wait=wait), object(),
-                measurement=measurement,
+                request, recv, SimpleNamespace(receive_timeout_ms=-1),
+                object(), SimpleNamespace(wait=wait), object(),
+                measurement=measurement, finish_timeout_ms=17,
             )
         assert future.cancelled()
 

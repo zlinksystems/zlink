@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 PERF_DIR = ROOT / "perf"
@@ -78,7 +80,8 @@ class PerfRunnerTests(unittest.TestCase):
                 self.assertIn(expected_error, result.stderr)
 
 
-def test_single_runner_ws_inproc_cooldown(monkeypatch):
+@pytest.fixture
+def single_runner(monkeypatch):
     path = PERF_DIR / "single" / "run_benchmarks.py"
     spec = importlib.util.spec_from_file_location("python_single_perf_runner", path)
     assert spec and spec.loader
@@ -88,15 +91,18 @@ def test_single_runner_ws_inproc_cooldown(monkeypatch):
 
     monkeypatch.setattr(runner, "configure_runtime", lambda *_: SimpleNamespace(path="", sha256=""))
     monkeypatch.setattr(runner, "require_binding_runtime", lambda *_: None)
-    monkeypatch.setattr(
-        runner, "subprocess", SimpleNamespace(check_output=lambda *a, **kw: "test", DEVNULL=None),
-    )
+    monkeypatch.delenv("PERF_FAIL_FAST", raising=False)
+    return runner
+
+
+def test_single_runner_ws_inproc_cooldown(single_runner, monkeypatch):
+    runner = single_runner
     events = []
     monkeypatch.setattr(runner, "time", SimpleNamespace(perf_counter=lambda: 0, sleep=events.append))
 
     def run_case(_env, _timeout, _pattern, transport, *_):
         events.append(transport)
-        return runner.CaseResult("SKIP")
+        return runner.CaseResult("UNSUPPORTED")
 
     monkeypatch.setattr(runner, "_run_pattern", run_case)
     argv = ["--pattern", "PAIR", "--msg-sizes", "64", "--smoke", "--transports"]
@@ -115,3 +121,50 @@ def test_single_runner_ws_inproc_cooldown(monkeypatch):
         events.clear()
         assert runner.main([*argv, transports]) == 0
         assert events == expected
+
+
+def test_single_runner_renders_metrics_and_keeps_socket_rows_from_failed_runs(
+    single_runner, monkeypatch, tmp_path,
+):
+    runner = single_runner
+    output = tmp_path / "report.txt"
+    monkeypatch.setenv("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES", "1")
+    monkeypatch.delenv("PERF_SINGLE_BATCH", raising=False)
+    monkeypatch.delenv("PERF_SINGLE_RCVTIMEO_MS", raising=False)
+    monkeypatch.delenv("PERF_SINGLE_TIMEOUT_SECONDS", raising=False)
+    observed_runs = []
+    real_run = subprocess.run
+
+    def run_child(command, **kwargs):
+        if Path(command[1]).name != "perf_pair.py":
+            return real_run(command, **kwargs)
+        size = int(command[command.index("--msg-size") + 1])
+        observed_runs.append(size)
+        socket_rows = "SOCKET_OPTIONS,sender,3,4,1024\nSOCKET_OPTIONS,receiver,3,4,1024\n"
+        if observed_runs == [64, 256, 64, 256]:
+            return subprocess.CompletedProcess(command, 2, "", socket_rows + "child failed, diagnostic\n")
+        value = 10 * len(observed_runs)
+        metrics = "".join(
+            f"RESULT,current,PAIR,tcp,{size},{metric},{value}\n"
+            for metric in ("throughput", "bandwidth", "latency", "latency_p95", "latency_p99")
+        )
+        return subprocess.CompletedProcess(command, 0, metrics, socket_rows)
+
+    monkeypatch.setattr(runner.subprocess, "run", run_child)
+    assert runner.main([
+        "--pattern", "PAIR", "--transports", "tcp", "--msg-sizes", "64,256",
+        "--runs", "2", "--duration", "1", "--smoke", "--output", str(output),
+    ]) == 1
+    assert observed_runs == [64, 256, 64, 256]
+    report = output.read_text(encoding="utf-8")
+    assert "- warmup_ms: 1000" in report
+    assert "child failed, diagnostic" in report
+    assert "- diagnostic: manual socket overrides allowed" in report
+    assert "- status: partial" in report
+    assert report.index("## Failures") < report.index("## Socket Options") < report.index("## Result Data")
+    assert "RESULT,current,PAIR,tcp,64,throughput,20.000" in report
+    assert "RESULT,current,PAIR,tcp,256," not in report
+    for size in (64, 256):
+        for run in (1, 2):
+            for role in ("sender", "receiver"):
+                assert f"| PAIR | tcp | {size} | {run} | {role} | 3 | 4 | 1024 |" in report

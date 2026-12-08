@@ -15,9 +15,12 @@ from perf_metrics import (
     HEADER_MAGIC,
     HEADER_SIZE,
     LatencySampler,
+    SINGLE_DEFAULT_RCVTIMEO_MS,
+    SINGLE_DEFAULT_SNDTIMEO_MS,
     SINGLE_MANUAL_OVERRIDES,
     SINGLE_POLICY_DOC,
     SINGLE_REQREP_BATCH,
+    SINGLE_WARMUP_MS,
     _HEADER_UNPACK_FROM,
     benchmark_run_id,
     configure_tls_client,
@@ -32,8 +35,6 @@ from perf_metrics import (
 )
 
 _MEASUREMENT_PART_COUNT = 1 if os.environ.get("PERF_PART_COUNT") == "1" else 2
-# doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (warmup).
-SINGLE_WARMUP_MS = 1000
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (one-way batch N).
 SINGLE_BATCH_BYTE_BUDGET = 4 * 1024 * 1024
 SINGLE_BATCH_MAX = 1024
@@ -93,7 +94,7 @@ def resolve_single_recv_timeout_ms(*, pubsub=False):
     name = "PERF_SINGLE_RCVTIMEO_MS"
     if pubsub and os.environ.get("PERF_SINGLE_PUBSUB_RCVTIMEO_MS"):
         name = "PERF_SINGLE_PUBSUB_RCVTIMEO_MS"
-    timeout_ms = env_int(name, 200)
+    timeout_ms = env_int(name, SINGLE_DEFAULT_RCVTIMEO_MS)
     if not 1 <= timeout_ms <= 2_147_483_647:
         raise ValueError(f"{name} must be in 1..2147483647 ms")
     return timeout_ms
@@ -107,7 +108,7 @@ def apply_single_socket_options(*sockets, manual_overrides):
         recv_hwm = env_int("PERF_SINGLE_RCVHWM", hwm)
         if env_int("PERF_SINGLE_SNDBUF", -1) != -1 or env_int("PERF_SINGLE_RCVBUF", -1) != -1:
             raise ValueError("Python socket options do not expose SNDBUF or RCVBUF")
-    send_timeout_ms = env_int("PERF_SINGLE_SNDTIMEO_MS", 200)
+    send_timeout_ms = env_int("PERF_SINGLE_SNDTIMEO_MS", SINGLE_DEFAULT_SNDTIMEO_MS)
     for sock in sockets:
         options = sock.options
         options.linger_ms = 0
@@ -135,7 +136,7 @@ def _wait_connection_ready(monitor, sock, event_mask):
     raise TimeoutError("timed out waiting for socket CONNECTION_READY")
 
 
-def connect_pair(binder, connector, args, prefix):
+def connect_pair(binder, connector, args, prefix, *, bind_sender=False):
     manual_overrides = os.environ.get(SINGLE_MANUAL_OVERRIDES) == "1"
     apply_single_socket_options(binder, connector, manual_overrides=manual_overrides)
     transport = args.transport
@@ -153,11 +154,23 @@ def connect_pair(binder, connector, args, prefix):
     connected_hwm = (
         connector.options.send_high_water_mark, connector.options.receive_high_water_mark
     )
+    sender_hwm, receiver_hwm = (
+        (bound_hwm, connected_hwm) if bind_sender else (connected_hwm, bound_hwm)
+    )
+    for role, (sndhwm, rcvhwm) in (("sender", sender_hwm), ("receiver", receiver_hwm)):
+        print(f"SOCKET_OPTIONS,{role},{sndhwm},{rcvhwm},{args.batch}", file=sys.stderr, flush=True)
     if bound_hwm != connected_hwm:
         raise RuntimeError(f"single socket HWM mismatch: {bound_hwm} and {connected_hwm}")
     if not manual_overrides and bound_hwm != (0, 0):
         raise RuntimeError(f"expected single socket HWM (0, 0), got {bound_hwm}")
-    print(f"SOCKET_OPTIONS,{bound_hwm[0]},{bound_hwm[1]},{args.batch}", file=sys.stderr, flush=True)
+
+
+def recv_batch_finish(recv_into, storage, options, timeout_ms):
+    options.receive_timeout_ms = timeout_ms
+    try:
+        recv_into(storage, flags=zlink.RecvFlags.NONE)
+    finally:
+        options.receive_timeout_ms = -1
 
 
 class SingleMeasurement:
@@ -218,12 +231,10 @@ def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, rout
             if not index:
                 recv_into(storage, flags=block)
             elif not recv_into(storage, flags=drain):
-                # Bound only the wait for the remainder of this batch.
-                recv_options.receive_timeout_ms = finish_timeout_ms
-                try:
+                if phase and now_ns() >= deadline_ns:
+                    recv_batch_finish(recv_into, storage, recv_options, finish_timeout_ms)
+                else:
                     recv_into(storage, flags=block)
-                finally:
-                    recv_options.receive_timeout_ms = -1
             if not phase:
                 continue
             completed_ns = now_ns()

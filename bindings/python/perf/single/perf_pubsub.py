@@ -25,7 +25,7 @@ def main(argv=None):
     ):
         publisher.pub_options.no_drop = bool(env_int("PERF_SINGLE_PUBSUB_XPUB_NODROP", 1))
         subscriber.set_subscription(TOPIC)
-        connect_pair(publisher, subscriber, args, "pubsub")
+        connect_pair(publisher, subscriber, args, "pubsub", bind_sender=True)
         time.sleep(max(0, env_int("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000)) / 1000)
 
         def submit(parts):

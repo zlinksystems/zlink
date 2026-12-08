@@ -1,9 +1,10 @@
 import argparse
+import csv
 import math
 import os
-import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,18 +18,18 @@ if str(PERF_DIR) not in sys.path:
 
 from perf_metrics import (
     HEADER_SIZE,
+    SINGLE_DEFAULT_RCVTIMEO_MS,
+    SINGLE_DEFAULT_SNDTIMEO_MS,
     SINGLE_MANUAL_OVERRIDES,
     SINGLE_POLICY_DOC,
+    SINGLE_WARMUP_MS,
     build_report_path,
+    env_int,
     parse_result_lines,
-    pattern_direction_label,
     pin_current_process_cpu0,
-    render_effective_options,
     resolve_single_timeout_seconds,
-    status_row_text,
-    throughput_unit,
 )
-from perf_report import REQUIRED_METRICS, SINGLE_TABLE_HEADER_LINES
+from perf_report import REQUIRED_METRICS
 from perf_runtime import configure_runtime, require_binding_runtime
 
 DEFAULT_PATTERNS = (
@@ -60,11 +61,7 @@ class CaseResult:
     status: str
     reason: str = ""
     rows: tuple = ()
-    options: tuple = ()
-
-    @property
-    def metrics(self):
-        return {row["metric"]: float(row["value"]) for row in self.rows}
+    socket_rows: tuple = ()
 
 
 def _positive_int(value):
@@ -144,6 +141,21 @@ def _last_line(lines):
     return next((line.strip() for line in reversed(lines) if line.strip()), "")
 
 
+def _capture_stderr(stderr, env):
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode(errors="replace")
+    socket_rows = []
+    diagnostics = []
+    for line in (stderr or "").splitlines():
+        if line.startswith("SOCKET_OPTIONS,") or line == "SOCKET_OPTIONS":
+            socket_rows.append(tuple(line.split(",")))
+        else:
+            diagnostics.append(line)
+    if env.get("PERF_DEBUG") == "1" and diagnostics:
+        print("\n".join(diagnostics), file=sys.stderr, flush=True)
+    return tuple(socket_rows), diagnostics
+
+
 def _run_pattern(env, timeout, pattern, transport, msg_size, run_id, duration):
     if transport == "ipc" and sys.platform.startswith("win"):
         return CaseResult("SKIP", "windows_ipc_unsupported")
@@ -162,27 +174,23 @@ def _run_pattern(env, timeout, pattern, transport, msg_size, run_id, duration):
             text=True,
             timeout=timeout,
         )
-    except subprocess.TimeoutExpired:
-        return CaseResult("FAIL", f"timeout after {timeout}s")
-    options = ()
-    stderr_lines = []
-    for line in result.stderr.splitlines():
-        if line.startswith("SOCKET_OPTIONS,"):
-            options = tuple(line.split(",")[1:])
-        else:
-            stderr_lines.append(line)
-    if env.get("PERF_DEBUG") == "1" and stderr_lines:
-        print("\n".join(stderr_lines), file=sys.stderr, flush=True)
+    except subprocess.TimeoutExpired as exc:
+        socket_rows, _ = _capture_stderr(exc.stderr, env)
+        return CaseResult("FAIL", f"timeout after {timeout}s", socket_rows=socket_rows)
+    socket_rows, stderr_lines = _capture_stderr(result.stderr, env)
+    stdout_lines = result.stdout.splitlines()
     if result.returncode:
-        details = _last_line(stderr_lines or result.stdout.splitlines())
-        return CaseResult("FAIL", f"rc={result.returncode} {details}".rstrip(), options=options)
-    for line in result.stdout.splitlines():
+        details = _last_line(stderr_lines or stdout_lines)
+        return CaseResult(
+            "FAIL", f"rc={result.returncode} {details}".rstrip(), socket_rows=socket_rows,
+        )
+    for line in stdout_lines:
         token = line.partition(",")[0]
         if token in ("SKIP", "UNSUPPORTED"):
-            return CaseResult(token, line)
+            return CaseResult(token, line, socket_rows=socket_rows)
     rows = tuple(parse_result_lines(result.stdout))
     if len(rows) != len(REQUIRED_METRICS) or {row["metric"] for row in rows} != set(REQUIRED_METRICS):
-        return CaseResult("FAIL", "rc=0 incomplete RESULT metrics", options=options)
+        return CaseResult("FAIL", "rc=0 incomplete RESULT metrics", socket_rows=socket_rows)
     try:
         if any(
             (row["lib"], row["pattern"], row["transport"], row["size"])
@@ -190,43 +198,117 @@ def _run_pattern(env, timeout, pattern, transport, msg_size, run_id, duration):
             or not math.isfinite(float(row["value"]))
             for row in rows
         ):
-            return CaseResult("FAIL", "rc=0 invalid RESULT metrics", options=options)
+            return CaseResult("FAIL", "rc=0 invalid RESULT metrics", socket_rows=socket_rows)
     except ValueError:
-        return CaseResult("FAIL", "rc=0 invalid RESULT metrics", options=options)
-    if len(options) != 3:
-        return CaseResult("FAIL", "rc=0 missing socket options", options=())
-    return CaseResult("OK", rows=rows, options=options)
+        return CaseResult("FAIL", "rc=0 invalid RESULT metrics", socket_rows=socket_rows)
+    return CaseResult("OK", rows=rows, socket_rows=socket_rows)
 
 
-def _metric_row(pattern, msg_size, metrics, indent):
-    throughput = f"{metrics['throughput'] / 1000.0:7.2f} {throughput_unit(pattern, suite='single')}"
-    return (
-        f"{indent}| {str(msg_size) + 'B':<8} | "
-        f"{throughput:>16} | "
-        f"{metrics['bandwidth']:>8.2f} MB/s | "
-        f"{metrics['latency']:>9.3f} ms | "
-        f"{metrics['latency_p95']:>9.3f} ms | "
-        f"{metrics['latency_p99']:>9.3f} ms |"
-    )
+def _run_cases(args, env, timeout, transition_ms, fail_fast):
+    case_ordinal = 0
+    for pattern in args.patterns:
+        for transport_index, transport in enumerate(args.transports):
+            print(f"Testing {pattern} over {transport}", file=sys.stderr, flush=True)
+            for _ in range(args.runs):
+                for size in args.msg_sizes:
+                    case_ordinal += 1
+                    case = _run_pattern(
+                        env, timeout, pattern, transport, size, case_ordinal, args.duration,
+                    )
+                    yield (pattern, transport, size), case
+                    if fail_fast and case.status == "FAIL":
+                        return
+            if transport_index + 1 < len(args.transports):
+                cooldown_ms = transition_ms
+                if transport in ("ws", "wss") and args.transports[transport_index + 1] == "inproc":
+                    cooldown_ms = max(cooldown_ms, SINGLE_WS_TO_INPROC_COOLDOWN_MS)
+                if cooldown_ms:
+                    print(f"    [transport cooldown {cooldown_ms}ms]", file=sys.stderr, flush=True)
+                    time.sleep(cooldown_ms / 1000)
 
 
-def _build_options(args, env, timeout, transition_ms):
-    return {
-        "lang": "python",
-        "suite": "single",
-        "runs": args.runs,
-        "duration_seconds": args.duration,
-        "timeout_seconds": timeout,
-        "io_threads": args.io_threads,
-        "batch": args.batch if args.batch is not None else "size-based default",
-        "manual_socket_overrides": int(env.get(SINGLE_MANUAL_OVERRIDES) == "1"),
-        "patterns": ",".join(args.patterns),
-        "transports": ",".join(args.transports),
-        "msg_sizes": ",".join(map(str, args.msg_sizes)),
-        "pin_cpu": int(args.pin_cpu),
-        "transport_transition_ms": transition_ms,
-        "part_count": env.get("PERF_PART_COUNT", "2"),
-    }
+def _case_status(cases, runs):
+    for run, case in enumerate(cases, 1):
+        if case.status == "FAIL":
+            reason = f"run {run}/{runs}: {case.reason}" if runs > 1 else case.reason
+            return "fail", reason
+    if len(cases) < runs:
+        return "fail", "not run after fail-fast"
+    if all(case.status == "OK" for case in cases):
+        return "success", ""
+    # The shared renderer excludes unsupported combinations from completion counts.
+    if all(case.status in ("UNSUPPORTED", "SKIP") for case in cases):
+        return "unsupported", cases[0].reason
+    return "fail", "inconsistent status across runs"
+
+
+def _write_report_inputs(outcomes, runs, metrics_path, cases_path, sockets_path):
+    with metrics_path.open("w", encoding="utf-8", newline="") as metrics_file, \
+            cases_path.open("w", encoding="utf-8", newline="") as cases_file, \
+            sockets_path.open("w", encoding="utf-8", newline="") as sockets_file:
+        metrics = csv.writer(metrics_file)
+        cases = csv.writer(cases_file)
+        sockets = csv.writer(sockets_file)
+        for key, attempts in outcomes.items():
+            status, reason = _case_status(attempts, runs)
+            cases.writerow((*key, status, reason))
+            for run, attempt in enumerate(attempts, 1):
+                sockets.writerows((*key, run, *row) for row in attempt.socket_rows)
+                if status == "success":
+                    metrics.writerows(
+                        (*key, run, row["metric"], row["value"]) for row in attempt.rows
+                    )
+
+
+def _render_report(args, env, outcomes, start_time, fail_fast):
+    with tempfile.TemporaryDirectory(prefix="python-single-perf-") as temp_dir:
+        temp_dir = Path(temp_dir)
+        metrics = temp_dir / "metrics.csv"
+        cases = temp_dir / "cases.csv"
+        sockets = temp_dir / "socket-options.csv"
+        _write_report_inputs(outcomes, args.runs, metrics, cases, sockets)
+
+        if args.smoke:
+            report = args.output or temp_dir / "report.txt"
+        else:
+            report = build_report_path(
+                lang="python", suite="single", results_dir=args.results_dir, tag=args.results_tag,
+            )
+        elapsed = time.perf_counter() - start_time
+        cmd = [
+            sys.executable, str(PERF_DIR / "perf_report.py"), "render-single",
+            "--metrics", str(metrics),
+            "--cases", str(cases),
+            "--socket-options", str(sockets),
+            f"--report={report.absolute()}",
+            "--lang", "python",
+            "--patterns", ",".join(args.patterns),
+            f"--transports={','.join(args.transports)}",
+            "--msg-sizes", ",".join(map(str, args.msg_sizes)),
+            "--runs", str(args.runs),
+            "--duration", str(args.duration),
+            "--sndtimeo-ms", str(env_int("PERF_SINGLE_SNDTIMEO_MS", SINGLE_DEFAULT_SNDTIMEO_MS)),
+            "--rcvtimeo-ms", str(env_int("PERF_SINGLE_RCVTIMEO_MS", SINGLE_DEFAULT_RCVTIMEO_MS)),
+            "--warmup-ms", str(SINGLE_WARMUP_MS),
+            f"--results-tag={args.results_tag or ''}",
+            "--elapsed-seconds", str(elapsed),
+            "--pin-cpu", str(int(args.pin_cpu)),
+            "--io-threads", str(args.io_threads),
+            "--fail-fast", str(int(fail_fast)),
+        ]
+        if args.output and not args.smoke:
+            cmd.append(f"--output={args.output.absolute()}")
+        if args.batch is not None:
+            cmd.extend(("--batch", str(args.batch)))
+        if env.get(SINGLE_MANUAL_OVERRIDES) == "1":
+            cmd.append("--allow-manual-socket-overrides")
+            for name, variable in SOCKET_OVERRIDE_ENV.items():
+                value = env.get(variable)
+                if value:
+                    cmd.append(f"--{name.replace('_', '-')}={value}")
+            if args.buf is not None:
+                cmd.append(f"--buf={args.buf}")
+        return subprocess.run(cmd, cwd=REPO_ROOT, env=env).returncode
 
 
 def main(argv=None):
@@ -237,6 +319,7 @@ def main(argv=None):
     env = dict(os.environ)
     runtime_info = configure_runtime(env, REPO_ROOT)
     require_binding_runtime(args.build_dir)
+    env.setdefault("PERF_CORE_RUNTIME", str(runtime_info.path))
     env["PYTHONPATH"] = str(args.build_dir.resolve())
     env["PERF_IO_THREADS"] = str(args.io_threads)
     if args.batch is not None:
@@ -250,152 +333,21 @@ def main(argv=None):
     transition_ms = max(
         0, int(env.get("PERF_TRANSPORT_TRANSITION_MS") or DEFAULT_TRANSPORT_TRANSITION_MS)
     )
-    options = _build_options(args, env, timeout, transition_ms)
     fail_fast = env.get("PERF_FAIL_FAST") == "1"
-    sections = []
-    failures = []
-    emitted_rows = []
-    socket_options = set()
-    skipped = unsupported = case_ordinal = 0
+    outcomes = {
+        (pattern, transport, size): []
+        for pattern in args.patterns
+        for transport in args.transports
+        for size in args.msg_sizes
+    }
+    for key, case in _run_cases(args, env, timeout, transition_ms, fail_fast):
+        outcomes[key].append(case)
 
-    def append(line=""):
-        print(line, flush=True)
-        sections.append(line)
-
-    try:
-        commit = subprocess.check_output(
-            ["git", "-C", REPO_ROOT, "rev-parse", "--short", "HEAD"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).strip()
-    except (OSError, subprocess.CalledProcessError):
-        commit = "unknown"
-    append(f"META,commit,{commit}")
-    append(f"META,core_source,{env.get('PERF_CORE_SOURCE', 'unknown')}")
-    append(f"META,core_version,{env.get('PERF_CORE_VERSION', 'unknown')}")
-    append(f"META,core_runtime,{env.get('PERF_CORE_RUNTIME', runtime_info.path)}")
-    append(f"META,runtime_libzlink,{runtime_info.path}")
-    append(f"META,runtime_libzlink_sha256,{runtime_info.sha256}")
-    append()
-    append(render_effective_options(options))
-
-    for pattern in args.patterns:
-        if fail_fast and failures:
-            break
-        if pattern != args.patterns[0]:
-            append("===============================================================================")
-            append()
-        direction = pattern_direction_label(pattern, suite="single")
-        append(f"## PATTERN: {pattern} ({direction})")
-        append(f"  > Benchmarking current for {pattern}...")
-        for transport_index, transport in enumerate(args.transports):
-            append(f"    Testing {transport}:")
-            transport_errors = len(failures)
-            outcomes = {size: [] for size in args.msg_sizes}
-            indent = "      " if args.runs == 1 else "        "
-            for run_index in range(args.runs):
-                if args.runs > 1:
-                    append(f"      run {run_index + 1}/{args.runs}:")
-                for line in SINGLE_TABLE_HEADER_LINES:
-                    append(indent + line)
-                for size in args.msg_sizes:
-                    case_ordinal += 1
-                    case = _run_pattern(
-                        env, timeout, pattern, transport, size, case_ordinal, args.duration,
-                    )
-                    outcomes[size].append(case)
-                    if len(case.options) == 3:
-                        socket_options.add((pattern, transport, size, *case.options))
-                    if case.status == "OK":
-                        emitted_rows.extend(case.rows)
-                        append(_metric_row(pattern, size, case.metrics, indent))
-                    else:
-                        append(indent + status_row_text(size, case.status))
-                        if case.status == "SKIP":
-                            skipped += 1
-                            append(indent + case.reason)
-                        elif case.status == "UNSUPPORTED":
-                            unsupported += 1
-                        else:
-                            failures.append(f"- {pattern} current {transport} {size}B: {case.reason}")
-                            if fail_fast:
-                                break
-                if fail_fast and failures:
-                    break
-            if args.runs > 1:
-                append("      median:")
-                for line in SINGLE_TABLE_HEADER_LINES:
-                    append(indent + line)
-                for size, cases in outcomes.items():
-                    measurements = [case.metrics for case in cases if case.status == "OK"]
-                    if measurements:
-                        median = {
-                            metric: statistics.median(item[metric] for item in measurements)
-                            for metric in REQUIRED_METRICS
-                        }
-                        append(_metric_row(pattern, size, median, indent))
-                    elif cases:
-                        append(indent + status_row_text(size, cases[0].status))
-            failed_here = len(failures) - transport_errors
-            suffix = f"(failures={failed_here}) Done" if failed_here else "Done"
-            append(f"    Testing {transport}: {suffix}")
-            if fail_fast and failures:
-                break
-            if transport_index + 1 < len(args.transports):
-                cooldown_ms = transition_ms
-                if transport in ("ws", "wss") and args.transports[transport_index + 1] == "inproc":
-                    cooldown_ms = max(cooldown_ms, SINGLE_WS_TO_INPROC_COOLDOWN_MS)
-                if cooldown_ms:
-                    append(f"    [transport cooldown {cooldown_ms}ms]")
-                    time.sleep(cooldown_ms / 1000)
-        append()
-
-    expected_cases = len(args.patterns) * len(args.transports) * len(args.msg_sizes) * args.runs
-    expected_lines = (expected_cases - skipped - unsupported) * len(REQUIRED_METRICS)
-    status = "complete" if len(emitted_rows) == expected_lines else "partial"
-    if failures:
-        append("## Failures")
-        for failure in failures:
-            append(failure)
-        append()
-
-    append("## Socket Options")
-    append("| Pattern | Transport | Size (B) | SNDHWM (both) | RCVHWM (both) | Batch |")
-    append("|---------|-----------|----------|---------------|---------------|-------|")
-    for row in sorted(socket_options):
-        append("| " + " | ".join(map(str, row)) + " |")
-    append()
-    append(render_effective_options(options, section="result"))
-    if emitted_rows:
-        append()
-        append("## Result Data")
-        for row in emitted_rows:
-            fields = ("lib", "pattern", "transport", "size", "metric", "value")
-            append("RESULT," + ",".join(row[field] for field in fields))
-    append()
-    append("## Completion")
-    append(f"- success: {len(emitted_rows) // len(REQUIRED_METRICS)}")
-    append(f"- unsupported: {unsupported}")
-    append(f"- skip: {skipped}")
-    append(f"- fail: {len(failures)}")
-    append(f"- status: {status}")
-    append(f"- expected_result_lines: {expected_lines}")
-    append(f"- actual_result_lines: {len(emitted_rows)}")
-
-    append()
-    if args.smoke:
-        append(f"Smoke completion: status={status}")
-    else:
-        report_path = build_report_path(
-            lang="python", suite="single", results_dir=args.results_dir, tag=args.results_tag,
-        )
-        append(f"Saved result file: {report_path} (status={status})")
-        report_path.write_text("\n".join(sections) + "\n", encoding="utf-8")
+    exit_code = _render_report(args, env, outcomes, start_time, fail_fast)
+    if args.smoke and exit_code in (0, 1):
+        print(f"Smoke completion: status={'complete' if exit_code == 0 else 'partial'}", flush=True)
     elapsed = int(time.perf_counter() - start_time)
-    exit_code = int(status != "complete")
-    append(f"Total benchmark time: {elapsed}s ({elapsed}s, exit={exit_code})")
-    if args.output:
-        args.output.write_text("\n".join(sections) + "\n", encoding="utf-8")
+    print(f"Total benchmark time: {elapsed}s ({elapsed}s, exit={exit_code})", flush=True)
     return exit_code
 
 
