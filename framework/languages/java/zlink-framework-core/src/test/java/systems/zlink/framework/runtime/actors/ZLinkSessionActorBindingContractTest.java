@@ -871,6 +871,17 @@ final class ZLinkSessionActorBindingContractTest {
     }
 
     @Test
+    void udpActorBoundImmediatelyAnnouncesSlotGeneration() {
+        FakeStream stream = new FakeStream();
+        stream.udpEnabled = true;
+        ZLinkSessionActorsRuntime runtime = runtime(stream);
+        runtime.bind(new ActorRef("actor-1", 7, MESH, NODE_A)).toCompletableFuture().join();
+
+        assertEquals(List.of("$zlink.actor.bound", "$zlink.actor.generation"), stream.controlNames());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] {1, 0, 1, 0, 1}, stream.controls.get(1).payload());
+    }
+
+    @Test
     void exhaustedActorSlotsRejectOnlyTheNewBinding() throws Exception {
         FakeStream stream = new FakeStream();
         ZLinkSessionActorsRuntime runtime = runtime(stream);
@@ -1916,6 +1927,12 @@ final class ZLinkSessionActorBindingContractTest {
                 new java.util.concurrent.CopyOnWriteArrayList<>();
         private boolean deferBoundPushAdmission;
         private boolean controlAvailable = true;
+        private boolean udpEnabled;
+
+        @Override
+        public boolean udpEnabled() {
+            return udpEnabled;
+        }
         private boolean observeCommand36DuringBoundAdmission;
         private final Set<String> nativePublished = ConcurrentHashMap.newKeySet();
         private CompletableFuture<Command36Observation> command36Observation;

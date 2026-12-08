@@ -856,11 +856,33 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 });
     }
 
+    /** Session–Actor binding §3 allocates each slot once per physical session. */
+    public static int udpBindingGeneration(int slot) {
+        return slot == 0 ? 0 : 1;
+    }
+
     private CompletionStage<Void> announceBound(ZLinkBoundActor actor) {
-        return submitActorControl(
-                ZLinkStreamActorControl.BOUND,
-                ZLinkStreamActorControl.bound(actor.actorSlot(), actor.actorId()),
-                true);
+        int slot = actor.actorSlot();
+        byte[] bound = ZLinkStreamActorControl.bound(slot, actor.actorId());
+        if (!stream.udpEnabled()) {
+            return submitActorControl(ZLinkStreamActorControl.BOUND, bound, true);
+        }
+        byte[] generation = ZLinkStreamActorControl.generation(slot, udpBindingGeneration(slot));
+        Message boundBody = Message.from(bound);
+        Message generationBody = Message.from(generation);
+        try {
+            return stream.admitActorBound(
+                            sessionRid, actorControl(ZLinkStreamActorControl.BOUND), boundBody,
+                            actorControl(ZLinkStreamActorControl.GENERATION), generationBody)
+                    .whenComplete((ignored, failure) -> {
+                        boundBody.close();
+                        generationBody.close();
+                    });
+        } catch (RuntimeException | Error failure) {
+            boundBody.close();
+            generationBody.close();
+            throw failure;
+        }
     }
 
     private void announceUnbound(ZLinkBoundActor actor) {
@@ -877,16 +899,19 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                         });
     }
 
-    private CompletionStage<Void> submitActorControl(
-            String name, byte[] payload, boolean synchronousAdmission) {
-        ZLinkStreamHeader header =
-                new ZLinkStreamHeader(
+    private static ZLinkStreamHeader actorControl(String name) {
+        return new ZLinkStreamHeader(
                         ZLinkStreamMessageKind.CONTROL,
                         ZLinkStreamCodec.RAW,
                         EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
                         Optional.empty(),
                         name,
                         Map.of());
+    }
+
+    private CompletionStage<Void> submitActorControl(
+            String name, byte[] payload, boolean synchronousAdmission) {
+        ZLinkStreamHeader header = actorControl(name);
         Message body = Message.from(payload);
         try {
             CompletionStage<Void> submission =

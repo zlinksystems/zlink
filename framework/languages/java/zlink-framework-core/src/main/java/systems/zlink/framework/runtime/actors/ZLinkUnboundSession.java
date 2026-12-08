@@ -53,6 +53,12 @@ final class ZLinkUnboundSession implements ZLinkBoundSession {
         }
 
         @Override
+        public ZLinkBoundSessionSendCall unreliable(int channel) {
+            ZLinkBoundSessionSendOptions.validateChannel(channel);
+            return this;
+        }
+
+        @Override
         public CompletionStage<Void> submit() {
             return CompletableFuture.failedFuture(failure(actorId));
         }

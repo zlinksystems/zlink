@@ -169,6 +169,7 @@ final class ConnectTokenFixture {
                                             case "admitSessionControl", "replyAsync" ->
                                                     CompletableFuture.completedFuture(null);
                                             case "publishBoundActor" -> null;
+                                            case "udpEnabled" -> false;
                                             case "boundActorBindingGeneration" -> 1L;
                                             case "requestBoundActor" ->
                                                     CompletableFuture.completedFuture(List.of());

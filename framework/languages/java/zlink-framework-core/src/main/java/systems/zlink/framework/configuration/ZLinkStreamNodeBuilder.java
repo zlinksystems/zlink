@@ -25,6 +25,9 @@ public interface ZLinkStreamNodeBuilder {
 
     ZLinkStreamNodeBuilder authenticationRetryDelay(Duration delay);
 
+    /** Adds the TLS or WSS listener used as the fallback for a UDP bind. */
+    ZLinkStreamNodeBuilder setFallbackEndpoint(String endpoint);
+
     ZLinkStreamNodeBuilder connectTokenVerification(ZLinkConnectTokenVerificationOptions options);
 
     ZLinkStreamNodeBuilder admissionQueueEnabled(boolean enabled);

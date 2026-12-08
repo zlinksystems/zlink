@@ -283,7 +283,13 @@ final class ZLinkStreamSessionContextState implements ZLinkSessionContext {
     }
 
     CompletionStage<Void> sendAsync(ZLinkStreamHeader header, List<Message> parts) {
-        return submitTransport(() -> stream.sendAsync(routingId, header, parts));
+        return sendAsync(header, parts, -1);
+    }
+
+    CompletionStage<Void> sendAsync(ZLinkStreamHeader header, List<Message> parts, int channel) {
+        return submitTransport(() -> channel < 0
+                ? stream.sendAsync(routingId, header, parts)
+                : stream.sendUnreliableAsync(routingId, header, parts, channel, 0));
     }
 
     CompletionStage<Void> replyAsync(ZLinkStreamHeader header, List<Message> parts) {

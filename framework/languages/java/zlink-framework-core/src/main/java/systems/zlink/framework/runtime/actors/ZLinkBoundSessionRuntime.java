@@ -218,6 +218,13 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
         }
 
         @Override
+        public ZLinkBoundSessionSendCall unreliable(int channel) {
+            return new SendCall(
+                    stream, sessionRid, actorId, actorRuntime, payload,
+                    options.withUnreliableChannel(channel), actorSlot, metadataPolicy, submitGate);
+        }
+
+        @Override
         public CompletionStage<Void> submit() {
             CompletionStage<Void> duplicate = ZLinkOneWayCalls.beginOneWay(submitGate);
             if (duplicate != null) {
@@ -237,7 +244,11 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
                 }
                 CompletionStage<Void> submission;
                 try {
-                    submission = stream.sendAsync(sessionRid, header, List.of(payloadPart));
+                    int channel = options.unreliableChannel();
+                    submission = channel < 0
+                            ? stream.sendAsync(sessionRid, header, List.of(payloadPart))
+                            : stream.sendUnreliableAsync(sessionRid, header, List.of(payloadPart),
+                                    channel, ZLinkSessionActorsRuntime.udpBindingGeneration(actorSlot));
                 } catch (RuntimeException failure) {
                     payloadPart.close();
                     return CompletableFuture.failedFuture(failure);

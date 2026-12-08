@@ -15,13 +15,26 @@ import systems.zlink.contracts.messaging.SendOperation;
 import systems.zlink.runtime.messaging.MessageOperations;
 import systems.zlink.runtime.framework.FrameworkStreamOperations;
 import systems.zlink.runtime.nativeapi.InternalAccess;
+import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import systems.zlink.contracts.errors.ConfigResult;
+import systems.zlink.contracts.errors.ZlinkConfigException;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
+import systems.zlink.runtime.nativeapi.Native;
+import systems.zlink.runtime.nativeapi.NativeRoutingIds;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletionStage;
 
 final class NativeStreamSocket extends NativeSocketBase implements StreamSocket {
+    private static final int UDP_PRIVATE_KEY = 0x3503;
+    private static final int UDP_PREVIOUS_PRIVATE_KEY = 0x3504;
+    private static final int UDP_PROTOCOL_ID = 0x3505;
+    private static final int UDP_PUBLIC_ADDRESS = 0x3507;
+    private static final int UDP_MESSAGE_INFO_BYTES = 12;
+
     static {
         FrameworkStreamOperations.register((socket, routingId, parts, timeout) ->
             ((NativeStreamSocket) socket).runtime().submitSend(
@@ -83,6 +96,93 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
                 parts -> runtime().submitSendBlocking(rid, parts)));
         return true;
     }
+    @Override
+    public void configureUdp(byte[] key, byte[] previousKey, long protocolId, String publicAddress) {
+        Objects.requireNonNull(key, "key");
+        Objects.requireNonNull(publicAddress, "publicAddress");
+        runtime().socketCore().reserveNativeCall();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment nativeKey = arena.allocateFrom(ValueLayout.JAVA_BYTE, key);
+            MemorySegment nativePreviousKey = previousKey == null
+                ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_BYTE, previousKey);
+            try {
+                setUdpOption(UDP_PRIVATE_KEY, nativeKey, nativeKey.byteSize());
+                setUdpOption(UDP_PREVIOUS_PRIVATE_KEY, nativePreviousKey, nativePreviousKey.byteSize());
+                MemorySegment protocol = arena.allocateFrom(ValueLayout.JAVA_LONG, protocolId);
+                setUdpOption(UDP_PROTOCOL_ID, protocol, protocol.byteSize());
+                MemorySegment address = arena.allocateFrom(publicAddress);
+                setUdpOption(UDP_PUBLIC_ADDRESS, address, address.byteSize() - 1);
+            } finally {
+                nativeKey.fill((byte) 0);
+                if (previousKey != null) nativePreviousKey.fill((byte) 0);
+            }
+        } finally {
+            runtime().socketCore().releaseNativeCall();
+        }
+    }
+
+    private void setUdpOption(int option, MemorySegment value, long size) {
+        int result = Native.setStreamOption(runtime().handle(), option, value, size);
+        if (result != ConfigResult.OK.value()) {
+            throw new ZlinkConfigException(ConfigResult.fromValue(result), Native.errno());
+        }
+    }
+
+    @Override
+    public boolean sendUnreliable(
+            RoutingId rid, int channel, int bindingGeneration, byte[] header, byte[] payload) {
+        Objects.requireNonNull(rid, "rid");
+        Objects.requireNonNull(header, "header");
+        Objects.requireNonNull(payload, "payload");
+        if (channel < 0 || channel > 255 || bindingGeneration < 0 || bindingGeneration > 65535
+                || header.length > 65535) {
+            throw new IllegalArgumentException("Invalid unreliable STREAM packet fields");
+        }
+        runtime().socketCore().reserveNativeCall();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment body = arena.allocate((long) header.length + payload.length);
+            MemorySegment.copy(MemorySegment.ofArray(header), 0, body, 0, header.length);
+            MemorySegment.copy(MemorySegment.ofArray(payload), 0, body, header.length, payload.length);
+            int result = Native.streamSendUnreliable(
+                runtime().handle(), NativeRoutingIds.allocate(arena, rid), (byte) channel,
+                (short) bindingGeneration, (short) header.length, body, body.byteSize());
+            if (result == SubmitResult.NOT_SUPPORTED.value()) return false;
+            if (result != SubmitResult.OK.value()) {
+                ZlinkSubmitException failure =
+                    new ZlinkSubmitException(SubmitResult.fromValue(result), Native.errno());
+                if (failure.getResult() == SubmitResult.INVALID_ARGUMENT
+                        && failure.getNativeErrno() == systems.zlink.internal.NativeErrorCodes.EMSGSIZE) {
+                    throw new IllegalArgumentException("Unreliable STREAM body exceeds 890 bytes", failure);
+                }
+                throw failure;
+            }
+            return true;
+        } finally {
+            runtime().socketCore().releaseNativeCall();
+        }
+    }
+
+    @Override
+    public UdpMessageInfo udpMessageInfo(Message header) {
+        Objects.requireNonNull(header, "header");
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment info = arena.allocate(UDP_MESSAGE_INFO_BYTES, ValueLayout.JAVA_INT.byteAlignment());
+            info.fill((byte) 0);
+            info.set(ValueLayout.JAVA_INT, 0, UDP_MESSAGE_INFO_BYTES);
+            int result = Native.streamGetUdpMessageInfo(InternalAccess.messageNativeHandle(header), info);
+            if (result != ConfigResult.OK.value()) {
+                throw new ZlinkConfigException(ConfigResult.fromValue(result), Native.errno());
+            }
+            return new UdpMessageInfo(
+                Integer.toUnsignedLong(info.get(ValueLayout.JAVA_INT, 4)),
+                Short.toUnsignedInt(info.get(ValueLayout.JAVA_SHORT, 8)),
+                Byte.toUnsignedInt(info.get(ValueLayout.JAVA_BYTE, 10)),
+                info.get(ValueLayout.JAVA_BYTE, 11) != 0);
+        }
+    }
+
+    /** Receives into caller-provided storage. */
+    @Override
     public boolean recvPacket(StreamPacket result, RecvFlags flags) {
         MemorySegment handle = runtime().handle();
         Objects.requireNonNull(result, "result");

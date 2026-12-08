@@ -58,6 +58,7 @@ final class ZLinkStreamSessionClient implements ZLinkSessionClient {
                 codec,
                 compressionCodec,
                 flow,
+                -1,
                 new AtomicBoolean());
     }
 
@@ -87,6 +88,7 @@ record ZLinkStreamSessionSendCall(
         ZLinkStreamCodec codec,
         ZLinkStreamCompressionCodec compressionCodec,
         ZLinkMessageFlowTracer flow,
+        int unreliableChannel,
         AtomicBoolean submitGate)
         implements ZLinkSessionSendCall {
     ZLinkStreamSessionSendCall(
@@ -106,6 +108,7 @@ record ZLinkStreamSessionSendCall(
                 codec,
                 compressionCodec,
                 null,
+                -1,
                 new AtomicBoolean());
     }
 
@@ -122,6 +125,7 @@ record ZLinkStreamSessionSendCall(
                 codec,
                 compressionCodec,
                 flow,
+                unreliableChannel,
                 submitGate);
     }
 
@@ -138,6 +142,7 @@ record ZLinkStreamSessionSendCall(
                 codec,
                 compressionCodec,
                 flow,
+                unreliableChannel,
                 submitGate);
     }
 
@@ -152,7 +157,18 @@ record ZLinkStreamSessionSendCall(
                 codec,
                 compressionCodec,
                 flow,
+                unreliableChannel,
                 submitGate);
+    }
+
+    @Override
+    public ZLinkSessionSendCall unreliable(int channel) {
+        if (channel < 0 || channel > 255) {
+            throw new IllegalArgumentException("Unreliable channel must be in [0, 255]");
+        }
+        return new ZLinkStreamSessionSendCall(
+                context, payload, packetName, metadata, compressed, codec, compressionCodec,
+                flow, channel, submitGate);
     }
 
     @Override
@@ -186,7 +202,7 @@ record ZLinkStreamSessionSendCall(
             }
             CompletionStage<Void> result;
             try {
-                result = context.sendAsync(header, parts);
+                result = context.sendAsync(header, parts, unreliableChannel);
                 result.whenComplete(
                         (ignored, failure) ->
                                 ZLinkStreamSessionCallResources.close(parts, payload));

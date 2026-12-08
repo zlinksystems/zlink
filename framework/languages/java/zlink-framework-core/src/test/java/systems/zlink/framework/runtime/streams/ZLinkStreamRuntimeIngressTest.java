@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.streams;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
@@ -195,6 +196,90 @@ final class ZLinkStreamRuntimeIngressTest {
         assertNotSame(binarySession.context, reconnected.context);
         assertEquals(List.of("text", "surviving"), textSession.packetNames);
         assertEquals(List.of("reconnected"), reconnected.packetNames);
+    }
+
+    @Test
+    void udpStartupConfiguresTokenOptionsBeforeBindingBothEndpoints() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(
+                System.getenv("ZLINK_UDP_NATIVE_DIR") != null,
+                "Set ZLINK_UDP_NATIVE_DIR to the directory with the Core UDP issuer");
+        String udp = "udp://127.0.0.1:0";
+        String udpBound = "udp://" + ConnectTokenFixture.SPOT;
+        String fallback = "tls://127.0.0.1:40002";
+        byte[] key = ConnectTokenFixture.key((byte) 10);
+        byte[] previous = ConnectTokenFixture.key((byte) 11);
+        var tokens = ConnectTokenFixture.options(key, previous, ConnectTokenFixture.SPOT);
+        var callOrder = new ArrayList<String>();
+        var transferred = new ArrayList<byte[]>();
+        var stream = new FakeStream() {
+            @Override
+            public void configureUdp(byte[] current, byte[] previousKey, long protocol, String address) {
+                assertArrayEquals(key, current);
+                assertArrayEquals(previous, previousKey);
+                assertEquals(ConnectTokenFixture.PROTOCOL, protocol);
+                assertEquals(ConnectTokenFixture.SPOT, address);
+                transferred.add(current);
+                transferred.add(previousKey);
+                callOrder.add("configureUdp");
+            }
+
+            @Override
+            public void bind(String endpoint) {
+                callOrder.add(endpoint);
+            }
+
+            @Override
+            public String lastEndpoint() {
+                return callOrder.getLast().equals(udp) ? udpBound : fallback;
+            }
+        };
+        var options = new DefaultZLinkFrameworkOptions();
+        options.addStreamNode("stream")
+                .bind(udp)
+                .setFallbackEndpoint(fallback)
+                .registerSession(TestSession.class)
+                .authenticationPacketName("Login")
+                .connectTokenVerification(tokens);
+        options.validate();
+        var registration = options.registration();
+        var runtime = start(stream, registration);
+        runtimes.add(runtime);
+
+        assertEquals(List.of("configureUdp", udp, fallback), callOrder);
+        assertEquals(udpBound, runtime.boundListenerEndpoint(registration.streamNodes().getFirst()));
+        for (byte[] copy : transferred) {
+            assertArrayEquals(new byte[32], copy);
+        }
+        assertArrayEquals(key, tokens.key());
+        assertArrayEquals(previous, tokens.previousKey());
+    }
+
+    @Test
+    void unreliableReceiveDropsMismatchedGenerationAndUnknownSlotAndKeepsTheSession()
+            throws Exception {
+        var stream = new FakeStream();
+        try (var metrics =
+                systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe.install()) {
+            var runtime = start(stream, 0);
+            runtimes.add(runtime);
+            stream.enqueue(PEER_A, frame("initial", "{}"));
+            var session = TestSession.connected.get(5, TimeUnit.SECONDS);
+            var completed = new AtomicInteger();
+            stream.enqueuePacket(PEER_A, frame("stale-session", "{}"), completed,
+                    new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(1, 1, 2, true));
+            var slotted = new ZLinkStreamHeader(
+                    ZLinkStreamMessageKind.SEND, ZLinkStreamCodec.JSON, null, Optional.empty(),
+                    "unknown-slot", Map.of()).withActorSlot(1);
+            stream.enqueuePacket(PEER_A,
+                    ZLinkStreamFrameCodec.encode(slotted, new byte[] {'{', '}'}), completed,
+                    new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(2, 1, 2, true));
+            stream.enqueuePacket(PEER_A, frame("unreliable", "{}"), completed,
+                    new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(3, 0, 2, true));
+            awaitCondition(() -> completed.get() == 3, "UDP records were not released");
+            assertEquals(List.of("initial", "unreliable"), session.packetNames);
+            assertFalse(session.transportClosed.isDone());
+            assertEquals(2, metrics.count("zlink.stream.unreliable.dropped"));
+        }
     }
 
     @Test
@@ -4347,6 +4432,12 @@ final class ZLinkStreamRuntimeIngressTest {
         }
 
         private void enqueuePacket(RoutingId routingId, byte[] bytes, AtomicInteger ownerCloses) {
+            enqueuePacket(routingId, bytes, ownerCloses, null);
+        }
+
+        private void enqueuePacket(
+                RoutingId routingId, byte[] bytes, AtomicInteger ownerCloses,
+                systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo udpInfo) {
             ByteBuffer encoded = ByteBuffer.wrap(bytes);
             int headerSize =
                     bytes.length >= 6 ? Short.toUnsignedInt(encoded.getShort()) : bytes.length;
@@ -4377,7 +4468,8 @@ final class ZLinkStreamRuntimeIngressTest {
                                 if (ownerCloses != null) {
                                     ownerCloses.incrementAndGet();
                                 }
-                            }));
+                            },
+                            udpInfo));
         }
 
         private void blockFirstReceive() {

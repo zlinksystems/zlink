@@ -582,8 +582,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                 options, streamNode.name(), Clock.systemUTC(), flow);
             }
             ZLinkBackendStreamSocket stream = streamAdapter.createStreamSocket(context, meshNode);
-            receiveLoops.put(
-                    streamNode.name(), new StreamReceiveLoop(streamNode, stream, verification));
+            StreamReceiveLoop receiveLoop = new StreamReceiveLoop(streamNode, stream, verification);
+            receiveLoops.put(streamNode.name(), receiveLoop);
             if (streamNode.tlsServer() != null) {
                 stream.setTlsServer(
                         streamNode.tlsServer().certificatePath(),
@@ -602,8 +602,25 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                     (routingId, event, nativeCode, message) ->
                             reportTransportError(
                                     streamNode, routingId, event, nativeCode, message));
+            if (streamNode.bindsUdp()) {
+                byte[] key = options.key();
+                byte[] previousKey = options.previousKey();
+                try {
+                    stream.configureUdp(
+                            key, previousKey, options.protocolId().orElseThrow(), options.spotAddress());
+                } finally {
+                    java.util.Arrays.fill(key, (byte) 0);
+                    if (previousKey != null) java.util.Arrays.fill(previousKey, (byte) 0);
+                }
+            }
             for (String bindEndpoint : streamNode.bindEndpoints()) {
                 stream.bind(bindEndpoint);
+            }
+            if (streamNode.fallbackEndpoint() != null) {
+                receiveLoop.boundEndpoint = stream.lastEndpoint();
+                if (!streamNode.bindEndpoints().contains(streamNode.fallbackEndpoint())) {
+                    stream.bind(streamNode.fallbackEndpoint());
+                }
             }
             stream.startSessionService();
         }
@@ -750,7 +767,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     /** Returns the advertised endpoint of a bound STREAM listener, or null when it has none. */
     public String boundListenerEndpoint(StreamNodeRegistration registration) {
         StreamReceiveLoop reader = receiveLoops.get(registration.name());
-        String actual = reader == null ? null : reader.stream.lastEndpoint();
+        String actual = reader == null ? null
+                : reader.boundEndpoint != null ? reader.boundEndpoint : reader.stream.lastEndpoint();
         if (actual == null || actual.isBlank()) {
             actual = registration.bindEndpoint();
         }
@@ -1366,6 +1384,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         private final StreamNodeRegistration streamNode;
         private final ZLinkBackendStreamSocket stream;
         private final ZLinkStreamConnectTokenVerification connectTokenVerification;
+        private String boundEndpoint;
         private volatile boolean closed;
         private volatile boolean livenessWakePending;
         private final java.util.concurrent.atomic.AtomicReference<
@@ -1587,6 +1606,11 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             try {
                 ZLinkStreamHeader header =
                         ZLinkStreamHeaderCodec.decodeOrPlain(received.header().toByteArray());
+                var info = received.udpMessageInfo();
+                if (info != null && info.unreliable()
+                        && rejectUnreliablePacket(routingId, header, info.bindingGeneration())) {
+                    return false;
+                }
                 long maxMessageSize = streamNode.socketConfig().maxMessageSize();
                 if (maxMessageSize > 0 && messageBytes > maxMessageSize) {
                     throw new ZLinkStreamMessageTooLargeException(
@@ -1605,6 +1629,26 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                 isolatePeer(routingId, failure);
                 return false;
             }
+        }
+
+        private boolean rejectUnreliablePacket(
+                RoutingId routingId, ZLinkStreamHeader header, int generation) {
+            if (header.kind() != ZLinkStreamMessageKind.SEND) {
+                return true;
+            }
+            int slot = header.actorSlot().orElse(0);
+            boolean stale = generation != ZLinkSessionActorsRuntime.udpBindingGeneration(slot)
+                    || (slot != 0 && !inStateLane(() -> {
+                        SessionState state = findSessionState(streamNode.name(), routingId);
+                        return state != null && state.actorRuntime() != null
+                                && state.actorRuntime().findBySlot(slot).isPresent();
+                    }));
+            if (stale) {
+                ZLinkRuntimeMetrics.increment(
+                        "zlink.stream.unreliable.dropped",
+                        Map.of(ZLinkRuntimeMetrics.Tag.REASON.wire(), "stale_binding"));
+            }
+            return stale;
         }
 
         private void isolatePeer(RoutingId routingId, Throwable failure) {
@@ -2108,7 +2152,8 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
             return;
         }
         if (ZLinkStreamActorControl.BOUND.equals(packetName)
-                || ZLinkStreamActorControl.UNBOUND.equals(packetName)) {
+                || ZLinkStreamActorControl.UNBOUND.equals(packetName)
+                || ZLinkStreamActorControl.GENERATION.equals(packetName)) {
             throw new IllegalArgumentException(
                     "unexpected STREAM actor control packet: " + packetName);
         }

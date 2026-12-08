@@ -42,6 +42,75 @@ import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkJavaStreamSocketAsyncTerminalTest {
     @Test
+    void unreliableOnMixedListenerLowersOnlyUnsupportedTransport() throws Exception {
+        var unreliableSubmissions = new AtomicInteger();
+        var reliableSubmissions = new AtomicInteger();
+        var result = new AtomicReference<SubmitResult>(SubmitResult.NOT_SUPPORTED);
+        var routingId = RoutingId.from("peer");
+        try (var context = Zlink.createContext();
+                var nativeSocket = context.createStreamSocket();
+                var payload = Message.from("payload")) {
+            Class<systems.zlink.contracts.sockets.StreamSocket> type =
+                    systems.zlink.contracts.sockets.StreamSocket.class;
+            var socket = type.cast(java.lang.reflect.Proxy.newProxyInstance(
+                    type.getClassLoader(), new Class<?>[] {type},
+                    (proxy, method, args) -> {
+                        switch (method.getName()) {
+                            case "configureUdp" -> {
+                                return null;
+                            }
+                            case "sendUnreliable" -> {
+                                unreliableSubmissions.incrementAndGet();
+                                assertEquals(routingId, args[0]);
+                                assertEquals(255, args[1]);
+                                assertEquals(1, args[2]);
+                                byte[] header = (byte[]) args[3];
+                                assertEquals(7, ZLinkStreamHeaderCodec.decodeOrPlain(header)
+                                        .actorSlot().orElseThrow());
+                                if (result.get() == SubmitResult.NOT_SUPPORTED) return false;
+                                if (result.get() == SubmitResult.OK) return true;
+                                throw new ZlinkSubmitException(result.get());
+                            }
+                            default -> {
+                                try {
+                                    return method.invoke(nativeSocket, args);
+                                } catch (java.lang.reflect.InvocationTargetException failure) {
+                                    throw failure.getCause();
+                                }
+                            }
+                        }
+                    }));
+            try (var stream = new ZLinkJavaStreamSocket(
+                    socket, new ZLinkStateLane(), (unused, rid, parts, timeout) -> {
+                        reliableSubmissions.incrementAndGet();
+                        var frame = systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec
+                                .tryDecode(parts.getFirst().toByteArray()).orElseThrow();
+                        assertEquals(7, ZLinkStreamHeaderCodec.decodeOrPlain(frame.header())
+                                .actorSlot().orElseThrow());
+                        return CompletableFuture.completedFuture(null);
+                    })) {
+                stream.configureUdp(new byte[32], null, 1, "127.0.0.1:54321");
+                var header = new ZLinkStreamHeader(ZLinkStreamMessageKind.SEND, ZLinkStreamCodec.RAW,
+                        null, Optional.empty(), "Push", Map.of()).withActorSlot(7);
+                stream.sendUnreliableAsync(routingId, header, List.of(payload), 255, 1)
+                        .toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertEquals(1, reliableSubmissions.get());
+                result.set(SubmitResult.OK);
+                stream.sendUnreliableAsync(routingId, header, List.of(payload), 255, 1)
+                        .toCompletableFuture().get(5, TimeUnit.SECONDS);
+                result.set(SubmitResult.NOT_CONNECTED);
+                var failed = stream.sendUnreliableAsync(routingId, header, List.of(payload), 255, 1);
+                var failure = assertThrows(ExecutionException.class,
+                        () -> failed.toCompletableFuture().get(5, TimeUnit.SECONDS));
+                assertEquals(SubmitResult.NOT_CONNECTED, ((ZlinkSubmitException) failure.getCause())
+                        .getResult());
+                assertEquals(3, unreliableSubmissions.get());
+                assertEquals(1, reliableSubmissions.get());
+            }
+        }
+    }
+
+    @Test
     void idleReceiveAndSubmitDoNotPostSocketOwnerTasks() throws Exception {
         AtomicInteger postedTasks = new AtomicInteger();
         try (var context = Zlink.createContext();

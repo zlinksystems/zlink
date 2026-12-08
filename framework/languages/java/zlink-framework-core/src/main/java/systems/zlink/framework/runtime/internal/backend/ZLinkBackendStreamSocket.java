@@ -23,6 +23,21 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
 
     void setMaxMessageSize(long value);
 
+    default void configureUdp(byte[] key, byte[] previousKey, long protocolId, String publicAddress) {
+        throw new UnsupportedOperationException("Backend does not support UDP STREAM");
+    }
+
+    default boolean udpEnabled() {
+        return false;
+    }
+
+    /** Completes after the physical submit, lowering non-UDP sends to the normal Send path. */
+    default CompletionStage<Void> sendUnreliableAsync(
+            RoutingId rid, ZLinkStreamHeader header, List<Message> parts,
+            int channel, int bindingGeneration) {
+        return sendAsync(rid, header, parts);
+    }
+
     /** Waits for a complete record or an explicit notification to the reader. */
     default boolean waitForReceive() {
         return waitForReadable(Duration.ofMillis(250));
@@ -135,6 +150,13 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
             return systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls.adaptOneWay(
                     CompletableFuture.failedFuture(failure), true);
         }
+    }
+
+    default CompletionStage<Void> admitActorBound(
+            RoutingId rid, ZLinkStreamHeader bound, Message boundPayload,
+            ZLinkStreamHeader generation, Message generationPayload) {
+        return admitSessionControl(rid, bound, List.of(boundPayload))
+                .thenCompose(ignored -> admitSessionControl(rid, generation, List.of(generationPayload)));
     }
 
     /** Admits an ordered Session control synchronously and returns its physical terminal. */

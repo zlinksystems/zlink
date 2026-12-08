@@ -30,6 +30,7 @@ public final class StreamNodeRegistration {
     private Integer admissionGlobalLimit;
     private Duration authenticationRetryDelay = Duration.ofMillis(500);
     private final List<String> bindEndpoints = new ArrayList<>();
+    private String fallbackEndpoint;
     private String advertiseHost;
     private TlsServerRegistration tlsServer;
     private Class<? extends ZLinkSession> sessionType;
@@ -212,6 +213,18 @@ public final class StreamNodeRegistration {
         return List.copyOf(bindEndpoints);
     }
 
+    String fallbackEndpoint() {
+        return fallbackEndpoint;
+    }
+
+    void setFallbackEndpoint(String endpoint) {
+        fallbackEndpoint = Objects.requireNonNull(endpoint, "endpoint");
+    }
+
+    boolean bindsUdp() {
+        return bindEndpoints.stream().anyMatch(endpoint -> endpoint.startsWith("udp://"));
+    }
+
     public Class<? extends ZLinkSession> sessionType() {
         return sessionType;
     }
@@ -317,6 +330,7 @@ public final class StreamNodeRegistration {
 
     public void validate(List<MeshNodeRegistration> meshNodes) {
         validateConnectTokenVerification();
+        validateUdp();
         if (bindEndpoints.isEmpty()) {
             throw new ZLinkConfigurationException("stream node bind endpoint is required: " + name);
         }
@@ -326,6 +340,44 @@ public final class StreamNodeRegistration {
         if (actorDispatchEnabled && meshNodes.isEmpty()) {
             throw new ZLinkConfigurationException(
                     "stream actor dispatch requires a configured RouteMesh: " + name);
+        }
+    }
+
+    private void validateUdp() {
+        if (!bindsUdp()) {
+            if (fallbackEndpoint != null) {
+                throw new ZLinkConfigurationException("STREAM fallback requires a UDP bind: " + name);
+            }
+            return;
+        }
+        for (String endpoint : bindEndpoints) {
+            if (endpoint.startsWith("udp://")
+                    && !validEndpoint(endpoint, 0, true)) {
+                throw new ZLinkConfigurationException("STREAM UDP bind requires a host and port: " + name);
+            }
+        }
+        if (fallbackEndpoint == null
+                || !(fallbackEndpoint.startsWith("tls://") || fallbackEndpoint.startsWith("wss://"))
+                || !validEndpoint(fallbackEndpoint, 1, false)) {
+            throw new ZLinkConfigurationException("STREAM UDP requires a TLS or WSS fallback: " + name);
+        }
+        if (connectTokenVerification == null || !connectTokenVerification.enabled()) {
+            throw new ZLinkConfigurationException("STREAM UDP requires connect token verification: " + name);
+        }
+    }
+
+    private static boolean validEndpoint(String endpoint, int minimumPort, boolean addressOnly) {
+        try {
+            String address = addressOnly && endpoint.startsWith("udp://*:")
+                    ? "udp://0.0.0.0:" + endpoint.substring("udp://*:".length()) : endpoint;
+            var uri = java.net.URI.create(address);
+            return uri.getHost() != null
+                    && uri.getPort() >= minimumPort && uri.getPort() <= 65535
+                    && uri.getRawUserInfo() == null && uri.getRawQuery() == null
+                    && uri.getRawFragment() == null
+                    && (!addressOnly || uri.getRawPath().isEmpty());
+        } catch (IllegalArgumentException invalid) {
+            return false;
         }
     }
 
