@@ -29,10 +29,11 @@ class udp_stream_peer_t
         return 0;
     }
 
-    void send_pending (const zlink_udp::ChannelLayer::Sender &send_)
+    template <typename SendPacket>
+    size_t send_from_pending (SendPacket send_)
     {
         std::lock_guard<std::mutex> guard (_mutex);
-        _outgoing.SendPending (send_);
+        return _outgoing.SendFromPending (send_);
     }
 
     void close ()

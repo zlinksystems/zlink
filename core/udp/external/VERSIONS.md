@@ -50,15 +50,16 @@ are removed. The upstream `LICENCE` remains.
 
 Approved by the CEO on 2026-12-08 (zlink-systems/zlink#6533 scope 5; zlink-docs
  §5.2 exception). The reason is
-connect-token key rotation (same spec §3.1): upstream netcode accepts one server
+connect-token key rotation (same spec §3.1). Upstream netcode accepts one server
 private key, so tokens issued with the previous key during a rotation would be
-rejected. Reapply and retest this patch whenever the upstream tag changes.
+rejected. The packet-generation entry point lets Core retain snapshots until a
+packet contains them. Reapply and retest the patch whenever the upstream tag
+changes.
 
 | File | Function or type | Change |
 |---|---|---|
-| ,  | ,  | Optional , a token-rejected callback, and an authenticated-issuance check flag. |
-|  |  (now a wrapper of ) | Decrypt the private connect token with the current key, then the previous key; zero the scratch copy on failure. |
-|  | , ,  | Reject tokens whose authenticated issue time (user data bytes 0-7) is before the server start, after the expiry, or in the future; report rejections; wipe the previous key on destroy. |
-| , ,  |  start with token validation,  | Pass the keys and the rejection callback through to netcode. |
-| ,  |  | Optionally discard unreliable messages left over after packet generation (latest-only channel, spec §3.3). |
-
+| `netcode/netcode.h`, `netcode/netcode.c` | `netcode_server_config_t` | Add the previous key, token-rejected callback, and authenticated-issuance validation settings. |
+| `netcode/netcode.c` | `netcode_read_packet` | Retry private-token decryption with the previous key and clear the scratch copy on failure. |
+| `netcode/netcode.c` | Server request processing and teardown | Validate the authenticated issue time, report token rejections, and erase the previous key on destroy. |
+| `include/yojimbo_config.h`, `include/yojimbo_server.h`, `source/yojimbo_server.cpp` | `ClientServerConfig`, `Server::StartWithTokenValidation` | Pass the token policy, keys, and rejection callback to netcode. |
+| `include/yojimbo_channel.h`, `include/yojimbo_unreliable_unordered_channel.h`, `source/yojimbo_unreliable_unordered_channel.cpp`, `include/yojimbo_connection.h`, `source/yojimbo_connection.cpp`, `include/yojimbo_server.h`, `source/yojimbo_server.cpp` | `Connection::GeneratePacket`, `Server::SendPacket` | Accept a temporary source for one unreliable channel and return the serialized message count. |

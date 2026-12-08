@@ -11,6 +11,7 @@
 #include "sockets/common/socket_base.hpp"
 #include "utils/ip_resolver.hpp"
 #include "protocol/wire.hpp"
+#include "yojimbo_channel.h"
 
 #include <boost/asio/ip/v6_only.hpp>
 #include <chrono>
@@ -147,17 +148,40 @@ class udp_stream_engine_t final : public i_engine
         receive_unreliable ();
         _session->flush ();
         send_reliable ();
-        auto &server = *_listener._server;
-        _peer->send_pending ([&] (const std::vector<uint8_t> &wire_) {
-            if (server.CanSendMessage (_index, 1)) {
-                auto *message = zlink_udp::CreatePayload (
-                  server, _index, 1, wire_.data (), wire_.size ());
-                if (message)
-                    server.SendMessage (_index, 1, message);
-            }
-        });
         if (_pipe_drained && !has_pending_output () && _session->is_termination_drain_pending ())
             _session->finish_termination (false, _pipe_drained);
+    }
+
+    void send_packets ()
+    {
+        auto &server = *_listener._server;
+        // Reserve one of the two packets for channel 1 when a snapshot is queued.
+        // Channel 0 keeps its full fragment budget in the other packet.
+        const size_t serialized = _peer->send_from_pending ([&] (auto next_) {
+            bool allocation_failed = false;
+            std::vector<uint8_t> wire;
+            yojimbo::UnreliablePacketSource source{1, [&] () -> yojimbo::Message * {
+                if (!server.CanSendMessage (_index, 1))
+                    return nullptr;
+                try {
+                    if (!next_ (wire))
+                        return nullptr;
+                    if (auto *message = zlink_udp::CreatePayload (
+                          server, _index, 1, wire.data (), wire.size ()))
+                        return message;
+                } catch (const std::bad_alloc &) {
+                    // Finish packing the messages whose ownership already transferred.
+                }
+                allocation_failed = true;
+                return nullptr;
+            }};
+            server.SendPacket (_index, &source);
+            if (allocation_failed)
+                throw std::bad_alloc ();
+            return static_cast<size_t> (source.serializedMessages);
+        });
+        for (int round = serialized != 0 ? 1 : 0; round < zlink_udp::MaxSendRoundsPerTick; ++round)
+            server.SendPacket (_index);
     }
 
   private:
@@ -364,7 +388,6 @@ int asio_udp_listener_t::set_local_address (const char *address_)
     _endpoint = uri (local);
     auto transport_config = zlink_udp::Config (config.protocol_id);
     transport_config.maxConnectTokenLifetime = 60;
-    transport_config.channel[1].discardUnsentMessages = true;
     _server.reset (new yojimbo::Server (
       _allocator, config.private_key, advertised, transport_config, _adapter,
       zlink_udp::Now ()));
@@ -459,7 +482,9 @@ void asio_udp_listener_t::tick ()
     for (auto *peer : _peers)
         if (peer)
             peer->pump ();
-    zlink_udp::SendPacketsForTick (*_server);
+    for (auto *peer : _peers)
+        if (peer)
+            peer->send_packets ();
 }
 
 void asio_udp_listener_t::send_datagram (const yojimbo::Address &to_,

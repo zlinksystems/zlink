@@ -68,6 +68,7 @@ public:
 
     size_t SendPending(const Sender &send) {
         size_t sent = 0;
+        std::vector<uint8_t> wire;
         for (auto it = pending_.begin(); it != pending_.end();) {
             auto &slot = it->second;
             if (lifetime_ms_ && clock_() - slot.queued_at > lifetime_ms_) {
@@ -75,18 +76,38 @@ public:
                 it = pending_.erase(it);
                 continue;
             }
-            std::vector<uint8_t> wire(PrefixBytes + slot.body.size());
-            wire[0] = 1;
-            wire[1] = it->first;
-            Put32(wire.data() + 2, slot.sequence);
-            Put16(wire.data() + 6, slot.binding_generation);
-            Put16(wire.data() + 8, slot.header_length);
-            std::copy(slot.body.begin(), slot.body.end(), wire.begin() + PrefixBytes);
+            Encode(it->first, slot, wire);
             send(wire);
             ++sent;
             it = pending_.erase(it);
         }
         return sent;
+    }
+
+    // Commit only the prefix the packet builder serialized.
+    template <typename SendPacket>
+    size_t SendFromPending(SendPacket send_packet) {
+        if (pending_.empty()) return 0;
+        auto first = pending_.lower_bound(next_send_channel_);
+        if (first == pending_.end()) first = pending_.begin();
+
+        auto candidate = first;
+        size_t remaining = pending_.size();
+        const size_t serialized = send_packet([&](std::vector<uint8_t> &wire) {
+            if (remaining == 0) return false;
+            Encode(candidate->first, candidate->second, wire);
+            if (++candidate == pending_.end()) candidate = pending_.begin();
+            --remaining;
+            return true;
+        });
+
+        auto sent = first;
+        for (size_t count = 0; count < serialized; ++count) {
+            next_send_channel_ = static_cast<uint8_t>(sent->first + 1);
+            sent = pending_.erase(sent);
+            if (sent == pending_.end()) sent = pending_.begin();
+        }
+        return serialized;
     }
 
     bool ReceiveUnreliable(const uint8_t *wire, size_t size,
@@ -147,6 +168,15 @@ private:
         uint16_t header_length = 0;
         std::vector<uint8_t> body;
     };
+    static void Encode(uint8_t channel, const Pending &slot, std::vector<uint8_t> &wire) {
+        wire.resize(PrefixBytes + slot.body.size());
+        wire[0] = 1;
+        wire[1] = channel;
+        Put32(wire.data() + 2, slot.sequence);
+        Put16(wire.data() + 6, slot.binding_generation);
+        Put16(wire.data() + 8, slot.header_length);
+        std::copy(slot.body.begin(), slot.body.end(), wire.begin() + PrefixBytes);
+    }
     static void Put16(uint8_t *p, uint16_t v) { p[0] = uint8_t(v >> 8); p[1] = uint8_t(v); }
     static void Put32(uint8_t *p, uint32_t v) {
         p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16); p[2] = uint8_t(v >> 8); p[3] = uint8_t(v);
@@ -161,5 +191,6 @@ private:
     std::map<uint8_t, uint32_t> next_sequence_;
     std::map<uint8_t, uint32_t> received_sequence_;
     ChannelMetrics metrics_;
+    uint8_t next_send_channel_ = 0;
 };
 }

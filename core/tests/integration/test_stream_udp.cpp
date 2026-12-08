@@ -416,6 +416,48 @@ void test_token_reject_and_replay ()
     fixture.event (client.get (), ZLINK_EVENT_HANDSHAKE_FAILED_AUTH);
 }
 
+void test_unreliable_packet_overflow_is_deferred ()
+{
+    fixture_t fixture;
+    auto client = connect (1, fixture.token (1, current_key));
+    const auto ready = fixture.event (client.get (), ZLINK_EVENT_CONNECTION_READY);
+    fixture.await_client_connected (client.get ());
+
+    constexpr size_t channels = 32;
+    std::vector<uint8_t> snapshot (fixture.max_unreliable, 0);
+    for (size_t channel = 0; channel < channels; ++channel) {
+        snapshot.front () = static_cast<uint8_t> (channel);
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_stream_send_unreliable (
+          fixture.stream, &ready.routing_id, snapshot.front (), 0, 1,
+          snapshot.data (), snapshot.size ()));
+    }
+    const auto reliable = make_frame (12000, 0x42);
+    send_reliable (fixture, ready.routing_id, reliable);
+
+    std::array<bool, channels> received{};
+    size_t snapshots = 0;
+    bool reliable_received = false;
+    fixture.while_until (client.get (), [&] {
+        zlink_udp_event event;
+        while (zlink_udp_client_poll (client.get (), &event, 1)) {
+            if (event.type == ZLINK_UDP_MESSAGE && event.channel == 1) {
+                TEST_ASSERT_EQUAL_UINT (snapshot.size (), event.len);
+                const uint8_t channel = event.data[0];
+                TEST_ASSERT_LESS_THAN_UINT (channels, channel);
+                TEST_ASSERT_FALSE (received[channel]);
+                received[channel] = true;
+                ++snapshots;
+            } else if (event.type == ZLINK_UDP_MESSAGE) {
+                TEST_ASSERT_EQUAL_UINT (reliable.size (), event.len);
+                TEST_ASSERT_EQUAL_MEMORY (reliable.data (), event.data, event.len);
+                reliable_received = true;
+            }
+            zlink_udp_event_release (&event);
+        }
+        return snapshots == channels && reliable_received;
+    });
+}
+
 void test_unreliable_loss_does_not_block_reliable ()
 {
     loss_link_t loss;
@@ -534,6 +576,7 @@ int main ()
     RUN_TEST (test_token_reject_and_replay);
     RUN_TEST (test_unbind_closes_peer_and_releases_port);
     RUN_TEST (test_unreliable_channels);
+    RUN_TEST (test_unreliable_packet_overflow_is_deferred);
     RUN_TEST (test_unreliable_loss_does_not_block_reliable);
     RUN_TEST (test_reliable_frames_under_five_percent_loss);
     return UNITY_END ();
