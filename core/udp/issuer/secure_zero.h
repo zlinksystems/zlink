@@ -15,7 +15,7 @@ static inline void zlink_udp_secure_zero(void *buffer, size_t size)
 #elif defined(ZLINK_UDP_HAVE_EXPLICIT_BZERO)
     explicit_bzero(buffer, size);
 #else
-    volatile unsigned char *bytes = buffer;
+    volatile unsigned char *bytes = (volatile unsigned char *) buffer;
     while (size != 0) {
         *bytes++ = 0;
         --size;

@@ -59,7 +59,7 @@ changes.
 | File | Function or type | Change |
 |---|---|---|
 | `netcode/netcode.h`, `netcode/netcode.c` | `netcode_server_config_t` | Add the previous key, token-rejected callback, and authenticated-issuance validation settings. |
-| `netcode/netcode.c` | `netcode_read_packet` | Retry private-token decryption with the previous key and clear the scratch copy on failure. |
-| `netcode/netcode.c` | Server request processing and teardown | Validate the authenticated issue time, report token rejections, and erase the previous key on destroy. |
-| `include/yojimbo_config.h`, `include/yojimbo_server.h`, `source/yojimbo_server.cpp` | `ClientServerConfig`, `Server::StartWithTokenValidation` | Pass the token policy, keys, and rejection callback to netcode. |
+| `netcode/netcode.c` | `netcode_read_packet_with_keys` | Retry private-token decryption with the previous key and clear the scratch copy on failure. |
+| `netcode/netcode.c` | Server request processing and teardown | Validate the authenticated issue time, report token rejections, and erase both configured keys on destroy. |
+| `include/yojimbo_config.h`, `include/yojimbo_server.h`, `source/yojimbo_server.cpp` | `ClientServerConfig`, `Server::StartWithTokenValidation` | Pass the token policy, keys, and rejection callback to netcode. Erase key copies after start and on destruction. |
 | `include/yojimbo_channel.h`, `include/yojimbo_unreliable_unordered_channel.h`, `source/yojimbo_unreliable_unordered_channel.cpp`, `include/yojimbo_connection.h`, `source/yojimbo_connection.cpp`, `include/yojimbo_server.h`, `source/yojimbo_server.cpp` | `Connection::GeneratePacket`, `Server::SendPacket` | Accept a temporary source for one unreliable channel and return the serialized message count. |

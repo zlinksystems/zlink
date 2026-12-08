@@ -284,6 +284,7 @@ struct options_t
 
     struct stream_udp_options_t
     {
+        ~stream_udp_options_t ();
         unsigned char private_key[32] = {};
         unsigned char previous_private_key[32] = {};
         bool has_private_key = false;

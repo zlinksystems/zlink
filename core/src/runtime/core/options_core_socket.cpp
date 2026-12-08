@@ -3,6 +3,7 @@
 #include "utils/precompiled.hpp"
 #ifdef ZLINK_HAVE_UDP
 #include "transports/udp/udp_stream_peer.hpp"
+#include "issuer/secure_zero.h"
 #endif
 
 #include <limits.h>
@@ -150,7 +151,7 @@ int zlink::options_setsockopt_core_socket (
             auto *key = previous ? udp.previous_private_key : udp.private_key;
             auto &present = previous ? udp.has_previous_private_key : udp.has_private_key;
             if (previous && !optval_ && optvallen_ == 0) {
-                memset (key, 0, sizeof udp.previous_private_key);
+                zlink_udp_secure_zero (key, sizeof udp.previous_private_key);
                 present = false;
                 return 0;
             }
