@@ -101,7 +101,7 @@ STREAM UDP 연결에서 패킷은 아래 경로로 간다(UDP 계약은 [STREAM 
 
 - 유지 입력이 사라지면 서버는 §3의 유지 규칙으로 틱을 채운다. 행동은 신뢰 Send이므로 사라지지 않는다.
 - 정기 스냅샷의 송신 대기는 §4와 같다. 비신뢰 채널이므로 client에 순서가 바뀌거나 겹쳐 도착할 수 있다. client는 현재 epoch에서 이미 받은 틱보다 오래되거나 같은 스냅샷을 버린다.
-- UDP 계층이 정기 스냅샷을 크기 때문에 거부하면(header와 payload 합 890바이트 초과) 서버는 같은 스냅샷을 신뢰 Send로 보내고 `zlink.network_sync.snapshots.oversize_reliable`에 1을 더한다.
+- UDP 계층이 비신뢰 패킷을 크기 때문에 거부하면(header와 payload 합이 Core 한도를 넘음, 지금 890바이트) 보내는 쪽은 같은 패킷을 신뢰 Send로 보낸다. 유지 입력(client)과 정기 스냅샷(서버) 모두 같은 규칙이다. 판정은 Core가 돌려준 크기 거부 결과 하나로 하고 한도 값을 따로 비교하지 않는다. 서버는 이때 `zlink.network_sync.snapshots.oversize_reliable`에 1을 더한다.
 - 비신뢰 수정자를 일반 Send로 낮춰 처리하는 연결(TCP·TLS·WebSocket, 원격 relay)에서는 모든 패킷이 일반 Send로 간다.
 
 ## 5. 입력과 스냅샷의 한도
