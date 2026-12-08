@@ -340,14 +340,19 @@ public sealed class test_optimization_guard
             "RequestSubmission submitted = operation.Async();",
             "if (submitted.Result != SubmitResult.Ok)",
             "pending[i] = submitted.Reply;",
+            "while (!completion.IsCompleted && batch.IsBeforeActiveDeadline)",
+            "poller.Wait(events, Timeout.InfiniteTimeSpan);",
+            "if (!completion.IsCompleted)",
+            "poller.Wait(events, TimeSpan.Zero);",
             "while (!completion.IsCompleted)",
-            "poller.Wait(events, batch.BatchWaitTimeout());",
+            "TimeSpan timeout = batch.BatchWaitTimeout();",
+            "if (timeout == TimeSpan.Zero)",
+            "poller.Wait(events, timeout);",
             "completion.GetAwaiter().GetResult();");
         // Every non-OK submission, including BACKPRESSURED, fails at the call site.
         Assert.Matches(
             @"if \(submitted\.Result != SubmitResult\.Ok\) (?:\{ )?throw new InvalidOperationException\(",
             source);
-        Assert.Matches(@"while \(!completion\.IsCompleted\) (?:\{ )?poller\.Wait\(", source);
         Assert.DoesNotMatch(@"\b(?:await|async)\b", source);
         Assert.DoesNotContain(".Admitted", source, StringComparison.Ordinal);
         Assert.DoesNotContain(".Timeout(", source, StringComparison.Ordinal);

@@ -329,7 +329,6 @@ if [[ -n "${TRANSPORTS}" && ! "${TRANSPORTS}" =~ ^[a-z]+(,[a-z]+)*$ ]]; then
   exit 1
 fi
 
-core_manifest=""
 source "${REPO_DIR}/bindings/tools/local_core_runtime.sh"
 CORE_LIB="${ZLINK_LOCAL_CORE_RUNTIME}"
 ensure_build_output
@@ -357,7 +356,6 @@ EMIT_ENV=(
   "PERF_CORE_SOURCE=${ZLINK_CORE_SOURCE}"
   "PERF_CORE_VERSION=${ZLINK_CORE_VERSION}"
   "PERF_CORE_RUNTIME=${CORE_LIB}"
-  "PERF_CORE_PACKAGE_PROVENANCE=${core_manifest}"
 )
 if [[ -n "${TRANSPORTS}" ]]; then
   EMIT_ENV+=("PERF_TRANSPORTS=${TRANSPORTS}")

@@ -104,8 +104,21 @@ internal static class PerfReqRep
             for (int i = 0; i < batch.Count; i++)
             {
                 var completion = pending[i]!;
-                while (!completion.IsCompleted)
-                    poller.Wait(events, batch.BatchWaitTimeout());
+                while (!completion.IsCompleted && batch.IsBeforeActiveDeadline)
+                    poller.Wait(events, Timeout.InfiniteTimeSpan);
+
+                if (!completion.IsCompleted)
+                {
+                    poller.Wait(events, TimeSpan.Zero);
+                    while (!completion.IsCompleted)
+                    {
+                        TimeSpan timeout = batch.BatchWaitTimeout();
+                        if (timeout == TimeSpan.Zero)
+                            throw new TimeoutException("Timed out finishing the reply batch.");
+
+                        poller.Wait(events, timeout);
+                    }
+                }
 
                 long completedAt = Stopwatch.GetTimestamp();
                 var parts = completion.GetAwaiter().GetResult();

@@ -138,31 +138,31 @@ internal sealed class SingleBatch
     internal IReadOnlyList<Message> ReceiveBatchPart(ReceivePart receive, IPoller poller,
         PollEvent[] events, bool first)
     {
-        TimeSpan timeout = BatchWaitTimeout();
-        if (!first)
-        {
-            if (receive(RecvFlags.DontWait) is { } drained)
-                return drained;
-            timeout = BatchWaitTimeout();
-        }
+        if (first && IsBeforeActiveDeadline)
+            return ReceiveBlocking(receive);
 
-        if (timeout == Timeout.InfiniteTimeSpan)
-            return receive(RecvFlags.None)
-                ?? throw new InvalidOperationException("Blocking batch receive returned no data.");
-
-        // A bounded poll lets the socket keep infinite receive timeout during active.
+        // Drain before checking the finish budget, even when the poll timed out.
         while (true)
         {
-            int ready = poller.Wait(events, timeout);
-            timeout = BatchWaitTimeout();
-            if (ready > 0)
-            {
-                if (receive(RecvFlags.DontWait) is { } parts)
-                    return parts;
-                timeout = BatchWaitTimeout();
-            }
+            if (receive(RecvFlags.DontWait) is { } parts)
+                return parts;
+
+            TimeSpan timeout = BatchWaitTimeout();
+            if (timeout == Timeout.InfiniteTimeSpan)
+                return ReceiveBlocking(receive);
+            if (timeout == TimeSpan.Zero)
+                throw new TimeoutException("Timed out finishing the receive batch.");
+
+            poller.Wait(events, timeout);
         }
     }
+
+    private static IReadOnlyList<Message> ReceiveBlocking(ReceivePart receive) =>
+        receive(RecvFlags.None)
+            ?? throw new InvalidOperationException("Blocking batch receive returned no data.");
+
+    internal bool IsBeforeActiveDeadline =>
+        _phase != ActivePhase || Stopwatch.GetTimestamp() < _deadline;
 
     internal TimeSpan BatchWaitTimeout()
     {
@@ -173,10 +173,7 @@ internal sealed class SingleBatch
         long now = Stopwatch.GetTimestamp();
         if (now < _deadline)
             return Timeout.InfiniteTimeSpan;
-        if (now >= _finishDeadline)
-            throw new TimeoutException("Timed out finishing the receive batch.");
-
-        return Stopwatch.GetElapsedTime(now, _finishDeadline);
+        return now < _finishDeadline ? Stopwatch.GetElapsedTime(now, _finishDeadline) : TimeSpan.Zero;
     }
 }
 

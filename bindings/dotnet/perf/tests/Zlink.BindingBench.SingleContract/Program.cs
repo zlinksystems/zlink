@@ -264,16 +264,21 @@ static void CheckBatchFinishTimeout(PerfOptions options, IPairSocket sender, IPa
         int expectedMs = options.DurationSeconds * 1000 + options.RcvTimeoutMs;
         Require(enteredFinish && elapsedMs >= expectedMs - 50 && elapsedMs < expectedMs + 250,
             $"Receive did not time out at the batch finish deadline ({elapsedMs:F0} ms).");
-        int observedCalls = firstMissing ? 0 : 6;
-        Require(receiveCalls.Count == observedCalls
-            && (firstMissing || receiveCalls[^1] == RecvFlags.DontWait),
-            "The missing message must use a bounded poll, with a nonblocking attempt for the remainder.");
+        int activeCalls = firstMissing ? 0 : 4;
+        Require(receiveCalls.Count > activeCalls
+            && receiveCalls.Skip(activeCalls).All(flags => flags == RecvFlags.DontWait),
+            "Finish receives must try DontWait, including the first receive.");
+
         SingleBatch.RequireSent(PerfSocketIo.SendMeasurement(sender, batch.StampPayload()));
+        int callsBeforeDrain = receiveCalls.Count;
+        batch.ReceiveBatchPart(Receive, poller, events, first: firstMissing);
+        Require(receiveCalls.Count == callsBeforeDrain + 1 && receiveCalls[^1] == RecvFlags.DontWait,
+            "A queued message must be drained without waiting after the finish budget expires.");
         ExpectFailure<TimeoutException>(
             () => batch.ReceiveBatchPart(Receive, poller, events, first: firstMissing),
             "Timed out finishing the receive batch.");
-        Require(receiveCalls.Count == observedCalls && receiver.Recv(received, RecvFlags.DontWait),
-            "A queued message must remain unread once the finish deadline has expired.");
+        Require(receiveCalls.Count == callsBeforeDrain + 2 && receiveCalls[^1] == RecvFlags.DontWait,
+            "An empty queue with an expired finish budget must fail after one DontWait attempt.");
         string position = firstMissing ? "first" : "remainder";
         Console.WriteLine($"PASS unbounded active wait and shared finish deadline for {position} receive ({elapsedMs:F0} ms)");
     }

@@ -76,7 +76,7 @@ The single runner builds the .NET 8 Release benchmark by default. Use
 directory. The runner uses the workspace Core by default and accepts
 `--core-version VERSION` to select a released Core runtime.
 The report records the Core source revision and build type. Workspace revisions
-include a `-dirty` suffix when the Core worktree has changes. The build type is
+include a `-dirty` suffix when files under `core/` have changes. The build type is
 `unknown` when the selected Core runtime has no build configuration metadata.
 
 ### Single measurement
@@ -105,13 +105,19 @@ message has two parts
 
 Waits during active measurement have no receive timeout. After the deadline,
 receive and completion waits share the remaining batch finish budget, including
-the first receive. That budget ends at the deadline plus `PERF_SINGLE_RCVTIMEO_MS`.
+the first receive. They check for queued data or completions without waiting
+before applying the remaining budget. That budget ends at the deadline plus
+`PERF_SINGLE_RCVTIMEO_MS`.
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` overrides the budget for PUBSUB. The send and
 receive timeout variables accept positive integers.
 [Single test policy §7.2](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#72-hwmtimeout)
 
 The benchmark uses the Core request timeout default.
 [Core request and reply contract](../../../core/doc/spec/core/socket/README.en.md#request-and-reply)
+
+A single run must measure at least one case with valid RESULT metrics. If every
+case is skipped or unsupported, the runner saves the report and exits with a
+usage error.
 
 See the single test policy for case timeouts and transport cooldown.
 [Single test policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout)

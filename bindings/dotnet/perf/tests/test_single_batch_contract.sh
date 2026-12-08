@@ -61,14 +61,12 @@ require_rejection reqrep-backpressure 'Request submit 2/2 returned Backpressured
   --reuse-build --pattern ROUTER_ROUTER_REQREP --msg-sizes 65536 --batch 2
 
 python3 - "${run_dir}" "${emitter}" <<'PY'
-import json
 import os
 import pathlib
 import re
 import runpy
-import subprocess
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 root = pathlib.Path(sys.argv[1])
 reqrep_batches = {64: 1024, 256: 1024, 1024: 1024, 4096: 466, 16384: 7, 65536: 1}
@@ -123,35 +121,22 @@ for name, expected in (
     print(f"PASS single batch {name}: {batches}")
 
 emitter = pathlib.Path(sys.argv[2]).resolve()
-core_metadata = runpy.run_path(str(emitter))["core_report_metadata"]
-prefix = root / "core-build"
-runtime = prefix / "lib" / "libzlink.so"
-runtime.parent.mkdir(parents=True)
-runtime.touch()
-manifest = root / "core-package-provenance.json"
-release_revision = "a" * 40
-manifest.write_text(json.dumps({"source": {"revision": release_revision}}))
-environment = {"ZLINK_LIBRARY_PATH": str(runtime), "PERF_CORE_PACKAGE_PROVENANCE": str(manifest)}
-with patch.dict(os.environ, environment):
-    assert core_metadata() == (release_revision, "unknown")
-    targets = prefix / "lib" / "cmake" / "zlink" / "zlinkTargets-release.cmake"
-    targets.parent.mkdir(parents=True)
-    targets.write_text(
-        '# Generated CMake target import file for configuration "Release".\n'
-        '  IMPORTED_LOCATION_RELEASE "${_IMPORT_PREFIX}/lib/libzlink.so"\n'
-    )
-    assert core_metadata() == (release_revision, "Release")
-
-targets.unlink()
-source = emitter.parents[4] / "core"
-(prefix / "CMakeCache.txt").write_text(
-    f"CMAKE_HOME_DIRECTORY:INTERNAL={source}\nCMAKE_BUILD_TYPE:STRING=RelWithDebInfo\n"
-)
-git = ["git", "-C", str(source)]
-revision = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
-if subprocess.check_output(git + ["status", "--porcelain"], text=True):
-    revision += "-dirty"
-with patch.dict(os.environ, {"ZLINK_LIBRARY_PATH": str(runtime), "PERF_CORE_PACKAGE_PROVENANCE": ""}):
-    assert core_metadata() == (revision, "RelWithDebInfo")
-print("PASS single Core provenance and build type")
+main = runpy.run_path(str(emitter))["main"]
+namespace = main.__globals__
+runtime = next(line.split(",", 2)[2] for line in (root / "one-way-default.log").read_text().splitlines()
+               if line.startswith("META,core_runtime,"))
+report = root / "windows-ipc.txt"
+environment = {"PERF_TRANSPORTS": "ipc", "PERF_MSG_SIZES": "64,256", "ZLINK_LIBRARY_PATH": runtime}
+arguments = [str(emitter), "PAIR", "--result-file", str(report)]
+benchmark = Mock()
+with (patch.dict(os.environ, environment), patch.object(sys, "argv", arguments),
+      patch.dict(namespace, {"IS_WINDOWS": True,
+                             "resolve_dotnet_binary": lambda *_: str(emitter),
+                             "run_command_with_metrics": benchmark})):
+    assert main() == 2
+benchmark.assert_not_called()
+report_text = report.read_text()
+assert report_text.count("| SKIP | SKIP | SKIP | SKIP | SKIP |") == 2
+assert "RESULT,current," not in report_text
+print("PASS Windows IPC keeps SKIP rows and rejects a run with no valid RESULT")
 PY

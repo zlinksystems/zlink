@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
-import json
 import math
 import os
 import platform
@@ -420,62 +419,6 @@ def read_positive_timeout(name: str, default: int) -> int:
     return value
 
 
-def installed_core_build_type(prefix: Path, runtime: Path) -> str:
-    configurations = set()
-    for config in (prefix / "lib" / "cmake" / "zlink").glob("zlinkTargets-*.cmake"):
-        text = config.read_text(encoding="utf-8")
-        name = re.search(r'Generated CMake target import file for configuration "([^"]+)"', text)
-        locations = re.findall(r'IMPORTED_LOCATION_\w+ "\$\{_IMPORT_PREFIX\}/([^"]+)"', text)
-        if name and any((prefix / location).resolve() == runtime for location in locations):
-            configurations.add(name[1])
-    return configurations.pop() if len(configurations) == 1 else "unknown"
-
-
-def core_report_metadata() -> Tuple[str, str]:
-    runtime_path = env_get("ZLINK_LIBRARY_PATH")
-    if not runtime_path:
-        return "unknown", "unknown"
-    configured_runtime = Path(runtime_path).absolute()
-    runtime = configured_runtime.resolve()
-    prefix = runtime.parent.parent
-    build_type = installed_core_build_type(prefix, runtime)
-
-    manifest_path = env_get("PERF_CORE_PACKAGE_PROVENANCE")
-    if manifest_path:
-        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-        revision = manifest.get("source", {}).get("revision") or "unknown"
-        return revision, build_type
-
-    # The runtime is under core/build/lib or the platform build's install/bin.
-    workspace_core = REPO_ROOT / "core"
-    source_dir = workspace_core if configured_runtime.is_relative_to(workspace_core / "build") else None
-    for directory in (prefix, prefix.parent):
-        cache = directory / "CMakeCache.txt"
-        if not cache.is_file():
-            continue
-        text = cache.read_text(encoding="utf-8")
-        source = re.search(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$", text, re.MULTILINE)
-        configuration = re.search(r"^CMAKE_BUILD_TYPE:STRING=(.+)$", text, re.MULTILINE)
-        if source:
-            source_dir = Path(source[1])
-        if configuration and build_type == "unknown":
-            build_type = configuration[1]
-        break
-
-    if source_dir is None:
-        return "unknown", build_type
-
-    git = ["git", "--no-optional-locks", "-C", str(source_dir)]
-    try:
-        revision = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True,
-                                           stderr=subprocess.DEVNULL).strip()
-        changes = subprocess.check_output(git + ["status", "--porcelain"], text=True,
-                                          stderr=subprocess.DEVNULL)
-    except (OSError, subprocess.CalledProcessError):
-        return "unknown", build_type
-    return f"{revision}-dirty" if changes else revision, build_type
-
-
 def renderer_options(pin_cpu: Optional[int], timeout_sec: int) -> List[str]:
     warmup_source = Path(SCRIPT_DIR, "Zlink.BindingBench", "common", "PerfCommon.cs")
     timeout_source = Path(PERF_DIR, "common", "Zlink.BindingBench.Common", "PerfOptions.cs")
@@ -484,7 +427,9 @@ def renderer_options(pin_cpu: Optional[int], timeout_sec: int) -> List[str]:
     send_timeout = read_positive_timeout("PERF_SINGLE_SNDTIMEO_MS", default_timeout)
     recv_timeout = read_positive_timeout("PERF_SINGLE_RCVTIMEO_MS", default_timeout)
     pubsub_recv_timeout = read_positive_timeout("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", recv_timeout)
-    core_revision, build_type = core_report_metadata()
+    core_runtime = env_get("ZLINK_LIBRARY_PATH")
+    if not core_runtime:
+        raise ValueError("ZLINK_LIBRARY_PATH must identify the Core runtime used by the benchmark.")
 
     options = [
         "--warmup-ms", str(warmup),
@@ -492,8 +437,7 @@ def renderer_options(pin_cpu: Optional[int], timeout_sec: int) -> List[str]:
         "--rcvtimeo-ms", str(recv_timeout),
         "--pubsub-rcvtimeo-ms", str(pubsub_recv_timeout),
         "--timeout-seconds", str(timeout_sec),
-        "--core-revision", core_revision,
-        "--build-type", build_type,
+        "--core-runtime", core_runtime,
         "--io-threads", str(max(1, parse_env_int("PERF_IO_THREADS", 1))),
         "--pin-cpu", str(int(pin_cpu is not None)),
         "--fail-fast", str(int(FAIL_FAST)),
@@ -515,9 +459,10 @@ def renderer_options(pin_cpu: Optional[int], timeout_sec: int) -> List[str]:
 
 
 def collect_cases(binary_path, patterns, transports, sizes, runs, timeout_sec,
-                  pin_cpu, metrics_writer, cases_writer, sockets_writer):
+                  pin_cpu, metrics_writer, cases_writer, sockets_writer) -> bool:
     transition_ms = max(0, parse_env_int("PERF_TRANSPORT_TRANSITION_MS", 3000))
     abort = False
+    measured = False
     for pattern in patterns:
         for transport_index, transport in enumerate(transports):
             samples = {size: [] for size in sizes}
@@ -536,6 +481,7 @@ def collect_cases(binary_path, patterns, transports, sizes, runs, timeout_sec,
                     for row in outcome.socket_options:
                         sockets_writer.writerow((pattern, transport, size, run, *row))
                     if outcome.status == "success":
+                        measured = True
                         samples[size].append(outcome.metrics)
                         continue
                     outcomes[size] = outcome.status, outcome.reason
@@ -565,6 +511,7 @@ def collect_cases(binary_path, patterns, transports, sizes, runs, timeout_sec,
                 if cooldown_ms > 0:
                     print(f"    [transport cooldown {cooldown_ms}ms]", file=sys.stderr, flush=True)
                     time.sleep(cooldown_ms / 1000.0)
+    return measured
 
 
 def parse_args() -> argparse.Namespace:
@@ -653,7 +600,7 @@ def main() -> int:
         with (metrics.open("w", encoding="utf-8", newline="") as metrics_file,
               cases.open("w", encoding="utf-8", newline="") as cases_file,
               sockets.open("w", encoding="utf-8", newline="") as sockets_file):
-            collect_cases(
+            measured = collect_cases(
                 binary_path, patterns, transports, sizes, args.runs, timeout_sec, pin_cpu,
                 csv.writer(metrics_file), csv.writer(cases_file), csv.writer(sockets_file),
             )
@@ -673,6 +620,9 @@ def main() -> int:
 
     if status in (0, 1):
         enforce_file_retention(str(result_file.parent))
+    if status == 0 and not measured:
+        print("Error: no benchmark case produced a valid RESULT.", file=sys.stderr)
+        return 2
     return status
 
 
