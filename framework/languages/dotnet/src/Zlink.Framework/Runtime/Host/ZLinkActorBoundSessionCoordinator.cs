@@ -263,7 +263,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<IReadOnlyList<ZLinkSessionBindingEntry>>? preparePublish = null,
-        Action<IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
+        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
     )
     {
         var actorKey = ZLinkActorId.FromBoundary(actorId, nameof(actorId));

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -68,8 +69,8 @@ public sealed partial class SessionActorCoordinatorTests
             await context.ReplyActorRawAsync(request, actorReply, CancellationToken.None);
         Assert.Equal(
             ended
-                ? ["$zlink.actor.bound", "$zlink.actor.unbound", ""]
-                : new[] { "$zlink.actor.bound", "" },
+                ? ["$zlink.actor.bound", "$zlink.actor.generation", "$zlink.actor.unbound", ""]
+                : new[] { "$zlink.actor.bound", "$zlink.actor.generation", "" },
             stream.Headers.Select(header => header.Name)
         );
         var terminal = stream.Headers.Last();
@@ -541,7 +542,7 @@ public sealed partial class SessionActorCoordinatorTests
 
         Assert.Empty(context.Actors.Bound);
         Assert.False(runtime.TryGetSessionActorBinding(actor.ActorId, context, out _));
-        Assert.Equal(2, stream.ControlWrites.Count);
+        Assert.Equal(3, stream.ControlWrites.Count);
     }
 
     [Fact]
@@ -681,7 +682,21 @@ public sealed partial class SessionActorCoordinatorTests
         var firstActor = Assert.IsType<ZLinkSessionActor>(first);
         var secondActor = Assert.IsType<ZLinkSessionActor>(second);
         Assert.NotEqual(firstActor.Slot, secondActor.Slot);
-        Assert.Equal(2, stream.ControlWrites.Count);
+        Assert.Equal(
+            ["$zlink.actor.bound", "$zlink.actor.generation", "$zlink.actor.bound", "$zlink.actor.generation"],
+            stream.Headers.Select(header => header.Name)
+        );
+        AssertGenerationControl(stream.ControlWrites[1].Payload, firstActor.Slot);
+        AssertGenerationControl(stream.ControlWrites[3].Payload, secondActor.Slot);
+
+        static void AssertGenerationControl(byte[] frame, ushort slot)
+        {
+            Assert.True(ZLinkStreamFrameCodec.TryDecode(frame, out _, out var payload));
+            Assert.Equal(5, payload.Length);
+            Assert.Equal(1, payload[0]);
+            Assert.Equal(slot, BinaryPrimitives.ReadUInt16BigEndian(payload[1..]));
+            Assert.Equal(1, BinaryPrimitives.ReadUInt16BigEndian(payload[3..]));
+        }
 
         var dispatch = Assert.IsType<ZLinkSessionDispatchContext>(
             context.EnterDispatch(
@@ -715,7 +730,36 @@ public sealed partial class SessionActorCoordinatorTests
         );
         Assert.Null(dispatch.Actor);
         context.ExitDispatch();
-        Assert.Equal(3, stream.ControlWrites.Count);
+        Assert.Equal(5, stream.ControlWrites.Count);
+    }
+
+    [Fact]
+    public async Task Udp_binding_generation_advances_per_slot_and_wraps_without_zero()
+    {
+        var runtime = CreateRuntime();
+        var rid = RoutingId.From("slot-generation-session");
+        var context = CreateSessionContext(runtime, new TestStream(rid));
+        var table = new ZLinkSessionActorBindingTable(
+            TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(1)
+        );
+        const string actorId = "slot-generation-actor";
+        var key = ZLinkActorId.FromBoundary(actorId, nameof(actorId));
+        var route = SessionBindingRoute(actorId, 3);
+        var owner = RoutingId.From("slot-generation-owner");
+        const ushort slot = 413;
+        for (var binding = 1; binding <= ushort.MaxValue + 1; binding++)
+        {
+            var token = $"binding-{binding}";
+            var actor = new ZLinkSessionActor(context, actorId, rid, token, slot);
+            await table.BindAsync(
+                key, context, token, actor, (ulong)binding + 17, route, 1, owner, "owner", 1
+            );
+
+            var expected = binding > ushort.MaxValue ? (ushort)1 : (ushort)binding;
+            Assert.Same(actor, await table.FindUnreliableActorAsync(context, slot, expected));
+            Assert.Null(await table.FindUnreliableActorAsync(context, slot, 0));
+            await table.UnbindAsync(actorId, context, token);
+        }
     }
 
     [Fact]
@@ -1156,8 +1200,8 @@ public sealed partial class SessionActorCoordinatorTests
         );
 
         Assert.NotNull(replacement);
-        Assert.Equal(2, previousStream.ControlWrites.Count);
-        Assert.Single(replacementStream.ControlWrites);
+        Assert.Equal(3, previousStream.ControlWrites.Count);
+        Assert.Equal(2, replacementStream.ControlWrites.Count);
         Assert.True(
             runtime.TryGetSessionActorBinding(actor.ActorId, replacementContext, out var current)
         );
@@ -3117,7 +3161,7 @@ public sealed partial class SessionActorCoordinatorTests
     private const ulong FixtureSessionOwnerLeaseGeneration = 5;
     private const ulong FixtureActorOwnerGeneration = 1;
 
-    private static ValueTask<IZLinkSessionActor> BindWithDescriptorFixtureAsync(
+    internal static ValueTask<IZLinkSessionActor> BindWithDescriptorFixtureAsync(
         ZLinkSessionContext context,
         ActorRef actor,
         CancellationToken cancellationToken
