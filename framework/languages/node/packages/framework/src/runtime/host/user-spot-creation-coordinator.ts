@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { createObjectOperationDeadline } from './object-operation-deadline';
 import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
 import { createHash } from 'node:crypto';
@@ -1133,9 +1134,9 @@ function wait(delayMs: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener('abort', abort);
       resolve();
     };
-    const timer = setTimeout(done, delayMs);
+    const timer = scheduleDeadline(done, delayMs);
     const abort = () => {
-      clearTimeout(timer);
+      timer.cancel();
       reject(signal?.reason);
     };
     signal?.addEventListener('abort', abort, { once: true });
