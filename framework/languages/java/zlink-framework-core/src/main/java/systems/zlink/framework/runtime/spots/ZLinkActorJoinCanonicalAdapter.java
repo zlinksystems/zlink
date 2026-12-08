@@ -417,7 +417,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                 admissions.remove(admission.relocationId(), admission);
                 throw failure;
             }
-            spots.scheduleRelocationCleanup(
+            spots.scheduleActorJoinPreparationExpiry(
                     admission.preparationDeadline(),
                     () -> prewarm.expire(admission.relocationId()));
         }
@@ -447,7 +447,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             canonicalAdmissions.remove(admission.relocationId(), admission);
             throw failure;
         }
-        spots.scheduleRelocationCleanup(
+        spots.scheduleActorJoinPreparationExpiry(
                 admission.preparationDeadline(),
                 () -> prewarm.expire(admission.relocationId()));
     }

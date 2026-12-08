@@ -83,6 +83,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -393,7 +394,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         relocationStore,
                         sourceRetention);
 
-        var targetNow = new AtomicReference<>(Instant.now());
+        var targetNow =
+                new AtomicReference<>(latePrepare == null ? Instant.now() : Instant.EPOCH);
         var beginPrepareReached = new CompletableFuture<Void>();
         var releaseAssembly = new CompletableFuture<Void>();
         var targetConstruction = new ZLinkFrameworkRuntimeTestAccess.Construction()
@@ -827,6 +829,8 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             UUID relocationId = UUID.randomUUID();
             ZLinkActorJoinOperationId operationId = new ZLinkActorJoinOperationId(0x1111L, 0x2222L);
             assertNotEquals(relocationId, new UUID(operationId.high(), operationId.low()));
+            var preparationTimeout = latePrepare == null ? TIMEOUT : Duration.ofMillis(100);
+            var preparationDeadline = targetNow.get().plus(preparationTimeout);
             var admission =
                     new ZLinkActorJoinRelocationPort.CanonicalAdmission(
                             relocationId,
@@ -847,7 +851,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             actor -> targetSpots.notifySpotActorLifecycle(targetSpot, actor, true),
                             "application/json",
                             new byte[0],
-                            targetNow.get().plus(latePrepare == null ? TIMEOUT : Duration.ofMillis(100)));
+                            preparationDeadline);
             targetJoin.admitCanonical(admission);
             var expiry = scheduler == null ? null : scheduler.due.remove();
             var expired = new CompletableFuture<Void>();
@@ -994,7 +998,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                 try {
                     captureStarted.get(4, TimeUnit.SECONDS);
                     if (Boolean.TRUE.equals(latePrepare)) {
-                        targetNow.set(Instant.now().plusSeconds(1));
+                        targetNow.set(preparationDeadline.plusNanos(1));
                         assertTrue(targetJoin.findPrewarm(relocationId).isPresent());
                         PUSH_TERMINAL.get().complete(null);
                     } else {
@@ -1021,7 +1025,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             }
             if (Boolean.FALSE.equals(latePrepare)) {
                 beginPrepareReached.get(4, TimeUnit.SECONDS);
-                targetNow.set(Instant.now().plusSeconds(1));
+                targetNow.set(preparationDeadline.plusNanos(1));
                 expiry.run();
                 assertTrue(targetJoin.findPrewarm(relocationId).isPresent());
                 assertFalse(EVENTS.contains("target.stage.enter"));
@@ -1301,6 +1305,10 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
             link.targetCompletion.get(4, TimeUnit.SECONDS);
             if (Boolean.FALSE.equals(latePrepare)) {
                 assertEquals(1, EVENTS.stream().filter("target.restore"::equals).count());
+                assertEquals(
+                        preparationTimeout.toNanos(),
+                        assertInstanceOf(ScheduledFuture.class, expiry)
+                                .getDelay(TimeUnit.NANOSECONDS));
             }
             assertBefore("target.normalize", "target.accepted");
             if (scenario.leaveMode() == LeaveMode.PENDING) {

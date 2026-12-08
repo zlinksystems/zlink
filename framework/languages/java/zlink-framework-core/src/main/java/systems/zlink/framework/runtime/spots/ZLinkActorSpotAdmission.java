@@ -11,7 +11,7 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 
-import java.time.Instant;
+import java.time.InstantSource;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -104,6 +104,7 @@ final class ZLinkActorSpotAdmission {
                     canonicalJoin,
             String requestContentType,
             byte[] rawRequest,
+            InstantSource preparationClock,
             Function<ZLinkActor, CompletionStage<Void>> joinedCallback,
             Function<String, CompletionStage<ZLinkSpotActorJoinResult>> callback) {
         if (!request.admission()) {
@@ -134,6 +135,9 @@ final class ZLinkActorSpotAdmission {
                                                 if (response.accepted() && canonicalJoin != null) {
                                                     var actor = canonicalJoin.actor();
                                                     var target = canonicalJoin.targetSpot();
+                                                    var preparationDeadline =
+                                                            preparationClock.instant().plusMillis(
+                                                                    Math.max(1L, request.timeoutMillis()));
                                                     requireActors()
                                                             .admitCanonicalActorJoin(
                                                                     new ZLinkActorJoinRelocationPort
@@ -170,11 +174,7 @@ final class ZLinkActorSpotAdmission {
                                                                             joinedCallback,
                                                                             requestContentType,
                                                                             rawRequest,
-                                                                            Instant.now().plusMillis(
-                                                                                    Math.max(
-                                                                                            1L,
-                                                                                            request
-                                                                                                    .timeoutMillis()))));
+                                                                            preparationDeadline));
                                                 }
                                                 return response;
                                             });
