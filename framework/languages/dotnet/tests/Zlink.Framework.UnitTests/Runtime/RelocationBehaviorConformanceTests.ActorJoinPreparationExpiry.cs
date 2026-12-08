@@ -1,4 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
+using Systems.Zlink.Framework.Runtime.Protocol;
+using Systems.Zlink.Stream.Connector.Contracts;
+using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -17,7 +22,29 @@ public sealed partial class RelocationBehaviorConformanceTests
         await RunActorJoinPreparationExpiryAsync(expireBeforeRestore: true);
     }
 
-    private static async Task RunActorJoinPreparationExpiryAsync(bool expireBeforeRestore)
+    [Fact]
+    public async Task ActorJoin_keeps_preparation_when_restore_arrives_before_expiry()
+    {
+        await RunActorJoinPreparationExpiryAsync(
+            expireBeforeRestore: false,
+            expireDuringRestore: true
+        );
+    }
+
+    [Fact]
+    public async Task ActorJoin_rejects_restore_after_preparation_expiry_with_cleanup_pending()
+    {
+        await RunActorJoinPreparationExpiryAsync(
+            expireBeforeRestore: true,
+            deferExpiryTimers: true
+        );
+    }
+
+    private static async Task RunActorJoinPreparationExpiryAsync(
+        bool expireBeforeRestore,
+        bool expireDuringRestore = false,
+        bool deferExpiryTimers = false
+    )
     {
         using var flowListener = Environment.GetEnvironmentVariable(
             RelocationBehaviorHost.FlowPathEnvironmentVariable
@@ -29,17 +56,37 @@ public sealed partial class RelocationBehaviorConformanceTests
         var releaseCapture = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
+        var releaseRestore = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var actorId = $"preparation-expiry-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace
         {
             ActorId = actorId,
             SourceActorCaptureGate = releaseCapture.Task,
+            TargetActorRestoreGate = expireDuringRestore ? releaseRestore.Task : Task.CompletedTask,
             ExpectedJoinAccepted = null,
         };
+        if (expireDuringRestore)
+            trace.ConfigureTarget = context =>
+                context.Handlers.AddActorPacket<JoinCallbackSendHandler, BehaviorActor>(
+                    nameof(JoinCallbackSend)
+                );
         trace.ReleaseJoinHandler.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
         trace.ReleaseSourceLeave.SetResult();
         var store = new RecordingLocationStore(new ZLinkInMemoryProviderLocationStore(), trace);
+        var targetCommits = 0;
+        if (expireDuringRestore)
+            store.AfterActorAuthorityWriteAsync = (snapshot, _, _) =>
+            {
+                if (
+                    snapshot.Relocation is { Phase: ServiceWireCodec.RelocationPhase.Committed } commit
+                    && RoutingId.FromHex(commit.Target.NodeRid) == trace.TargetNodeRid
+                )
+                    Interlocked.Increment(ref targetCommits);
+                return ValueTask.CompletedTask;
+            };
         var roots = new SynchronizedRelocationStore();
         await using var source = await RelocationBehaviorHost.StartAsync(
             "source",
@@ -90,6 +137,9 @@ public sealed partial class RelocationBehaviorConformanceTests
             .Async();
         Assert.Equal(target.LocalNodeRid, spot.Spot.NodeRid);
 
+        var expiryArmed = expireDuringRestore
+            ? clock.WaitForNextTimerAsync(preparationTimeout, occurrences: 2)
+            : Task.CompletedTask;
         try
         {
             await source
@@ -105,16 +155,61 @@ public sealed partial class RelocationBehaviorConformanceTests
 
             if (expireBeforeRestore)
             {
-                clock.AdvanceMonotonic(preparationTimeout);
-                // Wait for the timer to remove the admission before sending Restore.
-                await drained;
+                if (deferExpiryTimers)
+                {
+                    clock.AdvanceMonotonicWithoutTimers(preparationTimeout);
+                    Assert.False(drained.IsCompleted);
+                }
+                else
+                {
+                    clock.AdvanceMonotonic(preparationTimeout);
+                    // Wait for the timer to remove the admission before sending Restore.
+                    await drained;
+                }
             }
             else
             {
+                await expiryArmed.WaitAsync(wait.Token);
                 clock.AdvanceMonotonic(preparationTimeout * 0.5);
+                if (expireDuringRestore)
+                {
+                    var actorRef = new ZLinkBackendActorRef(
+                        target.LocalNodeRid,
+                        actorId,
+                        trace.SourceObjectGeneration
+                    );
+                    using var frame = new ZLinkSpotActorFrame(
+                        ZLinkApplicationJobOrigin.Remote,
+                        actorRef,
+                        actorRef,
+                        source.LocalNodeRid,
+                        default,
+                        0,
+                        0,
+                        default,
+                        new ZlinkStreamHeader(
+                            ZlinkStreamMessageKind.Send,
+                            ZlinkStreamCodec.Json,
+                            ZlinkStreamHeaderFlags.None,
+                            null,
+                            nameof(JoinCallbackSend),
+                            ZlinkStreamMetadata.Empty
+                        ),
+                        Message.From("{}")
+                    );
+                    Assert.True(target.Runtime.TryParkActorJoinPrewarmIngress(frame));
+                }
             }
 
             releaseCapture.SetResult();
+            if (expireDuringRestore)
+            {
+                await trace.WaitAsync("targetStateRestoring");
+                Assert.False(trace.HasTargetAuthorityMutation);
+                // Run the target timer callbacks while the Restore gate still holds the import.
+                await Task.Run(() => clock.AdvanceMonotonic(preparationTimeout));
+                releaseRestore.SetResult();
+            }
             await trace.WaitAsync("publicJoinCompleted");
             var completion = Assert.Single(trace.JoinCompletions);
             if (expireBeforeRestore)
@@ -130,11 +225,20 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.IsType<ZLinkActorJoinCompletion.Accepted>(completion.Completion);
                 Assert.Equal("target", completion.Node);
                 Assert.Contains("targetStateRestored", trace.Events);
+                if (expireDuringRestore)
+                {
+                    await trace.WaitAsync("joinedSendDelivered");
+                    await drained;
+                    Assert.Single(trace.Events, name => name == "joinedSendDelivered");
+                    Assert.Single(trace.Events, name => name == "targetStateRestored");
+                    Assert.Equal(1, Volatile.Read(ref targetCommits));
+                }
             }
         }
         finally
         {
             releaseCapture.TrySetResult();
+            releaseRestore.TrySetResult();
         }
     }
 }
