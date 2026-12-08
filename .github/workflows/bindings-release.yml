@@ -666,17 +666,56 @@ jobs:
           ln -sfn libzlink.so.${{ needs.resolve.outputs.core_version }} "bindings/cpp/native/linux-x86_64/libzlink.so.${abi_soversion}"
           ln -sfn "libzlink.so.${abi_soversion}" bindings/cpp/native/linux-x86_64/libzlink.so
 
-      - name: Build and test
+      # Record available memory every 5 s so runs can be compared (#5748).
+      - name: Start memory sampler
+        run: |
+          cat > "${RUNNER_TEMP}/memsample.sh" <<'SAMPLER'
+          #!/usr/bin/env bash
+          while :; do
+            free -m | awk -v t="$(date -u +%T)" '/^Mem:/{u=$3; a=$7} /^Swap:/{s=$3} END{print t, "used=" u, "avail=" a, "swap_used=" s}'
+            sleep 5
+          done
+          SAMPLER
+          nohup bash "${RUNNER_TEMP}/memsample.sh" > "${RUNNER_TEMP}/mem.log" 2>&1 &
+          echo "MEM_SAMPLER_PID=$!" >> "${GITHUB_ENV}"
+
+      # Hosted runners have 4 vCPUs, and the Makefile generator starts every ready
+      # compile at once without a number. Build only the targets the next steps run,
+      # and keep build and test in separate steps so a lost runner shows which one (#5748).
+      - name: Build C++ binding tests and perf regressions
+        timeout-minutes: 15
         run: |
           cmake -S bindings/cpp -B build_cpp_release \
             -DZLINK_CPP_CORE_BUILD_DIR="${{ github.workspace }}/core/build_bindings_release" \
             -DZLINK_CPP_BUILD_TESTS=ON \
             -DZLINK_CPP_BUILD_BENCHMARKS=ON
-          cmake --build build_cpp_release --parallel
-          ctest --test-dir build_cpp_release --output-on-failure -R test_cpp_
+          mapfile -t targets < <(
+            { ctest --test-dir build_cpp_release -N -R test_cpp_
+              ctest --test-dir build_cpp_release -N -L '^perf-regression$' -LE '^perf-measurement$'
+            } | sed -n 's/^ *Test *#[0-9]*: //p' | sort -u)
+          test "${#targets[@]}" -ge 40
+          cmake --build build_cpp_release --parallel 4 --target "${targets[@]}"
+
+      - name: Test C++ binding
+        timeout-minutes: 20
+        run: ctest --test-dir build_cpp_release --output-on-failure --timeout 300 -R test_cpp_
 
       - name: Run C++ perf regressions
+        timeout-minutes: 5
         run: bash bindings/cpp/tests/run_perf_tests.sh build_cpp_release
+
+      - name: Report memory samples
+        if: always()
+        continue-on-error: true
+        run: |
+          kill "${MEM_SAMPLER_PID}" 2>/dev/null || true
+          {
+            echo '### C++ release job memory (free -m every 5 s)'
+            sort -t= -k3 -n "${RUNNER_TEMP}/mem.log" | awk 'NR==1{print "- lowest avail: " $0}'
+            echo '<details><summary>samples</summary>'; echo; echo '```'
+            cat "${RUNNER_TEMP}/mem.log"
+            echo '```'; echo '</details>'
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Package
         # The C++ binding is a source unit: CMakeLists, cmake config template,
