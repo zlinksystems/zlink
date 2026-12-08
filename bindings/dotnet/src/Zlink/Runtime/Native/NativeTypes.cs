@@ -15,6 +15,15 @@ internal unsafe struct ZlinkMsg
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal struct ZlinkStreamUdpMessageInfo
+{
+    internal uint Sequence;
+    internal ushort BindingGeneration;
+    internal byte Channel;
+    internal byte Unreliable;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal unsafe struct ZlinkRoutingId
 {
     public byte Size;

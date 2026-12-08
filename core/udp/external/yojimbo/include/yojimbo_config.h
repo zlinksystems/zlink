@@ -142,6 +142,7 @@ namespace yojimbo
     {
         ChannelType type;                                           ///< Channel type: reliable-ordered or unreliable-unordered.
         bool disableBlocks;                                         ///< Disables blocks being sent across this channel.
+        bool discardUnsentMessages;                                ///< Discard leftover unreliable messages after packet generation.
         int sentPacketBufferSize;                                   ///< Number of packet entries in the sent packet sequence buffer. Please consider your packet send rate and make sure you have at least a few seconds worth of entries in this buffer.
         int messageSendQueueSize;                                   ///< Number of messages in the send queue for this channel.
         int messageReceiveQueueSize;                                ///< Number of messages in the receive queue for this channel.
@@ -155,6 +156,7 @@ namespace yojimbo
         ChannelConfig() : type ( CHANNEL_TYPE_RELIABLE_ORDERED )
         {
             disableBlocks = false;
+            discardUnsentMessages = false;
             sentPacketBufferSize = 1024;
             messageSendQueueSize = 1024;
             messageReceiveQueueSize = 1024;

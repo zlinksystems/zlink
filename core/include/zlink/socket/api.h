@@ -244,6 +244,25 @@ ZLINK_EXPORT zlink_submit_result_t zlink_send_rid (
   void *s_, const zlink_routing_id_t *target_rid_,
   zlink_msg_t *parts_, size_t part_count_, zlink_send_flags_t flags_,
   void *user_context_, zlink_completion_id_t *completion_id_out_);
+/* Copy header | payload into the UDP peer's latest-only channel queue.
+ * Success means queued. Oversize returns INVALID_ARGUMENT with EMSGSIZE. */
+ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
+  void *stream_, const zlink_routing_id_t *target_rid_, uint8_t channel_,
+  uint16_t binding_generation_, uint16_t header_length_,
+  const void *body_, size_t body_size_);
+
+typedef struct zlink_stream_udp_message_info_t
+{
+    uint32_t sequence;
+    uint16_t binding_generation;
+    uint8_t channel;
+    uint8_t unreliable;
+} zlink_stream_udp_message_info_t;
+
+/* Pass the header from zlink_stream_recv_packet. A reliable header returns zeroed info. */
+ZLINK_EXPORT zlink_config_result_t zlink_stream_get_udp_message_info (
+  const zlink_msg_t *header_, zlink_stream_udp_message_info_t *info_);
+
 /* A DEALER uses a NULL target; a ROUTER requires a target RID. The timeout
  * starts at admission of the whole request. user_context_ belongs to its
  * REQUEST completion or, on backpressure, its WRITABLE wait token. */
