@@ -145,11 +145,14 @@ Protobuf는 선택 package가 구현을 제공한다.
 
 ## 7. 메시지 크기와 송신 검증
 
-client가 서버의 `MaxMessageSize`를 넘는 메시지를 보내면 서버는 그 메시지를 받지 않고 연결을 끊는다.
+client가 서버의 `max_message_size`를 넘는 메시지를 보내면 서버는 그 메시지를 받지 않고 연결을 끊는다.
 connector는 이를 연결 종료로 관찰한다.
 
 metadata 한도를 넘거나 길이를 wire 형식의 필드로 표현할 수 없으면 transport에 쓰기 전에
 `ValidationFailed`로 그 호출만 실패한다. 연결은 유지된다.
+
+UDP 연결은 transport가 정한 물리 한도만 있다. 신뢰 메시지 한 건은 64 KiB, 비신뢰 메시지는 header와 payload를 합쳐
+890 bytes까지이며, 넘으면 transport에 쓰기 전에 `ValidationFailed`로 실패하고 연결은 유지된다.
 
 ## 8. 다음 장
 

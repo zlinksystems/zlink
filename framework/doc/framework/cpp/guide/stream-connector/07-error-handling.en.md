@@ -124,7 +124,7 @@ back. Packets whose value expires with time are not sent again.
 sent again. The server may have processed it already and only the answer was late, so a request that
 must not be processed twice is made recognizable on the server side.
 
-**Server message size limit.** When a client sends a message that exceeds the server’s `MaxMessageSize`, the server rejects
+**Server message size limit.** When a client sends a message that exceeds the server’s `max_message_size`, the server rejects
 the message and closes the connection. The connector observes a connection close.
 
 **Server error answer.** An error answer from the server fails that request, and one that matches no

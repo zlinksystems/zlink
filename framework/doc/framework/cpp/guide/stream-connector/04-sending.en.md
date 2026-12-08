@@ -152,11 +152,15 @@ payload.
 
 ## 7. Message Size and Send Validation
 
-When a client sends a message that exceeds the server’s `MaxMessageSize`, the server rejects
+When a client sends a message that exceeds the server’s `max_message_size`, the server rejects
 the message and closes the connection. The connector observes a connection close.
 
 If metadata exceeds its limit or a length cannot fit in its wire field, the call fails with
 `ValidationFailed` before the transport write. The connection stays open.
+
+A UDP connection has only the physical limits set by its transport: 64 KiB for one reliable
+message and 890 bytes of header and payload for an unreliable one. A send over them fails with
+`ValidationFailed` before the transport write, and the connection stays open.
 
 ## 8. Next Chapters
 

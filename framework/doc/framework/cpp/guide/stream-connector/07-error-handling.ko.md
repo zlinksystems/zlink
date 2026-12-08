@@ -117,7 +117,7 @@ auto errors = connector.on_error ([] (const sc::error_t &error) {
 다만 서버가 이미 처리한 뒤 응답만 늦어졌을 수 있으므로, 두 번 처리되면 안 되는 요청은 서버 쪽에서
 같은 요청을 구분할 수 있게 만든다.
 
-**서버의 메시지 크기 한도.** client가 서버의 `MaxMessageSize`를 넘는 메시지를 보내면 서버는 그 메시지를 받지 않고 연결을 끊는다.
+**서버의 메시지 크기 한도.** client가 서버의 `max_message_size`를 넘는 메시지를 보내면 서버는 그 메시지를 받지 않고 연결을 끊는다.
 connector는 이를 연결 종료로 관찰한다.
 
 **서버 오류 응답.** 서버가 오류 응답을 보내면 그 request가 실패하고, 어느 request에도 맞지 않으면
