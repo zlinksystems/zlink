@@ -7,6 +7,8 @@ package native
 #include <stdlib.h>
 #include "zlink.h"
 
+#cgo nocallback go_adopt_received_slot
+
 typedef struct {
     zlink_config_result_t result;
     void *data;
@@ -38,11 +40,7 @@ func recvMultipart(nativeBuffer *[]C.zlink_msg_t, reuse []*Message, flags RecvFl
 	}
 	native := *nativeBuffer
 	for {
-		var partCount C.size_t
-		result, cerr := recv(
-			&native[0], C.size_t(len(native)), &partCount,
-			C.zlink_recv_flags_t(flags),
-		)
+		partCount, result, cerr := recv(&native[0], C.size_t(len(native)), C.zlink_recv_flags_t(flags))
 		if result == C.ZLINK_RECV_BUFFER_TOO_SMALL {
 			if partCount <= C.size_t(len(native)) {
 				return nil, newRecvError(RecvInternalError, int(C.EPROTO))
@@ -79,18 +77,16 @@ func adoptReceivedParts(native []C.zlink_msg_t, count int, reuse []*Message) ([]
 		if msg == nil {
 			msg = &Message{}
 		}
-		msg.cachedData = nil
 		slot, cerr := C.go_adopt_received_slot(&msg.msg, &native[0], C.size_t(count), C.size_t(i))
 		if err := configErrorFromCall(slot.result, cerr); err != nil {
-			msg.closed = true
+			msg.moved()
 			closeMessageSlice(parts)
 			closeNativeMultipart(native, count)
 			return nil, err
 		}
 		msg.closed = false
-		if slot.size != 0 {
-			msg.cachedData = unsafe.Slice((*byte)(slot.data), int(slot.size))
-		}
+		msg.cachedData = unsafe.Slice((*byte)(slot.data), int(slot.size))
+		msg.hasCachedData = true
 		parts = append(parts, msg)
 	}
 	for i := count; i < len(reuse); i++ {

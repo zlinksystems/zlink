@@ -2,7 +2,7 @@
 
 # ZLink C++ Framework 0.36.0 릴리스 노트
 
-Framework 0.36.0은 C++ binding 1.29.0과 Core 1.29.0을 사용합니다.
+Framework 0.36.0은 C++ binding 1.30.0과 Core 1.30.0을 사용합니다.
 
 ## 배포
 

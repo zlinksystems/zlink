@@ -98,7 +98,7 @@ final class ZLinkCanonicalRelocationStateMachine
     private final ZLinkTelemetryOwner.Host telemetryHost;
     private final RoutingId localNodeRid;
     private final long localNodeGeneration;
-    private final ZLinkStateLane stateLane = new ZLinkStateLane();
+    private final ZLinkStateLane stateLane;
     private final Map<Fence, SourceAttempt> sources = new HashMap<>();
     final Map<Fence, TargetAttempt> targets = new HashMap<>();
     private final Map<UUID, ReplyRetention> replyRetention = new HashMap<>();
@@ -395,6 +395,8 @@ final class ZLinkCanonicalRelocationStateMachine
         this.locations = Objects.requireNonNull(locations, "locations");
         this.coordinator = Objects.requireNonNull(coordinator, "coordinator");
         this.target = Objects.requireNonNull(target, "target");
+        var actorJoin = target.actorJoin();
+        this.stateLane = actorJoin == null ? new ZLinkStateLane() : actorJoin.preparationLane();
         this.retentionScheduler = Objects.requireNonNull(retentionScheduler, "retentionScheduler");
         this.monotonicNanos = Objects.requireNonNull(monotonicNanos, "monotonicNanos");
         this.delayScheduler = Objects.requireNonNull(delayScheduler, "delayScheduler");
@@ -962,11 +964,18 @@ final class ZLinkCanonicalRelocationStateMachine
             RoutingId transportSource, Long requestSequence, int command, byte[] encoded) {
         try {
             return switch (command) {
-                case ServiceWireConstants.COMMAND_RELOCATION_PREPARE ->
-                        onPrepare(
-                                transportSource,
-                                ZLinkCanonicalRelocationProtocol.decodePrepare(encoded),
-                                requestSequence != null);
+                case ServiceWireConstants.COMMAND_RELOCATION_PREPARE -> {
+                    if (target.actorJoin() != null) {
+                        yield receiveCanonicalRecord(
+                                () -> claimPrepare(
+                                        transportSource, requestSequence, encoded,
+                                        prepareArrivalTime()));
+                    }
+                    yield onPrepare(
+                            transportSource,
+                            ZLinkCanonicalRelocationProtocol.decodePrepare(encoded),
+                            requestSequence != null);
+                }
                 case ServiceWireConstants.COMMAND_RELOCATION_READY ->
                         oneWay(
                                 requestSequence,
@@ -1017,41 +1026,107 @@ final class ZLinkCanonicalRelocationStateMachine
         return operation.thenApply(ignored -> null);
     }
 
+    @Override
+    public <T> T receiveCanonicalRecord(Supplier<T> receive) {
+        if (target.actorJoin() == null) return receive.get();
+        // Dequeue and submit the PREPARE turn before expiry can submit to the same lane.
+        synchronized (stateLane) {
+            return receive.get();
+        }
+    }
+
+    @Override
+    public Instant prepareArrivalTime() {
+        var actorJoin = target.actorJoin();
+        return actorJoin == null ? null : actorJoin.preparationTime();
+    }
+
+    @Override
+    public CompletionStage<byte[]> claimPrepare(
+            RoutingId transportSource, Long requestSequence, byte[] encoded, Instant arrivedAt) {
+        if (arrivedAt == null) {
+            return apply(
+                    transportSource,
+                    requestSequence,
+                    ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
+                    encoded);
+        }
+        var prepare = ZLinkCanonicalRelocationProtocol.decodePrepare(encoded);
+        validatePrepareSource(transportSource, prepare);
+        var fence = new Fence(prepare.id(), prepare.targetAttemptGeneration());
+        var selection = stateLane.runAsync(() -> selectPrepare(fence, prepare, arrivedAt));
+        return selection.thenComposeAsync(
+                selected -> continuePrepare(
+                        transportSource, prepare, requestSequence != null, fence, selected),
+                ZLinkExecutionSubmission.infrastructureExecutor());
+    }
+
     private CompletionStage<byte[]> onPrepare(
             RoutingId transportSource,
             ZLinkCanonicalRelocationProtocol.Prepare prepare,
             boolean request) {
+        validatePrepareSource(transportSource, prepare);
+        Fence fence = new Fence(prepare.id(), prepare.targetAttemptGeneration());
+        var selection = inStateLane(() -> selectPrepare(fence, prepare, null));
+        return continuePrepare(transportSource, prepare, request, fence, selection);
+    }
+
+    private void validatePrepareSource(
+            RoutingId transportSource, ZLinkCanonicalRelocationProtocol.Prepare prepare) {
         validateTarget(prepare.target());
         if (!transportSource.equals(prepare.sourceNodeRid())
                 || prepare.initiatorRole() != ZLinkCanonicalRelocationProtocol.SOURCE) {
-            return failed(
-                    new IllegalArgumentException("canonical relocation prepare source differs"));
+            throw new IllegalArgumentException("canonical relocation prepare source differs");
         }
-        Fence fence = new Fence(prepare.id(), prepare.targetAttemptGeneration());
-        Map.Entry<Object, TargetAttempt> selection =
-                inStateLane(
-                        () -> {
-                            TerminalTarget terminal = terminalTargets.get(fence);
-                            if (terminal != null)
-                                return new java.util.AbstractMap.SimpleImmutableEntry<>(
-                                        terminal, null);
-                            TargetAttempt existing = targets.get(fence);
-                            if (existing != null)
-                                return new java.util.AbstractMap.SimpleImmutableEntry<>(
-                                        existing, null);
-                            TargetAttempt created = new TargetAttempt(prepare, telemetryHost);
-                            MeshNodeState state = node.status().state();
-                            if (shutdownAdmissionSealed.getAsBoolean()
-                                    || state == MeshNodeState.DRAINING
-                                    || state == MeshNodeState.STOPPED
-                                    || state == MeshNodeState.ERROR)
-                                return new java.util.AbstractMap.SimpleImmutableEntry<>(
-                                        created, created);
-                            targets.put(fence, created);
-                            return new java.util.AbstractMap.SimpleImmutableEntry<>(null, created);
-                        });
-        Object current = selection.getKey();
-        TargetAttempt created = selection.getValue();
+    }
+
+    private PrepareSelection selectPrepare(
+            Fence fence, ZLinkCanonicalRelocationProtocol.Prepare prepare, Instant arrivedAt) {
+        TerminalTarget terminal = terminalTargets.get(fence);
+        if (terminal != null) return new PrepareSelection(terminal, null, null);
+        TargetAttempt existing = targets.get(fence);
+        if (existing != null) return new PrepareSelection(existing, null, null);
+        TargetAttempt created = new TargetAttempt(prepare, telemetryHost);
+        MeshNodeState state = node.status().state();
+        if (shutdownAdmissionSealed.getAsBoolean()
+                || state == MeshNodeState.DRAINING
+                || state == MeshNodeState.STOPPED
+                || state == MeshNodeState.ERROR) {
+            return new PrepareSelection(created, created, null);
+        }
+        targets.put(fence, created);
+        var begun = arrivedAt == null ? null : beginTarget(fence, created, arrivedAt);
+        return new PrepareSelection(null, created, begun);
+    }
+
+    private CompletionStage<Boolean> beginTarget(
+            Fence fence, TargetAttempt attempt, Instant arrivedAt) {
+        try {
+            return target.beginPrepare(
+                    fence.id(),
+                    arrivedAt,
+                    attempt.terminal(),
+                    () -> discardTarget(
+                            fence, attempt,
+                            new ZLinkFrameworkException(
+                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                    "canonical relocation target was superseded")));
+        } catch (RuntimeException failure) {
+            return failed(failure);
+        }
+    }
+
+    private record PrepareSelection(
+            Object current, TargetAttempt created, CompletionStage<Boolean> begun) {}
+
+    private CompletionStage<byte[]> continuePrepare(
+            RoutingId transportSource,
+            ZLinkCanonicalRelocationProtocol.Prepare prepare,
+            boolean request,
+            Fence fence,
+            PrepareSelection selection) {
+        Object current = selection.current();
+        TargetAttempt created = selection.created();
         if (current instanceof TerminalTarget terminal) {
             if (terminal.source().equals(transportSource)
                     && java.util.Arrays.equals(
@@ -1130,58 +1205,11 @@ final class ZLinkCanonicalRelocationStateMachine
                             });
         }
         withTargetPreparationStage(
-                        target.beginPrepare(
-                                prepare.id(),
-                                attempt.terminal(),
-                                () ->
-                                        discardTarget(
-                                                fence,
-                                                attempt,
-                                                new ZLinkFrameworkException(
-                                                        ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                        "canonical relocation target was superseded"))),
+                        selection.begun() == null
+                                ? beginTarget(fence, attempt, null)
+                                : selection.begun(),
                         "temporary_queue")
-                .thenCompose(
-                        ignored ->
-                                withTargetPreparationStage(
-                                        attempt.assembler().assembled(), "assembly"))
-                .thenCompose(
-                        payload ->
-                                withTargetPreparationStage(
-                                        reconstruct(prepare, payload), "reconstruct"))
-                .thenCompose(
-                        restore -> {
-                            return withTargetPreparationStage(
-                                            target.stage(
-                                                    restore.request(),
-                                                    new TargetIngressAuthority(
-                                                            () -> attempt.prepared().getNow(null),
-                                                            attempt::committed)),
-                                            "restore")
-                                    .thenRun(() -> attempt.request().complete(restore.request()))
-                                    .thenCompose(
-                                            ignored ->
-                                                    withTargetPreparationStage(
-                                                            secureSessionRoutes(
-                                                                    restore.request(), attempt),
-                                                            "session_route"))
-                                    .thenCompose(
-                                            ignored ->
-                                                    withTargetPreparationStage(
-                                                            coordinator.prepare(
-                                                                    restore.authority(),
-                                                                    restore.capturedAuthority(),
-                                                                    targetStoreSignal),
-                                                            "store_prepare"))
-                                    .thenAccept(
-                                            prepared -> {
-                                                attempt.prepared().complete(prepared);
-                                                if (stopDeadlineReached()) {
-                                                    throw new CompletionException(
-                                                            new CancellationException());
-                                                }
-                                            });
-                        })
+                .thenCompose(claimed -> prepareTarget(prepare, attempt, claimed))
                 .whenComplete(
                         (ignored, failure) -> {
                             if (failure == null) {
@@ -1304,15 +1332,106 @@ final class ZLinkCanonicalRelocationStateMachine
         }
     }
 
-    /**
-     * Relocation §4.3: relay-ready waits until each carried binding's remote Session owner has a
-     * ready route. The wait ends when the routes are ready, when this attempt ends (supersede,
-     * admission seal at shutdown), or at the source operation deadline that command 40 carries. The
-     * last two fail the attempt, so the existing explicit failure reply and staging cleanup follow.
-     * The deadline is the source's value; the target adds no timeout of its own.
-     */
+    private CompletionStage<Void> prepareTarget(
+            ZLinkCanonicalRelocationProtocol.Prepare prepare, TargetAttempt attempt, boolean claimed) {
+        CompletableFuture<Void> securedRoutes = new CompletableFuture<>();
+        attempt.ready()
+                .whenComplete(
+                        (ignored, failure) -> {
+                            if (failure != null) {
+                                securedRoutes.completeExceptionally(failure);
+                            }
+                        });
+        return withTargetPreparationStage(
+                        claimed
+                                ? awaitTargetAssembly(attempt, securedRoutes)
+                                : attempt.assembler().assembled(),
+                        "assembly")
+                .thenCompose(
+                        payload ->
+                                withTargetPreparationStage(
+                                        reconstruct(prepare, payload), "reconstruct"))
+                .thenCompose(
+                        restore -> {
+                            return withTargetPreparationStage(
+                                            target.stage(
+                                                    restore.request(),
+                                                    new TargetIngressAuthority(
+                                                            () -> attempt.prepared().getNow(null),
+                                                            attempt::committed)),
+                                            "restore")
+                                    .thenRun(() -> attempt.request().complete(restore.request()))
+                                    .thenCompose(
+                                            ignored ->
+                                                    withTargetPreparationStage(
+                                                            secureSessionRoutes(
+                                                                    restore.request(),
+                                                                    attempt,
+                                                                    securedRoutes,
+                                                                    claimed),
+                                                            "session_route"))
+                                    .thenCompose(
+                                            ignored ->
+                                                    withTargetPreparationStage(
+                                                            coordinator.prepare(
+                                                                    restore.authority(),
+                                                                    restore.capturedAuthority(),
+                                                                    targetStoreSignal),
+                                                            "store_prepare"))
+                                    .thenAccept(
+                                            prepared -> {
+                                                attempt.prepared().complete(prepared);
+                                                if (stopDeadlineReached()) {
+                                                    throw new CompletionException(
+                                                            new CancellationException());
+                                                }
+                                            });
+                        });
+    }
+
+    private CompletionStage<byte[]> awaitTargetAssembly(
+            TargetAttempt attempt, CompletableFuture<Void> securedRoutes) {
+        var assembly = attempt.assembler().assembled().toCompletableFuture();
+        securedRoutes.whenComplete(
+                (ignored, failure) -> {
+                    if (failure != null) {
+                        assembly.completeExceptionally(failure);
+                    }
+                });
+        return scheduleSourceDeadline(attempt, securedRoutes)
+                ? assembly
+                : securedRoutes.thenCompose(ignored -> assembly);
+    }
+
+    // The command 40 deadline bounds assembly after takeover and any Session route wait.
+    private boolean scheduleSourceDeadline(
+            TargetAttempt attempt, CompletableFuture<Void> securedRoutes) {
+        long deadlineUnixMs = attempt.prepare().deadlineUnixMs();
+        Instant deadline =
+                Instant.ofEpochSecond(
+                        Long.divideUnsigned(deadlineUnixMs, 1000L),
+                        Long.remainderUnsigned(deadlineUnixMs, 1000L) * 1_000_000L);
+        Duration remaining = Duration.between(Instant.now(), deadline);
+        Runnable expire =
+                () ->
+                        securedRoutes.completeExceptionally(
+                                new ZLinkFrameworkException(
+                                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                        "canonical relocation source operation deadline exceeded"));
+        if (remaining.isNegative() || remaining.isZero()) {
+            expire.run();
+            return false;
+        }
+        delayScheduler.schedule(remaining, expire);
+        return true;
+    }
+
+    /** Relocation §4.3: relay-ready waits for the remote Session owners' routes. */
     private CompletionStage<Void> secureSessionRoutes(
-            ZLinkSpotRetireControl.StageRequest request, TargetAttempt attempt) {
+            ZLinkSpotRetireControl.StageRequest request,
+            TargetAttempt attempt,
+            CompletableFuture<Void> securedRoutes,
+            boolean claimed) {
         CompletableFuture<?>[] routes =
                 request.sessionRoutes().stream()
                         .filter(route -> !route.sessionOwnerNodeRid().equals(localNodeRid))
@@ -1323,39 +1442,24 @@ final class ZLinkCanonicalRelocationStateMachine
                                                         route.sessionOwnerNodeGeneration())
                                                 .toCompletableFuture())
                         .toArray(CompletableFuture[]::new);
-        CompletableFuture<Void> secured = CompletableFuture.allOf(routes);
-        if (secured.isDone()) {
-            return secured;
-        }
-        secured.whenComplete(
+        var allRoutes = CompletableFuture.allOf(routes);
+        if (!claimed && allRoutes.isDone()) return allRoutes;
+        securedRoutes.whenComplete(
                 (ignored, failure) -> {
                     for (CompletableFuture<?> route : routes) {
                         route.cancel(false);
                     }
                 });
-        attempt.ready()
-                .whenComplete(
+        allRoutes.whenComplete(
                         (ignored, failure) -> {
-                            if (failure != null) {
-                                secured.completeExceptionally(failure);
+                            if (failure == null) {
+                                securedRoutes.complete(null);
+                            } else {
+                                securedRoutes.completeExceptionally(failure);
                             }
                         });
-        long deadlineUnixMs = attempt.prepare().deadlineUnixMs();
-        Instant deadline =
-                Instant.ofEpochSecond(
-                        Long.divideUnsigned(deadlineUnixMs, 1000L),
-                        Long.remainderUnsigned(deadlineUnixMs, 1000L) * 1_000_000L);
-        Duration remaining = Duration.between(Instant.now(), deadline);
-        Runnable expire =
-                () ->
-                        secured.completeExceptionally(
-                                new ZLinkFrameworkException(
-                                        ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
-                                        "Session owner route was not ready before the relocation"
-                                                + " deadline"));
-        if (remaining.isNegative() || remaining.isZero()) expire.run();
-        else delayScheduler.schedule(remaining, expire);
-        return secured;
+        if (!claimed) scheduleSourceDeadline(attempt, securedRoutes);
+        return securedRoutes;
     }
 
     CompletionStage<Void> publishReady(Fence fence, TargetAttempt attempt, RoutingId source) {
@@ -1403,7 +1507,8 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private static void scheduleAfter(Duration delay, Runnable work) {
-        ZLinkExecutionSubmission.delayedExecutor(delay.toNanos(), TimeUnit.NANOSECONDS)
+        ZLinkExecutionSubmission.delayedExecutor(
+                        TimeUnit.NANOSECONDS.convert(delay), TimeUnit.NANOSECONDS)
                 .execute(work);
     }
 
@@ -2033,7 +2138,7 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private void completeTargetTerminal(Fence fence, TargetAttempt attempt, Throwable failure) {
-        target.endPrepare(fence.id())
+        target.endPrepare(fence.id(), attempt.terminal())
                 .handle(
                         (ignored, cleanupFailure) -> {
                             Throwable cause = failure != null ? failure : cleanupFailure;

@@ -4,6 +4,7 @@ import systems.zlink.framework.actors.ZLinkBoundSession;
 import systems.zlink.framework.actors.ZLinkBoundSessionSendCall;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -49,6 +50,12 @@ final class ZLinkUnboundSession implements ZLinkBoundSession {
 
         @Override
         public ZLinkBoundSessionSendCall metadata(String key, String value) {
+            return this;
+        }
+
+        @Override
+        public ZLinkBoundSessionSendCall unreliable(int channel) {
+            ZLinkOneWayCalls.validateUnreliableChannel(channel);
             return this;
         }
 

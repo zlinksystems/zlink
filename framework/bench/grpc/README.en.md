@@ -607,7 +607,7 @@ Layer judgment on the performance ladder (#1639) uses a quick measurement aligne
 | payload | 64, 1024, 65536 bytes | Three of the bindings perf standard sizes (`doc/perf/PERF_MULTI_TEST_POLICY.md:1038`) |
 
 - Compare only two results whose recorded warmup, payload, and repetitions match the previous layer. Do not compare results that differ. Do not compare raw data that lacks the quick-measurement mark.
-- Re-measure only the cells whose layer loss falls on the budget boundary (budget ±3 percentage points) under the §8.2 conditions (30-second warmup, three runs).
+- Re-measure only the cells whose layer loss falls on the budget boundary (budget ±3 percentage points) under the §8.2 conditions (30-second warmup, three runs). A re-measured cell is compared only with a result of the same cell measured under the §8.2 conditions in the other layer, and its representative value is the lowest throughput of the three runs. Such a cell does not need the quick-measurement mark. One comparison may mix quick-measured cells and re-measured cells; the report marks the measurement kind of each cell.
 - Mark the raw data and report as a quick measurement and record the warmup, repetitions, and payload used.
 
 ## 9. Port Bands

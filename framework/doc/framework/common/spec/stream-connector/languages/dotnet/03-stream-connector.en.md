@@ -447,10 +447,6 @@ enum's internal ordinal is 0-5.** Since the codec explicitly converts
 between the two, **the enum isn't cast to an integer and used as the
 wire value.**
 
-Whether a receive bound violation is terminal, the close reason, and
-the reconnect condition is owned by
-[Common Spec §9](../../32-stream-connector.en.md#9-error-meaning).
-`.NET` expresses that error as `ZlinkStreamErrorCode.FrameTooLarge`.
 
 ## 11. Flow
 
@@ -536,14 +532,9 @@ clean consumer all have the same public contract.
 
 Admission waiting and its default deadline are defined by [common spec §5.8](../../32-stream-connector.en.md#58-admission-wait-and-automatic-retry).
 
-## 14. Payload Limits And Additional Contract Surfaces
+## 14. Payload Size And Additional Contract Surfaces
 
-`MaxSendPayloadSize` is the maximum outbound payload size, applied after compression when sending a compressed payload. `MaxReceivePayloadSize` is the maximum inbound payload size. Both default to 64 KiB and values at or below zero are rejected with `ValidationFailed` when the connector factory creates the connector. Exceeding the limit is reported as `ValidationFailed` on send and `FrameTooLarge` on receive. Receive size is also checked after decompression.
-
-```csharp
-public int MaxSendPayloadSize { get; init; } = 64 * 1024;
-public int MaxReceivePayloadSize { get; init; } = 64 * 1024;
-```
+The connector has no payload size option. Send and receive never fail because of size; on a UDP connection only the transport bound (reliable 64 KiB, unreliable 890 bytes) fails a send as `ValidationFailed` ([Common Spec §4.7](../../32-stream-connector.en.md#47-payload-size)).
 
 `ZlinkStreamAssert` provides assertions independent of connector state. `Ensure` throws `ArgumentException` when its message is blank and throws `InvalidOperationException` with that message when the condition is false. `ExpectFailureAsync` throws `InvalidOperationException` if the action succeeds and `ArgumentNullException` if `action` is null. It compares a supplied `errorKind` with the error code name using ordinal comparison; a mismatch throws `InvalidOperationException` with the original exception as its inner exception. An exception other than `ZlinkStreamException` is rethrown unchanged. `ExpectTimeoutAsync` throws `ArgumentNullException` if `action` is null and `InvalidOperationException` if it succeeds. It accepts only `RequestTimeout` or `ConnectTimeout` as success and propagates other exceptions.
 

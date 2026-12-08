@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 
 public final class ZLinkStreamActorControl {
     public static final String BOUND = "$zlink.actor.bound";
+    public static final String GENERATION = "$zlink.actor.generation";
     public static final String UNBOUND = "$zlink.actor.unbound";
     private static final int VERSION = 1;
 
@@ -30,6 +31,17 @@ public final class ZLinkStreamActorControl {
         return ByteBuffer.allocate(1 + Short.BYTES)
                 .put((byte) VERSION)
                 .putShort((short) actorSlot)
+                .array();
+    }
+
+    public static byte[] generation(int actorSlot, int generation) {
+        if (actorSlot <= 0 || actorSlot > 0xffff || generation <= 0 || generation > 0xffff) {
+            throw new IllegalArgumentException("STREAM Actor generation control is invalid");
+        }
+        return ByteBuffer.allocate(1 + Short.BYTES + Short.BYTES)
+                .put((byte) VERSION)
+                .putShort((short) actorSlot)
+                .putShort((short) generation)
                 .array();
     }
 

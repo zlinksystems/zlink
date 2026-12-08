@@ -66,7 +66,7 @@ internal sealed class ControllableTimeProvider : TimeProvider
         {
             if (scheduledDueTime != dueTime)
                 return;
-            if (--occurrences > 0)
+            if (Interlocked.Decrement(ref occurrences) > 0)
             {
                 beforeNextOccurrence?.Invoke();
                 return;

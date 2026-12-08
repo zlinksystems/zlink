@@ -470,7 +470,7 @@ namespace Zlink.NetworkSync
                 await connector.Send(payload).PacketName(NetworkSyncPackets.Input).Unreliable(InputChannel)
                     .Async(cancellationToken).ConfigureAwait(false);
             }
-            catch (ZlinkStreamException error) when (error.Error.Code == ZlinkStreamErrorCode.FrameTooLarge)
+            catch (ZlinkStreamException error) when (error.Error.Code == ZlinkStreamErrorCode.ValidationFailed)
             {
                 await connector.Send(payload).PacketName(NetworkSyncPackets.Input)
                     .Async(cancellationToken).ConfigureAwait(false);

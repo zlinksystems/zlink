@@ -222,7 +222,7 @@ public sealed class ClientApiTests : IDisposable
         await PrepareAsync();
         _now = 124_000;
         _transport.FailNextInputSend = new ZlinkStreamException(
-            new(ZlinkStreamErrorCode.FrameTooLarge, "UDP rejected the body."));
+            new(ZlinkStreamErrorCode.ValidationFailed, "UDP rejected the body."));
 
         await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
 

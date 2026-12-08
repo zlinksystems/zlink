@@ -29,6 +29,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <variant>
 
 namespace
 {
@@ -170,7 +171,7 @@ TEST (ManualDispatchOwner, MailboxUsesItsInjectedUtcClockAtAcceptance)
     std::optional<std::chrono::system_clock::time_point> prepared_at;
     mailbox.bind_application_dispatch (
       [&] (fw::runtime::mesh::service_mailbox_record_t &record) {
-          prepared_at = record.received_at;
+          prepared_at = std::get<std::chrono::system_clock::time_point> (record.received_at);
       },
       [] (const std::string &) {});
 

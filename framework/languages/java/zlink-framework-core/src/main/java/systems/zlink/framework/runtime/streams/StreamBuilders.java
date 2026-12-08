@@ -40,6 +40,12 @@ public final class StreamBuilders {
         }
 
         @Override
+        public ZLinkStreamNodeBuilder setFallbackEndpoint(String endpoint) {
+            registration.setFallbackEndpoint(endpoint);
+            return this;
+        }
+
+        @Override
         public ZLinkStreamNodeBuilder bind() {
             return bind(0);
         }

@@ -1203,8 +1203,6 @@ namespace Systems.Zlink.Stream.Connector.Runtime
                     return ZlinkStreamErrorCode.ConnectTimeout;
                 case "frameDecodeFailed":
                     return ZlinkStreamErrorCode.FrameDecodeFailed;
-                case "frameTooLarge":
-                    return ZlinkStreamErrorCode.FrameTooLarge;
                 case "compressionFailed":
                     return ZlinkStreamErrorCode.CompressionFailed;
                 case "decompressionFailed":
@@ -1327,8 +1325,6 @@ namespace Systems.Zlink.Stream.Connector.Runtime
             writer.Number("backoffFactor", options.Reconnect.BackoffFactor);
             writer.Number("maxAttempts", options.Reconnect.MaxAttempts ?? 3);
             writer.EndObject();
-            writer.Number("maxSendPayloadSize", options.MaxSendPayloadSize);
-            writer.Number("maxReceivePayloadSize", options.MaxReceivePayloadSize);
             writer.String(
                 "dispatchMode",
                 options.DispatchMode == ZlinkStreamDispatchMode.Immediate ? "immediate" : "manual"

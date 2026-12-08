@@ -6,8 +6,7 @@ internal static class ZlinkStreamUdpFallback
 {
     public static async ValueTask<IZlinkStreamConnection> ConnectAsync(
         ZlinkStreamUdpOptions options,
-        int maxReceivePayloadSize,
-        Func<ulong, ulong, int, IZlinkUdpClient> createClient,
+        Func<ulong, ulong, IZlinkUdpClient> createClient,
         Func<CancellationToken, ValueTask<IZlinkStreamConnection>> connectSecure,
         TimeSpan fallbackDelay,
         CancellationToken cancellationToken
@@ -29,7 +28,7 @@ internal static class ZlinkStreamUdpFallback
         var udpToken = token.ToArray();
         var udp = CaptureAsync(() =>
             UdpStreamConnection.ConnectAsync(
-                createClient(options.ProtocolId, options.ClientId, maxReceivePayloadSize),
+                createClient(options.ProtocolId, options.ClientId),
                 udpToken,
                 attempts.Token
             )

@@ -17,12 +17,15 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed class CoverageCriticalRuntimeTests
 {
     [Fact]
-    public void StreamProtocolLz4DecompressRejectsDecodedPayloadAboveDefaultLimit()
+    public void StreamProtocolLz4DecompressedSizeIsJudgedAgainstMaxMessageSize()
     {
+        var codec = ZLinkStreamProtocolDefaults.CreateLz4CompressionCodec();
         var compressed = LZ4Pickler.Pickle(new byte[64 * 1024 + 1]);
 
-        Assert.Throws<InvalidOperationException>(() =>
-            ZLinkLz4StreamCompressionCodec.DecompressPayload(compressed, 64 * 1024)
+        ZLinkStreamProtocolDefaults.EnsureDecompressedWithinLimit(codec, compressed, 64 * 1024 + 1);
+        ZLinkStreamProtocolDefaults.EnsureDecompressedWithinLimit(codec, compressed, 0);
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkStreamProtocolDefaults.EnsureDecompressedWithinLimit(codec, compressed, 64 * 1024)
         );
     }
 
@@ -68,7 +71,7 @@ public sealed class CoverageCriticalRuntimeTests
     }
 
     [Fact]
-    public void StreamPayloadDecodeUsesConfiguredCompressionCodecAndRuntimeLimit()
+    public void StreamPayloadDecodeUsesConfiguredCompressionCodec()
     {
         var compression = new PrefixCompressionCodec();
         var payload = compression.Compress(
@@ -95,16 +98,6 @@ public sealed class CoverageCriticalRuntimeTests
         );
 
         Assert.Equal(new CompressionProbe("hello"), decoded.Decode<CompressionProbe>());
-
-        using var oversized = Message.From([0x01]);
-        Assert.Throws<InvalidOperationException>(() =>
-            ZLinkStreamPacketPayloadCodec.DecodeMessage(
-                header,
-                oversized,
-                new ZLinkCodecRegistryBuilder(),
-                new OversizedCompressionCodec()
-            )
-        );
     }
 
     [Fact]
@@ -362,31 +355,12 @@ public sealed class CoverageCriticalRuntimeTests
             return compressed;
         }
 
-        public ReadOnlyMemory<byte> Decompress(
-            ReadOnlyMemory<byte> payload,
-            int maxDecompressedPayloadSize
-        )
+        public ReadOnlyMemory<byte> Decompress(ReadOnlyMemory<byte> payload)
         {
             if (payload.Length == 0 || payload.Span[0] != Marker)
                 throw new InvalidOperationException("Unexpected custom compression marker.");
 
             return payload[1..].ToArray();
-        }
-    }
-
-    private sealed class OversizedCompressionCodec : IZlinkStreamCompressionCodec
-    {
-        public ReadOnlyMemory<byte> Compress(ReadOnlyMemory<byte> payload)
-        {
-            return payload;
-        }
-
-        public ReadOnlyMemory<byte> Decompress(
-            ReadOnlyMemory<byte> payload,
-            int maxDecompressedPayloadSize
-        )
-        {
-            return new byte[maxDecompressedPayloadSize + 1];
         }
     }
 }

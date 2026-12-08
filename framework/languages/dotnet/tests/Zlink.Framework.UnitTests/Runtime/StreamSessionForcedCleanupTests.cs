@@ -2204,6 +2204,108 @@ public sealed partial class StreamSessionForcedCleanupTests
     }
 
     [Fact]
+    public async Task Compressed_payload_is_judged_against_node_MaxMessageSize_after_decompression()
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        var lifetime = new SessionOrderingLifetime();
+        ZLinkFrameworkRuntime runtime = null!;
+        var services = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(lifetime)
+            .AddSingleton(_ => runtime);
+        await using var provider = services.BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var reported = new ConcurrentQueue<Exception>();
+        runtime.ErrorSink.UnhandledCallbackException += reported.Enqueue;
+        var socket = new TestStreamSocket();
+        var monitor = new TestSocketMonitor();
+        var runner = new ZLinkRuntimeTaskRunner(
+            new ZLinkRuntimeErrorSink(),
+            CancellationToken.None,
+            runtime.ExecutionOwner
+        );
+        var node = new ZLinkStreamNodeRuntime(
+            "compressed-max-message-size",
+            provider,
+            socket,
+            monitor,
+            typeof(SessionOrderingSession),
+            runner,
+            "test",
+            maxMessageSize: 128 * 1024
+        );
+        var okPeer = RoutingId.From("ok-peer");
+        var bigPeer = RoutingId.From("big-peer");
+        try
+        {
+            node.Start();
+            foreach (var peer in new[] { okPeer, bigPeer })
+            {
+                monitor.Emit(
+                    new ZLinkBackendSocketMonitorEvent(
+                        ZLinkSocketNativeEventType.ConnectionReady,
+                        peer,
+                        "local",
+                        "remote",
+                        0,
+                        MonitorEventFlags.ConnectionReadyEdge
+                    )
+                );
+                await lifetime.WaitConnectedAsync(peer);
+            }
+
+            // 100 KiB decompressed is below the 128 KiB limit and is delivered.
+            EmitCompressedJson(socket, okPeer, 100 * 1024);
+            await lifetime.WaitDispatchCompletedAsync(okPeer);
+            Assert.Equal(0, socket.DisconnectCount);
+
+            // The wire size is far below 128 KiB, but the decompressed 130 KiB is not.
+            EmitCompressedJson(socket, bigPeer, 130 * 1024);
+            await socket.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            await WaitUntilAsync(() =>
+                reported.Any(static error => error.Message.Contains("EMSGSIZE", StringComparison.Ordinal))
+            );
+            Assert.Equal(1, socket.DisconnectCount);
+            Assert.DoesNotContain("dispatch-start", lifetime.Events(bigPeer));
+        }
+        finally
+        {
+            await node.DisposeAsync();
+            await runner.StopAsync();
+        }
+    }
+
+    private static void EmitCompressedJson(
+        TestStreamSocket socket,
+        RoutingId routingId,
+        int decompressedSize
+    )
+    {
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Send,
+            ZlinkStreamCodec.Json,
+            ZlinkStreamHeaderFlags.PayloadCompressed,
+            null,
+            nameof(SessionOrderingMessage),
+            ZlinkStreamMetadata.Empty
+        );
+        var json = new byte[decompressedSize];
+        Array.Fill(json, (byte)'a');
+        json[0] = (byte)'"';
+        json[^1] = (byte)'"';
+        var compressed = ZLinkStreamProtocolDefaults.Compress(
+            ZLinkStreamProtocolDefaults.CreateLz4CompressionCodec(),
+            json
+        );
+        Assert.True(compressed.Length < 64 * 1024);
+        socket.Emit(
+            routingId,
+            Message.From(ZLinkStreamProtocolDefaults.EncodeHeader(header).Span),
+            Message.From(compressed.Span)
+        );
+    }
+
+    [Fact]
     public async Task Unidentified_stream_packet_does_not_stop_ingress_for_other_peers()
     {
         var registration = new ZLinkFrameworkRegistration();

@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorSu
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessageKind;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
@@ -417,8 +418,8 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                 admissions.remove(admission.relocationId(), admission);
                 throw failure;
             }
-            spots.scheduleRelocationCleanup(
-                    Instant.now().plus(admission.timeout()),
+            spots.scheduleActorJoinPreparationExpiry(
+                    admission.preparationDeadline(),
                     () -> prewarm.expire(admission.relocationId()));
         }
     }
@@ -447,8 +448,8 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             canonicalAdmissions.remove(admission.relocationId(), admission);
             throw failure;
         }
-        spots.scheduleRelocationCleanup(
-                Instant.now().plus(admission.timeout()),
+        spots.scheduleActorJoinPreparationExpiry(
+                admission.preparationDeadline(),
                 () -> prewarm.expire(admission.relocationId()));
     }
 
@@ -477,13 +478,34 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
         return prewarm.discardUnclaimedForShutdown();
     }
 
-    CompletionStage<Void> beginTarget(
-            UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
-        return prewarm.begin(relocationId, terminal, superseded);
+    ZLinkStateLane preparationLane() {
+        return prewarm.stateLane();
     }
 
-    CompletionStage<Void> endTarget(UUID relocationId) {
-        return prewarm.releaseAsync(relocationId);
+    Instant preparationTime() {
+        return spots.actorJoinPreparationTime();
+    }
+
+    CompletionStage<Boolean> beginTarget(
+            UUID relocationId,
+            Instant arrivedAt,
+            CompletionStage<Void> terminal,
+            Runnable superseded) {
+        return prewarm.begin(
+                relocationId,
+                arrivedAt,
+                () -> {
+                    CanonicalAdmission canonical = canonicalAdmissions.get(relocationId);
+                    if (canonical != null) return canonical.preparationDeadline();
+                    Admission admission = admissions.get(relocationId);
+                    return admission == null ? null : admission.preparationDeadline();
+                },
+                terminal,
+                superseded);
+    }
+
+    CompletionStage<Void> endTarget(UUID relocationId, CompletionStage<Void> terminal) {
+        return prewarm.releaseAsync(relocationId, terminal);
     }
 
     /**
@@ -606,7 +628,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         candidate.targetSpot(),
                         candidate.joined(),
                         reply,
-                        candidate.timeout());
+                        candidate.preparationDeadline());
         Admission previous = admissions.putIfAbsent(relocationId, claimed);
         if (previous != null
                 && (!previous.operationId().equals(claimed.operationId())

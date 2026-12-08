@@ -70,16 +70,18 @@ final class ZLinkSessionActorReplacementControlOrderTest {
         assertTrue(acknowledge.join(Duration.ofSeconds(5)));
         replacement.get(5, TimeUnit.SECONDS);
 
-        await(() -> stream.controlNames().size() == 3, "replacement controls were not submitted");
         assertEquals(
                 List.of(
                         ZLinkStreamActorControl.BOUND,
+                        ZLinkStreamActorControl.GENERATION,
                         ZLinkStreamActorControl.UNBOUND,
-                        ZLinkStreamActorControl.BOUND),
+                        ZLinkStreamActorControl.BOUND,
+                        ZLinkStreamActorControl.GENERATION),
                 stream.controlNames());
         assertEquals(
-                List.of(1, 1, 2),
-                List.of(stream.controlSlot(0), stream.controlSlot(1), stream.controlSlot(2)));
+                List.of(1, 1, 1, 2, 2),
+                List.of(stream.controlSlot(0), stream.controlSlot(1), stream.controlSlot(2),
+                        stream.controlSlot(3), stream.controlSlot(4)));
     }
 
     private static void await(BooleanSupplier condition, String message) {
