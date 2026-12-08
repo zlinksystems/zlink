@@ -259,7 +259,7 @@ ID로 처음 호출할 때 Framework가 만들 수 있는 Spot을
 | `zlink.stream.connections.active` | updown | `{connection}` | `transport` | 현재 STREAM session 수를 제공한다. |
 | `zlink.stream.connections.opened` | counter | `{connection}` | `transport` | STREAM session을 연 횟수를 누적한다. |
 | `zlink.stream.connections.closed` | counter | `{connection}` | `transport`, `close_reason` | STREAM session을 닫은 횟수를 누적한다. |
-| `zlink.stream.unreliable.dropped` | counter | `{packet}` | `reason` | UDP로 받은 비신뢰 packet을 handler 전에 버린 횟수를 누적한다. `reason`은 `stale_binding`(Actor slot 세대가 현재와 다르거나 slot이 없음)·`invalid_kind`(Send가 아닌 종류이거나 인증·입장 등 예약 이름)이다. 교체·만료로 보내지 못한 것은 세지 않는다. |
+| `zlink.stream.unreliable.dropped` | counter | `{packet}` | `reason` | UDP로 받은 비신뢰 packet을 handler 전에 버린 횟수를 누적한다. `reason`은 `stale_binding`(Actor slot 세대가 현재와 다르거나 slot이 없음)·`invalid_kind`(Send가 아닌 종류이거나 인증·입장 등 예약 이름)이다. 교체로 보내지 못한 것은 세지 않는다. |
 | `zlink.stream.connect_token.validations` | counter | `{validation}` | `result` | 접속 토큰 검증 결과를 누적한다. `result`는 `accepted`·`invalid_or_expired`·`wrong_client`·`wrong_server`·`spent`다. |
 
 | Label | 값과 제한 |
