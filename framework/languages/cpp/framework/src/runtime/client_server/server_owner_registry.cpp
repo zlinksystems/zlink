@@ -83,11 +83,12 @@ server_owner_registry_t::start (const channel_snapshot_t &channel,
     catch (...) {
         const auto startup_failure = std::current_exception ();
         lock.unlock ();
-        if (manual && !runtime.runtime_failures ()->capture ([&] { finish_stop (channel.name); })) {
-            runtime.runtime_failures ()->retain (
-              [registry = shared_from_this (), name = channel.name] {
-                  registry->finish_stop (name);
-              });
+        const auto failures = runtime.runtime_failures ();
+        // The Store runtime retains its poller with any Server whose close fails.
+        if (!failures->capture ([&] { finish_stop (channel.name); }) && manual) {
+            failures->retain ([registry = shared_from_this (), name = channel.name] {
+                registry->finish_stop (name);
+            });
         }
         std::rethrow_exception (startup_failure);
     }
