@@ -53,7 +53,6 @@ namespace Systems.Zlink.Stream.Connector.Contracts
         RequestTimeout,
         ConnectTimeout,
         FrameDecodeFailed,
-        FrameTooLarge,
         SendFailed,
         CompressionFailed,
         TlsValidationFailed,

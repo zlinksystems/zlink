@@ -59,7 +59,7 @@ def generate_framework_cmake(conanfile, toolchain):
 
 class ZlinkFrameworkConan(ConanFile):
     name = "zlink-framework"
-    version = "0.35.0"
+    version = "0.36.0"
     package_type = "static-library"
     license = "Elastic-2.0"
     homepage = "https://github.com/zlink-systems/zlink"
@@ -88,7 +88,7 @@ class ZlinkFrameworkConan(ConanFile):
                 setattr(self.options["grpc/*"], plugin + "_plugin", False)
 
     def requirements(self):
-        self.requires("zlink-cpp/1.27.0", transitive_headers=True,
+        self.requires("zlink-cpp/1.29.0", transitive_headers=True,
                       transitive_libs=True)
         for dependency in ZLINK_FRAMEWORK_CPP_THIRD_PARTY_REQUIREMENTS:
             self.requires(dependency, transitive_headers=True, transitive_libs=True)
@@ -108,8 +108,8 @@ class ZlinkFrameworkConan(ConanFile):
         get(self, **self.conan_data["sources"][self.version], strip_root=True)
         for relative_path in (
             "CMakeLists.txt",
-            "runtime/protocol/generated/cpp/service_wire_constants.hpp",
-            "runtime/protocol/generated/cpp/service_wire_pilot_codec.hpp",
+            "runtime/wire/generated/cpp/service_wire_constants.hpp",
+            "runtime/wire/generated/cpp/service_wire_pilot_codec.hpp",
             "LICENSE",
         ):
             if not os.path.isfile(os.path.join(self.source_folder, relative_path)):

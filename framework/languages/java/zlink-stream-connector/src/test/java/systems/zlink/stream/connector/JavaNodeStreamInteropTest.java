@@ -32,7 +32,7 @@ final class JavaNodeStreamInteropTest {
                                 null));
         byte[] requestPayload = "{\"join\":true}".getBytes(StandardCharsets.UTF_8);
         byte[] requestFrame =
-                ZLinkStreamWireProtocol.encodeFrame(requestHeader, requestPayload, 64 * 1024);
+                ZLinkStreamWireProtocol.encodeFrame(requestHeader, requestPayload);
 
         byte[] responseFrame = runNodeInterop(requestFrame);
         ZLinkStreamWireProtocol.Frame decodedFrame =

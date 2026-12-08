@@ -1,5 +1,5 @@
 import type { ZLinkStreamCompressionCodec, ZLinkStreamCompressionOptions } from '../../contracts';
-import { defaultMaxDecompressedPayloadSize } from '@zlink-systems/stream-wire';
+import { lz4PickledLength } from '@zlink-systems/stream-wire';
 import type { Message } from '../../contracts/Common/Message';
 import { ZLinkBufferMessage as ZLinkBindingMessage } from '../backend/runtime-message';
 import { currentOrCreateFlow } from '../diagnostics/flow-context';
@@ -207,11 +207,25 @@ function streamDirection(kind: ZLinkStreamMessageKind): 'Request' | 'Response' |
   }
 }
 
+/**
+ * A compressed STREAM payload decompresses to more than the node's MaxMessageSize. It is handled
+ * like an uncompressed message over the limit: the connection is closed and nothing is delivered.
+ */
+export class ZLinkStreamMessageTooLargeError extends Error {
+  constructor() {
+    super('EMSGSIZE: decompressed STREAM payload exceeds MaxMessageSize.');
+    this.name = 'ZLinkStreamMessageTooLargeError';
+  }
+}
+
 export const zlinkStreamLz4CompressionCodec: ZLinkStreamCompressionCodec = {
   compress(payload: Uint8Array): Uint8Array {
     return lz4Pickle(payload);
   },
   decompress(payload: Uint8Array, maxDecompressedSize: number): Uint8Array {
+    if (lz4PickledLength(payload) > maxDecompressedSize) {
+      throw new ZLinkStreamMessageTooLargeError();
+    }
     return lz4Unpickle(payload, maxDecompressedSize);
   }
 };
@@ -244,8 +258,10 @@ function compressStreamPayload(
 export function decompressStreamPayload(
   payload: Uint8Array,
   codec: ZLinkStreamCompressionCodec | undefined,
-  maxDecompressedSize = defaultMaxDecompressedPayloadSize
+  maxMessageSize: number
 ): Uint8Array {
+  // Core uses -1 and the Framework 0 for "no STREAM cap".
+  const maxDecompressedSize = maxMessageSize > 0 ? maxMessageSize : Infinity;
   if (codec === undefined) {
     throw new Error('Compression codec is not configured.');
   }
@@ -253,12 +269,13 @@ export function decompressStreamPayload(
   try {
     decompressed = codec.decompress(payload, maxDecompressedSize);
   } catch (error) {
+    if (error instanceof ZLinkStreamMessageTooLargeError) throw error;
     throw new Error(
       `Decompression failed: ${error instanceof Error ? error.message : String(error)}`
     );
   }
   if (decompressed.length > maxDecompressedSize) {
-    throw new Error('Decompressed stream payload exceeds maximum stream payload size.');
+    throw new ZLinkStreamMessageTooLargeError();
   }
   return decompressed;
 }

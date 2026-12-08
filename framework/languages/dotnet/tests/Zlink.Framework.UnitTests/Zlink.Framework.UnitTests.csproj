@@ -201,6 +201,7 @@
         <Compile Include="Runtime/SelfClientServerAckFailureRecoveryTests.cs"/>
         <Compile Include="Runtime/ClientServerLoopOwnershipTests.cs"/>
         <Compile Include="Runtime/ControllableTimeProvider.cs"/>
+        <Compile Include="Runtime/ControllableTimeProviderTests.cs"/>
         <Compile Include="Runtime/CapacityMonitoringProjectionTests.cs"/>
         <Compile Include="Runtime/CustomSerializerEnvelopeTests.cs"/>
         <Compile Include="Runtime/EncodedPayloadOwnershipTests.cs"/>

@@ -1,118 +1,10 @@
 package perfcommon
 
 import (
-	"context"
-	"errors"
 	"os"
 	"testing"
 	"time"
-
-	zlink "zlink.systems/zlink"
 )
-
-func TestAdmitSubmissionDrivesCompletionAdmission(t *testing.T) {
-	ctx, err := NewSingleContext()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ctx.Close()
-	receiver, err := ctx.PairSocket()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer receiver.Close()
-	sender, err := ctx.PairSocket()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sender.Close()
-	if err := sender.SetSendHighWaterMark(1); err != nil {
-		t.Fatal(err)
-	}
-	endpoint := "inproc://perf-admission-" + time.Now().Format("150405.000000000")
-	if err := receiver.Bind(endpoint); err != nil {
-		t.Fatal(err)
-	}
-	if err := sender.Connect(endpoint); err != nil {
-		t.Fatal(err)
-	}
-	type ownerState struct {
-		blocked zlink.SendSubmission
-		oldErr  error
-		err     error
-	}
-	ready := make(chan ownerState, 1)
-	resume := make(chan struct{})
-	done := make(chan error, 1)
-	go func() {
-		poller := NewSocketPoller(sender, zlink.PollCompletion)
-		defer poller.Close()
-		events := make([]zlink.PollEvent, 1)
-		var blocked zlink.SendSubmission
-		for i := 0; i < 10000; i++ {
-			submission, submitErr := sender.Send().Bytes([]byte("x")).Submit(context.Background())
-			if submitErr != nil {
-				ready <- ownerState{err: submitErr}
-				return
-			}
-			if submission.Result() == zlink.SubmitBackpressured {
-				blocked = submission
-				break
-			}
-		}
-		if blocked == nil {
-			ready <- ownerState{err: errors.New("sender never reached SubmitBackpressured")}
-			return
-		}
-		oldCtx, cancelOld := context.WithTimeout(context.Background(), 250*time.Millisecond)
-		oldErr := blocked.Admitted(oldCtx)
-		cancelOld()
-		ready <- ownerState{blocked: blocked, oldErr: oldErr}
-		<-resume
-		done <- AdmitSubmission(poller, events, blocked)
-	}()
-	state := <-ready
-	if state.err != nil {
-		t.Fatal(state.err)
-	}
-	if !errors.Is(state.oldErr, context.DeadlineExceeded) && !errors.Is(state.oldErr, context.Canceled) {
-		t.Fatalf("ownerless Admitted() = %v, want timeout", state.oldErr)
-	}
-
-	stopRecv := make(chan struct{})
-	recvDone := make(chan struct{})
-	go func() {
-		defer close(recvDone)
-		for {
-			select {
-			case <-stopRecv:
-				return
-			default:
-			}
-			var received zlink.Received
-			_, recvErr := receiver.Recv(&received, zlink.RecvFlagsDontWait)
-			_ = received.Close()
-			if recvErr != nil && !IsTransient(recvErr) {
-				return
-			}
-			if recvErr != nil {
-				PollIdle(time.Millisecond)
-			}
-		}
-	}()
-
-	close(resume)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("AdmitSubmission: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("BACKPRESSURED submission was not admitted within 5s")
-	}
-	close(stopRecv)
-	<-recvDone
-}
 
 func TestPercentileUsesLinearInterpolation(t *testing.T) {
 	values := []float64{0, 10}
@@ -227,10 +119,10 @@ func TestNewMultiStatsHonorsZeroLatencySampleCap(t *testing.T) {
 	}
 }
 
-func TestNewStatsHonorsZeroLatencySampleCap(t *testing.T) {
+func TestNewSingleStatsHonorsZeroLatencySampleCap(t *testing.T) {
 	t.Setenv("PERF_SINGLE_LATENCY_SAMPLE_CAP", "0")
 
-	stats := NewStats()
+	stats := NewSingleStats()
 	stats.AddLatencyNs(123)
 
 	if got := len(stats.latNs); got != 0 {

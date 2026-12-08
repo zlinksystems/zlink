@@ -303,7 +303,7 @@ public sealed class StreamPermitLivenessTests
 
         public async ValueTask<(string Name, ZlinkStreamCloseReason? Reason)> ReadAsync()
         {
-            var frame = await ZlinkStreamFrameCodec.ReadAsync(connection, 4096, token);
+            var frame = await ZlinkStreamFrameCodec.ReadAsync(connection, token);
             var header = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header);
             return (
                 header.Name,

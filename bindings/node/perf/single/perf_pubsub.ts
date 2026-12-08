@@ -1,237 +1,29 @@
 // SPDX-License-Identifier: MPL-2.0
 
-'use strict';
+import {
+  appendMeasurement, connectSockets, runCase, runOneWay, withSockets, type SingleOptions
+} from './perf_single_common';
 
-const zlink = require('@zlink-systems/zlink');
-const {
-  createMetricCollector,
-  createRunId,
-  currentEpochNs,
-  HEADER_SIZE,
-  summarizeMetrics,
-} = require('../common/perf_metrics');
-const {
-  applyContextPolicy,
-  applySocketPolicy,
-  appendMeasurement,
-  benchmarkEndpoint,
-  closeSenderWorker,
-  configureTlsClient,
-  drainRecvSocket,
-  emitSingleSocketHwmDetail,
-  measurementPayload,
-  parseSingleBinaryArgs,
-  releaseSenderWorker,
-  spawnSenderWorker,
-  waitForPostReadySettle,
-  waitForMonitorConnectionReady,
-  waitForWorkerStatus,
-  workerBindEndpoint,
-  workerBoundEndpoint,
-} = require('./perf_single_common');
-const { STOP_TOKEN_BYTES } = require('../perf_stop_token');
+const zlink: typeof import('../../src') = require('@zlink-systems/zlink');
+const { integerEnv, sleepMillis } = require('../common/perf_metrics');
 
-// Read once per process: PERF_NODE_TRACE is a launch-time knob and this
-// guard is on the per-message path.
-const NODE_TRACE_ENABLED = process.env.PERF_NODE_TRACE === '1';
+const TOPIC = 'bench';
 
-function trace(message) {
-  if (NODE_TRACE_ENABLED) {
-    console.error(`[pubsub] ${message}`);
-  }
-}
-
-function trySubscribe(socket, received, buffer, flags) {
-  try {
-    if (!socket.subscribe(received, flags)) {
-      return null;
+export function runPubSubBenchmark(msgSize: number, options: SingleOptions) {
+  return withSockets(zlink.createPubSocket, zlink.createSubSocket, async (sender, receiver) => {
+    sender.options.noDrop = process.env.PERF_SINGLE_PUBSUB_XPUB_NODROP !== '0';
+    receiver.setSubscription('');
+    await connectSockets(sender, receiver, options.transport, 'pubsub');
+    await sleepMillis(integerEnv('PERF_SINGLE_PUBSUB_READY_SETTLE_MS', 1000));
+    const message = new zlink.TopicMessage();
+    try {
+      return await runOneWay(msgSize, options, sender, receiver, message,
+        payload => appendMeasurement(sender.publish(TOPIC), payload).submit(),
+        flags => receiver.subscribe(message, flags), true);
+    } finally {
+      message.close();
     }
-    if (received.parts.length === 1 && received.parts[0].data().equals(STOP_TOKEN_BYTES)) {
-      return { stop: true, size: STOP_TOKEN_BYTES.length };
-    }
-    const payload = measurementPayload(received.parts);
-    if (!payload) {
-      return { valid: false, size: 0 };
-    }
-    const data = payload.data();
-    data.copy(buffer, 0, 0, Math.min(buffer.length, data.length));
-    return { valid: true, size: data.length };
-  } catch (error) {
-    if (error instanceof zlink.RecvError &&
-        (error.result === zlink.RecvResult.NoData || error.nativeErrno === 2)) {
-      return null;
-    }
-    throw error;
-  }
-}
-
-function drainPubSubPayloadInto(
-  socket,
-  buffer,
-  onHeader,
-  options: { recordUntilNs?: bigint | number | string } = {}
-) {
-  const recordUntilNs = options.recordUntilNs === undefined
-    ? null
-    : BigInt(options.recordUntilNs);
-  let stopReceived = false;
-  let recordingActive = true;
-  const reusableReceived = new zlink.TopicMessage();
-  while (!stopReceived) {
-    let first = true;
-    while (true) {
-      const received = trySubscribe(
-        socket,
-        reusableReceived,
-        buffer,
-        first ? zlink.RecvFlags.None : zlink.RecvFlags.DontWait
-      );
-      if (!received) {
-        break;
-      }
-      first = false;
-      if (received.stop) {
-        stopReceived = true;
-        break;
-      }
-      if (!received.valid) {
-        onHeader(null, currentEpochNs());
-        continue;
-      }
-      if (recordUntilNs !== null && recordingActive) {
-        recordingActive = currentEpochNs() <= recordUntilNs;
-      }
-      if (recordUntilNs !== null && !recordingActive) {
-        continue;
-      }
-      if (received.size < HEADER_SIZE) {
-        onHeader(null, currentEpochNs());
-        continue;
-      }
-      onHeader(buffer, currentEpochNs(), received.size);
-    }
-  }
-}
-
-async function runPubSubBenchmark(msgSize, options) {
-  const ctx = options.transport === 'inproc' ? zlink.sharedContext() : zlink.createContext();
-  applyContextPolicy(ctx);
-  const sub = zlink.createSubSocket(ctx);
-  const subMonitor = sub.monitorOpen([zlink.MonitorEventType.ConnectionReady]);
-  const endpoint = await benchmarkEndpoint(options.transport, `pubsub-${msgSize}`);
-  let worker = null;
-
-  try {
-    applySocketPolicy(sub, {
-      ...options,
-      recvTimeout: Number(
-        process.env.PERF_SINGLE_PUBSUB_RCVTIMEO_MS
-        ?? process.env.PERF_SINGLE_RCVTIMEO_MS
-        ?? 200
-      )
-    });
-    ctx.recalculateAutoHwm();
-    // The SUB connects from this (main) process, so it must carry the TLS
-    // client config for tls/wss exactly like the worker's connecting
-    // sockets do (perf_single_sender_worker.ts:51). Without it the SUB
-    // cannot complete the TLS handshake with the TLS PUB bind and the
-    // CONNECTION_READY gate never fires (PUBSUB tls/wss hung pre-data).
-    configureTlsClient(sub, options.transport);
-    sub.setSubscription('');
-    worker = spawnSenderWorker({
-      kind: 'pubsub',
-      transport: options.transport,
-      endpoint: workerBindEndpoint(endpoint),
-      duration: options.duration,
-      msgSize,
-      runId: options.runId ?? 1,
-      topic: 'bench',
-      options: {
-        ...options,
-        noDrop: process.env.PERF_SINGLE_PUBSUB_XPUB_NODROP === '0'
-          ? false
-          : true
-      },
-    });
-    waitForWorkerStatus(worker, 1);
-    sub.connect(workerBoundEndpoint(worker, endpoint));
-    // C setup_connected_pubsub_pair: wait for the subscriber
-    // CONNECTION_READY and the post-ready settle BEFORE releasing the
-    // publisher's active loop, so the active window starts on a settled
-    // connected pair (not an extra start gate — this is the ready gate).
-    waitForMonitorConnectionReady(subMonitor);
-    waitForWorkerStatus(worker, 2);
-    trace('connection ready');
-    waitForPostReadySettle(Number(process.env.PERF_SINGLE_PUBSUB_READY_SETTLE_MS ?? 1000));
-    releaseSenderWorker(worker);
-
-    const activeStartNs = currentEpochNs();
-    const activeStopNs = activeStartNs
-      + BigInt(Math.floor(options.duration * 1_000_000_000));
-    const runId = createRunId(options.runId ?? 1);
-    const collector = createMetricCollector({
-      runId,
-      msgSize,
-      activeStartNs,
-      activeStopNs,
-    });
-
-    // PERF_SINGLE_TEST_POLICY § 1.4 / § 2.0.1 / C setup_connected_pubsub_
-    // pair + send_pubsub_stop_token: the `bound`->CONNECTION_READY->settle
-    // ->`ready` exchange above IS the connection-ready gate (PUB binds in
-    // the worker, SUB connects here). No extra start/stop ack — the
-    // subscriber drains until the wire stop token on the topic.
-    const payloadBuffer = Buffer.allocUnsafe(Math.max(msgSize, HEADER_SIZE, STOP_TOKEN_BYTES.length));
-    drainPubSubPayloadInto(
-      sub,
-      payloadBuffer,
-      (payload, receivedAtNs, receivedSize) => {
-        if (receivedSize !== Math.max(msgSize, HEADER_SIZE)) {
-          collector.recordPayload(null, receivedAtNs);
-          return;
-        }
-        collector.recordPayload(payload, receivedAtNs);
-      },
-      { recordUntilNs: activeStopNs }
-    );
-    waitForWorkerStatus(worker, 4);
-    const result = collector.finish();
-    emitSingleSocketHwmDetail(
-      subMonitor, sub, 'PUBSUB', options.transport, 'subscriber', msgSize
-    );
-    return result;
-  } finally {
-    trace('closing');
-    await closeSenderWorker(worker);
-    subMonitor.close();
-    sub.close();
-    trace('sub closed');
-    if (options.transport !== 'inproc') ctx.close();
-    trace('ctx closed');
-  }
-}
-
-module.exports = { runPubSubBenchmark };
-
-if (require.main === module) {
-  (async () => {
-    const options = parseSingleBinaryArgs(process.argv.slice(2));
-    const result = await runPubSubBenchmark(options.msgSize, options);
-
-    for (const line of summarizeMetrics(
-      'PUBSUB',
-      options.transport,
-      options.msgSize,
-      result.latenciesNs,
-      options.duration,
-      options.libName,
-      result.accepted,
-      result.latencyMeanNs
-    )) {
-      console.log(line);
-    }
-  })().catch((error) => {
-    console.error(error);
-    process.exitCode = 1;
   });
 }
+
+if (require.main === module) void runCase('PUBSUB', runPubSubBenchmark);

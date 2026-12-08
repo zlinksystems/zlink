@@ -101,13 +101,13 @@ final class TopicPlane {
 
     SubscriptionEvent subscriptionEvent(ReceiveFlag flags) {
         Objects.requireNonNull(flags, "flags");
-        socket.ensureOpen();
+        MemorySegment handle = socket.socketCore().ensureOpen();
         socket.socketCore().reserveNativeCall();
         try {
             socket.prepareRecvLikeOperation();
             RecvScratch scratch = socket.recvScratch();
             resetSubscriptionScratch(scratch);
-            int rc = Native.subscriptionEvent(socket.handle(), scratch,
+            int rc = Native.subscriptionEvent(handle, scratch,
                 flags.getValue());
             if (rc != RecvResult.OK.value())
                 throw new ZlinkRecvException(RecvResult.fromValue(rc), Native.errno());
@@ -118,13 +118,13 @@ final class TopicPlane {
     }
 
     Optional<SubscriptionEvent> trySubscriptionEvent() {
-        socket.ensureOpen();
+        MemorySegment handle = socket.socketCore().ensureOpen();
         socket.socketCore().reserveNativeCall();
         try {
             socket.prepareRecvLikeOperation();
             RecvScratch scratch = socket.recvScratch();
             resetSubscriptionScratch(scratch);
-            int rc = Native.subscriptionEvent(socket.handle(), scratch,
+            int rc = Native.subscriptionEvent(handle, scratch,
                 ReceiveFlag.DONTWAIT.getValue());
             if (rc == 0) {
                 return Optional.of(subscriptionEventFromNative(scratch));
@@ -142,13 +142,13 @@ final class TopicPlane {
 
     private TopicMessage subscribeInternal(ReceiveFlag flags,
                                            boolean allowNoData) {
-        socket.ensureOpen();
+        MemorySegment handle = socket.socketCore().ensureOpen();
 
         socket.socketCore().reserveNativeCall();
         try {
             socket.prepareRecvLikeOperation();
             RecvScratch scratch = socket.recvScratch();
-            int rc = Native.subscribe(socket.handle(), scratch, flags.getValue());
+            int rc = Native.subscribe(handle, scratch, flags.getValue());
             if (rc == RecvResult.OK.value()) {
                 Message[] parts =
                     InternalAccess.messageFromOwnedMessageVector(
@@ -188,7 +188,7 @@ final class TopicPlane {
     // (the perf/streaming common path). Multipart payloads fall back to the
     // general allocating reader to preserve exact semantics.
     private boolean subscribeIntoFastNoWait(TopicMessage result) {
-        socket.ensureOpen();
+        MemorySegment handle = socket.socketCore().ensureOpen();
 
         socket.socketCore().reserveNativeCall();
         try {
@@ -203,7 +203,7 @@ final class TopicPlane {
                 topicMessageAccess = access;
             }
             RecvScratch scratch = socket.recvScratch();
-            int rc = Native.subscribe(socket.handle(), scratch,
+            int rc = Native.subscribe(handle, scratch,
                 ReceiveFlag.DONTWAIT.getValue());
             int errno = rc == RecvResult.OK.value() ? 0 : Native.errno();
             if (rc == RecvResult.OK.value()) {

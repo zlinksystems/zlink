@@ -7,6 +7,59 @@ using Xunit;
 public sealed partial class StreamConnectorTests
 {
     [Fact]
+    public async Task HeaderOverU16FailsWithValidationFailedAndLeavesTheConnectionOpen()
+    {
+        var connection = new ScriptedConnection();
+        var codec = new ZlinkStreamHeaderCodec();
+        var sender = new ZlinkStreamFrameSender(
+            new ZlinkStreamConnectorOptions { Endpoint = new Uri("tcp://127.0.0.1:1") },
+            codec,
+            null,
+            new SemaphoreSlim(1, 1),
+            () => connection
+        );
+
+        var failure = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
+            await sender.SendPacketAsync(
+                connection,
+                new byte[ushort.MaxValue + 1],
+                ReadOnlyMemory<byte>.Empty,
+                CancellationToken.None
+            )
+        );
+
+        Assert.Equal(ZlinkStreamErrorCode.ValidationFailed, failure.Error.Code);
+        Assert.Equal(0, connection.WriteAttempts);
+        await sender.SendPacketAsync(
+            connection,
+            new byte[ushort.MaxValue],
+            ReadOnlyMemory<byte>.Empty,
+            CancellationToken.None
+        );
+        Assert.Equal(1, connection.WriteAttempts);
+    }
+
+    [Fact]
+    public async Task FrameLengthIsJudgedOnlyAgainstTheArrayLimit()
+    {
+        var send = Assert.Throws<ZlinkStreamException>(() =>
+            ZlinkStreamFrameCodec.ValidateSendFrame(0, ZlinkStreamFrameCodec.MaxFrameLength)
+        );
+        Assert.Equal(ZlinkStreamErrorCode.ValidationFailed, send.Error.Code);
+        ZlinkStreamFrameCodec.ValidateSendFrame(
+            ushort.MaxValue,
+            ZlinkStreamFrameCodec.MaxFrameLength - ZlinkStreamFrameCodec.PrefixSize - ushort.MaxValue
+        );
+
+        var connection = new ScriptedConnection();
+        connection.Deliver([0, 0, 0xff, 0xff, 0xff, 0xff]);
+        var receive = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
+            await ZlinkStreamFrameCodec.ReadAsync(connection, CancellationToken.None)
+        );
+        Assert.Equal(ZlinkStreamErrorCode.FrameDecodeFailed, receive.Error.Code);
+    }
+
+    [Fact]
     public async Task UnmatchedResponseDoesNotDecompressItsPayload()
     {
         var connection = new ScriptedConnection();

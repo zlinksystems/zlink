@@ -169,6 +169,8 @@ namespace yojimbo
             Override this to get a callback when a client connects on the server.
          */
 
+        virtual void OnServerTokenRejected( const Address & ) {}
+
         virtual void OnServerClientConnected( int clientIndex )
         {
             (void) clientIndex;

@@ -2,6 +2,7 @@
 
 package systems.zlink.runtime.framework;
 
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
@@ -12,7 +13,7 @@ import systems.zlink.contracts.sockets.StreamSocket;
 
 /** Qualified internal bridge for Framework-owned raw STREAM framing. */
 public final class FrameworkStreamOperations {
-    private static volatile Access access;
+    private static volatile NativeAccess access;
 
     private FrameworkStreamOperations() {
     }
@@ -23,10 +24,25 @@ public final class FrameworkStreamOperations {
             RoutingId routingId,
             List<Message> parts,
             Duration timeout);
+        default boolean sendUnreliable(
+            StreamSocket socket, RoutingId routingId, int channel, int generation,
+            int headerLength, ByteBuffer body) {
+            return nativeAccess().unreliable().send(
+                socket, routingId, channel, generation, headerLength, body);
+        }
     }
 
-    public static void register(Access value) {
-        access = Objects.requireNonNull(value, "value");
+    public interface UnreliableAccess {
+        boolean send(StreamSocket socket, RoutingId routingId, int channel, int generation,
+                     int headerLength, ByteBuffer body);
+    }
+
+    private record NativeAccess(Access reliable, UnreliableAccess unreliable) {}
+
+    public static void register(Access reliable, UnreliableAccess unreliable) {
+        access = new NativeAccess(
+            Objects.requireNonNull(reliable, "reliable"),
+            Objects.requireNonNull(unreliable, "unreliable"));
     }
 
     public static CompletionStage<Void> send(
@@ -34,11 +50,15 @@ public final class FrameworkStreamOperations {
         RoutingId routingId,
         List<Message> parts,
         Duration timeout) {
-        Access current = access;
+        return nativeAccess().reliable().send(socket, routingId, parts, timeout);
+    }
+
+    private static NativeAccess nativeAccess() {
+        NativeAccess current = access;
         if (current == null) {
             throw new IllegalStateException(
                 "native STREAM runtime access is unavailable");
         }
-        return current.send(socket, routingId, parts, timeout);
+        return current;
     }
 }

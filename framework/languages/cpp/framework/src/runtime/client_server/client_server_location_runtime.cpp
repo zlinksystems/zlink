@@ -197,7 +197,7 @@ struct client_server_location_runtime_t::snapshot_connection_t
 {
     client_server_server_descriptor_t descriptor;
     std::shared_ptr<raw_client_server_client_t> owner;
-    raw_client_server_client_t::pump_status_t transport{};
+    raw_client_server_client_t::snapshot_status_t transport{};
 };
 
 struct client_server_location_runtime_t::snapshot_source_t
@@ -457,6 +457,10 @@ client_server_location_runtime_t::snapshot_source_locked (const std::string &cha
     const auto local_server = _servers.find (channel_name);
     if (local_server != _servers.end ())
         source.local_server = local_server->second->owner;
+    else if (_listener_statuses) {
+        if (const auto published = _listener_statuses->client_server_descriptor (channel_name))
+            source.local_admission = *published;
+    }
     const auto sequence = _snapshot_sequences.find (channel_name);
     source.sequence = sequence == _snapshot_sequences.end () ? 0 : sequence->second;
     return source;
@@ -495,7 +499,7 @@ task_t<client_server_channel_snapshot_t>
 client_server_location_runtime_t::build_snapshot_task (snapshot_source_t source) const
 {
     for (auto &connection : source.connections)
-        connection.transport = co_await connection.owner->pump_status_task ();
+        connection.transport = co_await connection.owner->snapshot_status_task ();
     if (source.local_server)
         source.local_admission = co_await source.local_server->descriptor_task ();
     co_return build_snapshot (std::move (source));
@@ -514,8 +518,9 @@ client_server_location_runtime_t::build_snapshot (snapshot_source_t source) cons
     result.targets.reserve (source.connections.size () + source.local_admission.has_value ());
     for (const auto &connection : source.connections) {
         const auto peer = detail::project_topology_peer (
-          connection.descriptor.server_rid, connection.descriptor.state, connection.transport.ready,
-          connection.transport.connecting, topology_reason_t::no_ready_target);
+          connection.transport.server_rid.value_or (connection.descriptor.server_rid),
+          connection.descriptor.state, connection.transport.ready, connection.transport.connecting,
+          topology_reason_t::no_ready_target);
         result.targets.push_back (
           {peer.node_rid, connection.descriptor.weight, peer.state, peer.unavailable_reason});
     }
@@ -1448,7 +1453,7 @@ task_t<void> client_server_location_runtime_t::dispatch_server_record (
         auto &request_envelope = record.envelope_header;
         auto message = std::move (record.body_parts ()[0]);
         detail::inbound_message_context_t inbound{
-          .message = {.received_at = record.received_at.value ()}};
+          .message = {.received_at = record.application_received_at ()}};
         inbound.before_application_handler = record.before_application_handler;
         inbound.message.channel_name = record.owner;
         inbound.message.packet_name = request_envelope.message_name;

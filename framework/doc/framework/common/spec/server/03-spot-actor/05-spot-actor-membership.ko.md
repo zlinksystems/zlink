@@ -509,7 +509,7 @@ target attempt로 구성한 identity로 식별하며, 이동이 시작되지 않
 유효시간이 지난 뒤 target이 제거한다. 준비 유효시간은 target이 그 Join을 `Accepted`로 승인한 때부터
 target 자신의 기본 request timeout이다. `actorJoin`(28) 요청에는 deadline이 없으므로 source의 기한을 쓰지 않으며,
 따로 정한 보존 시간이나 상수 사본을 두지 않는다. 준비 유효시간이 지난 뒤 도착한
-Actor Restore 요청은 target이 이미 준비를 제거했으므로 `Unavailable`로 끝난다. 준비만 된 target이 owner가 되는 경로는 없고,
+Actor Restore 요청은 target이 이미 준비를 제거했으므로 `Unavailable`로 끝난다. 준비 유효시간 안에 도착한 첫 Actor Restore 요청(command 40)은 그 target attempt의 준비 자원을 인수하며, 인수한 뒤에는 준비 유효시간 만료로 준비를 제거하지 않는다. 그 뒤의 기한은 command 40의 source operation deadline이다(확정: PM 판정 2026-12-08). 준비만 된 target이 owner가 되는 경로는 없고,
 temporary queue가 등록되어 있어도 Location Store CAS 전에는 application handler를
 실행하지 않는다.
 

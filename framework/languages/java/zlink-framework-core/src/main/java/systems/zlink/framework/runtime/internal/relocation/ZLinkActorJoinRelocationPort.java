@@ -8,6 +8,7 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
@@ -112,7 +113,7 @@ public interface ZLinkActorJoinRelocationPort {
             Function<ZLinkActor, CompletionStage<Void>> joined,
             String requestContentType,
             byte[] rawRequest,
-            Duration timeout) {
+            Instant preparationDeadline) {
         public CanonicalAdmission {
             Objects.requireNonNull(relocationId, "relocationId");
             Objects.requireNonNull(actorId, "actorId");
@@ -124,6 +125,7 @@ public interface ZLinkActorJoinRelocationPort {
             Objects.requireNonNull(joined, "joined");
             Objects.requireNonNull(requestContentType, "requestContentType");
             rawRequest = Objects.requireNonNull(rawRequest, "rawRequest").clone();
+            Objects.requireNonNull(preparationDeadline, "preparationDeadline");
             if (relocationId.equals(new UUID(0L, 0L))
                     || actorId.isBlank()
                     || actorType.isBlank()
@@ -136,10 +138,7 @@ public interface ZLinkActorJoinRelocationPort {
                     || targetNodeGeneration == 0
                     || targetSpotAuthorityOwnerGeneration == 0
                     || targetOwnerLeaseGeneration <= 0
-                    || requestContentType.isBlank()
-                    || timeout == null
-                    || timeout.isZero()
-                    || timeout.isNegative()) {
+                    || requestContentType.isBlank()) {
                 throw new IllegalArgumentException(
                         "canonical Actor Join recovery admission fence is invalid");
             }
@@ -166,7 +165,7 @@ public interface ZLinkActorJoinRelocationPort {
             Object targetSpot,
             Function<ZLinkActor, CompletionStage<Void>> joined,
             ZLinkMessage reply,
-            Duration timeout) {
+            Instant preparationDeadline) {
         public Admission {
             Objects.requireNonNull(relocationId, "relocationId");
             Objects.requireNonNull(operationId, "operationId");
@@ -180,10 +179,7 @@ public interface ZLinkActorJoinRelocationPort {
                 throw new IllegalArgumentException(
                         "direct Join admission object generation must be positive");
             }
-            if (timeout == null || timeout.isZero() || timeout.isNegative()) {
-                throw new IllegalArgumentException(
-                        "direct Join admission timeout must be positive");
-            }
+            Objects.requireNonNull(preparationDeadline, "preparationDeadline");
         }
     }
 

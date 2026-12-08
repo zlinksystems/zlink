@@ -3163,21 +3163,30 @@ export class DefaultZLinkSpotManager {
     );
   }
 
-  beginActorJoinRelocation(meshName: string, spotId: RoutingId, relocationId: string): () => void {
-    const admission = this.formalRemoteActorAdmissions.beginRestore(relocationId);
+  beginActorJoinRelocation(
+    meshName: string,
+    spotId: RoutingId,
+    relocationId: string,
+    receivedAtMs?: number,
+    sourceDeadline?: Parameters<ZLinkFormalRemoteActorAdmissionRegistry['beginRestore']>[2]
+  ): () => void {
+    const admissions = this.formalRemoteActorAdmissions;
+    const admission = admissions.beginRestore(relocationId, receivedAtMs, sourceDeadline);
+    if (admission === undefined) {
+      throw new ZLinkFrameworkException(
+        ZLinkFrameworkErrorKind.Unavailable,
+        `Remote actor admission '${relocationId}' is not ready to restore.`
+      );
+    }
     try {
-      this.requireActorJoinTarget(meshName, admission?.admission.spotId ?? spotId);
-      if (admission === undefined) {
-        throw new ZLinkFrameworkException(
-          ZLinkFrameworkErrorKind.Unavailable,
-          `Remote actor admission '${relocationId}' is not ready to restore.`
-        );
-      }
+      this.requireActorJoinTarget(meshName, spotId);
     } catch (error) {
-      if (admission !== undefined) this.formalRemoteActorAdmissions.finishRestore(relocationId);
+      admissions.finishRestore(relocationId);
       throw error;
     }
-    return () => this.formalRemoteActorAdmissions.finishRestore(relocationId);
+    return () => {
+      if (admissions.get(relocationId) === admission) admissions.finishRestore(relocationId);
+    };
   }
 
   /** @internal Transfers accepted ingress after the target Actor becomes visible. */

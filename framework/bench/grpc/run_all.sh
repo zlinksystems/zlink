@@ -6,6 +6,10 @@
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "${QUICK_MEASURE-0}" != 0 ]]; then
+  echo "use run_local.sh for each layer and bench_aggregate.py --quick-measure to compare them" >&2
+  exit 2
+fi
 ALL_LANGS="c cpp dotnet java kotlin node"
 BENCH_LANGS="${BENCH_LANGS-${ALL_LANGS}}"
 export RUN_STAMP="${RUN_STAMP:-$(date +%Y%m%d_%H%M%S)}"

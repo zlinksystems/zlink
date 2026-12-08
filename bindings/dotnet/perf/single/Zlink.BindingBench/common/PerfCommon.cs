@@ -1,479 +1,256 @@
-using System;
 using System.Diagnostics;
-using System.Threading;
 using Systems.Zlink;
 
-internal static partial class PerfRunner
+internal sealed class SingleBatch
 {
-    private static readonly bool SinglePerfDebugEnabled =
-        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("PERF_DEBUG"));
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
+    private const int SingleWarmupMs = 1000;
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
+    private const int SingleBatchByteBudget = 4 * 1024 * 1024;
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
+    internal const int SingleBatchMax = 1024;
 
-    internal static void DebugLog(string message)
+    private const uint RunId = 1;
+    private const uint ActivePhase = 1;
+    private readonly PerfOptions _options;
+    private readonly byte[] _payload;
+    private readonly List<double> _samples;
+    private readonly Random _random = new(1);
+    private ulong _sequence;
+    private uint _phase;
+    private long _deadline;
+    private long _finishDeadline;
+    private long _received;
+    private double _latencySum;
+
+    internal SingleBatch(PerfOptions options, int defaultCount)
     {
-        if (SinglePerfDebugEnabled)
-            Console.Error.WriteLine(message);
+        _options = options;
+        Count = PerfEnv.ReadPositive("PERF_SINGLE_BATCH", defaultCount);
+        _payload = new byte[options.Size];
+        Array.Fill(_payload, (byte)'a');
+        _samples = new List<double>(options.LatencySampleCap);
     }
 
-    internal static bool WaitForConnectionReady(MonitorSocket monitor,
-        int timeoutMs)
+    internal SingleBatch(PerfOptions options)
+        : this(options, Math.Clamp(SingleBatchByteBudget / options.Size, 1, SingleBatchMax))
     {
-        using var readyPoller = new MonitorReadyPoller();
-        var monitors = new System.Collections.Generic.List<MonitorSocket>
-        {
-            monitor,
-        };
-        var activeIndices = new[] { 0 };
-        long deadlineTicks = DeadlineTicksFromMilliseconds(timeoutMs);
-        while (true)
-        {
-            long nowTicks = Stopwatch.GetTimestamp();
-            if (nowTicks >= deadlineTicks)
-                return false;
+    }
 
-            try
-            {
-                while (true)
-                {
-                    MonitorEvent? evt = monitor.Recv(RecvFlags.DontWait);
-                    if (evt == null)
-                        break;
-                    if (evt.Event == MonitorEventType.ConnectionReady)
-                        return true;
-                }
-            }
-            catch (ZlinkException ex) when (IsInterrupted(ex.NativeErrno)
-                                            || IsWouldBlock(ex.NativeErrno))
-            {
-            }
+    internal int Count { get; }
 
-            int ready = readyPoller.Poll(monitors, activeIndices, 1,
-                deadlineTicks, nowTicks);
-            if (ready < 0)
-                return false;
+    internal ReadOnlySpan<byte> StampPayload()
+    {
+        StampMetricHeader(_payload, RunId, _phase, _options.Size, ++_sequence,
+            EpochNs());
+        return _payload;
+    }
+
+    internal void Record(IReadOnlyList<Message> parts, long receivedAt)
+    {
+        if (_phase != ActivePhase || receivedAt >= _deadline
+            || !PerfSocketIo.TryMeasurementPayload(parts, out Message payload)
+            || payload.Size != _options.Size
+            || !TryDecodeMetricHeader(payload.AsReadOnlySpan(), out var header)
+            || header.RunId != RunId || header.Phase != ActivePhase
+            || header.MsgSize != (uint)_options.Size)
+            return;
+
+        ulong receivedNs = EpochNsFromTimestamp(receivedAt);
+        double latency = receivedNs >= header.SentTsNs ? receivedNs - header.SentTsNs : 0;
+        _received++;
+        _latencySum += latency;
+
+        if (_samples.Count < _options.LatencySampleCap)
+        {
+            _samples.Add(latency);
+        }
+        else if (_samples.Count > 0)
+        {
+            long index = _random.NextInt64(_received);
+            if (index < _samples.Count)
+                _samples[(int)index] = latency;
         }
     }
 
-    // C's routed setup polls the Router socket together with its monitor so
-    // the connection-ready event is delivered before the active phase.
-    // Keep that setup-only activity in the perf harness; it is not part of
-    // the measured send/receive loop.
-    internal static bool WaitForConnectionReadyWithActivity(
-        MonitorSocket monitor, IZlinkSocket activitySocket, int timeoutMs,
-        bool acceptAccepted = true)
+    internal int Run(ISocket sender, ISocket receiver, Action runBatch)
     {
-        using var activityPoller = Zlink.CreatePoller();
+        var senderHwm = (sender.Options.SendHighWaterMark, sender.Options.ReceiveHighWaterMark);
+        var receiverHwm = (receiver.Options.SendHighWaterMark, receiver.Options.ReceiveHighWaterMark);
+        Console.Error.WriteLine($"SOCKET_OPTIONS,sender,{senderHwm.Item1},{senderHwm.Item2},{Count}");
+        Console.Error.WriteLine($"SOCKET_OPTIONS,receiver,{receiverHwm.Item1},{receiverHwm.Item2},{Count}");
+        if (!SingleSockets.AllowManualSocketOverrides
+            && (senderHwm != (0UL, 0UL) || receiverHwm != (0UL, 0UL)))
+            throw new InvalidOperationException(
+                $"Single perf requires HWM readback (0, 0) on both sockets. "
+                + $"Sender: {senderHwm}; receiver: {receiverHwm}.");
+
+        long warmupDeadline = DeadlineTicksFromMilliseconds(SingleWarmupMs);
+        while (Stopwatch.GetTimestamp() < warmupDeadline)
+            runBatch();
+
+        _phase = ActivePhase;
+        _deadline = DeadlineTicksFromSeconds(_options.DurationSeconds);
+        _finishDeadline = _deadline + (long)_options.RcvTimeoutMs * Stopwatch.Frequency / 1000;
+        while (Stopwatch.GetTimestamp() < _deadline)
+            runBatch();
+
+        if (_received == 0)
+            throw new InvalidOperationException("Active window received no valid messages.");
+
+        double mean = _latencySum / _received;
+        var (_, p95, p99) = ComputeLatencyStats(_samples);
+        PrintResult(_options.Pattern, _options.Transport, _options.Size,
+            _received / (double)_options.DurationSeconds, mean,
+            _samples.Count == 0 ? mean : p95, _samples.Count == 0 ? mean : p99,
+            bandwidthMultiplier: 1.0, fixedFormat: false);
+        return 0;
+    }
+
+    internal int RunOneWay(ISocket sender, ISocket receiver, SendBatchPart send,
+        ReceivePart receive)
+    {
+        using var receivePoller = Zlink.CreatePoller();
+        receivePoller.Add(receiver, PollEventFlags.PollIn, 0);
         var events = new PollEvent[1];
-        activityPoller.Add(activitySocket, PollEventFlags.PollIn, 0);
-        long deadlineTicks = DeadlineTicksFromMilliseconds(timeoutMs);
+        return Run(sender, receiver, () =>
+        {
+            for (int i = 0; i < Count; i++)
+                RequireSent(send(StampPayload()));
+
+            for (int i = 0; i < Count; i++)
+            {
+                var parts = ReceiveBatchPart(receive, receivePoller, events, first: i == 0);
+                Record(parts, Stopwatch.GetTimestamp());
+            }
+        });
+    }
+
+    internal delegate int SendBatchPart(ReadOnlySpan<byte> payload);
+    internal delegate IReadOnlyList<Message>? ReceivePart(RecvFlags flags);
+
+    internal static void RequireSent(int result)
+    {
+        if (result <= 0)
+            throw new InvalidOperationException("Socket submit returned BACKPRESSURED.");
+    }
+
+    internal IReadOnlyList<Message> ReceiveBatchPart(ReceivePart receive, IPoller poller,
+        PollEvent[] events, bool first)
+    {
+        if (first && IsBeforeActiveDeadline)
+            return ReceiveBlocking(receive);
+
+        // Drain before checking the finish budget, even when the poll timed out.
         while (true)
         {
-            long nowTicks = Stopwatch.GetTimestamp();
-            if (nowTicks >= deadlineTicks)
-                return false;
+            if (receive(RecvFlags.DontWait) is { } parts)
+                return parts;
 
-            try
-            {
-                while (true)
-                {
-                    MonitorEvent? evt = monitor.Recv(RecvFlags.DontWait);
-                    if (evt == null)
-                        break;
-                    if (evt.Event == MonitorEventType.ConnectionReady
-                        || (acceptAccepted && evt.Event == MonitorEventType.Accepted))
-                        return true;
-                }
-            }
-            catch (ZlinkException ex) when (IsInterrupted(ex.NativeErrno)
-                                            || IsWouldBlock(ex.NativeErrno))
-            {
-            }
+            TimeSpan timeout = BatchWaitTimeout();
+            if (timeout == Timeout.InfiniteTimeSpan)
+                return ReceiveBlocking(receive);
+            if (timeout == TimeSpan.Zero)
+                throw new TimeoutException("Timed out finishing the receive batch.");
 
-            long remainingTicks = deadlineTicks - Stopwatch.GetTimestamp();
-            if (remainingTicks <= 0)
-                return false;
-            long remainingMs = (remainingTicks * 1000L
-                + Stopwatch.Frequency - 1) / Stopwatch.Frequency;
-            int waitMs = remainingMs > int.MaxValue
-                ? int.MaxValue
-                : (int)remainingMs;
-            int ready = activityPoller.Wait(events,
-                TimeSpan.FromMilliseconds(Math.Min(waitMs, 1)));
-            if (ready < 0)
-                return false;
+            poller.Wait(events, timeout);
         }
     }
 
-    internal static bool IsExpectedSingleHeader(PerfMetricHeader header,
-        int msgSize, uint phase, uint runId = 1)
-    {
-        return header.RunId == runId
-            && header.Phase == phase
-            && header.MsgSize == (uint)msgSize;
-    }
+    private static IReadOnlyList<Message> ReceiveBlocking(ReceivePart receive) =>
+        receive(RecvFlags.None)
+            ?? throw new InvalidOperationException("Blocking batch receive returned no data.");
 
-    internal static bool TryDecodeExpectedSingleHeader(ReadOnlySpan<byte> payload,
-        int msgSize, uint phase, out PerfMetricHeader header, uint runId = 1)
-    {
-        header = default;
-        if (payload.Length != Math.Max(msgSize, PerfShared.PerfMetricHeaderSize)
-            || !TryDecodeMetricHeader(payload, out header))
-            return false;
-        return IsExpectedSingleHeader(header, msgSize, phase, runId);
-    }
+    internal bool IsBeforeActiveDeadline =>
+        _phase != ActivePhase || Stopwatch.GetTimestamp() < _deadline;
 
-    internal static void PrintResult(string pattern, string transport, int size,
-        double thr, double latNs)
+    internal TimeSpan BatchWaitTimeout()
     {
-        PrintResult(pattern, transport, size, thr, latNs, latNs, latNs);
-    }
+        if (_phase != ActivePhase)
+            return Timeout.InfiniteTimeSpan;
 
-    internal static void PrintResult(string pattern, string transport, int size,
-        double thr, double latNs, double latP95Ns, double latP99Ns,
-        double bandwidthMultiplier = 1.0)
-    {
-        PerfShared.PrintResult(pattern, transport, size, thr, latNs, latP95Ns,
-            latP99Ns, bandwidthMultiplier, fixedFormat: false);
+        // A wait begun during active is unbounded. The runner handles case stalls.
+        long now = Stopwatch.GetTimestamp();
+        if (now < _deadline)
+            return Timeout.InfiniteTimeSpan;
+        return now < _finishDeadline ? Stopwatch.GetElapsedTime(now, _finishDeadline) : TimeSpan.Zero;
     }
+}
 
-    internal static int ResolveSingleConnectReadyTimeoutMs()
-    {
-        return PerfEnv.ReadPositive("PERF_CONNECT_READY_TIMEOUT_MS", 1000);
-    }
+internal static class SingleSockets
+{
+    internal static bool AllowManualSocketOverrides =>
+        Environment.GetEnvironmentVariable("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES") == "1";
 
-    internal static int ResolveSingleDurationSeconds()
+    internal static IContext CreateContext(PerfOptions options)
     {
-        return PerfEnv.ReadPositive("PERF_SINGLE_DURATION_SECONDS", 5);
-    }
-
-    internal static int ResolveSingleRcvTimeoutMs()
-    {
-        return PerfEnv.ReadNonNegative("PERF_SINGLE_RCVTIMEO_MS", 200);
-    }
-
-    internal static int ResolveSingleLatencyCount(string pattern)
-    {
-        _ = pattern;
-        return PerfEnv.ReadNonNegative("PERF_SINGLE_LATENCY_SAMPLE_CAP", 1_000_000);
-    }
-
-    internal static int ResolveSinglePubSubReadySettleMs()
-    {
-        return PerfEnv.ReadNonNegative("PERF_SINGLE_PUBSUB_READY_SETTLE_MS",
-            1000);
-    }
-
-    internal static int SendBlocking(IMessageSocket socket,
-        ReadOnlySpan<byte> buffer,
-        SendFlags flags = SendFlags.None)
-    {
-        return PerfSocketIo.SendMeasurement(socket, buffer, flags);
-    }
-
-    internal static int SendBlocking(IMessageSocket socket, byte[] buffer,
-        SendFlags flags = SendFlags.None)
-    {
-        if (buffer == null)
-            throw new ArgumentNullException(nameof(buffer));
-        return PerfSocketIo.SendMeasurement(socket, buffer, flags);
-    }
-
-    internal static int SendBlocking(IDealerSocket socket, byte[] buffer,
-        SendFlags flags = SendFlags.None)
-    {
-        if (buffer == null)
-            throw new ArgumentNullException(nameof(buffer));
-        return PerfSocketIo.SendMeasurement(socket, buffer, flags);
-    }
-
-    internal static bool PublishActiveMessageBlocking(IPublisherSocket socket,
-        string topic, ReadOnlySpan<byte> buffer, string tag)
-    {
+        var context = Zlink.CreateContext();
         try
         {
-            // HOT PATH: C PUBSUB uses blocking publish so socket HWM applies
-            // backpressure. DontWait would repeatedly allocate and discard
-            // payloads while full, changing both the workload and throughput.
-            return PerfSocketIo.PublishMeasurement(socket, topic, buffer) > 0;
+            context.Options.IoThreads = options.IoThreads;
+            if (options.MaxSockets > 0)
+                context.Options.MaxSockets = options.MaxSockets;
+            // Changing auto-HWM can start Core's runtime.
+            context.Options.AutoHwmEnabled = false;
+            return context;
         }
-        catch (ZlinkException ex)
-            when (PerfShared.IsTransientBackpressure(ex.NativeErrno))
+        catch
         {
-            return false;
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"{tag} send failed: {ex.Message}");
+            context.Dispose();
             throw;
         }
     }
 
-    internal static bool WaitForInput(IPoller poller, Span<PollEvent> events,
-        int timeoutMs)
+    internal static void Connect(PerfOptions options, ISocket binder,
+        IConnectableSocket connector)
     {
-        try
+        bool manual = AllowManualSocketOverrides;
+        int sendBuffer = manual ? PerfEnv.ReadByteSize("PERF_SINGLE_SNDBUF", -1) : -1;
+        int receiveBuffer = manual ? PerfEnv.ReadByteSize("PERF_SINGLE_RCVBUF", -1) : -1;
+        ConfigureSocket(binder.Options);
+        ConfigureSocket(connector.Options);
+        ConfigureTlsServerIfNeeded(binder, options.Transport);
+        ConfigureTlsClientIfNeeded(connector, options.Transport);
+
+        using var boundMonitor = binder.MonitorOpen(SocketEvent.ConnectionReady);
+        using var connectedMonitor = connector.MonitorOpen(SocketEvent.ConnectionReady);
+        binder.Bind(EndpointFor(options.Transport, options.Pattern.ToLowerInvariant()));
+        connector.Connect(binder.Options.LastEndpoint);
+        WaitReady(boundMonitor, options.ConnectReadyTimeoutMs);
+        WaitReady(connectedMonitor, options.ConnectReadyTimeoutMs);
+
+        void ConfigureSocket(CommonSocketOptions socket)
         {
-            int written = poller.Wait(events, TimeSpan.FromMilliseconds(timeoutMs));
-            return written > 0;
-        }
-        catch (ZlinkException ex) when (IsInterrupted(ex.NativeErrno)
-                                        || IsWouldBlock(ex.NativeErrno))
-        {
-            return false;
+            socket.SendHighWaterMark = manual ? options.SingleSndHwm : 0;
+            socket.ReceiveHighWaterMark = manual ? options.SingleRcvHwm : 0;
+            socket.Linger = TimeSpan.Zero;
+            socket.SendTimeout = TimeSpan.FromMilliseconds(options.SndTimeoutMs);
+            socket.ReceiveTimeout = null;
+            if (sendBuffer >= 0)
+                socket.SendBufferSize = sendBuffer;
+            if (receiveBuffer >= 0)
+                socket.ReceiveBufferSize = receiveBuffer;
         }
     }
 
-    // PERF_SINGLE_TEST_POLICY § 1.4: signal-driven (-1) poller wait. A
-    // negative TimeSpan maps to an infinite (-1) native timeout, so the
-    // receiver blocks until woken by the wire-level stop token (matching C
-    // perf_router_router.cpp's blocking recv that ends purely on the stop
-    // token). No timer cap, no atomic shutdown flag.
-    internal static bool WaitForInputSignalDriven(IPoller poller,
-        Span<PollEvent> events)
+    private static void WaitReady(ISocketMonitor monitor, int timeoutMs)
     {
-        try
+        using var poller = Zlink.CreatePoller();
+        poller.Add(monitor, PollEventFlags.PollIn, 0);
+
+        var events = new PollEvent[1];
+        long deadline = DeadlineTicksFromMilliseconds(timeoutMs);
+        long now;
+        while ((now = Stopwatch.GetTimestamp()) < deadline)
         {
-            int written = poller.Wait(events, Timeout.InfiniteTimeSpan);
-            return written > 0;
-        }
-        catch (ZlinkException ex) when (IsInterrupted(ex.NativeErrno)
-                                        || IsWouldBlock(ex.NativeErrno))
-        {
-            return false;
-        }
-    }
-
-    internal static bool TryReceiveNonBlocking(IReceivingMessageSocket receiver,
-        Received result)
-    {
-        try
-        {
-            return receiver.Recv(result, RecvFlags.DontWait);
-        }
-        catch (ZlinkRecvException ex)
-            when (ex.Result == ZlinkRecvException.ErrorCode.NoData
-                  || IsInterrupted(ex.NativeErrno)
-                  || IsWouldBlock(ex.NativeErrno))
-        {
-            return false;
-        }
-        catch (ZlinkException ex)
-            when (IsInterrupted(ex.NativeErrno) || IsWouldBlock(ex.NativeErrno))
-        {
-            return false;
-        }
-    }
-
-    // PERF_SINGLE_TEST_POLICY § 1.4: send the wire-level stop token with a
-    // blocking send. The socket send timeout bounds transient failures, which
-    // are retried like the C single one-way path without a POLLOUT wait.
-    internal static bool SendStopTokenBlocking(IMessageSocket sender, string tag)
-    {
-        long deadlineTicks = DeadlineTicksFromMilliseconds(
-            ResolveStopTokenTimeoutMs());
-
-        while (Stopwatch.GetTimestamp() < deadlineTicks)
-        {
-            try
+            if (poller.Wait(events, Stopwatch.GetElapsedTime(now, deadline)) == 0)
+                continue;
+            while (monitor.Recv(RecvFlags.DontWait) is { } evt)
             {
-                if (PerfSocketIo.Send(sender, StopToken.Bytes,
-                        SendFlags.None) > 0)
-                    return true;
-            }
-            catch (ZlinkException ex)
-                when (PerfShared.IsTransientBackpressure(ex.NativeErrno)
-                      || PerfShared.IsTransientNetworkError(ex.NativeErrno))
-            {
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine(
-                    $"{tag} stop-token send failed: {ex.Message}");
-                return false;
-            }
-
-            Thread.Sleep(1);
-        }
-
-        Console.Error.WriteLine($"{tag} stop-token send failed");
-        return false;
-    }
-
-    internal static bool SendStopTokenBlocking(IDealerSocket sender, string tag)
-    {
-        long deadlineTicks = DeadlineTicksFromMilliseconds(
-            ResolveStopTokenTimeoutMs());
-
-        while (Stopwatch.GetTimestamp() < deadlineTicks)
-        {
-            try
-            {
-                using Message token = Message.From(StopToken.Bytes);
-                sender.Send().Message(token).Submit();
-                return true;
-            }
-            catch (ZlinkException ex)
-                when (PerfShared.IsTransientBackpressure(ex.NativeErrno)
-                      || PerfShared.IsTransientNetworkError(ex.NativeErrno))
-            {
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine(
-                    $"{tag} stop-token send failed: {ex.Message}");
-                return false;
-            }
-
-            Thread.Sleep(1);
-        }
-
-        Console.Error.WriteLine($"{tag} stop-token send failed");
-        return false;
-    }
-
-    internal static bool SendRoutedStopTokenBlocking(IRouterSocket sender,
-        RoutingId routingId, string tag)
-    {
-        long deadlineTicks = DeadlineTicksFromMilliseconds(
-            ResolveStopTokenTimeoutMs());
-
-        while (Stopwatch.GetTimestamp() < deadlineTicks)
-        {
-            try
-            {
-                if (PerfSocketIo.Send(sender, routingId, StopToken.Bytes,
-                        SendFlags.None) > 0)
-                    return true;
-            }
-            catch (ZlinkException ex)
-                when (PerfShared.IsTransientBackpressure(ex.NativeErrno)
-                      || PerfShared.IsTransientNetworkError(ex.NativeErrno))
-            {
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine(
-                    $"{tag} stop-token send failed: {ex.Message}");
-                return false;
-            }
-
-            Thread.Sleep(1);
-        }
-
-        Console.Error.WriteLine($"{tag} stop-token send failed");
-        return false;
-    }
-
-    private static int ResolveStopTokenTimeoutMs()
-    {
-        return PerfEnv.ReadPositive("PERF_SINGLE_STOP_TIMEOUT_MS", 10000);
-    }
-
-    internal static int RemainingMilliseconds(long deadlineTicks)
-    {
-        long remainingTicks = deadlineTicks - Stopwatch.GetTimestamp();
-        if (remainingTicks <= 0)
-            return 0;
-
-        long remainingMs = (remainingTicks * 1000L
-            + Stopwatch.Frequency - 1) / Stopwatch.Frequency;
-        return remainingMs > int.MaxValue ? int.MaxValue : (int)remainingMs;
-    }
-
-    internal static void PublishStopTokenBlocking(IPublisherSocket sender,
-        string topic, string tag)
-    {
-        for (int retry = 0; retry < 100; retry++)
-        {
-            try
-            {
-                if (PerfSocketIo.Publish(sender, topic, StopToken.Bytes,
-                        SendFlags.None) > 0)
+                if (evt.Event == MonitorEventType.ConnectionReady)
                     return;
             }
-            catch (ZlinkException ex)
-                when (PerfShared.IsTransientBackpressure(ex.NativeErrno))
-            {
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine(
-                    $"{tag} stop-token publish failed: {ex.Message}");
-                return;
-            }
-
-            Thread.Sleep(1);
         }
-
-        Console.Error.WriteLine($"{tag} stop-token publish failed");
+        throw new TimeoutException("Socket monitor did not report CONNECTION_READY.");
     }
-
-    private static ulong ResolveSingleHwmValue(string specificName)
-    {
-        ulong hwm = PerfEnv.ReadUInt64("PERF_SINGLE_HWM", 0);
-        ulong specific = PerfEnv.ReadUInt64(specificName, 0);
-        return specific > 0 ? specific : hwm;
-    }
-
-    private static int ResolveSingleMaxSockets()
-    {
-        int explicitMaxSockets = PerfEnv.ReadPositive("PERF_MAX_SOCKETS", 0);
-        return explicitMaxSockets > 0 ? explicitMaxSockets : 0;
-    }
-
-    internal static void ApplySingleContextOptions(IContext ctx)
-    {
-        int ioThreads = PerfEnv.ReadPositive("PERF_IO_THREADS", 1);
-        if (ioThreads > 0)
-            ctx.Options.IoThreads = ioThreads;
-
-        ctx.Options.AutoHwmEnabled =
-            PerfEnv.ReadNonNegative("PERF_CTX_AUTO_HWM_ENABLE", 1) != 0;
-        ctx.Options.CoreHwmProfile = ResolveContextAutoHwmProfile();
-
-        int maxSockets = ResolveSingleMaxSockets();
-        if (maxSockets > 0)
-            ctx.Options.MaxSockets = maxSockets;
-    }
-
-    internal static AutoHwmProfile ResolveContextAutoHwmProfile()
-    {
-        string value = PerfEnv.ReadString("PERF_CTX_AUTO_HWM_PROFILE", string.Empty);
-        if (string.IsNullOrWhiteSpace(value))
-            value = PerfEnv.ReadString("PERF_AUTO_HWM_PROFILE", string.Empty);
-
-        return value.Trim().ToLowerInvariant() switch
-        {
-            "compact" => AutoHwmProfile.Compact,
-            "low_latency" or "low-latency" => AutoHwmProfile.LowLatency,
-            "throughput" => AutoHwmProfile.Throughput,
-            _ => AutoHwmProfile.Balanced,
-        };
-    }
-
-    internal static void ApplySingleSocketOptions(ISocket socket)
-    {
-        int sndTimeo = PerfEnv.ReadNonNegative("PERF_SINGLE_SNDTIMEO_MS", 200);
-        int rcvTimeo = PerfEnv.ReadNonNegative("PERF_SINGLE_RCVTIMEO_MS", 200);
-        bool allowManualOverrides =
-            PerfEnv.ReadNonNegative("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES", 0) != 0 ||
-            PerfEnv.ReadNonNegative("PERF_ALLOW_MANUAL_SOCKET_OVERRIDES", 0) != 0;
-
-        socket.Options.Linger = TimeSpan.Zero;
-        socket.Options.ReceiveTimeout = TimeSpan.FromMilliseconds(rcvTimeo);
-        if (allowManualOverrides)
-        {
-            ulong sndHwm = ResolveSingleHwmValue("PERF_SINGLE_SNDHWM");
-            ulong rcvHwm = ResolveSingleHwmValue("PERF_SINGLE_RCVHWM");
-            if (sndHwm > 0)
-                socket.Options.SendHighWaterMark = sndHwm;
-            if (rcvHwm > 0)
-                socket.Options.ReceiveHighWaterMark = rcvHwm;
-        }
-    }
-
-    internal static void RecalculateSingleAutoHwm(IContext ctx)
-    {
-        ctx.RecalculateAutoHwm();
-    }
-
 }

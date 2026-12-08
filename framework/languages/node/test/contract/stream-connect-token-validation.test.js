@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { describe, test } = require('node:test');
+const { test } = require('node:test');
 const telemetry = require('./helpers/telemetry-log-capture');
 const {
   actor,
@@ -24,8 +24,10 @@ test('the unconfigured session provides a verifier that always returns undefined
   assert.ok(session.context.actors.find('disabled'));
 });
 
-describe('Core-issued STREAM connect tokens', { skip: nativeSkip }, () => {
-  test('validates the current and previous key, with uint64 claims and one reservation per session', async (t) => {
+test(
+  'validates the current and previous key, with uint64 claims and one reservation per session',
+  { skip: nativeSkip },
+  async (t) => {
     const { connect, results } = fixture(t);
     const current = issue();
     const previous = issue({ key: settings.previousKey });
@@ -48,23 +50,27 @@ describe('Core-issued STREAM connect tokens', { skip: nativeSkip }, () => {
     assert.equal(previousClaims.clientId, clientId);
     assert.equal(repeated, undefined);
     assert.deepEqual(results, ['accepted', 'spent', 'accepted']);
-  });
+  }
+);
 
-  for (const [name, options, inputId, result] of [
-    ['wrong key', { key: Buffer.alloc(32, 100) }, clientId, 'invalid_or_expired'],
-    ['wrong protocol', { protocol: 21n }, clientId, 'invalid_or_expired'],
-    ['another client ID', {}, 7n, 'wrong_client'],
-    ['another Spot address', { address: '127.0.0.1:34601' }, clientId, 'wrong_server'],
-    ['expired token', { lifetime: 1 }, clientId, 'invalid_or_expired'],
-    ['overlong lifetime', { lifetime: 62 }, clientId, 'invalid_or_expired'],
-    [
-      'issue time before startup allowance',
-      { issuedAt: BigInt(Math.floor(Date.now() / 1000) - 10) },
-      clientId,
-      'invalid_or_expired'
-    ]
-  ]) {
-    test(`rejects ${name} as ${result} with the same client error`, async (t) => {
+for (const [name, options, inputId, result] of [
+  ['wrong key', { key: Buffer.alloc(32, 100) }, clientId, 'invalid_or_expired'],
+  ['wrong protocol', { protocol: 21n }, clientId, 'invalid_or_expired'],
+  ['another client ID', {}, 7n, 'wrong_client'],
+  ['another Spot address', { address: '127.0.0.1:34601' }, clientId, 'wrong_server'],
+  ['expired token', { lifetime: 1 }, clientId, 'invalid_or_expired'],
+  ['overlong lifetime', { lifetime: 62 }, clientId, 'invalid_or_expired'],
+  [
+    'issue time before startup allowance',
+    { issuedAt: BigInt(Math.floor(Date.now() / 1000) - 10) },
+    clientId,
+    'invalid_or_expired'
+  ]
+]) {
+  test(
+    `rejects ${name} as ${result} with the same client error`,
+    { skip: nativeSkip },
+    async (t) => {
       const { connect, results } = fixture(t);
       const token = issue(options);
       if (name === 'expired token') {
@@ -96,10 +102,14 @@ describe('Core-issued STREAM connect tokens', { skip: nativeSkip }, () => {
         'severityNumber',
         'severityText'
       ]);
-    });
-  }
+    }
+  );
+}
 
-  test('verification requires an active authentication request on the owning dispatch', async (t) => {
+test(
+  'verification requires an active authentication request on the owning dispatch',
+  { skip: nativeSkip },
+  async (t) => {
     const { connect, results } = fixture(t);
     const token = issue();
     const claims = [];
@@ -114,5 +124,5 @@ describe('Core-issued STREAM connect tokens', { skip: nativeSkip }, () => {
     assert.deepEqual(session.errors, []);
     assert.deepEqual(claims.map(Boolean), [false, false, false, true, false]);
     assert.deepEqual(results, ['accepted']);
-  });
-});
+  }
+);
