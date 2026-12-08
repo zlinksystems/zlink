@@ -100,7 +100,6 @@ template <typename TStream> class websocket_stream_connection_t final : public s
         auto buffer = std::make_shared<std::vector<std::uint8_t>> (std::move (bytes));
         asio::post (_strand, [this, buffer, completion = std::move (completion)] () mutable {
             _stream.binary (true);
-        _stream.read_message_max (0);
             _stream.async_write (
               asio::buffer (*buffer),
               asio::bind_executor (_strand,

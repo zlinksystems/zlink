@@ -8,6 +8,7 @@
 #include "runtime/protocol/compression/lz4_pickle.hpp"
 
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -33,7 +34,9 @@ lz4_compression_codec_t::compress (const std::vector<std::uint8_t> &payload) con
 std::vector<std::uint8_t>
 lz4_compression_codec_t::decompress (const std::vector<std::uint8_t> &payload) const
 {
-    const auto bytes = zlink::detail::lz4_pickle::unpickle (std::as_bytes (std::span (payload)));
+    // stream-connector §4.7: the connector puts no size limit on a message.
+    const auto bytes = zlink::detail::lz4_pickle::unpickle (std::as_bytes (std::span (payload)),
+                                                            std::numeric_limits<std::size_t>::max ());
     return {bytes.begin (), bytes.end ()};
 }
 

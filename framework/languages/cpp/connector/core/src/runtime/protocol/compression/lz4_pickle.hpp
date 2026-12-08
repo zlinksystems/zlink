@@ -11,7 +11,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
-#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -85,8 +84,7 @@ inline std::string pickle (std::span<const std::byte> input)
 #endif
 }
 
-inline std::string unpickle (std::span<const std::byte> input,
-                             std::optional<std::size_t> max_decompressed_size = std::nullopt)
+inline std::string unpickle (std::span<const std::byte> input, std::size_t max_decompressed_size)
 {
 #ifndef ZLINK_LZ4_PICKLE_WITH_LZ4
     (void) input;
@@ -116,7 +114,7 @@ inline std::string unpickle (std::span<const std::byte> input,
     }
     const auto compressed_size = input.size () - data_offset;
     const auto decompressed_size = static_cast<std::uint64_t> (compressed_size) + diff;
-    if (max_decompressed_size && decompressed_size > *max_decompressed_size) {
+    if (decompressed_size > max_decompressed_size) {
         throw std::length_error ("LZ4 payload exceeds configured receive limit");
     }
     /* An adversarial frame can declare any size: reject what the LZ4 API cannot
