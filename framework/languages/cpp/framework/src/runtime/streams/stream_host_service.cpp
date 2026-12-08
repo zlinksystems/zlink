@@ -23,15 +23,19 @@ namespace zlink::framework::runtime::stream_host_detail
 
 const char session_creation_failed_diagnostic[] = "STREAM session creation failed";
 
-bool stream_uses_websocket (const stream_snapshot_t &stream)
+bool stream_uses_udp (std::string_view endpoint)
 {
-    return stream.bind_endpoint.rfind ("ws://", 0) == 0;
+    return endpoint.starts_with ("udp://");
 }
 
-bool stream_uses_tls (const stream_snapshot_t &stream)
+bool stream_uses_websocket (std::string_view endpoint)
 {
-    return !stream.tls_certificate_file.empty () || !stream.tls_private_key_file.empty ()
-           || stream.bind_endpoint.rfind ("tls://", 0) == 0;
+    return endpoint.starts_with ("ws://") || endpoint.starts_with ("wss://");
+}
+
+bool stream_uses_tls (std::string_view endpoint)
+{
+    return endpoint.starts_with ("tls://") || endpoint.starts_with ("wss://");
 }
 
 std::optional<std::string> socket_endpoint_text (const tcp::endpoint &endpoint)
@@ -103,6 +107,7 @@ namespace zlink::framework::runtime
 
 using stream_host_detail::socket_endpoint_text;
 using stream_host_detail::stream_uses_tls;
+using stream_host_detail::stream_uses_udp;
 using stream_host_detail::stream_uses_websocket;
 
 namespace
@@ -114,12 +119,11 @@ struct parsed_tcp_endpoint_t
     std::string port;
 };
 
-parsed_tcp_endpoint_t parse_tcp_endpoint (const std::string &endpoint)
+parsed_tcp_endpoint_t parse_host_port (const std::string &endpoint, std::string_view prefix)
 {
-    constexpr std::string_view prefix = "tcp://";
     if (endpoint.rfind (prefix, 0) != 0) {
         throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "STREAM host currently supports tcp endpoints only");
+                                     "Invalid STREAM bind endpoint scheme");
     }
     const auto host_start = prefix.size ();
     std::size_t separator = endpoint.rfind (':');
@@ -129,7 +133,7 @@ parsed_tcp_endpoint_t parse_tcp_endpoint (const std::string &endpoint)
         if (closing == std::string::npos || closing + 1 >= endpoint.size ()
             || endpoint[closing + 1] != ':') {
             throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                         "STREAM tcp endpoint must be tcp://host:port");
+                                         "STREAM bind endpoint requires a host and port");
         }
         separator = closing + 1;
         host_end = closing;
@@ -137,7 +141,7 @@ parsed_tcp_endpoint_t parse_tcp_endpoint (const std::string &endpoint)
     if (separator == std::string::npos || separator <= host_start
         || separator + 1 >= endpoint.size () || host_end <= host_start) {
         throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "STREAM tcp endpoint must be tcp://host:port");
+                                     "STREAM bind endpoint requires a host and port");
     }
     const auto bracketed = endpoint[host_start] == '[';
     return {endpoint.substr (host_start + (bracketed ? 1 : 0),
@@ -145,64 +149,50 @@ parsed_tcp_endpoint_t parse_tcp_endpoint (const std::string &endpoint)
             endpoint.substr (separator + 1)};
 }
 
-parsed_tcp_endpoint_t parse_tls_endpoint (const std::string &endpoint)
-{
-    constexpr std::string_view prefix = "tls://";
-    if (endpoint.rfind (prefix, 0) != 0) {
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "STREAM TLS host requires tls://host:port endpoint");
-    }
-    const auto host_start = prefix.size ();
-    const auto separator = endpoint.rfind (':');
-    if (separator == std::string::npos || separator <= host_start
-        || separator + 1 >= endpoint.size ()) {
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "STREAM tls endpoint must be tls://host:port");
-    }
-    return {endpoint.substr (host_start, separator - host_start), endpoint.substr (separator + 1)};
-}
-
 parsed_tcp_endpoint_t parse_websocket_endpoint (const std::string &endpoint)
 {
-    constexpr std::string_view prefix = "ws://";
-    if (endpoint.rfind (prefix, 0) != 0) {
+    const std::string_view prefix = endpoint.starts_with ("wss://") ? "wss://" : "ws://";
+    if (!endpoint.starts_with (prefix)) {
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM WebSocket host requires ws://host:port endpoint");
     }
-    const auto authority_start = prefix.size ();
-    const auto path = endpoint.find ('/', authority_start);
-    const auto authority = endpoint.substr (
-      authority_start, path == std::string::npos ? std::string::npos : path - authority_start);
-    const auto separator = authority.rfind (':');
-    if (separator == std::string::npos || separator == 0 || separator + 1 >= authority.size ()) {
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "STREAM WebSocket endpoint must be ws://host:port[/path]");
-    }
-    return {authority.substr (0, separator), authority.substr (separator + 1)};
+    const auto path = endpoint.find ('/', prefix.size ());
+    return parse_host_port (endpoint.substr (0, path), prefix);
 }
 
 // The bind endpoint was validated with its scheme (tcp://, ws:// or tls://). Listener status
 // keeps that scheme with the acceptor's actual address and port.
-std::string stream_endpoint_scheme (const stream_snapshot_t &stream)
+std::string stream_endpoint_scheme (const std::string &endpoint)
 {
-    return stream.bind_endpoint.substr (0, stream.bind_endpoint.find ("://") + 3);
+    return endpoint.substr (0, endpoint.find ("://") + 3);
 }
 
-parsed_tcp_endpoint_t parse_stream_endpoint (const stream_snapshot_t &stream)
+parsed_tcp_endpoint_t parse_stream_endpoint (const std::string &endpoint)
 {
-    if (stream_uses_tls (stream)) {
-        return parse_tls_endpoint (stream.bind_endpoint);
-    }
-    if (stream_uses_websocket (stream)) {
-        return parse_websocket_endpoint (stream.bind_endpoint);
-    }
-    return parse_tcp_endpoint (stream.bind_endpoint);
+    if (stream_uses_websocket (endpoint))
+        return parse_websocket_endpoint (endpoint);
+    if (stream_uses_udp (endpoint))
+        return parse_host_port (endpoint, "udp://");
+    if (stream_uses_tls (endpoint))
+        return parse_host_port (endpoint, "tls://");
+    return parse_host_port (endpoint, "tcp://");
 }
 
 void validate_stream_listener_identity (const stream_snapshot_t &stream,
+                                        const std::string &bind_endpoint,
                                         const std::optional<std::string> &advertise_host)
 {
-    const auto endpoint = parse_stream_endpoint (stream);
+    const auto endpoint = parse_stream_endpoint (bind_endpoint);
+    if (stream_uses_udp (bind_endpoint)) {
+        detail::connect_token_verification_t::validate_settings (
+          stream.authentication.connect_token_verification);
+        return;
+    }
+    if (!stream_uses_tls (bind_endpoint)
+        && (!stream.tls_certificate_file.empty () || !stream.tls_private_key_file.empty ())) {
+        throw framework_exception_t (framework_error_kind_t::protocol_error,
+                                     "STREAM TLS configuration requires a TLS or WSS endpoint");
+    }
     try {
         (void) transport::advertised_host (endpoint.host, advertise_host, "STREAM");
     }
@@ -238,7 +228,8 @@ std::string stream_listener_advertised_endpoint (std::string bound_endpoint,
 
 stream_host_service_t::listener_t::listener_t (
   detail::stream_runtime_t runtime,
-  stream_snapshot_t stream,
+  std::shared_ptr<const stream_snapshot_t> stream,
+  bool fallback,
   std::optional<std::string> advertise_host,
   detail::stream_session_factory_t session_factory,
   service_provider_t &services,
@@ -255,12 +246,17 @@ stream_host_service_t::listener_t::listener_t (
   std::chrono::milliseconds session_replacement_callback_timeout,
   asio::io_context &liveness_io) :
     _runtime (std::move (runtime)),
-    _stream (std::move (stream)),
-    _connect_token_verification (detail::connect_token_verification_t::start (
-      _stream, _runtime.dispatch_options_ref (), monitoring)),
-    _metric_transport (stream_uses_websocket (_stream) ? "ws"
-                       : stream_uses_tls (_stream)     ? "tls"
-                                                       : "tcp"),
+    _registration (std::move (stream)),
+    _stream (*_registration),
+    _endpoint (fallback ? _stream.fallback_endpoint : _stream.bind_endpoint),
+    _connect_token_verification (
+      stream_uses_udp (_endpoint) ? nullptr : detail::connect_token_verification_t::start (
+        _stream, _runtime.dispatch_options_ref (), monitoring)),
+    _metric_transport (stream_uses_udp (_endpoint)             ? "udp"
+                       : _endpoint.starts_with ("wss://") ? "wss"
+                       : stream_uses_websocket (_endpoint)     ? "ws"
+                       : stream_uses_tls (_endpoint)           ? "tls"
+                                                             : "tcp"),
     _advertise_host (std::move (advertise_host)),
     _session_factory (std::move (session_factory)),
     _services (&services),
@@ -288,6 +284,9 @@ stream_host_service_t::listener_t::listener_t (
           meter.CreateDoubleUpDownCounter ("zlink.stream.connections.active", "", "{connection}");
         _closed_metric =
           meter.CreateDoubleCounter ("zlink.stream.connections.closed", "", "{connection}");
+        if (stream_uses_udp (_endpoint))
+            _stale_unreliable_metric =
+              meter.CreateDoubleCounter ("zlink.stream.unreliable.stale_binding", "", "{message}");
         if (_active_metric)
             _active_metric->Add (0, {{"transport", _metric_transport}});
     }
@@ -314,16 +313,16 @@ bool stream_host_service_t::listener_t::start_ingress ()
 
 void stream_host_service_t::listener_t::run ()
 {
-    validate_stream_listener_identity (_stream, _advertise_host);
     _receive_scheduler.start ();
-    if (!stream_uses_tls (_stream) && !stream_uses_websocket (_stream)) {
+    if (stream_uses_udp (_endpoint)
+        || (!stream_uses_tls (_endpoint) && !stream_uses_websocket (_endpoint))) {
         run_core_stream ();
         return;
     }
-    if (stream_uses_tls (_stream)) {
+    if (stream_uses_tls (_endpoint)) {
         configure_tls_context ();
     }
-    auto endpoint = parse_stream_endpoint (_stream);
+    auto endpoint = parse_stream_endpoint (_endpoint);
     tcp::resolver resolver (_io);
     boost::system::error_code error;
     const auto wildcard = endpoint.host == "*";
@@ -359,7 +358,7 @@ void stream_host_service_t::listener_t::run ()
                                      "STREAM endpoint bind/listen failed: " + error.message ());
     }
     if (const auto endpoint = socket_endpoint_text (_acceptor.local_endpoint ()))
-        _bound_endpoint = stream_endpoint_scheme (_stream) + *endpoint;
+        _bound_endpoint = stream_endpoint_scheme (_endpoint) + *endpoint;
     if (!start_ingress ()) {
         boost::system::error_code ignored;
         _acceptor.close (ignored);
@@ -402,6 +401,9 @@ void stream_host_service_t::listener_t::wait_started ()
 std::string stream_host_service_t::listener_t::listener_endpoint () const
 {
     std::lock_guard lock (_ready_mutex);
+    if (stream_uses_udp (_endpoint))
+        return _bound_endpoint.empty ()
+          ? std::string{} : "udp://" + _stream.authentication.connect_token_verification.spot_address;
     return stream_listener_advertised_endpoint (_bound_endpoint, _advertise_host);
 }
 
@@ -511,7 +513,7 @@ stream_host_service_t::stream_host_service_t (
   std::shared_ptr<zlink::context_t> core_context) :
     hosted_service_lifecycle_t (std::move (failures)),
     _runtime (std::move (runtime)),
-    _streams (std::move (streams)),
+    _streams (std::make_shared<const std::vector<stream_snapshot_t>> (std::move (streams))),
     _session_factories (std::move (session_factories)),
     _session_replacement_callback_timeout (session_replacement_callback_timeout),
     _advertise_hosts (std::move (advertise_hosts)),
@@ -526,7 +528,7 @@ stream_host_service_t::stream_host_service_t (
             application_job_queue_profile_t::balanced,
             static_cast<std::uint32_t> (std::numeric_limits<std::int32_t>::max ()), 1,
             static_cast<std::uint32_t> (std::numeric_limits<std::int32_t>::max ())})),
-    _ingress (std::make_shared<stream_host_ingress_t> (_streams))
+    _ingress (std::make_shared<stream_host_ingress_t> (*_streams))
 {
     if (host_capacity) {
         host_capacity->bind_authentication_admission_reset ([ingress = std::weak_ptr (_ingress)] {
@@ -603,7 +605,7 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
         });
         if (_monitoring)
             _ingress->connect_metrics (_monitoring->metric_provider);
-        for (const auto &stream : _streams) {
+        for (const auto &stream : *_streams) {
             auto factory = _session_factories.find (stream.packet_session_name);
             if (factory == _session_factories.end ()) {
                 continue;
@@ -612,17 +614,35 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
             const auto advertise_host = advertise == _advertise_hosts.end ()
                                           ? std::optional<std::string>{}
                                           : advertise->second;
-            validate_stream_listener_identity (stream, advertise_host);
-            auto listener = std::make_shared<listener_t> (
-              _runtime, stream, advertise_host, factory->second, services, _delay_owner, *this,
-              _drain_flag, _shutdown_cancellation, _monitoring, _runtime_failures, _mesh_node,
-              _core_context, _application_jobs, *_ingress, _session_replacement_callback_timeout, _liveness_io);
-            with_listeners ([&] (listeners_t &listeners) { listeners.push_back (listener); });
+            validate_stream_listener_identity (stream, stream.bind_endpoint, advertise_host);
+            if (!stream.fallback_endpoint.empty ()) {
+                if (!stream_uses_udp (stream.bind_endpoint)
+                    || (!stream.fallback_endpoint.starts_with ("tls://")
+                        && !stream.fallback_endpoint.starts_with ("wss://"))) {
+                    throw framework_exception_t (
+                      framework_error_kind_t::protocol_error,
+                      "STREAM fallback requires a UDP bind and a TLS or WSS endpoint");
+                }
+                validate_stream_listener_identity (stream, stream.fallback_endpoint, advertise_host);
+            }
+            const auto registration = std::shared_ptr<const stream_snapshot_t> (_streams, &stream);
+            const auto start_listener = [&] (bool fallback) {
+                auto listener = std::make_shared<listener_t> (
+                  _runtime, registration, fallback, advertise_host, factory->second, services, _delay_owner,
+                  *this, _drain_flag, _shutdown_cancellation, _monitoring, _runtime_failures,
+                  _mesh_node, _core_context, _application_jobs, *_ingress,
+                  _session_replacement_callback_timeout, _liveness_io);
+                with_listeners ([&] (listeners_t &listeners) { listeners.push_back (listener); });
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-            probe_stream_startup (stream_startup_event_t::before_bind);
+                probe_stream_startup (stream_startup_event_t::before_bind);
 #endif
-            _threads.emplace_back ([listener] { listener->run_guarded (); });
-            listener->wait_started ();
+                _threads.emplace_back ([listener] { listener->run_guarded (); });
+                listener->wait_started ();
+                return listener;
+            };
+            auto listener = start_listener (false);
+            if (!stream.fallback_endpoint.empty ())
+                start_listener (true);
             if (_listener_statuses)
                 _listener_statuses->update (listener_kind_t::stream, stream.name,
                                             listener->listener_endpoint ());

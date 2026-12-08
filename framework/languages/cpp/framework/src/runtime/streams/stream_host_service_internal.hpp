@@ -98,8 +98,9 @@ class stream_receive_scheduler_t final
     std::condition_variable _changed;
 };
 
-bool stream_uses_websocket (const stream_snapshot_t &stream);
-bool stream_uses_tls (const stream_snapshot_t &stream);
+bool stream_uses_udp (std::string_view endpoint);
+bool stream_uses_websocket (std::string_view endpoint);
+bool stream_uses_tls (std::string_view endpoint);
 std::optional<std::string> socket_endpoint_text (const tcp::endpoint &endpoint);
 bool stream_trace_enabled ();
 void trace_stream_host_enabled (std::string_view stage,
@@ -124,7 +125,8 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
   public:
     listener_t (detail::stream_runtime_t runtime,
-                stream_snapshot_t stream,
+                std::shared_ptr<const stream_snapshot_t> stream,
+                bool fallback,
                 std::optional<std::string> advertise_host,
                 detail::stream_session_factory_t session_factory,
                 service_provider_t &services,
@@ -540,8 +542,8 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                                        const std::atomic_bool *connection_stop,
                                        const Progress &progress);
 
-    template <typename Reserve, typename Progress>
-    std::optional<frame_t> read_frame (websocket_stream_t &socket,
+    template <typename TLayer, typename Reserve, typename Progress>
+    std::optional<frame_t> read_frame (boost::beast::websocket::stream<TLayer> &socket,
                                        const Reserve &reserve,
                                        asio::io_context &io,
                                        const std::atomic_bool *connection_stop,
@@ -557,9 +559,10 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                  const stream_header_t &header,
                  const zlink::message_t &payload);
 
+    template <typename TLayer>
     std::shared_ptr<stream_write_operation_t>
     queue_frame (const std::shared_ptr<tcp_connection_t> &owner,
-                 const std::shared_ptr<websocket_stream_t> &connection,
+                 const std::shared_ptr<boost::beast::websocket::stream<TLayer>> &connection,
                  const stream_header_t &header,
                  const zlink::message_t &payload);
 
@@ -585,19 +588,26 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                                    asio::io_context &io);
 
 #ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
+    bool handshake_tls (tcp_connection_t &owner, ssl::stream<tcp::socket> &connection);
     void handle_tls_connection (std::shared_ptr<tcp_connection_t> owner,
                                 std::shared_ptr<ssl::stream<tcp::socket>> connection);
 #endif
 
-    void handle_websocket_connection (std::shared_ptr<tcp_connection_t> owner,
-                                      std::shared_ptr<websocket_stream_t> connection);
+    template <typename TLayer>
+    void handle_websocket_connection (
+      std::shared_ptr<tcp_connection_t> owner,
+      std::shared_ptr<boost::beast::websocket::stream<TLayer>> connection);
 
     detail::stream_runtime_t _runtime;
-    stream_snapshot_t _stream;
+    std::shared_ptr<const stream_snapshot_t> _registration;
+    const stream_snapshot_t &_stream;
+    const std::string &_endpoint;
     std::shared_ptr<detail::connect_token_verification_t> _connect_token_verification;
     const char *_metric_transport;
     opentelemetry::nostd::unique_ptr<opentelemetry::metrics::Counter<double>> _opened_metric,
       _closed_metric;
+    opentelemetry::nostd::unique_ptr<opentelemetry::metrics::Counter<double>>
+      _stale_unreliable_metric;
     opentelemetry::nostd::unique_ptr<opentelemetry::metrics::UpDownCounter<double>> _active_metric;
     std::optional<std::string> _advertise_host;
     detail::stream_session_factory_t _session_factory;

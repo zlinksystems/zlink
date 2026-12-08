@@ -18,8 +18,11 @@ class host_fixture_t
   public:
     explicit host_fixture_t (connect_token_verification_options_t verification,
                              bool authentication_name = true,
-                             bool tls = false) :
-        runtime (make_runtime (std::move (verification), authentication_name, tls)),
+                             bool tls = false,
+                             std::string bind_endpoint = {},
+                             std::string fallback_endpoint = {}) :
+        runtime (make_runtime (std::move (verification), authentication_name, tls,
+                               std::move (bind_endpoint), std::move (fallback_endpoint))),
         host (std::make_shared<runtime::runtime_failure_collector_t> (),
               runtime,
               runtime.snapshots (),
@@ -45,13 +48,18 @@ class host_fixture_t
   private:
     detail::stream_runtime_t make_runtime (connect_token_verification_options_t verification,
                                            bool authentication_name,
-                                           bool tls)
+                                           bool tls,
+                                           std::string bind_endpoint,
+                                           std::string fallback_endpoint)
     {
         auto builder = runtime_failure_builder ();
         handler_registry_t handlers;
         zlink_framework_options_t framework (_services, handlers, _serializers, builder);
         auto node = framework.add_stream_node (node_name);
-        node.bind (tls ? "tls://127.0.0.1:0" : "ws://127.0.0.1:0")
+        if (bind_endpoint.empty ())
+            bind_endpoint = tls ? "tls://127.0.0.1:0" : "ws://127.0.0.1:0";
+        node.bind (std::move (bind_endpoint))
+          .set_fallback_endpoint (std::move (fallback_endpoint))
           .set_connect_token_verification (std::move (verification))
           .register_session ("token-session");
         if (authentication_name)
@@ -144,6 +152,34 @@ void wire (bool tls)
 
 void configuration ()
 {
+    const auto reject_udp = [] (connect_token_verification_options_t verification,
+                                std::string bind, std::string fallback,
+                                std::string_view expected) {
+        host_fixture_t fixture (std::move (verification), false, false,
+                                std::move (bind), std::move (fallback));
+        try {
+            fixture.start ();
+        }
+        catch (const framework_exception_t &error) {
+            const std::string_view message (error.what ());
+            require (error.kind () == framework_error_kind_t::protocol_error
+                       && message.find (expected) != std::string_view::npos
+                       && message.find (std::string (31, 'K')) == std::string_view::npos,
+                     "UDP configuration error reports its reason without the key");
+            return;
+        }
+        require (false, "invalid UDP configuration was accepted");
+    };
+    auto udp = options ();
+    udp.key.assign (31, 'K');
+    reject_udp (udp, "udp://127.0.0.1:0", {}, "verification settings");
+    udp = options ();
+    udp.enabled = false;
+    reject_udp (udp, "udp://127.0.0.1:0", {}, "verification settings");
+    reject_udp (options (), "udp://127.0.0.1:0", "tcp://127.0.0.1:0",
+                "TLS or WSS");
+    reject_udp (options (), "tcp://127.0.0.1:0", "tls://127.0.0.1:0",
+                "requires a UDP bind");
     auto invalid = options ();
     invalid.key.clear ();
     reject (std::move (invalid), "startup rejected a missing current key");

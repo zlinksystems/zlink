@@ -2615,6 +2615,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway_wire_contract.cpp
     tests/support/actor_gateway_fixture.cpp)
   add_zlink_framework_test(
+    test_cpp_framework_stream_udp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_udp.cpp
+    "framework-unit;framework-contract;stream;stream-session")
+  add_zlink_framework_test(
     test_cpp_framework_bound_session_egress
     tests/Zlink.Framework.UnitTests/test_cpp_framework_bound_session_egress.cpp
     "framework-unit;framework-regression;framework-actor;stream")

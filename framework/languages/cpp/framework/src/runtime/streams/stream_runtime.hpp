@@ -71,6 +71,8 @@ class stream_state_t
     std::optional<std::string> remote_address;
     std::stop_source closed;
     std::shared_ptr<session_connect_tokens_t> connect_tokens;
+    bool udp = false;
+    std::function<void ()> count_stale_unreliable;
     task_completion_source_t<void> connection_closed;
     std::stop_token shutdown_cancellation;
     std::atomic<stream_codec_t> application_codec{stream_codec_t::raw};
@@ -163,9 +165,8 @@ class stream_runtime_t
     static std::vector<std::uint8_t> encode_actor_bound_payload (std::uint16_t actor_slot,
                                                                  std::string_view actor_id);
     static std::vector<std::uint8_t> encode_actor_unbound_payload (std::uint16_t actor_slot);
-    void
-    send_actor_bound (stream_t &stream, std::uint16_t actor_slot, std::string_view actor_id) const;
-    void send_actor_unbound (stream_t &stream, std::uint16_t actor_slot) const;
+    static std::vector<std::uint8_t> encode_actor_generation_payload (
+      std::uint16_t actor_slot, std::uint16_t generation);
     task_t<void> write_admission_packet (stream_t stream,
                                          const char *packet_name,
                                          const nlohmann::json &payload,
@@ -176,6 +177,8 @@ class stream_runtime_t
 
     static void propagate_flow (stream_header_t &header);
     static result_t<void> validate_header (const stream_header_t &header);
+    static result_t<message_t> decode_compressed_packet (const zlink::message_t &payload,
+                                                           const stream_state_t &state);
 
     stream_t open_session (std::string stream_name,
                            std::stop_token shutdown_cancellation = {},
@@ -226,6 +229,7 @@ class stream_runtime_t
                                            actor_binding_replaced_dispatch_t dispatch,
                                            async_dispatch_completion_t completion = {}) const;
     void drain_async_dispatch (stream_t &stream) const;
+    void attach_udp_transport (stream_t &stream, std::function<void ()> count_stale) const;
     void attach_transport_writer (
       stream_t &stream,
       std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)> writer) const;

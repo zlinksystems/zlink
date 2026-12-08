@@ -167,7 +167,7 @@ class stream_host_service_t final : public hosted_service_t, public hosted_servi
     std::stop_token _shutdown_cancellation;
     std::shared_ptr<framework::detail::monitoring_runtime_state_t> _monitoring;
     detail::stream_runtime_t _runtime;
-    std::vector<stream_snapshot_t> _streams;
+    std::shared_ptr<const std::vector<stream_snapshot_t>> _streams;
     std::map<std::string, detail::stream_session_factory_t> _session_factories;
     std::chrono::milliseconds _session_replacement_callback_timeout;
     std::map<std::string, std::optional<std::string>> _advertise_hosts;

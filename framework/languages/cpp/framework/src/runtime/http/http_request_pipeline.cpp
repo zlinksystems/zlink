@@ -547,6 +547,7 @@ void apply_framework_error (http::response<http::string_body> &response,
         case detail::boundary_error_t::shutdown:
             status = http::status::service_unavailable;
             break;
+        case detail::boundary_error_t::message_size:
         case detail::boundary_error_t::disconnected:
         case detail::boundary_error_t::closed:
         case detail::boundary_error_t::stale_generation:

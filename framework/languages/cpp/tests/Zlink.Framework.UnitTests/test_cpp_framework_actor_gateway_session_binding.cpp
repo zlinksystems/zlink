@@ -572,7 +572,8 @@ int get_or_create_does_not_reuse_disconnected_record ()
           actor_record_t{stale, false, std::make_shared<task_completion_source_t<void>> ()});
         state->bound_session_sinks.emplace (
           "actor-reconnect", std::make_shared<bound_session_sink_t> (
-                               [] (std::string, stream_codec_t, const zlink::message_t &) {
+                               [] (std::string, stream_codec_t, const zlink::message_t &,
+                                   std::optional<std::uint8_t>) {
                                    return task_t<void> (result_t<void>::success ());
                                }));
         state->create_dispatcher = [current] (std::string, std::string,

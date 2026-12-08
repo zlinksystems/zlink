@@ -28,6 +28,41 @@ send_operation_t stream_socket_t::send (const routing_id_t &target_rid_)
     return send_operation_t (std::move (state_ptr));
 }
 
+bool stream_socket_t::send_unreliable (const routing_id_t &target_rid_,
+                                       uint8_t channel_,
+                                       uint16_t binding_generation_,
+                                       uint16_t header_length_,
+                                       std::span<const uint8_t> body_)
+{
+    auto *owner = detail::socket_access_t::native_owner (*this);
+    detail::require_submit_open (owner != nullptr);
+    detail::socket_call_t call (*owner);
+    const auto rid = detail::routing_id_native_value (target_rid_);
+    const auto result = static_cast<submit_result_t> (zlink_stream_send_unreliable (
+      call.handle (), &rid, channel_, binding_generation_, header_length_, body_.data (), body_.size ()));
+    if (result == submit_result_t::not_supported)
+        return false;
+    if (result != submit_result_t::ok)
+        throw submit_error_t (result, zlink_errno ());
+    return true;
+}
+
+std::optional<stream_udp_message_info_t> stream_packet_t::udp_message_info () const
+{
+    if (!_header)
+        return std::nullopt;
+    zlink_stream_udp_message_info_t info{};
+    static_assert (sizeof (info) == 12);
+    info.size = sizeof (info);
+    const auto result = static_cast<config_result_t> (
+      zlink_stream_get_udp_message_info (detail::native_handle (*_header), &info));
+    if (result != config_result_t::ok)
+        throw config_error_t (result, zlink_errno ());
+    if (!info.unreliable)
+        return std::nullopt;
+    return stream_udp_message_info_t{info.sequence, info.binding_generation, info.channel};
+}
+
 int stream_socket_t::recv (received_t &out_, recv_flags_t flags_)
 {
     return socket_t::receive (out_, flags_);

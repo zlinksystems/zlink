@@ -169,6 +169,12 @@ class stream_metadata_t
     std::map<std::string, std::string> _values;
 };
 
+struct stream_unreliable_t
+{
+    std::uint8_t channel;
+    std::uint16_t binding_generation = 0;
+};
+
 class stream_header_t
 {
   public:
@@ -202,6 +208,10 @@ class stream_header_t
     stream_header_t &with_flow (std::string flow_id, flow_origin_t origin);
     std::optional<std::uint16_t> actor_slot () const noexcept;
     stream_header_t &with_actor_slot (std::uint16_t actor_slot);
+
+    // The UDP transport carries this information outside the Framework header.
+    std::optional<stream_unreliable_t> unreliable;
+
 
   private:
     stream_message_kind_t _kind = stream_message_kind_t::send;
@@ -287,6 +297,7 @@ class stream_t
     friend class detail::stream_allocation_test_access_t;
     friend class detail::stream_runtime_t;
     friend class session_actor_manager_t;
+    friend class bound_session_t;
     explicit stream_t (std::shared_ptr<detail::stream_state_t> state);
     stream_write_call_t write_packet_with_header (
       detail::stream_header_t header,
@@ -402,6 +413,7 @@ struct stream_snapshot_t
     std::int64_t max_message_size = 64 * 1024;
     detail::stream_liveness_options_t liveness;
     detail::stream_authentication_options_t authentication;
+    std::string fallback_endpoint;
 };
 
 class stream_builder_t
@@ -430,6 +442,7 @@ class stream_builder_t
     stream_builder_t &set_liveness (detail::stream_liveness_options_t options);
     stream_builder_t &set_authentication (detail::stream_authentication_options_t options);
     stream_builder_t &set_max_message_size (std::int64_t value);
+    stream_builder_t &set_fallback_endpoint (std::string endpoint);
     stream_builder_t &configure_tls_server (std::string certificate_file,
                                             std::string private_key_file,
                                             bool require_client_certificate);

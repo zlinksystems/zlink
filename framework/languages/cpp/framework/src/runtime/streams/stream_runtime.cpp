@@ -183,6 +183,12 @@ class stream_write_call_state_t
 
     void compress () { _compressed = true; }
 
+    void unreliable (std::uint8_t channel)
+    {
+        if (_header)
+            _header->unreliable = stream_unreliable_t{channel};
+    }
+
 
     void reply_submission (std::shared_ptr<stream_reply_submission_t> submission)
     {
@@ -254,6 +260,7 @@ class stream_write_call_state_t
         if (auto actor_slot = _header->actor_slot ()) {
             header.with_actor_slot (*actor_slot);
         }
+        header.unreliable = _header->unreliable;
         auto submitted = _submit (header, payload);
         if (_reply_submission && !_reply_submission->admission_limited ()) {
             const auto reply_submission = _reply_submission;
@@ -497,6 +504,29 @@ message_flow_event_t stream_packet_flow_event (message_flow_outcome_t outcome,
 
 // One owner retains the callback arguments until its coroutine settles. Keeping
 // metadata in place also avoids allocating map sentinels when MSVC moves a map.
+result_t<zlink::message_t> decompress_stream_payload (
+  const zlink::message_t &payload,
+  const std::shared_ptr<const stream_compression_codec_t> &codec)
+{
+    constexpr std::size_t max_payload_size = 64 * 1024;
+    if (!codec)
+        return result_t<zlink::message_t>::failure (framework_error_kind_t::protocol_error,
+                                                    "STREAM compression codec is not configured");
+    try {
+        auto decoded = codec->decompress (payload, max_payload_size);
+        if (decoded.size () > max_payload_size) {
+            return result_t<zlink::message_t>::failure (
+              framework_error_kind_t::protocol_error,
+              "STREAM decompressed payload exceeds configured receive limit");
+        }
+        return result_t<zlink::message_t>::success (std::move (decoded));
+    }
+    catch (const std::exception &error) {
+        return result_t<zlink::message_t>::failure (framework_error_kind_t::protocol_error,
+                                                    error.what ());
+    }
+}
+
 struct packet_dispatch_state_t
 {
     explicit packet_dispatch_state_t (const stream_header_t &value) : header (value) {}
@@ -510,6 +540,7 @@ struct packet_dispatch_state_t
     std::shared_ptr<stream_reply_submission_t> reply_submission;
     session_message_context_t context;
     message_t payload;
+    std::optional<zlink::message_t> deferred_compressed_payload;
     std::shared_ptr<void> global_admission_permit;
     stream_runtime_t::async_dispatch_started_t ticket_used;
 };
@@ -549,14 +580,38 @@ task_t<void> dispatch_packet_session (
   std::shared_ptr<packet_dispatch_state_t> packet,
   session_actor_manager_t *actors,
   detail::message_flow_tracer_t flow_tracer,
+  stream_state_t &state,
   std::shared_ptr<detail::connect_token_authentication_t> authentication = {})
 {
     auto &header = packet->header;
     auto &context = packet->context;
-    if (auto actor_slot = header.actor_slot ()) {
-        auto actor = actors
-                       ? detail::session_actor_manager_access_t::find_slot (*actors, *actor_slot)
-                       : std::nullopt;
+    const auto generation = header.unreliable
+      ? std::optional (header.unreliable->binding_generation) : std::nullopt;
+    const auto actor_slot = header.actor_slot ();
+    auto actor = actor_slot && actors
+      ? detail::session_actor_manager_access_t::find_slot (*actors, *actor_slot, generation)
+      : std::nullopt;
+    if (generation && (actor_slot ? !actor : *generation != 0)) {
+        if (state.count_stale_unreliable)
+            state.count_stale_unreliable ();
+        flow_tracer.trace (message_flow_outcome_t::dropped, [&] {
+            auto event = stream_packet_flow_event (message_flow_outcome_t::dropped, header);
+            event.reason = message_flow_reason_t::stale_target;
+            return event;
+        });
+        return task_t<void> (result_t<void>::success ());
+    }
+    if (generation) {
+        if (packet->deferred_compressed_payload) {
+            auto decoded = stream_runtime_t::decode_compressed_packet (
+              *packet->deferred_compressed_payload, state);
+            if (!decoded)
+                return task_t<void> (detail::result_access_t::failure<void> (decoded.exception ()));
+            packet->payload = std::move (decoded.value ());
+        }
+        state.application_codec.store (header.codec (), std::memory_order_release);
+    }
+    if (actor_slot) {
         if (!actor) {
             if (header.kind () == stream_message_kind_t::send) {
                 flow_tracer.trace (message_flow_outcome_t::dropped, [&] {
@@ -702,6 +757,12 @@ stream_send_call_t &stream_send_call_t::packet_name (std::string packet_name)
 stream_send_call_t &stream_send_call_t::compress ()
 {
     _state->compress ();
+    return *this;
+}
+
+stream_send_call_t &stream_send_call_t::unreliable (std::uint8_t channel)
+{
+    _state->unreliable (channel);
     return *this;
 }
 
@@ -1092,6 +1153,12 @@ stream_builder_t &stream_builder_t::bind (std::string endpoint)
     return *this;
 }
 
+stream_builder_t &stream_builder_t::set_fallback_endpoint (std::string endpoint)
+{
+    _state->snapshot.fallback_endpoint = std::move (endpoint);
+    return *this;
+}
+
 stream_builder_t &stream_builder_t::bind (std::uint16_t port)
 {
     return bind ("tcp://127.0.0.1:" + std::to_string (port));
@@ -1235,7 +1302,6 @@ bool has_flag (stream_header_flags_t flags, stream_header_flags_t flag)
     return (static_cast<std::uint8_t> (flags) & static_cast<std::uint8_t> (flag)) != 0;
 }
 
-constexpr std::size_t max_stream_decompressed_payload_size = 64 * 1024;
 
 bool known_kind (stream_message_kind_t kind)
 {
@@ -1887,32 +1953,12 @@ std::vector<std::uint8_t> stream_runtime_t::encode_actor_unbound_payload (std::u
     return bytes;
 }
 
-void stream_runtime_t::send_actor_bound (stream_t &stream,
-                                         std::uint16_t actor_slot,
-                                         std::string_view actor_id) const
+std::vector<std::uint8_t> stream_runtime_t::encode_actor_generation_payload (
+  std::uint16_t actor_slot, std::uint16_t generation)
 {
-    const auto payload = encode_actor_bound_payload (actor_slot, actor_id);
-    stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
-                            stream_header_flags_t::none, std::nullopt, "$zlink.actor.bound", {});
-    stream
-      .write_packet_with_header (
-        std::move (header), zlink::message_t::from (std::string (payload.begin (), payload.end ())))
-      .async ()
-      .result ()
-      .value ();
-}
-
-void stream_runtime_t::send_actor_unbound (stream_t &stream, std::uint16_t actor_slot) const
-{
-    const auto payload = encode_actor_unbound_payload (actor_slot);
-    stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
-                            stream_header_flags_t::none, std::nullopt, "$zlink.actor.unbound", {});
-    stream
-      .write_packet_with_header (
-        std::move (header), zlink::message_t::from (std::string (payload.begin (), payload.end ())))
-      .async ()
-      .result ()
-      .value ();
+    auto bytes = encode_actor_unbound_payload (actor_slot);
+    append_u16 (bytes, generation);
+    return bytes;
 }
 
 task_t<void> stream_runtime_t::write_admission_packet (stream_t stream,
@@ -2032,6 +2078,7 @@ void stream_runtime_t::dispatch_control_frame (stream_t &stream,
         if (payload.size () != 0)
             log_ignored ();
     } else if (name == "$zlink.actor.bound" || name == "$zlink.actor.unbound"
+               || name == "$zlink.actor.generation"
                || !name.starts_with (zlink::detail::stream_wire::reserved_packet_name_prefix)) {
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "Unexpected STREAM control packet");
@@ -2154,6 +2201,16 @@ result_t<void> stream_runtime_t::dispatch_connected_async (
       std::move (completion));
 }
 
+result_t<message_t> stream_runtime_t::decode_compressed_packet (
+  const zlink::message_t &payload, const stream_state_t &state)
+{
+    auto decoded = decompress_stream_payload (payload, state.compression_codec);
+    if (!decoded)
+        return detail::result_access_t::failure<message_t> (decoded.exception ());
+    return result_t<message_t>::success (
+      message_t::from_raw (std::move (decoded.value ()), state.serializers));
+}
+
 result_t<void> stream_runtime_t::dispatch_packet (packet_stream_session_t &session,
                                                   stream_t &stream,
                                                   const stream_header_t &header,
@@ -2162,26 +2219,16 @@ result_t<void> stream_runtime_t::dispatch_packet (packet_stream_session_t &sessi
     if (auto valid = validate_header (header); !valid) {
         return valid;
     }
+    const bool compressed = has_flag (header.flags (), stream_header_flags_t::payload_compressed);
     auto handler_payload = payload;
-    if (has_flag (header.flags (), stream_header_flags_t::payload_compressed)) {
-        if (!_state->compression_codec) {
-            return result_t<void>::failure (framework_error_kind_t::protocol_error,
-                                            "STREAM compression codec is not configured");
-        }
-        try {
-            handler_payload =
-              _state->compression_codec->decompress (payload, max_stream_decompressed_payload_size);
-        }
-        catch (const std::exception &error) {
-            return result_t<void>::failure (framework_error_kind_t::protocol_error, error.what ());
-        }
-        if (handler_payload.bytes ().size () > max_stream_decompressed_payload_size) {
-            return result_t<void>::failure (
-              framework_error_kind_t::protocol_error,
-              "STREAM decompressed payload exceeds configured receive limit");
-        }
+    if (compressed && !header.unreliable) {
+        auto decoded = decompress_stream_payload (payload, _state->compression_codec);
+        if (!decoded)
+            return detail::result_access_t::failure<void> (decoded.exception ());
+        handler_payload = std::move (decoded.value ());
     }
-    stream._state->application_codec.store (header.codec (), std::memory_order_release);
+    if (!header.unreliable)
+        stream._state->application_codec.store (header.codec (), std::memory_order_release);
     const detail::message_flow_tracer_t flow_tracer (_state->dispatch);
     const auto flow_mode = flow_tracer.mode ();
     std::optional<std::string> inbound_flow_id;
@@ -2210,15 +2257,19 @@ result_t<void> stream_runtime_t::dispatch_packet (packet_stream_session_t &sessi
     packet->context.packet_name = std::string (header.packet_name ());
     packet->context.metadata = message_metadata_t (header.metadata ().values ());
     packet->context.can_reply = header.request_seq ().has_value ();
-    packet->payload = message_t::from_raw (std::move (handler_payload), _state->serializers);
+    if (compressed && header.unreliable)
+        packet->deferred_compressed_payload.emplace (std::move (handler_payload));
+    else
+        packet->payload = message_t::from_raw (std::move (handler_payload), _state->serializers);
     return dispatch_application (
       stream, [session = &session, dispatch_stream = std::move (dispatch_stream),
                packet = std::move (packet), current_flow = std::move (current_flow),
                flow_tracer] () mutable {
           runtime::flow_context_t::scope_t callback_flow (std::move (current_flow));
           auto *actors = dispatch_stream._state->actors.load (std::memory_order_acquire);
+          const auto state = dispatch_stream._state;
           return dispatch_packet_session (session, std::move (dispatch_stream), std::move (packet),
-                                          actors, flow_tracer);
+                                          actors, flow_tracer, *state);
       });
 }
 
@@ -2243,26 +2294,16 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
     if (auto valid = validate_header (header); !valid) {
         return valid;
     }
+    const bool compressed = has_flag (header.flags (), stream_header_flags_t::payload_compressed);
     auto handler_payload = payload;
-    if (has_flag (header.flags (), stream_header_flags_t::payload_compressed)) {
-        if (!_state->compression_codec) {
-            return result_t<void>::failure (framework_error_kind_t::protocol_error,
-                                            "STREAM compression codec is not configured");
-        }
-        try {
-            handler_payload =
-              _state->compression_codec->decompress (payload, max_stream_decompressed_payload_size);
-        }
-        catch (const std::exception &error) {
-            return result_t<void>::failure (framework_error_kind_t::protocol_error, error.what ());
-        }
-        if (handler_payload.bytes ().size () > max_stream_decompressed_payload_size) {
-            return result_t<void>::failure (
-              framework_error_kind_t::protocol_error,
-              "STREAM decompressed payload exceeds configured receive limit");
-        }
+    if (compressed && !header.unreliable) {
+        auto decoded = decompress_stream_payload (payload, _state->compression_codec);
+        if (!decoded)
+            return detail::result_access_t::failure<void> (decoded.exception ());
+        handler_payload = std::move (decoded.value ());
     }
-    stream._state->application_codec.store (header.codec (), std::memory_order_release);
+    if (!header.unreliable)
+        stream._state->application_codec.store (header.codec (), std::memory_order_release);
     const detail::message_flow_tracer_t flow_tracer (_state->dispatch);
     const auto flow_mode = flow_tracer.mode ();
     std::optional<std::string> inbound_flow_id;
@@ -2294,7 +2335,10 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
     packet->context.packet_name = std::string (header.packet_name ());
     packet->context.metadata = message_metadata_t (header.metadata ().values ());
     packet->context.can_reply = header.request_seq ().has_value ();
-    packet->payload = message_t::from_raw (std::move (handler_payload), _state->serializers);
+    if (compressed && header.unreliable)
+        packet->deferred_compressed_payload.emplace (std::move (handler_payload));
+    else
+        packet->payload = message_t::from_raw (std::move (handler_payload), _state->serializers);
     return dispatch_application_async (
       stream,
       [session = &session, dispatch_stream = std::move (dispatch_stream),
@@ -2313,8 +2357,10 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
                 dispatch_stream._state->connect_tokens);
               dispatch_stream._connect_token_authentication = verification;
           }
+          const auto state = dispatch_stream._state;
           return dispatch_packet_session (session, std::move (dispatch_stream), std::move (packet),
-                                          actors, flow_tracer, std::move (verification));
+                                          actors, flow_tracer, *state,
+                                          std::move (verification));
       },
       std::move (completion), std::move (started), std::move (cancelled));
 }
@@ -2390,6 +2436,13 @@ result_t<void> stream_runtime_t::dispatch_error_async (packet_stream_session_t &
           return session->on_error (dispatch_stream, error);
       },
       std::move (completion));
+}
+
+void stream_runtime_t::attach_udp_transport (stream_t &stream,
+                                             std::function<void ()> count_stale) const
+{
+    stream._state->udp = true;
+    stream._state->count_stale_unreliable = std::move (count_stale);
 }
 
 void stream_runtime_t::attach_transport_writer (

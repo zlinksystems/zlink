@@ -135,8 +135,10 @@ struct actor_bound_session_transition_t
     bool changed = false;
 };
 
-using bound_session_sink_t =
+using bound_session_reliable_sink_t =
   std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &)>;
+using bound_session_sink_t = std::function<task_t<void> (
+  std::string, stream_codec_t, const zlink::message_t &, std::optional<std::uint8_t>)>;
 using bound_session_replacement_handler_t =
   std::function<bool (const runtime::protocol::bound_session_replaced_t &)>;
 
@@ -181,7 +183,14 @@ class session_actor_binding_context_t
                                                                       std::uint64_t)>
       disconnect_snapshot;
     std::function<task_t<void> (runtime::stateful::stream_binding_t)> disconnect_cleanup;
+    struct udp_slot_t
+    {
+        std::uint16_t generation = 0;
+        bool reserved = false;
+    };
+
     std::uint32_t next_actor_slot = 1;
+    std::map<std::uint16_t, udp_slot_t> udp_slots;
 };
 
 class session_actor_manager_access_t
@@ -198,8 +207,10 @@ class session_actor_manager_access_t
                    actor_ref_t, std::uint64_t, std::uint16_t, std::function<void ()>)> binder);
     static void bind_native (session_actor_manager_t &manager,
                              std::function<task_t<void> (actor_ref_t, std::uint64_t)> binder);
-    static std::optional<session_actor_t> find_slot (session_actor_manager_t &manager,
-                                                     std::uint16_t actor_slot);
+    static std::optional<session_actor_t>
+    find_slot (session_actor_manager_t &manager,
+               std::uint16_t actor_slot,
+               std::optional<std::uint16_t> generation = std::nullopt);
     static task_t<void> submit_terminal (
       const stream_t &stream,
       const stream_header_t &header,
@@ -414,7 +425,8 @@ class actor_gateway_runtime_t
                                std::uint64_t binding_token,
                                const std::optional<actor_ref_t> &actor_ref,
                                std::uint16_t actor_slot,
-                               const std::function<void ()> &publish);
+                               const std::function<void ()> &publish,
+                               std::uint16_t udp_generation = 0);
     actor_session_binding_snapshot_t
     bind_session_stream (std::string actor_id,
                          stream_t stream,
@@ -445,7 +457,7 @@ class actor_gateway_runtime_t
       bool replace_existing = true);
     result_t<actor_bound_session_transition_t> replace_session_route (
       actor_ref_t actor_ref,
-      bound_session_sink_t sink,
+      bound_session_reliable_sink_t sink,
       actor_bound_session_route_t route,
       stream_codec_t codec = stream_codec_t::message_pack,
       std::function<bool (const actor_bound_session_route_t &)> before_publish = {});

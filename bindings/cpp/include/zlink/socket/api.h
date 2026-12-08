@@ -407,6 +407,28 @@ ZLINK_EXPORT zlink_recv_result_t zlink_xpub_recv (
 /* A returned source RID is borrowed from the socket until that same socket's
  * next data-recv entry or close. STREAM receive mode must be set to RAW or
  * PACKET before the first successful bind/connect and is then immutable. */
+/* Copy header | payload into the UDP peer's latest-only channel queue.
+ * Success means queued. Oversize returns INVALID_ARGUMENT with EMSGSIZE. */
+ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
+  void *stream_, const zlink_routing_id_t *target_rid_, uint8_t channel_,
+  uint16_t binding_generation_, uint16_t header_length_,
+  const void *body_, size_t body_size_);
+
+typedef struct zlink_stream_udp_message_info_t
+{
+    uint32_t size;
+    uint32_t sequence;
+    uint16_t binding_generation;
+    uint8_t channel;
+    uint8_t unreliable;
+} zlink_stream_udp_message_info_t;
+
+/* Pass the header from zlink_stream_recv_packet and set info_->size to
+ * sizeof (*info_) before calling. Reliable headers return zero in every
+ * field except size. */
+ZLINK_EXPORT zlink_config_result_t zlink_stream_get_udp_message_info (
+  const zlink_msg_t *header_, zlink_stream_udp_message_info_t *info_);
+
 ZLINK_EXPORT zlink_recv_result_t zlink_stream_recv_packet (
   void *stream_,
   const zlink_routing_id_t **source_rid_out_,
