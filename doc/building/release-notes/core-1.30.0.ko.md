@@ -8,6 +8,7 @@
 - 새 STREAM 옵션: `ZLINK_STREAM_OPT_UDP_PRIVATE_KEY`, `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY`, `ZLINK_STREAM_OPT_UDP_PROTOCOL_ID`, `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY`, `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS`.
 - 릴리스 archive와 Zlink NuGet 패키지에 `zlink_udp_client` 라이브러리가 들어갑니다(#6764).
 - UDP는 preview입니다. API가 minor 릴리스에서 바뀔 수 있습니다.
+- UDP(preview): `udp://` 리스너 하나는 동시 연결 64개까지 받습니다. 65번째는 즉시 거절됩니다(#6819).
 
 ## 변경
 

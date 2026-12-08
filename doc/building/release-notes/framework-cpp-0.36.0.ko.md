@@ -8,6 +8,7 @@ Framework 0.36.0은 C++ binding 1.30.0과 Core 1.30.0을 사용합니다.
 
 - linux-x64 및 win-x64 Framework archive에 UDP issuer를 포함합니다. (#6608)
 - linux-arm64 및 macos-arm64 prebuilt archive에 UDP issuer를 포함합니다. (#6634, #6645)
+- UDP(preview): `udp://` 리스너 하나는 동시 연결 64개까지 받습니다. 65번째는 즉시 거절됩니다(#6819).
 
 ## 결함 수정
 
