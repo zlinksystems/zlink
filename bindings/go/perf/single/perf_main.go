@@ -40,6 +40,9 @@ var singleReqRepBatch = map[int]int{
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1 sets the minimum ws/wss to inproc wait.
 const singleWsToInprocCooldownMS = 30000
 
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2 sets the default SNDTIMEO and RCVTIMEO.
+const singleSocketTimeoutMS = 200
+
 type benchmarkConfig struct {
 	perfcommon.SingleConfig
 	batch          int
@@ -64,9 +67,9 @@ func main() {
 	cfg := benchmarkConfig{
 		SingleConfig: perfcommon.LoadSingleConfig(*pattern, *transport, *msgSize, *duration),
 	}
-	sendTimeout, err := readSocketTimeout("PERF_SINGLE_SNDTIMEO_MS", perfcommon.BenchmarkSocketTimeout)
+	sendTimeout, err := readSocketTimeout("PERF_SINGLE_SNDTIMEO_MS", singleSocketTimeoutMS*time.Millisecond)
 	perfcommon.Must(err)
-	receiveTimeout, err := readSocketTimeout("PERF_SINGLE_RCVTIMEO_MS", perfcommon.BenchmarkSocketTimeout)
+	receiveTimeout, err := readSocketTimeout("PERF_SINGLE_RCVTIMEO_MS", singleSocketTimeoutMS*time.Millisecond)
 	perfcommon.Must(err)
 	pubSubReceiveTimeout, err := readSocketTimeout("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", receiveTimeout)
 	perfcommon.Must(err)
@@ -75,9 +78,15 @@ func main() {
 	if cfg.Pattern == "PUBSUB" {
 		cfg.receiveTimeout = pubSubReceiveTimeout
 	}
-	if runtime.GOOS == "windows" && cfg.Transport == "ipc" {
-		fmt.Printf("SKIP,%s,%s,%d,Windows IPC\n", cfg.Pattern, cfg.Transport, cfg.MsgSize)
-		return
+	switch cfg.Transport {
+	case "tcp", "tls", "ws", "wss", "inproc":
+	case "ipc":
+		if runtime.GOOS == "windows" {
+			fmt.Printf("SKIP,%s,%s,%d,Windows IPC\n", cfg.Pattern, cfg.Transport, cfg.MsgSize)
+			return
+		}
+	default:
+		perfcommon.Must(fmt.Errorf("unknown single benchmark transport: %s", cfg.Transport))
 	}
 	cfg.batch, err = resolveBatch(cfg.Pattern, cfg.MsgSize, *batch)
 	perfcommon.Must(err)

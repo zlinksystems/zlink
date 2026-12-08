@@ -140,7 +140,7 @@ func TestRunBatchesFinishesCurrentBatchAtDeadline(t *testing.T) {
 	}
 }
 
-func TestReceiveTimeoutAppliesOnlyAfterActiveDeadline(t *testing.T) {
+func TestReceiveBatchDrainsBeforeBlockingAndSharesFinishBudget(t *testing.T) {
 	ctx, err := perfcommon.NewSingleContext()
 	if err != nil {
 		t.Fatal(err)
@@ -156,63 +156,86 @@ func TestReceiveTimeoutAppliesOnlyAfterActiveDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const finishTimeout = 5 * time.Millisecond
+	const finishTimeout = 200 * time.Millisecond
 	window := batchWindow{
-		end:   perfcommon.MonotonicNowNs() + int64(250*time.Millisecond),
+		end:   perfcommon.MonotonicNowNs() + int64(350*time.Millisecond),
 		stats: perfcommon.NewSingleStats(),
 	}
-	waits := 0
-	window.receiveBatch(4, options, finishTimeout, func() {
-		waits++
-		want := -time.Millisecond
-		if waits > 2 {
-			want = finishTimeout
+	wants := []zlink.RecvFlags{
+		zlink.RecvFlagsNone,                          // First message always blocks.
+		zlink.RecvFlagsDontWait,                      // Second message is ready.
+		zlink.RecvFlagsDontWait, zlink.RecvFlagsNone, // Third message waits in active.
+		zlink.RecvFlagsDontWait, zlink.RecvFlagsNone, // Fourth waits in batch finish.
+		zlink.RecvFlagsDontWait, zlink.RecvFlagsNone, // Fifth gets the remaining budget.
+	}
+	calls := 0
+	var firstFinishWait time.Duration
+	window.receiveBatch(5, options, finishTimeout, func(flags zlink.RecvFlags) (bool, error) {
+		if calls >= len(wants) || flags != wants[calls] {
+			t.Fatalf("unexpected receive flags %v at call %d", flags, calls)
 		}
-		if got, err := options.ReceiveTimeout(); err != nil || got != want {
-			t.Fatalf("wait %d RCVTIMEO = %v, %v, want %v", waits, got, err, want)
+		calls++
+		if flags == zlink.RecvFlagsDontWait {
+			return calls == 2, nil
 		}
-		switch waits {
-		case 1:
-			time.Sleep(2 * finishTimeout)
-		case 2:
-			time.Sleep(time.Duration(window.end - perfcommon.MonotonicNowNs()))
+		wait, err := options.ReceiveTimeout()
+		if err != nil {
+			t.Fatal(err)
 		}
+		switch calls {
+		case 1, 4:
+			if wait != -time.Millisecond {
+				t.Fatalf("active receive %d has timeout %v", calls, wait)
+			}
+			if calls == 4 {
+				time.Sleep(time.Duration(window.end - perfcommon.MonotonicNowNs()))
+			}
+		case 6:
+			if wait <= 0 || wait > finishTimeout {
+				t.Fatalf("first finish receive has timeout %v", wait)
+			}
+			firstFinishWait = wait
+			time.Sleep(20 * time.Millisecond)
+		case 8:
+			if wait <= 0 || wait > firstFinishWait-19*time.Millisecond {
+				t.Fatalf("second finish receive has timeout %v after first got %v", wait, firstFinishWait)
+			}
+		}
+		return true, nil
 	}, nil)
-	if waits != 4 {
-		t.Fatalf("batch performed %d receive waits, want 4", waits)
+	if calls != len(wants) {
+		t.Fatalf("batch performed %d receives, want %d", calls, len(wants))
 	}
 
-	if err := options.SetReceiveTimeout(-1); err != nil {
-		t.Fatal(err)
-	}
-	window.end = perfcommon.MonotonicNowNs()
-	waits = 0
-	window.receiveBatch(2, options, finishTimeout, func() {
-		waits++
-		if got, err := options.ReceiveTimeout(); err != nil || got != finishTimeout {
-			t.Fatalf("post-deadline wait %d RCVTIMEO = %v, %v, want %v", waits, got, err, finishTimeout)
+	window.end = perfcommon.MonotonicNowNs() - int64(40*time.Millisecond)
+	window.receiveBatch(1, options, finishTimeout, func(flags zlink.RecvFlags) (bool, error) {
+		if wait, err := options.ReceiveTimeout(); flags != zlink.RecvFlagsNone || err != nil ||
+			wait <= 0 || wait > finishTimeout-40*time.Millisecond {
+			t.Fatalf("first receive after deadline: flags %v, RCVTIMEO %v, %v", flags, wait, err)
 		}
+		return true, nil
 	}, nil)
-	if waits != 2 {
-		t.Fatalf("post-deadline batch performed %d receive waits, want 2", waits)
+	if wait := window.receiveWait(window.end+finishTimeout.Nanoseconds(), finishTimeout); wait != 0 {
+		t.Fatalf("receive budget at deadline plus RCVTIMEO: %v", wait)
 	}
 }
 
 func TestReadSocketTimeoutRejectsInvalidValues(t *testing.T) {
 	const name = "PERF_SINGLE_RCVTIMEO_MS"
+	const defaultTimeout = singleSocketTimeoutMS * time.Millisecond
 	for _, value := range []string{"0", "-1", "invalid", "2147483648"} {
 		t.Setenv(name, value)
-		if got, err := readSocketTimeout(name, perfcommon.BenchmarkSocketTimeout); err == nil {
+		if got, err := readSocketTimeout(name, defaultTimeout); err == nil {
 			t.Errorf("%s=%q returned %v with no usage error", name, value, got)
 		}
 	}
 
 	t.Setenv(name, "")
-	if got, err := readSocketTimeout(name, perfcommon.BenchmarkSocketTimeout); err != nil || got != perfcommon.BenchmarkSocketTimeout {
-		t.Fatalf("unset %s returned %v, %v, want %v", name, got, err, perfcommon.BenchmarkSocketTimeout)
+	if got, err := readSocketTimeout(name, defaultTimeout); err != nil || got != defaultTimeout {
+		t.Fatalf("unset %s returned %v, %v, want %v", name, got, err, defaultTimeout)
 	}
 	t.Setenv(name, "001")
-	if got, err := readSocketTimeout(name, perfcommon.BenchmarkSocketTimeout); err != nil || got != time.Millisecond {
+	if got, err := readSocketTimeout(name, defaultTimeout); err != nil || got != time.Millisecond {
 		t.Fatalf("%s=001 returned %v, %v, want 1ms", name, got, err)
 	}
 }
@@ -274,8 +297,8 @@ func TestRunReqRepCompletesMalformedRequestsAndCountsValidReplies(t *testing.T) 
 			Pattern: "DEALER_ROUTER_REQREP", Transport: "inproc", MsgSize: 64, Duration: 200 * time.Millisecond,
 		},
 		batch:          2,
-		sendTimeout:    perfcommon.BenchmarkSocketTimeout,
-		receiveTimeout: perfcommon.BenchmarkSocketTimeout,
+		sendTimeout:    singleSocketTimeoutMS * time.Millisecond,
+		receiveTimeout: singleSocketTimeoutMS * time.Millisecond,
 	}
 	ctx, err := perfcommon.NewSingleContext()
 	if err != nil {

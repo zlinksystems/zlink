@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+
 	zlink "zlink.systems/zlink"
 	"zlink.systems/zlink/perf/internal/perfcommon"
 )
@@ -30,7 +31,7 @@ func runPubSub(cfg benchmarkConfig, ctx *zlink.Context) perfcommon.Result {
 		if !ok {
 			perfcommon.Must(fmt.Errorf("single publish BACKPRESSURED"))
 		}
-	}, func() {
-		requireReceived(subscriber.Subscribe(&received, zlink.RecvFlagsNone))
+	}, func(flags zlink.RecvFlags) (bool, error) {
+		return subscriber.Subscribe(&received, flags)
 	}, received.Parts)
 }

@@ -26,38 +26,5 @@ REPORT.ECHO_MULTI_PATTERNS = {
 }
 
 
-def without_msg_unit(lines):
-    """Remove only the display-only MsgUnit column from Markdown tables."""
-    drop_index = None
-    for line in lines:
-        if "|" not in line:
-            drop_index = None
-            yield line
-            continue
-        fields = line.split("|")
-        if "MsgUnit(B)" in line:
-            drop_index = next(
-                index
-                for index, field in enumerate(fields)
-                if field.strip() == "MsgUnit(B)"
-            )
-        if drop_index is None or drop_index >= len(fields):
-            yield line
-            continue
-        yield "|".join(
-            field for index, field in enumerate(fields) if index != drop_index
-        )
-
-
-shared_multi_auto_hwm_lines = REPORT.multi_auto_hwm_lines
-
-
-def multi_auto_hwm_lines(*args, **kwargs):
-    return without_msg_unit(shared_multi_auto_hwm_lines(*args, **kwargs))
-
-
-REPORT.multi_auto_hwm_lines = multi_auto_hwm_lines
-
-
 if __name__ == "__main__":
     REPORT.main(sys.argv[1:])

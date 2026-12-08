@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	zlink "zlink.systems/zlink"
@@ -37,8 +38,8 @@ func runSocketOneWay(
 	defer received.Close()
 	return runOneWay(cfg, receiver.CommonOptions(), func(payload []byte) {
 		requireSubmitted(perfcommon.MeasurementParts(send(), payload).Submit(context.Background()))
-	}, func() {
-		requireReceived(receiver.Recv(&received, zlink.RecvFlagsNone))
+	}, func(flags zlink.RecvFlags) (bool, error) {
+		return receiver.Recv(&received, flags)
 	}, received.Parts)
 }
 
@@ -46,7 +47,7 @@ func runOneWay(
 	cfg benchmarkConfig,
 	options *zlink.CommonSocketOptions,
 	send func([]byte),
-	receive func(),
+	receive func(zlink.RecvFlags) (bool, error),
 	parts func() []*zlink.Message,
 ) perfcommon.Result {
 	return runBatches(cfg, send, func(window batchWindow) {
@@ -61,32 +62,57 @@ type batchWindow struct {
 	stats   *perfcommon.SingleStats
 }
 
-// A wait begun during warmup or active can block indefinitely. Once the
-// active deadline is observed, all pending receives use RCVTIMEO, including
-// the first receive when sending the batch crossed the deadline.
+// A receive started in warmup or active may wait indefinitely. After
+// active, all blocking waits share the budget ending at deadline + RCVTIMEO.
+func (w batchWindow) receiveWait(now int64, timeout time.Duration) time.Duration {
+	if w.stats == nil || now < w.end {
+		return -1
+	}
+	remaining := timeout - time.Duration(now-w.end)
+	if remaining <= 0 {
+		return 0
+	}
+	// The socket and poller truncate to whole milliseconds, so a budget
+	// shorter than a millisecond permits an immediate attempt only.
+	return remaining
+}
+
 func (w batchWindow) receiveBatch(
-	remaining int,
+	count int,
 	options *zlink.CommonSocketOptions,
 	timeout time.Duration,
-	receive func(),
+	receive func(zlink.RecvFlags) (bool, error),
 	parts func() []*zlink.Message,
 ) {
-	if w.stats != nil {
-		now := perfcommon.MonotonicNowNs()
-		for remaining > 0 && now < w.end {
-			receive()
-			remaining--
-			now = perfcommon.MonotonicNowNs()
-			if parts != nil && now < w.end {
-				w.record(parts(), now, 0)
+	now := perfcommon.MonotonicNowNs()
+	for i := range count {
+		wait := w.receiveWait(now, timeout)
+		if wait == 0 {
+			perfcommon.Must(fmt.Errorf("single batch receive timed out"))
+		}
+		var received bool
+		if i > 0 {
+			ok, err := receive(zlink.RecvFlagsDontWait)
+			perfcommon.Must(err)
+			received = ok
+			if !received {
+				// Refresh the budget after the nonblocking attempt.
+				wait = w.receiveWait(perfcommon.MonotonicNowNs(), timeout)
+				if wait == 0 {
+					perfcommon.Must(fmt.Errorf("single batch receive timed out"))
+				}
 			}
 		}
-		if remaining > 0 {
-			perfcommon.Must(options.SetReceiveTimeout(timeout))
+		if !received {
+			if wait > 0 {
+				perfcommon.Must(options.SetReceiveTimeout(wait))
+			}
+			requireReceived(receive(zlink.RecvFlagsNone))
 		}
-	}
-	for range remaining {
-		receive()
+		now = perfcommon.MonotonicNowNs()
+		if parts != nil && w.stats != nil && now < w.end {
+			w.record(parts(), now, 0)
+		}
 	}
 }
 

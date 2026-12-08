@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	zlink "zlink.systems/zlink"
 	"zlink.systems/zlink/perf/internal/perfcommon"
@@ -21,10 +20,13 @@ func runReqRep(cfg benchmarkConfig, requester zlink.SocketTarget, replier *zlink
 	defer received.Close()
 	options := replier.CommonOptions()
 	finishTimeout := cfg.receiveTimeout
-	receiveAndReply := func() {
-		requireReceived(replier.Recv(&received, zlink.RecvFlagsNone))
+	receiveAndReply := func(flags zlink.RecvFlags) (bool, error) {
+		ok, err := replier.Recv(&received, flags)
+		if err != nil || !ok {
+			return ok, err
+		}
 		// Echo malformed requests so every submitted request completes.
-		perfcommon.Must(perfcommon.ReplyMeasurement(&received))
+		return true, perfcommon.ReplyMeasurement(&received)
 	}
 	return runRequestBatches(cfg, func(payload []byte) zlink.RequestSubmission {
 		// Preserve the Core default documented in core/doc/spec/core/socket/README.en.md
@@ -43,9 +45,9 @@ func runReqRep(cfg benchmarkConfig, requester zlink.SocketTarget, replier *zlink
 				perfcommon.Must(err)
 				return parts
 			}
-			timeout := time.Duration(-1)
-			if window.stats != nil && perfcommon.MonotonicNowNs() >= window.end {
-				timeout = finishTimeout
+			timeout := window.receiveWait(perfcommon.MonotonicNowNs(), finishTimeout)
+			if timeout == 0 {
+				perfcommon.Must(fmt.Errorf("single batch completion timed out"))
 			}
 			n, err := poller.Wait(events[:], timeout)
 			perfcommon.Must(err)

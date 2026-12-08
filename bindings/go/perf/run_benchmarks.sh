@@ -58,12 +58,19 @@ else
   export ZLINK_CORE_SOURCE="${ZLINK_CORE_SOURCE:-local}"
 fi
 GO_NATIVE_DIR_OVERRIDE=""
-CORE_REVISION=""
+CORE_REVISION="unknown"
+CORE_BUILD_TYPE="unknown"
 if [[ "${ZLINK_CORE_SOURCE}" == "release" ]]; then
   source "${REPO_DIR}/bindings/tools/local_core_runtime.sh"
   CORE_VERSION="${ZLINK_CORE_VERSION}"
   GO_NATIVE_DIR_OVERRIDE="${ZLINK_CORE_PACKAGE_PREFIX}/lib"
   CORE_REVISION="$(sed -n 's/^[[:space:]]*"revision":[[:space:]]*"\([^"]*\)".*/\1/p' "${core_manifest}" | head -n1)"
+  CORE_REVISION="${CORE_REVISION:-unknown}"
+else
+  CORE_REVISION="$(git -C "${REPO_DIR}/core" rev-parse HEAD 2>/dev/null || printf 'unknown')"
+  if [[ "${CORE_REVISION}" != "unknown" && -n "$(git -C "${REPO_DIR}/core" status --porcelain)" ]]; then
+    CORE_REVISION+="-dirty"
+  fi
 fi
 
 PERF_REPORT_PY="${REPO_DIR}/bindings/python/perf/perf_report.py"
@@ -100,8 +107,6 @@ SEND_HWM=""
 RECV_HWM=""
 SNDBUF=""
 RCVBUF=""
-SNDTIMEO_MS=""
-RCVTIMEO_MS=""
 MONITOR_HWM_BYTES=""
 
 cleanup_report_dir() {
@@ -258,10 +263,12 @@ while [[ $# -gt 0 ]]; do
       RCVBUF="$2"
       shift 2 ;;
     --sndtimeo|--send-timeout-ms)
-      SNDTIMEO_MS="$2"
+      if (( $# < 2 )); then echo "Error: $1 requires milliseconds." >&2; exit 1; fi
+      SNDTIMEO_MS="${2-}"
       shift 2 ;;
     --rcvtimeo|--recv-timeout-ms)
-      RCVTIMEO_MS="$2"
+      if (( $# < 2 )); then echo "Error: $1 requires milliseconds." >&2; exit 1; fi
+      RCVTIMEO_MS="${2-}"
       shift 2 ;;
     --monitor-hwm-bytes)
       MONITOR_HWM_BYTES="$2"
@@ -318,7 +325,7 @@ if ! is_positive_uint "${SINGLE_WARMUP_MS}" || ! is_positive_uint "${SINGLE_WS_T
   echo "Error: could not read single policy constants from ${SINGLE_POLICY_SOURCE}." >&2
   exit 1
 fi
-DEFAULT_SOCKET_TIMEOUT_MS="$(sed -nE 's/^const DefaultSocketTimeoutMS[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' "${SCRIPT_DIR}/internal/perfcommon/common.go")"
+DEFAULT_SOCKET_TIMEOUT_MS="$(sed -nE 's/^const singleSocketTimeoutMS[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' "${SINGLE_POLICY_SOURCE}")"
 if ! is_positive_uint "${DEFAULT_SOCKET_TIMEOUT_MS}"; then
   echo "Error: could not read the default socket timeout from Go." >&2
   exit 1
@@ -362,8 +369,8 @@ fi
 if [[ -n "${RCVBUF}" ]]; then
   export PERF_SINGLE_RCVBUF="${RCVBUF}"
 fi
-export PERF_SINGLE_SNDTIMEO_MS="${SNDTIMEO_MS:-${PERF_SINGLE_SNDTIMEO_MS:-${DEFAULT_SOCKET_TIMEOUT_MS}}}"
-export PERF_SINGLE_RCVTIMEO_MS="${RCVTIMEO_MS:-${PERF_SINGLE_RCVTIMEO_MS:-${DEFAULT_SOCKET_TIMEOUT_MS}}}"
+export PERF_SINGLE_SNDTIMEO_MS="${SNDTIMEO_MS-${PERF_SINGLE_SNDTIMEO_MS:-${DEFAULT_SOCKET_TIMEOUT_MS}}}"
+export PERF_SINGLE_RCVTIMEO_MS="${RCVTIMEO_MS-${PERF_SINGLE_RCVTIMEO_MS:-${DEFAULT_SOCKET_TIMEOUT_MS}}}"
 export PERF_SINGLE_PUBSUB_RCVTIMEO_MS="${PERF_SINGLE_PUBSUB_RCVTIMEO_MS:-${PERF_SINGLE_RCVTIMEO_MS}}"
 for name in PERF_SINGLE_SNDTIMEO_MS PERF_SINGLE_RCVTIMEO_MS PERF_SINGLE_PUBSUB_RCVTIMEO_MS; do
   value="${!name}"
@@ -475,6 +482,18 @@ prepare_core_runtime() {
   echo "Go package runtime sha256: ${runtime_sha}"
   PERF_CORE_RUNTIME_PATH="$(readlink -f "${runtime}" 2>/dev/null || printf '%s' "${runtime}")"
   export PERF_CORE_RUNTIME_PATH
+  if [[ "${ZLINK_CORE_SOURCE}" == "local" ]]; then
+    # A copied package runtime has no CMake cache. A runtime linked directly
+    # from a build has one next to it or above the lib directory.
+    local cmake_dir="${PERF_CORE_RUNTIME_PATH%/*}"
+    if [[ "${cmake_dir##*/}" == "lib" && ! -f "${cmake_dir}/CMakeCache.txt" ]]; then
+      cmake_dir="${cmake_dir%/*}"
+    fi
+    if [[ -f "${cmake_dir}/CMakeCache.txt" ]]; then
+      CORE_BUILD_TYPE="$(sed -n 's/^CMAKE_BUILD_TYPE:STRING=//p' "${cmake_dir}/CMakeCache.txt")"
+      CORE_BUILD_TYPE="${CORE_BUILD_TYPE:-unknown}"
+    fi
+  fi
   export LIBRARY_PATH="${native_dir}${LIBRARY_PATH:+:${LIBRARY_PATH}}"
   export LD_LIBRARY_PATH="${native_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 }
@@ -514,11 +533,18 @@ fi
 
 BASE_TRANSPORTS=(tcp tls ws wss inproc ipc)
 if [[ -n "${TRANSPORTS}" ]]; then
+  if [[ "${TRANSPORTS}" == *, ]]; then
+    echo "Error: transport list has an empty entry." >&2
+    exit 1
+  fi
   IFS=',' read -r -a REQUESTED_TRANSPORTS <<< "${TRANSPORTS,,}"
   SELECTED_TRANSPORTS=()
   for transport in "${REQUESTED_TRANSPORTS[@]}"; do
-    if [[ " ${BASE_TRANSPORTS[*]} " == *" ${transport} "* &&
-          " ${SELECTED_TRANSPORTS[*]} " != *" ${transport} "* ]]; then
+    if [[ ! "${transport}" =~ ^[a-z]+$ || " ${BASE_TRANSPORTS[*]} " != *" ${transport} "* ]]; then
+      echo "Error: unknown single benchmark transport: ${transport}" >&2
+      exit 1
+    fi
+    if [[ " ${SELECTED_TRANSPORTS[*]} " != *" ${transport} "* ]]; then
       SELECTED_TRANSPORTS+=("${transport}")
     fi
   done
@@ -668,10 +694,6 @@ if [[ "${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}" == "1" ]]; then
 fi
 selected_transports_csv="$(IFS=','; printf '%s' "${SELECTED_TRANSPORTS[*]}")"
 effective_patterns_csv="$(IFS=','; printf '%s' "${PATTERNS[*]}")"
-core_revision_args=()
-if [[ -n "${CORE_REVISION}" && "${CORE_REVISION}" != "unknown" ]]; then
-  core_revision_args=(--core-revision "${CORE_REVISION}")
-fi
 PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}" PERF_CORE_VERSION="${CORE_VERSION}" \
   PERF_CORE_RUNTIME="${PERF_CORE_RUNTIME_PATH:-unknown}" \
   python3 "${PERF_REPORT_PY}" render-single \
@@ -680,7 +702,8 @@ PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}" PERF_CORE_VERSION="${CORE_VERSION}" \
     --lang go --patterns "${effective_patterns_csv}" --transports "${selected_transports_csv}" \
     --msg-sizes "${MSG_SIZES}" --runs "${RUNS}" --duration "${DURATION}" \
     --sndtimeo-ms "${PERF_SINGLE_SNDTIMEO_MS}" --rcvtimeo-ms "${PERF_SINGLE_RCVTIMEO_MS}" \
-    --timeout-seconds "${TIMEOUT_SECONDS}" --build-type Release "${core_revision_args[@]}" \
+    --pubsub-rcvtimeo-ms "${PERF_SINGLE_PUBSUB_RCVTIMEO_MS}" --timeout-seconds "${TIMEOUT_SECONDS}" \
+    --build-type "${CORE_BUILD_TYPE}" --core-revision "${CORE_REVISION}" \
     --warmup-ms "${SINGLE_WARMUP_MS}" --batch "${BATCH}" --pin-cpu "${pin_cpu}" \
     --io-threads "${PERF_IO_THREADS:-1}" --fail-fast "${PERF_FAIL_FAST:-0}" \
     --elapsed-seconds "$(($(date +%s) - START_SECONDS))" "${socket_overrides[@]}"
