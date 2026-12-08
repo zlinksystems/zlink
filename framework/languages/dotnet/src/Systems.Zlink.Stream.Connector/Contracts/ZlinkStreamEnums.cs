@@ -6,6 +6,7 @@ public enum ZlinkStreamTransport
     Tls,
     WebSocket,
     WebSocketSecure,
+    Udp,
 }
 
 public enum ZlinkStreamCodec : byte
