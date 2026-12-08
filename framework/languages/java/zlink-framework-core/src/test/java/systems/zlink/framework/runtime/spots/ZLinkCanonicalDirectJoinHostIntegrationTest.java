@@ -1155,7 +1155,6 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                     fail("PREPARE completed after losing its preparation");
                 }
                 releaseAssembly.complete(null);
-                PUSH_TERMINAL.get().complete(null);
             }
             if (Boolean.FALSE.equals(latePrepare) && !delayTargetLane) {
                 if (raceExpiry) {
