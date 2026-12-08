@@ -493,8 +493,11 @@ identifier into the payload for that.
   bind path. Within a session a slot's first bind gets 1, each later bind of
   the same slot after an unbind adds 1, and 65535 is followed by 1 (0 is never
   used). Generation 0 means "a packet without an Actor slot". The connector
-  uses only the value received in `$zlink.actor.generation` and never makes
-  one up. Generations are compared **only for equality with the current
+  uses only the value received in `$zlink.actor.generation`, never makes
+  one up, and clears the slot's generation when it receives
+  `$zlink.actor.unbound`. An unreliable packet for that slot that arrives
+  between `$zlink.actor.bound` and `$zlink.actor.generation` has no
+  generation yet, so it is dropped and counted. Generations are compared **only for equality with the current
   value**, never by magnitude. An unreliable packet whose generation differs
   from the current one, an unreliable packet for a slot whose generation has
   not arrived yet, and an unreliable packet for a slot missing from the table
