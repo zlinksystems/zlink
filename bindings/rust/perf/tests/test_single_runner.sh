@@ -27,10 +27,14 @@ case "$transport" in
     tcp) if [[ "${TEST_STALL_RECEIVE:-0}" == 1 ]]; then exec /bin/sleep 5; fi ;;
 esac
 for metric in throughput bandwidth latency latency_p95 latency_p99; do
+    value=1
     if [[ "${TEST_MISSING_RESULT:-0}" == 1 && "$metric" == throughput ]]; then
         continue
     fi
-    echo "RESULT,current,$pattern,$transport,$size,$metric,1"
+    if [[ "$metric" == throughput ]]; then
+        value="${TEST_THROUGHPUT:-1}"
+    fi
+    echo "RESULT,current,$pattern,$transport,${TEST_RESULT_SIZE:-$size},$metric,$value"
 done
 FIXTURE
 
@@ -151,6 +155,18 @@ TEST_MISSING_RESULT=1 bash "$RUNNER" "${common[@]}" --transports tcp --smoke \
 [[ "$rc" == 1 ]]
 grep -Fxq -- '- PAIR current tcp 64B: missing_result_lines' "$WORK/runner.log"
 grep -Fxq -- '- reason: no measured case' "$WORK/runner.log"
+rc=0
+TEST_THROUGHPUT=NaN bash "$RUNNER" "${common[@]}" --transports tcp --smoke \
+    --output "$WORK/smoke-nan.txt" > "$WORK/runner.log" 2>&1 || rc=$?
+[[ "$rc" == 1 ]]
+grep -Fq "run 1: invalid throughput value 'NaN'" "$WORK/smoke-nan.txt"
+[[ "$(grep -Fc 'RESULT,current,PAIR,tcp,64,' "$WORK/smoke-nan.txt" || true)" == 0 ]]
+rc=0
+TEST_RESULT_SIZE=128 bash "$RUNNER" "${common[@]}" --transports tcp --smoke \
+    --output "$WORK/smoke-wrong-size.txt" > "$WORK/runner.log" 2>&1 || rc=$?
+[[ "$rc" == 2 ]]
+grep -Fq 'PAIR,tcp,128 has no case row' "$WORK/runner.log"
+[[ ! -e "$WORK/smoke-wrong-size.txt" ]]
 bash "$RUNNER" "${common[@]}" --transports ipc,tcp --smoke --results-dir "$WORK/smoke-results" \
     --output "$WORK/smoke-complete.txt" > "$WORK/runner.log" 2>&1
 grep -Fxq -- '- status: complete' "$WORK/smoke-complete.txt"

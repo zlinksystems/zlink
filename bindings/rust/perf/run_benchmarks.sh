@@ -471,8 +471,8 @@ for pat in "${PATTERNS[@]}"; do
                 if [[ "${case_status}" == "fail" ]]; then
                     break
                 fi
-                run_metrics="$(awk -F, -v prefix="${pat},${transport},${size},${run}," \
-                    '$1 == "RESULT" { print prefix $6 "," $7 }' <<< "${OUTPUT}")"
+                run_metrics="$(awk -F, -v OFS=, -v run="${run}" \
+                    '$1 == "RESULT" { print $3, $4, $5, run, $6, $7 }' <<< "${OUTPUT}")"
                 if [[ -n "${run_metrics}" ]]; then
                     case_metrics+=("${run_metrics}")
                 fi
