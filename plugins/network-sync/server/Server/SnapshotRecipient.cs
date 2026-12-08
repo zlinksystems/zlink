@@ -1,4 +1,3 @@
-using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink;
 using Zlink.Framework.Contracts.Errors;
@@ -210,8 +209,7 @@ internal sealed class SnapshotRecipient<TState>(
     {
         for (var cause = error.InnerException; cause is not null; cause = cause.InnerException)
         {
-            if (cause is ZlinkSubmitException { Result: ZlinkSubmitException.ErrorCode.InvalidArgument } failure
-                && failure.NativeErrno == CoreErrno.MessageSize)
+            if (cause is ZlinkSubmitException { IsMessageTooLarge: true })
                 return true;
         }
         return false;
@@ -253,30 +251,5 @@ internal sealed class SnapshotRecipient<TState>(
             + Math.Sign(remainder);
         return new(sample.TargetTick, sample.T1Us, ElapsedUs(clock, sample.ReceivedAt, now), marginUs,
             sample.Result.Disposition.ToWire());
-    }
-}
-
-file static class CoreErrno
-{
-    internal static readonly int MessageSize = ReadMessageSize();
-
-    private static int ReadMessageSize()
-    {
-        // Use the platform errno table shipped by the binding.
-        var platform = OperatingSystem.IsWindows() ? "windows"
-            : OperatingSystem.IsMacOS() ? "darwin"
-            : OperatingSystem.IsLinux() ? "linux"
-            : throw new PlatformNotSupportedException();
-        using var table = typeof(ZlinkSubmitException).Assembly.GetManifestResourceStream(
-            $"Zlink.Errno.{platform}.properties")
-            ?? throw new InvalidOperationException("Core errno resource is missing.");
-        using var reader = new StreamReader(table);
-        const string key = "EMSGSIZE=";
-        while (reader.ReadLine() is { } line)
-        {
-            if (line.StartsWith(key, StringComparison.Ordinal))
-                return int.Parse(line.AsSpan(key.Length), CultureInfo.InvariantCulture);
-        }
-        throw new InvalidOperationException("Core errno resource does not define EMSGSIZE.");
     }
 }

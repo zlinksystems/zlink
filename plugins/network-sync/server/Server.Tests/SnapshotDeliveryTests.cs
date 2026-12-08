@@ -1,7 +1,12 @@
+using System.Buffers.Binary;
 using System.Diagnostics.Metrics;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging.Abstractions;
 using Systems.Zlink;
+using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Contracts.Errors;
 using Xunit;
 using Zlink.Framework.Contracts.Messaging;
@@ -79,7 +84,46 @@ public sealed class SnapshotDeliveryTests
     {
         using var context = global::Systems.Zlink.Zlink.CreateContext();
         using var socket = context.CreateStreamSocket();
-        var destination = RoutingId.From("peer"u8);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        const ulong protocolId = 42;
+        const ulong clientId = 7;
+        var key = new byte[32];
+        string address;
+        using (var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+            address = reservation.Client.LocalEndPoint!.ToString()!;
+        var endpoint = new Uri($"udp://{address}");
+        socket.Options.ReceiveMode = StreamReceiveMode.Packet;
+        socket.Options.ConfigureUdp(key, [], protocolId, address);
+        using var monitor = socket.MonitorOpen();
+        socket.Bind($"udp://{address}");
+
+        var token = IssueConnectToken(protocolId, clientId, address, key);
+        await using var client = ZlinkStreamConnectorFactory.Create(new ZlinkStreamConnectorOptions
+        {
+            Endpoint = endpoint,
+            Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
+            Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
+            Udp = new ZlinkStreamUdpOptions
+            {
+                ProtocolId = protocolId,
+                ClientId = clientId,
+                FallbackEndpoint = new Uri("tls://127.0.0.1:1"),
+                ConnectTokenProvider = _ => ValueTask.FromResult<ReadOnlyMemory<byte>>(token),
+            },
+        });
+        await client.Connect.Async(deadline.Token);
+
+        RoutingId destination;
+        while (true)
+        {
+            if (monitor.Recv(RecvFlags.DontWait) is { Event: MonitorEventType.ConnectionReady, RoutingId: { } ready })
+            {
+                destination = ready;
+                break;
+            }
+            await Task.Delay(5, deadline.Token);
+        }
+
         var session = new RecordingSession
         {
             SubmitUnreliable = channel =>
@@ -87,10 +131,6 @@ public sealed class SnapshotDeliveryTests
                 try
                 {
                     Assert.True(socket.TrySendUnreliable(destination, channel, 0, 1, new byte[bodyLength]));
-                }
-                catch (ZlinkSubmitException error) when (error.Result == ZlinkSubmitException.ErrorCode.NotConnected)
-                {
-                    // Core reached route lookup, so it accepted the body length.
                 }
                 catch (ZlinkSubmitException error)
                 {
@@ -166,6 +206,34 @@ public sealed class SnapshotDeliveryTests
     {
         public int Diff(string baseline, string current) => 1;
     }
+
+    private static byte[] IssueConnectToken(ulong protocolId, ulong clientId, string address, byte[] key)
+    {
+        // The native listener requires an issuance timestamp and a two-byte application length.
+        var userData = new byte[10];
+        BinaryPrimitives.WriteInt64LittleEndian(userData, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var token = new byte[2048];
+        var nativeAddress = Marshal.StringToCoTaskMemUTF8(address);
+        try
+        {
+            var result = NativeIssueConnectToken(protocolId, clientId, in nativeAddress, 1,
+                userData, (nuint)userData.Length, 30, key, (nuint)key.Length,
+                token, (nuint)token.Length, out var tokenLength);
+            Assert.Equal(0, result);
+            Assert.Equal((nuint)token.Length, tokenLength);
+            return token;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(nativeAddress);
+        }
+    }
+
+    [DllImport("zlink_udp_issuer", EntryPoint = "zlink_udp_issue_connect_token",
+        CallingConvention = CallingConvention.Cdecl)]
+    private static extern int NativeIssueConnectToken(ulong protocolId, ulong clientId, in IntPtr addresses,
+        nuint addressCount, byte[] userData, nuint userDataLength, uint lifetimeSeconds, byte[] key, nuint keyLength,
+        [Out] byte[] token, nuint tokenCapacity, out nuint tokenLength);
 
     private static ZLinkFrameworkException MapSessionSendFailure(ZlinkSubmitException error)
     {
