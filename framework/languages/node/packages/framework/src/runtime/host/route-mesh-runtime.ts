@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import {
@@ -356,7 +357,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
   ): Promise<'prepared' | 'store_unavailable' | 'deadline_exceeded'> {
     if (this.hostRetiringPrepared) return 'prepared';
     const deadline = new AbortController();
-    const timer = setTimeout(
+    const timer = scheduleDeadline(
       () =>
         deadline.abort(
           createDeadlineExceededError('Retire descriptor publication deadline exceeded.')
@@ -396,7 +397,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       }
       return deadline.signal.aborted ? 'deadline_exceeded' : 'store_unavailable';
     } finally {
-      clearTimeout(timer);
+      timer.cancel();
     }
   }
 
@@ -414,7 +415,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
     const entries = [...this.states.entries()];
     const lease = this.options.diagnosticLease?.();
     const deadline = new AbortController();
-    const timer = setTimeout(
+    const timer = scheduleDeadline(
       () => deadline.abort(createDeadlineExceededError('Relocation deadline exceeded.')),
       deadlineMs
     );
@@ -457,7 +458,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       }
       return { kind: 'forceStopped', reason, error };
     } finally {
-      clearTimeout(timer);
+      timer.cancel();
     }
   }
 
@@ -470,7 +471,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
     this.options.admission.seal(meshName);
     this.transition(meshName, state, ZLinkTopologyState.Stopping);
     const deadline = new AbortController();
-    const timer = setTimeout(
+    const timer = scheduleDeadline(
       () => deadline.abort(createDeadlineExceededError('Drain deadline exceeded.')),
       deadlineMs
     );
@@ -497,7 +498,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       result = { kind: 'forceStopped', reason };
       this.transition(meshName, state, ZLinkTopologyState.Failed);
     } finally {
-      clearTimeout(timer);
+      timer.cancel();
     }
     state.result = result;
     for (const resolve of state.waiters) resolve(result);
@@ -513,7 +514,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       state.deadline = deadlineAt;
     }
     const deadline = new AbortController();
-    const timer = setTimeout(
+    const timer = scheduleDeadline(
       () => deadline.abort(createDeadlineExceededError('Drain deadline exceeded.')),
       deadlineMs
     );
@@ -562,7 +563,7 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
         this.transition(meshName, state, ZLinkTopologyState.Failed);
       }
     } finally {
-      clearTimeout(timer);
+      timer.cancel();
     }
     for (const [, state] of entries) {
       state.result = result;
