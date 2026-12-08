@@ -1631,10 +1631,10 @@ actor_transfer_coordinator_t::take_unclaimed_admissions_on_lane (
             ++found;
             continue;
         }
-        auto admission = _admissions.extract (found++);
-        discarded.push_back ({std::move (admission.key ()),
-                              std::move (admission.mapped ().admission),
-                              std::move (admission.mapped ().backlog)});
+        auto extracted = _admissions.extract (found++);
+        discarded.push_back ({std::move (extracted.key ()),
+                              std::move (extracted.mapped ().admission),
+                              std::move (extracted.mapped ().backlog)});
     }
     return discarded;
 }
