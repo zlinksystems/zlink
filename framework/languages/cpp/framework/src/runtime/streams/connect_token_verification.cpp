@@ -26,6 +26,14 @@ using namespace std::chrono_literals;
 constexpr std::size_t sealed_identity_offset = 37;
 constexpr std::size_t sealed_identity_size = 24 + 1024;
 
+// Fixed maximum token lifetime (Core 1.30.0, docs 02-udp-transport.md:101,112). Kept here so
+// builds without the UDP issuer still bound the lifetime.
+constexpr std::uint64_t token_lifetime_max_seconds = 60;
+#ifdef ZLINK_FRAMEWORK_CPP_WITH_UDP_ISSUER
+static_assert (token_lifetime_max_seconds == ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS,
+               "token lifetime cap must match the Core UDP issuer");
+#endif
+
 bool canonical_spot_address (std::string_view text)
 {
     const auto separator = text.rfind (':');
@@ -263,9 +271,9 @@ connect_token_authentication_t::try_verify (std::span<const std::uint8_t> token,
             by_expiry.erase (by_expiry.begin ());
         }
 
-        // The issuer caps a lifetime at ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS; one more second covers
-        // the issued-at and expires-at seconds being counted inclusively.
-        constexpr std::uint64_t max_lifetime_seconds = ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS + 1;
+        // One more second than the issuer cap covers the issued-at and expires-at seconds being
+        // counted inclusively.
+        constexpr std::uint64_t max_lifetime_seconds = token_lifetime_max_seconds + 1;
         if (opened->expires_at < opened->issued_at
             || opened->expires_at - opened->issued_at > max_lifetime_seconds
             || opened->expires_at > static_cast<std::uint64_t> (
