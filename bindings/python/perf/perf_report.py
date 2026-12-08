@@ -17,6 +17,9 @@ if _PERF_DIR not in sys.path:
 
 from perf_metrics import resolve_multi_latency_duration  # noqa: E402
 
+# Single warmup length, doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+SINGLE_WARMUP_MS = 1000
+
 
 METRIC_ORDER = {
     "bandwidth": 0,
@@ -90,68 +93,31 @@ def load_auto_hwm_detail_rows(path):
     return rows
 
 
-def single_auto_hwm_detail_lines(patterns, msg_sizes, rows=None):
-    rows = rows or []
-    yield "## Auto-HWM Detail"
-    for pattern in patterns:
-        yield f"- pattern: {pattern}"
-        yield (
-            "| Size(B) | Component | Owner | Socket | Type | Role | SNDHWM | RCVHWM | "
-            "SNDBUF(KB) | RCVBUF(KB) | Slots |"
-        )
-        yield (
-            "|---------|-----------|-------|--------|------|------|--------|--------|"
-            "-----------|-----------|-------|"
-        )
-        display_rows = []
-        seen = set()
-        for row in rows:
-            if row.get("pattern", "").upper() != pattern.upper():
+def single_socket_option_lines(path=""):
+    """Render a CSV of socket records prefixed by pattern, transport, size, and run."""
+    yield "## Socket Options"
+    yield ""
+    yield "| Pattern | Transport | Size(B) | Run | Role | SNDHWM | RCVHWM | Batch |"
+    yield "| --- | --- | --- | --- | --- | --- | --- | --- |"
+    if not path:
+        return
+    with open(path, newline="", encoding="utf-8") as fh:
+        reader = csv.reader(fh)
+        for row in reader:
+            if not row:
                 continue
-            display = dict(row)
-            display["sndbuf_kb"] = auto_hwm_bytes_to_kb_display(row.get("effective_sndbuf", ""))
-            display["rcvbuf_kb"] = auto_hwm_bytes_to_kb_display(row.get("effective_rcvbuf", ""))
-            key = (
-                display.get("msg_size", ""),
-                display.get("component", ""),
-                display.get("owner", ""),
-                display.get("socket", ""),
-                display.get("socket_type", ""),
-                display.get("role", ""),
-                display.get("sndhwm", ""),
-                display.get("rcvhwm", ""),
-                display.get("sndbuf_kb", ""),
-                display.get("rcvbuf_kb", ""),
-                display.get("socket_message_slots", ""),
-            )
-            if key in seen:
-                continue
-            seen.add(key)
-            display_rows.append(display)
-        display_rows.sort(
-            key=lambda row: (
-                int(row.get("msg_size", "0") or "0"),
-                row.get("component", ""),
-                row.get("owner", ""),
-                row.get("socket", ""),
-            )
-        )
-        if display_rows:
-            for row in display_rows:
-                yield (
-                    f"| {row.get('msg_size', '?')} | {row.get('component', '?')} | "
-                    f"{row.get('owner', '?')} | {row.get('socket', '?')} | "
-                    f"{row.get('socket_type', '?')} | {row.get('role', '?')} | "
-                    f"{row.get('sndhwm', '?')} | {row.get('rcvhwm', '?')} | "
-                    f"{row.get('sndbuf_kb', '?')} | {row.get('rcvbuf_kb', '?')} | "
-                    f"{row.get('socket_message_slots', '?')} |"
-                )
-            continue
-        for msg_size in msg_sizes:
+            if len(row) != 9 or row[4] != "SOCKET_OPTIONS":
+                raise ValueError(f"{path}:{reader.line_num}: invalid SOCKET_OPTIONS row")
+            pattern, transport, size, run, _, role, sndhwm, rcvhwm, batch = row
             yield (
-                f"| {msg_size} | unavailable | binding | n/a | n/a | n/a | "
-                "n/a | n/a | n/a | n/a | n/a |"
+                f"| {pattern} | {transport} | {size} | {run} | {role} | "
+                f"{sndhwm} | {rcvhwm} | {batch} |"
             )
+
+
+def single_auto_hwm_detail_lines(patterns, msg_sizes, rows=None):
+    # The existing Python single runner still calls this entry point.
+    return single_socket_option_lines()
 
 
 def multi_auto_hwm_lines(pattern, msg_sizes, rows=None):
@@ -374,7 +340,9 @@ def _multi_case_row(pattern, size, metric_values):
 
 
 def _single_effective_options(args, section):
-    lines = [
+    hwm = args.hwm or "0"
+    buf = args.buf or "-1"
+    return [
         f"## Effective Options ({section})",
         f"- lang: {args.lang}",
         "- suite: single",
@@ -382,22 +350,21 @@ def _single_effective_options(args, section):
         f"- duration_seconds: {args.duration}",
         "- timeout_seconds: 30",
         f"- io_threads: {args.io_threads or '1'}",
-        f"- hwm: {args.hwm or 'auto-hwm'}",
-        f"- sndhwm: {args.send_hwm or args.hwm or 'auto-hwm'}",
-        f"- rcvhwm: {args.recv_hwm or args.hwm or 'auto-hwm'}",
-        "- sndbuf: -1",
-        "- rcvbuf: -1",
+        f"- hwm: {hwm}",
+        f"- sndhwm: {args.send_hwm or hwm}",
+        f"- rcvhwm: {args.recv_hwm or hwm}",
+        f"- sndbuf: {args.sndbuf or buf}",
+        f"- rcvbuf: {args.rcvbuf or buf}",
         f"- sndtimeo_ms: {args.sndtimeo_ms}",
         f"- rcvtimeo_ms: {args.rcvtimeo_ms}",
-        "- ctx_auto_hwm_enable: core-default",
-        "- ctx_auto_hwm_profile: balanced",
+        f"- batch: {args.batch or 'size-based'}",
+        f"- warmup_ms: {SINGLE_WARMUP_MS}",
+        f"- pin_cpu: {args.pin_cpu or '0'}",
         f"- patterns: {args.patterns}",
         f"- transports: {args.transports}",
         f"- msg_sizes: {args.msg_sizes}",
+        "",
     ]
-    if section == "result":
-        lines.append("")
-    return lines
 
 
 def render_single_report(args):
@@ -494,7 +461,7 @@ def render_single_report(args):
         lines.extend(["## Failures"])
         lines.extend(f"- {failure}" for failure in failures)
         lines.append("")
-    lines.extend(single_auto_hwm_detail_lines(patterns, parse_csv(args.msg_sizes)))
+    lines.extend(single_socket_option_lines(args.socket_options))
     lines.append("")
     lines.extend(_single_effective_options(args, "result"))
     if result_lines:
@@ -933,10 +900,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    single = subparsers.add_parser("single-auto-hwm")
-    single.add_argument("--patterns", required=True)
-    single.add_argument("--msg-sizes", required=True)
-    single.add_argument("--raw-results", default="")
+    socket_options_help = (
+        "CSV rows as pattern,transport,msg_size,run,"
+        "SOCKET_OPTIONS,role,sndhwm,rcvhwm,batch"
+    )
+    single_sockets = subparsers.add_parser("single-socket-options")
+    single_sockets.add_argument("--socket-options", default="", help=socket_options_help)
+
+    # The existing Go single runner still invokes this command.
+    legacy_single = subparsers.add_parser("single-auto-hwm")
+    legacy_single.add_argument("--patterns", required=True)
+    legacy_single.add_argument("--msg-sizes", required=True)
+    legacy_single.add_argument("--raw-results", default="")
+    legacy_single.set_defaults(socket_options="")
 
     multi = subparsers.add_parser("multi-auto-hwm")
     multi.add_argument("--pattern", required=True)
@@ -974,6 +950,11 @@ def main(argv=None):
     render_single = subparsers.add_parser("render-single")
     add_common_report_args(render_single)
     render_single.add_argument("--io-threads", default="")
+    render_single.add_argument("--batch", default="")
+    render_single.add_argument("--buf", default="")
+    render_single.add_argument("--sndbuf", default="")
+    render_single.add_argument("--rcvbuf", default="")
+    render_single.add_argument("--socket-options", default="", help=socket_options_help)
 
     render_multi = subparsers.add_parser("render-multi")
     add_common_report_args(render_multi)
@@ -988,12 +969,8 @@ def main(argv=None):
     render_multi.add_argument("--connect-concurrency", default="128 (default)")
 
     args = parser.parse_args(argv)
-    if args.command == "single-auto-hwm":
-        for line in single_auto_hwm_detail_lines(
-            parse_csv(args.patterns),
-            parse_csv(args.msg_sizes),
-            load_auto_hwm_detail_rows(args.raw_results),
-        ):
+    if args.command in ("single-socket-options", "single-auto-hwm"):
+        for line in single_socket_option_lines(args.socket_options):
             print(line)
         return
     if args.command == "multi-auto-hwm":
