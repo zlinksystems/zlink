@@ -16,6 +16,141 @@ public sealed partial class StreamConnectorTests
     private static readonly TimeSpan UdpTestTimeout = TimeSpan.FromSeconds(5);
 
     [Fact]
+    public async Task UdpActorSendUsesAnnouncedGenerationAndDispatchesOnlyMatchingPackets()
+    {
+        var native = new FakeUdpClient { ConnectImmediately = true };
+        await using var connector = CreateUdpConnector(
+            UdpOptions(new Uri("tls://127.0.0.1:1"), new byte[2048]),
+            native
+        );
+        var received = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var firstBarrier = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var lastBarrier = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var subscription = connector.On(
+            "udp-actor",
+            (message, _) =>
+            {
+                received.Enqueue(
+                    message.ActorId
+                        + ":"
+                        + System.Text.Encoding.UTF8.GetString(message.Payload.Payload.Span)
+                );
+                return ValueTask.CompletedTask;
+            }
+        );
+        using var barrier = connector.On(
+            "barrier",
+            (_, _) =>
+            {
+                if (!firstBarrier.TrySetResult(true))
+                    lastBarrier.TrySetResult(true);
+                return ValueTask.CompletedTask;
+            }
+        );
+
+        await connector.Connect.Async();
+        Enqueue("udp-actor", [1], slot: 7, generation: 42);
+        Control(ZlinkStreamActors.BoundControlName, BoundPayload(7, "first"));
+        Enqueue("udp-actor", [2], slot: 7, generation: 42);
+        Enqueue("barrier", []);
+        await firstBarrier.Task.WaitAsync(UdpTestTimeout);
+
+        var actor = Assert.Single(connector.Actors);
+        var missingGeneration = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
+            await actor
+                .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, "early"u8.ToArray()))
+                .PacketName("udp-actor")
+                .Unreliable(7)
+                .Async()
+        );
+        Assert.Equal(ZlinkStreamErrorCode.ValidationFailed, missingGeneration.Error.Code);
+
+        Control("$zlink.actor.generation", [1, 0, 7, 0xff, 0xff]);
+        Enqueue("udp-actor", "first"u8.ToArray(), slot: 7, generation: ushort.MaxValue);
+        Control(ZlinkStreamActors.UnboundControlName, [1, 0, 7]);
+        Control("$zlink.actor.generation", [1, 0, 7, 0, 99]);
+        Control(ZlinkStreamActors.BoundControlName, BoundPayload(7, "second"));
+        Enqueue("udp-actor", [3], slot: 7, generation: 99);
+        Control("$zlink.actor.generation", [2, 0, 7, 0, 99]);
+        Control("$zlink.actor.generation", [1, 0, 7, 0x80, 0]);
+        Control(ZlinkStreamActors.UnboundControlName, [1, 0, 7], new ZlinkUdpPacketInfo(7, 0, 0));
+        Enqueue(ZlinkStreamAdmissionQueue.PositionName, [], generation: 0);
+        Enqueue("udp-actor", [4], slot: 7, generation: ushort.MaxValue);
+        Enqueue("barrier", []);
+        await lastBarrier.Task.WaitAsync(UdpTestTimeout);
+
+        var second = Assert.Single(connector.Actors);
+        var outbound = new TaskCompletionSource<bool>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var secondHandler = second.On(
+            "udp-actor",
+            (message, _) =>
+            {
+                outbound.TrySetResult(true);
+                return ValueTask.CompletedTask;
+            }
+        );
+        await second
+            .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, "sent"u8.ToArray()))
+            .PacketName("udp-actor")
+            .Unreliable(7)
+            .Async();
+        await outbound.Task.WaitAsync(UdpTestTimeout);
+        Assert.Equal(new[] { "first:first", "second:sent" }, received);
+        Assert.False(actor.IsBound);
+        var drops = connector.GetUnreliableDropCounts();
+        Assert.Equal(1, drops.InvalidKind);
+        Assert.Equal(1, drops.AdmissionPush);
+        Assert.Equal(1, drops.UnknownActorSlot);
+        Assert.Equal(2, drops.ActorGenerationUnavailable);
+        Assert.Equal(1, drops.BindingGenerationMismatch);
+        Assert.Equal((ulong)3, drops.StaleSequence);
+
+        void Control(string name, byte[] body, ZlinkUdpPacketInfo? info = null) =>
+            native.Events.Enqueue(
+                new(
+                    ZlinkUdpEventType.Message,
+                    Data: ZlinkStreamFrameCodec.Encode(
+                        ControlHeader(new ZlinkStreamHeaderCodec(), name),
+                        body
+                    ),
+                    PacketInfo: info
+                )
+            );
+
+        void Enqueue(string name, byte[] body, ushort? slot = null, ushort? generation = null)
+        {
+            var header = new ZlinkStreamHeader(
+                ZlinkStreamMessageKind.Send,
+                ZlinkStreamCodec.Raw,
+                slot.HasValue ? ZlinkStreamHeaderFlags.HasActorSlot : ZlinkStreamHeaderFlags.None,
+                null,
+                name,
+                ZlinkStreamMetadata.Empty,
+                null,
+                null,
+                null,
+                slot
+            );
+            native.Events.Enqueue(
+                new(
+                    ZlinkUdpEventType.Message,
+                    Data: ZlinkStreamFrameCodec.Encode(
+                        new ZlinkStreamHeaderCodec().Encode(header).Span,
+                        body
+                    ),
+                    PacketInfo: generation is { } value ? new ZlinkUdpPacketInfo(7, 0, value) : null
+                )
+            );
+        }
+    }
+
+    [Fact]
     public async Task UdpUnreliableSendUsesNativeChannelAndSharesTheReliableHandler()
     {
         var native = new FakeUdpClient { ConnectImmediately = true };
@@ -128,13 +263,15 @@ public sealed partial class StreamConnectorTests
         {
             var write = connection.WriteAsync(new byte[] { 1 }, CancellationToken.None).AsTask();
             native.Events.Enqueue(new(ZlinkUdpEventType.Disconnected));
-            Assert.Equal(
-                0,
-                await connection
-                    .ReadAsync(new byte[16], CancellationToken.None)
-                    .AsTask()
-                    .WaitAsync(UdpTestTimeout)
+            var udp = Assert.IsType<UdpStreamConnection>(connection);
+            var disconnected = await Assert.ThrowsAsync<ZlinkStreamException>(() =>
+                udp.ReadFrameAsync(16, CancellationToken.None).AsTask().WaitAsync(UdpTestTimeout)
             );
+            Assert.Equal(ZlinkStreamErrorCode.Disconnected, disconnected.Error.Code);
+            var rejected = Assert.Throws<ZlinkStreamException>(() =>
+                udp.TrySubmitUnreliable(default, 0, null, CancellationToken.None)
+            );
+            Assert.Equal(ZlinkStreamErrorCode.Disconnected, rejected.Error.Code);
             await Assert.ThrowsAsync<IOException>(() => write.WaitAsync(UdpTestTimeout));
         }
         finally
@@ -528,6 +665,10 @@ public sealed partial class StreamConnectorTests
             .Unreliable(255)
             .Async();
         Assert.Equal(payload, await received.WaitAsync(UdpTestTimeout));
+        Assert.Equal(
+            default,
+            Assert.IsType<ZlinkStreamConnector>(connector).GetUnreliableDropCounts()
+        );
     }
 
     public sealed class NativeUdpFactAttribute : FactAttribute
@@ -568,7 +709,7 @@ public sealed partial class StreamConnectorTests
             SkipServerCertificateValidation = true,
         };
 
-    private static IZlinkStreamConnector CreateUdpConnector(
+    private static ZlinkStreamConnector CreateUdpConnector(
         ZlinkStreamConnectorOptions options,
         FakeUdpClient native
     ) =>
@@ -687,6 +828,8 @@ public sealed partial class StreamConnectorTests
             OnEventPolled?.Invoke(entry);
             return entry;
         }
+
+        public ZlinkUdpReceiveDrops GetReceiveDrops() => new(staleSequence: 3, invalidFrame: 0);
 
         public bool TrySendReliable(ReadOnlyMemory<byte> frame)
         {

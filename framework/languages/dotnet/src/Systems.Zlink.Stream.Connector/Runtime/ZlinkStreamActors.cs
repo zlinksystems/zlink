@@ -70,15 +70,35 @@ internal sealed class ZlinkStreamActors(
         );
     }
 
-    internal ZlinkStreamActor Resolve(ushort slot)
+    internal ZlinkStreamActor? FindSlot(ushort slot)
     {
         lock (_gate)
-            if (_bySlot.TryGetValue(slot, out var actor))
-                return actor.Value;
-        throw ZlinkStreamConnector.Error(
+            return _bySlot.TryGetValue(slot, out var node) ? node.Value : null;
+    }
+
+    internal ZlinkStreamActor Resolve(ushort slot) =>
+        FindSlot(slot)
+        ?? throw ZlinkStreamConnector.Error(
             ZlinkStreamErrorCode.FrameDecodeFailed,
             $"Actor slot '{slot}' is not bound."
         );
+
+    internal void SetBindingGeneration(ReadOnlySpan<byte> payload)
+    {
+        if (payload.IsEmpty || payload[0] != ZlinkStreamControlProtocol.ActorControlVersion)
+            return;
+        if (payload.Length != ZlinkStreamControlProtocol.ActorGenerationPayloadSize)
+            throw DecodeError("Actor generation control payload is invalid.");
+
+        var slot = BinaryPrimitives.ReadUInt16BigEndian(
+            payload[ZlinkStreamControlProtocol.ActorSlotOffset..]
+        );
+        var generation = BinaryPrimitives.ReadUInt16BigEndian(
+            payload[ZlinkStreamControlProtocol.ActorGenerationOffset..]
+        );
+        lock (_gate)
+            if (_bySlot.TryGetValue(slot, out var node))
+                node.Value.SetBindingGeneration(generation);
     }
 
     internal async ValueTask ConnectionEndedAsync()
@@ -209,6 +229,7 @@ internal sealed class ZlinkStreamActor(
 {
     private readonly ZlinkStreamTypedHandlerRegistry _handlers = new();
     private int _bound = 1;
+    private int _bindingGeneration = -1;
 
     public string ActorId { get; } = actorId;
 
@@ -218,8 +239,28 @@ internal sealed class ZlinkStreamActor(
 
     internal ushort Slot => slot;
 
+    internal ushort? BindingGeneration
+    {
+        get
+        {
+            var generation = Volatile.Read(ref _bindingGeneration);
+            return generation == -1 ? null : (ushort)generation;
+        }
+    }
+
+    internal void SetBindingGeneration(ushort generation) =>
+        Volatile.Write(ref _bindingGeneration, generation);
+
+    internal ushort GetUnreliableBindingGeneration() =>
+        IsBound && BindingGeneration is { } generation
+            ? generation
+            : throw ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.ValidationFailed,
+                $"Actor '{ActorId}' has no current UDP binding generation."
+            );
+
     public IZlinkStreamSendCall Send(ZlinkStreamEncodedPayload payload) =>
-        new ZlinkStreamSendBuilder(connector, ResolveName(payload), payload, CurrentSlot);
+        new ZlinkStreamSendBuilder(connector, ResolveName(payload), payload, this);
 
     public IZlinkStreamRequestCall Request(ZlinkStreamEncodedPayload payload) =>
         new ZlinkStreamRequestBuilder(
@@ -251,7 +292,7 @@ internal sealed class ZlinkStreamActor(
 
     internal void Close() => Volatile.Write(ref _bound, 0);
 
-    private ushort? CurrentSlot()
+    internal ushort? CurrentSlot()
     {
         if (!IsBound)
             throw ZlinkStreamConnector.Error(

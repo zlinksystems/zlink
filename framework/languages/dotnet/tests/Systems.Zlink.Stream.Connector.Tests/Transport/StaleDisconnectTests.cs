@@ -219,7 +219,7 @@ public sealed partial class StreamConnectorTests
         );
     }
 
-    private sealed class SlowCloseConnection(ScriptedConnection inner) : IZlinkByteStreamConnection
+    private sealed class SlowCloseConnection(ScriptedConnection inner) : ZlinkByteStreamConnection
     {
         public TaskCompletionSource CloseEntered { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -227,15 +227,17 @@ public sealed partial class StreamConnectorTests
         public TaskCompletionSource ReleaseClose { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken) =>
-            inner.ReadAsync(buffer, cancellationToken);
+        public override ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken
+        ) => inner.ReadAsync(buffer, cancellationToken);
 
-        public ValueTask WriteAsync(
+        public override ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         ) => inner.WriteAsync(buffer, cancellationToken);
 
-        public async ValueTask CloseAsync(CancellationToken cancellationToken)
+        public override async ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             CloseEntered.SetResult();
             await ReleaseClose.Task;

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
@@ -25,6 +24,13 @@ internal readonly record struct ZlinkUdpPacketInfo(
     ushort BindingGeneration
 );
 
+[StructLayout(LayoutKind.Sequential)]
+internal readonly struct ZlinkUdpReceiveDrops(ulong staleSequence, ulong invalidFrame)
+{
+    public readonly ulong StaleSequence = staleSequence;
+    public readonly ulong InvalidFrame = invalidFrame;
+}
+
 internal interface IZlinkUdpClient : IDisposable
 {
     void Connect(byte[] token);
@@ -32,6 +38,8 @@ internal interface IZlinkUdpClient : IDisposable
     void Update();
 
     ZlinkUdpEvent Poll();
+
+    ZlinkUdpReceiveDrops GetReceiveDrops();
 
     bool TrySendReliable(ReadOnlyMemory<byte> frame);
 
@@ -57,10 +65,6 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         MessageTooLarge = 14,
     }
 
-    // Mirrors ClientDisconnectReason in yojimbo, as exposed by the client ABI.
-    private const int ConnectionDenied = 3;
-    private static readonly Stopwatch Clock = Stopwatch.StartNew();
-
     private readonly long _maxReceiveFrameSize;
     private IntPtr _client;
 
@@ -76,8 +80,6 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         int maxReceivePayloadSize
     )
     {
-        // Anchor the managed clock before the first native create initializes its clock.
-        _ = Clock.ElapsedTicks;
         var client = Native.Create(protocolId, clientId);
         if (client == IntPtr.Zero)
             throw new IOException("Could not create the UDP client.");
@@ -95,7 +97,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
 
     public void Update()
     {
-        if (Native.Update(_client, 100.0 + Clock.Elapsed.TotalSeconds) != 0)
+        if (Native.UpdateNow(_client) != 0)
             throw new IOException("Could not update the UDP client.");
     }
 
@@ -113,7 +115,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
                     DisconnectReason: Marshal.PtrToStringAnsi(
                         Native.DisconnectReason(entry.Reason)
                     ),
-                    ConnectionDenied: entry.Reason == ConnectionDenied
+                    ConnectionDenied: entry.Denied != 0
                 );
 
             if (entry.Type != ZlinkUdpEventType.Message)
@@ -146,6 +148,8 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
             Native.Release(ref entry);
         }
     }
+
+    public ZlinkUdpReceiveDrops GetReceiveDrops() => Native.GetReceiveDrops(_client);
 
     public bool TrySendReliable(ReadOnlyMemory<byte> frame) =>
         Send(frame) switch
@@ -234,6 +238,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         public ZlinkUdpEventType Type;
         public int Reason;
         public int Channel;
+        public byte Denied;
         public IntPtr Data;
         public UIntPtr Length;
     }
@@ -300,10 +305,10 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
 
         [DllImport(
             Library,
-            EntryPoint = "zlink_udp_client_update",
+            EntryPoint = "zlink_udp_client_update_now",
             CallingConvention = CallingConvention.Cdecl
         )]
-        internal static extern int Update(IntPtr client, double timeSeconds);
+        internal static extern int UpdateNow(IntPtr client);
 
         [DllImport(
             Library,
@@ -315,6 +320,13 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
             out NativePacketEvent entry,
             UIntPtr capacity
         );
+
+        [DllImport(
+            Library,
+            EntryPoint = "zlink_udp_client_get_receive_drops",
+            CallingConvention = CallingConvention.Cdecl
+        )]
+        internal static extern ZlinkUdpReceiveDrops GetReceiveDrops(IntPtr client);
 
         [DllImport(
             Library,

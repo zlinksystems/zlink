@@ -1,6 +1,7 @@
 #include "zlink_udp_client.h"
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -25,9 +26,10 @@ int main(int argc, char **argv) {
         bool sent = false; unsigned received_mask = 0, heartbeat_echoes = 0;
         auto next_heartbeat = start;
         while (std::chrono::steady_clock::now() - start < duration) {
-            zlink_udp_client_update(c, 100.0 + std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count());
-            zlink_udp_event event{};
-            while (zlink_udp_client_poll(c, &event, 1)) {
+            zlink_udp_client_update_now(c);
+            zlink_udp_packet_event packet{};
+            while (zlink_udp_client_poll_packet(c, &packet, 1)) {
+                auto &event = packet.event;
                 if (event.type == ZLINK_UDP_CONNECTED) {
                     if (const char *ready_path = std::getenv("ZLINK_UDP_AUTH_READY_FILE")) {
                         std::ofstream ready(ready_path, std::ios::binary);
@@ -36,14 +38,13 @@ int main(int argc, char **argv) {
                     connected = true;
                     if (!sent) {
                         uint8_t reliable[]={'r','l'}, unreliable[]={'u','n'};
-                        if (zlink_udp_client_send(c,0,reliable,sizeof reliable)!=0 || zlink_udp_client_send(c,1,unreliable,sizeof unreliable)!=0) { zlink_udp_event_release(&event); rc=4; goto done; }
+                        if (zlink_udp_client_send(c,0,reliable,sizeof reliable)!=0 || zlink_udp_client_send_unreliable(c,1,0,1,unreliable,sizeof unreliable)!=ZLINK_UDP_SUBMIT_OK) { zlink_udp_event_release(&event); rc=4; goto done; }
                         reliable[0]=unreliable[0]=0xff; sent=true;
                     }
                 }
                 if (event.type == ZLINK_UDP_DISCONNECTED) { dropped = true; if (!connected) rejected = true; }
                 if (event.type == ZLINK_UDP_MESSAGE && event.len==2 && event.data) {
                     if(event.channel==0&&event.data[0]=='r'&&event.data[1]=='l') received_mask|=1;
-                    if(event.channel==1&&event.data[0]=='u'&&event.data[1]=='n') received_mask|=2;
                     if(event.channel==0&&event.data[0]=='h'&&event.data[1]=='b') {
                         ++heartbeat_echoes;
                         if (const char *path=std::getenv("ZLINK_UDP_AUTH_ECHO_FILE")) {
@@ -53,6 +54,11 @@ int main(int argc, char **argv) {
                         }
                     }
                 }
+                const uint8_t expected_packet[] = {0, 1, 0, 0, 0, 1, 'u', 'n'};
+                if (event.type == ZLINK_UDP_MESSAGE && packet.info.unreliable &&
+                    packet.info.channel == 1 && event.len == sizeof expected_packet &&
+                    std::memcmp(event.data, expected_packet, sizeof expected_packet) == 0)
+                    received_mask |= 2;
                 zlink_udp_event_release(&event);
             }
             if (hold_connected && connected && std::chrono::steady_clock::now() >= next_heartbeat) {

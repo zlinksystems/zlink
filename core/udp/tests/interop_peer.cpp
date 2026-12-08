@@ -453,7 +453,7 @@ int server_main() {
     uint32_t last_unreliable = 0;
     std::chrono::steady_clock::time_point last_unreliable_at;
     double unreliable_gap_max_ms = 0.0;
-    zlink_udp::ChannelLayer unreliable_receiver([] { return uint64_t(Now() * 1000.0); });
+    zlink_udp::ChannelLayer unreliable_receiver;
     std::chrono::steady_clock::time_point completion_started;
     auto next_tick = std::chrono::steady_clock::now();
     while (true) {
@@ -551,8 +551,8 @@ int client_main() {
     SendWindow requests;
     TestClient client(GetDefaultAllocator(), Address("0.0.0.0", 0), config, adapter, Now());
     if (!client.InsecureConnect(PrivateKey, ProtocolId, Address("127.0.0.1", port))) return 8;
-    zlink_udp::ChannelLayer unreliable_sender([] { return uint64_t(Now() * 1000.0); });
-    zlink_udp::ChannelLayer unreliable_receiver([] { return uint64_t(Now() * 1000.0); });
+    zlink_udp::ChannelLayer unreliable_sender;
+    zlink_udp::ChannelLayer unreliable_receiver;
     uint32_t next_reliable = 1, reliable_received = 0, next_unreliable = 1;
     double reliable_completion_s = 0.0;
     auto reliable_started = transfer_started;

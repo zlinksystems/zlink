@@ -9,7 +9,10 @@ namespace Zlink.Udp
 
     public struct UdpEvent
     {
-        public EventType Type; public int Reason; public int Channel; public IntPtr Data; public long Len;
+        public EventType Type;
+        public int Reason;
+        public bool Unreliable;
+        public long Len;
     }
 
     public static class Native
@@ -17,22 +20,43 @@ namespace Zlink.Udp
         public const int TokenBytes = 2048;
         const string Lib = "zlink_udp_client";
 
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Event
+        {
+            internal EventType Type;
+            internal int Reason;
+            internal int Channel;
+            internal byte Denied;
+            internal IntPtr Data;
+            internal UIntPtr Len;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct PacketEvent
+        {
+            internal Event Event;
+            internal uint Sequence;
+            internal ushort BindingGeneration;
+            internal byte Channel;
+            internal byte Unreliable;
+        }
+
         [DllImport(Lib)] public static extern IntPtr zlink_udp_client_create(ulong protocolId, ulong clientId);
         [DllImport(Lib)] public static extern void zlink_udp_client_destroy(IntPtr client);
         [DllImport(Lib)] public static extern int zlink_udp_client_connect(IntPtr client, byte[] token, UIntPtr len);
         [DllImport(Lib)] public static extern int zlink_udp_client_send(IntPtr client, int channel, byte[] data, UIntPtr len);
-        [DllImport(Lib)] public static extern int zlink_udp_client_update(IntPtr client, double timeSeconds);
-        [DllImport(Lib)] public static extern UIntPtr zlink_udp_client_poll(IntPtr client, IntPtr events, UIntPtr maxEvents);
+        [DllImport(Lib)] public static extern int zlink_udp_client_send_unreliable(
+            IntPtr client, byte channel, ushort generation, ushort headerLength, byte[] data, UIntPtr len);
+        [DllImport(Lib)] public static extern int zlink_udp_client_update_now(IntPtr client);
+        [DllImport(Lib)] public static extern UIntPtr zlink_udp_client_poll_packet(IntPtr client, IntPtr events, UIntPtr maxEvents);
         [DllImport(Lib)] public static extern IntPtr zlink_udp_client_disconnect_reason_string(int reason);
         [DllImport(Lib)] public static extern void zlink_udp_event_release(IntPtr evt);
     }
 
-    /// <summary>Managed wrapper. Event buffer is unmanaged memory laid out as the C struct (32 bytes on 64-bit).</summary>
     public sealed class Client : IDisposable
     {
         const int MaxEvents = 32;
-        // 64-bit only (Android arm64, Windows x64): sizeof(zlink_udp_event) == 32, data at 16, len at 24.
-        const int EvSize = 32, OffData = 16, OffLen = 24;
+        static readonly int EvSize = Marshal.SizeOf<Native.PacketEvent>();
         IntPtr handle; IntPtr evBuf;
 
         public Client(ulong protocolId, ulong clientId)
@@ -44,23 +68,28 @@ namespace Zlink.Udp
         }
         public int Connect(byte[] token) { return Native.zlink_udp_client_connect(handle, token, (UIntPtr)token.Length); }
         public int Send(int channel, byte[] data) { return Native.zlink_udp_client_send(handle, channel, data, (UIntPtr)data.Length); }
-        public int Update(double t) { return Native.zlink_udp_client_update(handle, t); }
+        // The probe's first data byte is its header. The echo server preserves it.
+        public int SendUnreliable(byte channel, byte[] data)
+        {
+            return Native.zlink_udp_client_send_unreliable(handle, channel, 0, 1, data, (UIntPtr)data.Length);
+        }
+        public int Update() { return Native.zlink_udp_client_update_now(handle); }
 
-        /// <summary>Polls events (type, reason, channel, len) and releases each native event; payload bytes are not copied.</summary>
+        /// <summary>Copies event metadata and releases each native event.</summary>
         public int Poll(UdpEvent[] outEvents)
         {
-            int n = (int)(ulong)Native.zlink_udp_client_poll(handle, evBuf, (UIntPtr)Math.Min(MaxEvents, outEvents.Length));
+            int n = (int)(ulong)Native.zlink_udp_client_poll_packet(handle, evBuf, (UIntPtr)Math.Min(MaxEvents, outEvents.Length));
             for (int i = 0; i < n; i++)
             {
                 IntPtr e = IntPtr.Add(evBuf, i * EvSize);
-                UdpEvent ev;
-                ev.Type = (EventType)Marshal.ReadInt32(e, 0);
-                ev.Reason = Marshal.ReadInt32(e, 4);
-                ev.Channel = Marshal.ReadInt32(e, 8);
-                ev.Data = Marshal.ReadIntPtr(e, OffData);
-                ev.Len = Marshal.ReadInt64(e, OffLen);
-                ev.Data = IntPtr.Zero; // payload bytes are not exposed; the native buffer is released right below
-                outEvents[i] = ev;
+                var packet = Marshal.PtrToStructure<Native.PacketEvent>(e);
+                outEvents[i] = new UdpEvent
+                {
+                    Type = packet.Event.Type,
+                    Reason = packet.Event.Reason,
+                    Unreliable = packet.Unreliable != 0,
+                    Len = (long)packet.Event.Len.ToUInt64()
+                };
                 Native.zlink_udp_event_release(e);
             }
             return n;

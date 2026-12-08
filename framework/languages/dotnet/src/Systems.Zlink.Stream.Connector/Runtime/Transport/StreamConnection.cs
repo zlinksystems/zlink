@@ -3,14 +3,17 @@ using System.Net.Sockets;
 namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
 internal sealed class StreamConnection(TcpClient tcpClient, System.IO.Stream stream)
-    : IZlinkByteStreamConnection
+    : ZlinkByteStreamConnection
 {
-    public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    public override async ValueTask<int> ReadAsync(
+        Memory<byte> buffer,
+        CancellationToken cancellationToken
+    )
     {
         return await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
     }
 
-    public async ValueTask WriteAsync(
+    public override async ValueTask WriteAsync(
         ReadOnlyMemory<byte> buffer,
         CancellationToken cancellationToken
     )
@@ -18,7 +21,7 @@ internal sealed class StreamConnection(TcpClient tcpClient, System.IO.Stream str
         await stream.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
     }
 
-    public async ValueTask CloseAsync(CancellationToken cancellationToken)
+    public override async ValueTask CloseAsync(CancellationToken cancellationToken)
     {
         try
         {

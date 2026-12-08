@@ -41,20 +41,20 @@ int main(int argc, char **argv) {
     // Consume datagrams already in the socket before advancing past the token's 10 s timeout.
     if (zlink_udp_client_update(c, before_timeout) != 0) return 70;
     const uint8_t payload[] = {1, 2, 3};
-    if (zlink_udp_client_send(c, 1, payload, sizeof payload) != 0 ||
-        zlink_udp_client_send(c, 1, payload, sizeof payload - 1) != 0) return 71;
+    if (zlink_udp_client_send_unreliable(c, 1, 0, 1, payload, sizeof payload) != ZLINK_UDP_SUBMIT_OK ||
+        zlink_udp_client_send_unreliable(c, 1, 0, 1, payload, sizeof payload - 1) != ZLINK_UDP_SUBMIT_OK) return 71;
     const double after_timeout = before_timeout + 11.0;
     if (zlink_udp_client_update(c, after_timeout) != 0) return 72;
     if (zlink_udp_client_poll(c, &event, 1) != 1) return 73;
     const int reason = event.reason;
-    const bool timed_out = event.type == ZLINK_UDP_DISCONNECTED &&
+    const bool timed_out = event.type == ZLINK_UDP_DISCONNECTED && !event.denied &&
         std::string_view(zlink_udp_client_disconnect_reason_string(reason)) == "connection timed out";
     zlink_udp_event_release(&event);
     if (!timed_out) return 74;
 
     if (zlink_udp_client_update(c, after_timeout + 1.0) != 0 ||
         zlink_udp_client_send(c, 0, payload, sizeof payload) != -1 ||
-        zlink_udp_client_send(c, 1, payload, sizeof payload) != -1 ||
+        zlink_udp_client_send_unreliable(c, 1, 0, 1, payload, sizeof payload) != ZLINK_UDP_SUBMIT_NOT_CONNECTED ||
         zlink_udp_client_poll(c, &event, 1) != 0) return 75;
     std::printf("DISCONNECTED reason=%d; subsequent update=0, send=-1, poll=0\n", reason);
 }

@@ -193,6 +193,11 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
 
     public int PendingDispatchCount => _callbacks.PendingDispatchCount;
 
+    internal ZlinkStreamUnreliableDrops GetUnreliableDropCounts() =>
+        _receiveDispatcher.GetUnreliableDropCounts(
+            _lifecycle.Connection?.GetReceiveDrops() ?? default
+        );
+
     public IReadOnlyList<IZlinkStreamActor> Actors => _actors.Snapshot();
 
     public IZlinkStreamActor? Actor(string actorId)
@@ -349,12 +354,12 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
     ValueTask IZlinkStreamConnectorInternal.SubmitFrameAsync(
         ZlinkStreamOutboundFrame frame,
         byte? unreliableChannel,
-        ushort? actorSlot,
+        ZlinkStreamActor? actor,
         CancellationToken cancellationToken
     )
     {
         ThrowIfDisposed();
-        return _oneWaySubmits.SendAsync(frame, cancellationToken, unreliableChannel, actorSlot);
+        return _oneWaySubmits.SendAsync(frame, cancellationToken, unreliableChannel, actor);
     }
 
     async ValueTask<ZlinkStreamEncodedPayload> IZlinkStreamConnectorInternal.RequestEncodedAsync(

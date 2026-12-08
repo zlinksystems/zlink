@@ -110,7 +110,7 @@ internal static class ZlinkStreamFrameCodec
     }
 
     public static async ValueTask<ZlinkStreamFrame> ReadAsync(
-        IZlinkByteStreamConnection connection,
+        ZlinkByteStreamConnection connection,
         int maxPayloadSize,
         CancellationToken cancellationToken
     )
@@ -151,7 +151,7 @@ internal static class ZlinkStreamFrameCodec
     }
 
     private static async ValueTask ReadExactAsync(
-        IZlinkByteStreamConnection connection,
+        ZlinkByteStreamConnection connection,
         Memory<byte> buffer,
         CancellationToken cancellationToken
     )

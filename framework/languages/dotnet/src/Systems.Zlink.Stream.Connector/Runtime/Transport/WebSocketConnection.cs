@@ -4,7 +4,7 @@ using System.Net.WebSockets;
 namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
 internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxReceivePayloadSize)
-    : IZlinkByteStreamConnection
+    : ZlinkByteStreamConnection
 {
     private const int ReceiveBufferSize = 8192;
     private readonly long _maxReceiveFrameSize = ZlinkStreamFrameCodec.GetMaxReceiveFrameSize(
@@ -16,7 +16,10 @@ internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxRece
     private byte[]? _pendingMessage;
     private int _pendingOffset;
 
-    public async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken)
+    public override async ValueTask<int> ReadAsync(
+        Memory<byte> buffer,
+        CancellationToken cancellationToken
+    )
     {
         while (_pendingMessage is null)
         {
@@ -86,7 +89,7 @@ internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxRece
         return count;
     }
 
-    public async ValueTask WriteAsync(
+    public override async ValueTask WriteAsync(
         ReadOnlyMemory<byte> buffer,
         CancellationToken cancellationToken
     )
@@ -107,7 +110,7 @@ internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxRece
     ///     left to the collector rather than returned to the pool, because the receive loop
     ///     may be copying from it on another thread.
     /// </remarks>
-    public ValueTask CloseAsync(CancellationToken cancellationToken)
+    public override ValueTask CloseAsync(CancellationToken cancellationToken)
     {
         webSocket.Dispose();
         return default;

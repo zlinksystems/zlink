@@ -190,8 +190,8 @@ private:
             server_.ReceivePackets();
             for(int i=0;i<yojimbo::MaxClients;i++) {
                 if(!server_.IsClientConnected(i)) continue;
-                if(!incoming_[i]) incoming_[i].reset(new zlink_udp::ChannelLayer([] { return zlink_udp::ChannelClockMilliseconds(); }));
-                if(!outgoing_[i]) outgoing_[i].reset(new zlink_udp::ChannelLayer([] { return zlink_udp::ChannelClockMilliseconds(); }));
+                if(!incoming_[i]) incoming_[i] = std::make_unique<zlink_udp::ChannelLayer>();
+                if(!outgoing_[i]) outgoing_[i] = std::make_unique<zlink_udp::ChannelLayer>();
                 EchoReliable(i);
                 while(auto *base=server_.ReceiveMessage(i,1)) {
                     if (!zlink_udp::IsPayloadMessage(base)) { server_.ReleaseMessage(i,base); continue; }

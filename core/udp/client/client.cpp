@@ -50,7 +50,8 @@ struct zlink_udp_client {
     bool send_failed = false;
     size_t max_events = 4096;
     uint64_t client_id;
-    zlink_udp::ChannelLayer channels{zlink_udp::ChannelClockMilliseconds, 0};
+    zlink_udp::ChannelLayer channels;
+    uint64_t oversized_unreliable = 0;
 #ifdef ZLINK_UDP_TEST_HOOKS
     std::string capture_path;
     bool captured = false;
@@ -130,7 +131,8 @@ int zlink_udp_client_connect(zlink_udp_client *c, const uint8_t *token, size_t l
     try {
         std::vector<uint8_t> copy(token, token + len);
         if (!c->client->Connect(c->client_id, copy.data())) return -1;
-        c->channels = zlink_udp::ChannelLayer(zlink_udp::ChannelClockMilliseconds, 0);
+        c->channels = {};
+        c->oversized_unreliable = 0;
         c->ClearEvents();
         c->was_connected = false; c->was_disconnected = false;
         return 0;
@@ -138,12 +140,9 @@ int zlink_udp_client_connect(zlink_udp_client *c, const uint8_t *token, size_t l
     catch (...) { return -1; }
 }
 int zlink_udp_client_send(zlink_udp_client *c, int channel, const uint8_t *data, size_t len) {
-    if (!c || channel < 0 || channel > 1 || (len && !data) || len > zlink_udp::MaxPayloadBytes ||
-        (channel == 1 && len > MaxUnreliableBody)) return -1;
+    if (!c || channel != 0 || (len && !data) || len > zlink_udp::MaxPayloadBytes) return -1;
     try {
         if (!c->client || !c->client->IsConnected()) return -1;
-        if (channel == 1)
-            return c->channels.QueueUnreliable(0, 0, 0, data, len) ? 0 : -1;
         using Result = zlink_udp::ReliableSendBudget::Result;
         const auto result = c->reliable_send.Submit(len,
             [&]() -> yojimbo::Message * {
@@ -166,7 +165,7 @@ zlink_udp_submit_result zlink_udp_client_send_unreliable(
         errno = EMSGSIZE;
         return ZLINK_UDP_SUBMIT_MESSAGE_TOO_LARGE;
     }
-    if (!body || !body_size || header_length > body_size) {
+    if (!body || !header_length || header_length > body_size) {
         errno = EINVAL;
         return ZLINK_UDP_SUBMIT_INVALID_ARGUMENT;
     }
@@ -206,9 +205,11 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
         bool connected = c->client->IsConnected();
         // Status events bypass the cap: at most one CONNECTED and one DISCONNECTED per connect.
         if (connected && !c->was_connected)
-            c->events.push_back({{ZLINK_UDP_CONNECTED, 0, 0, nullptr, 0}, {}});
+            c->events.push_back({{ZLINK_UDP_CONNECTED, 0, 0, 0, nullptr, 0}, {}});
         if (!connected && !c->was_disconnected && (c->client->ConnectionFailed() || c->client->IsDisconnected())) {
-            c->events.push_back({{ZLINK_UDP_DISCONNECTED, c->client->GetDisconnectReason(), 0, nullptr, 0}, {}});
+            const auto reason = c->client->GetDisconnectReason();
+            const auto denied = uint8_t(reason == yojimbo::YOJIMBO_CLIENT_DISCONNECT_REASON_CONNECTION_DENIED);
+            c->events.push_back({{ZLINK_UDP_DISCONNECTED, reason, 0, denied, nullptr, 0}, {}});
             c->was_disconnected = true;
         }
         c->was_connected = connected;
@@ -226,8 +227,11 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
             zlink_udp_packet_info info{};
             size_t prefix_length = 0;
             if (channel == 1) {
-                if (length > zlink_udp::InlinePayloadBytes ||
-                    !c->channels.ReceiveUnreliable(source, length, frame))
+                if (length > zlink_udp::InlinePayloadBytes) {
+                    ++c->oversized_unreliable;
+                    continue;
+                }
+                if (!c->channels.ReceiveUnreliable(source, length, frame))
                     continue;
                 source = frame.body.data(); length = frame.body.size();
                 info = {frame.sequence, frame.binding_generation, frame.channel, 1};
@@ -249,7 +253,7 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
                 }
                 if (length) std::memcpy(data.get() + prefix_length, source, length);
             }
-            c->events.push_back({{ZLINK_UDP_MESSAGE, 0, channel, data.get(), size}, info});
+            c->events.push_back({{ZLINK_UDP_MESSAGE, 0, channel, 0, data.get(), size}, info});
             data.release();
         }
         c->send_failed = false;
@@ -257,21 +261,18 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
         return c->send_failed ? -1 : 0;
     } catch (...) { return -1; }
 }
+int zlink_udp_client_update_now(zlink_udp_client *c) {
+    return zlink_udp_client_update(c, zlink_udp::Now());
+}
 size_t zlink_udp_client_poll(zlink_udp_client *c, zlink_udp_event *events, size_t max) {
     if (!c || (!events && max)) return 0;
     size_t count = 0;
     zlink_udp_packet_event packet{};
     while (count < max && zlink_udp_client_poll_packet(c, &packet, 1)) {
-        auto &event = packet.event;
-        if (packet.info.unreliable) {
-            event.len -= PacketPrefixBytes;
-            if (event.len) std::memmove(event.data, event.data + PacketPrefixBytes, event.len);
-            else {
-                std::free(event.data);
-                event.data = nullptr;
-            }
-        }
-        events[count++] = event;
+        if (packet.info.unreliable)
+            zlink_udp_event_release(&packet.event);
+        else
+            events[count++] = packet.event;
     }
     return count;
 }
@@ -283,6 +284,11 @@ size_t zlink_udp_client_poll_packet(zlink_udp_client *c, zlink_udp_packet_event 
         c->events.pop_front();
     }
     return count;
+}
+zlink_udp_receive_drops zlink_udp_client_get_receive_drops(const zlink_udp_client *c) {
+    if (!c) return {};
+    const auto &metrics = c->channels.Metrics();
+    return {metrics.stale_sequence, metrics.invalid_frame + c->oversized_unreliable};
 }
 const char *zlink_udp_client_disconnect_reason_string(int reason) {
     return yojimbo::GetClientDisconnectReasonString(reason);

@@ -430,7 +430,7 @@ public sealed partial class StreamConnectorTests
     ///     releases it or the connector closes the transport, which ends the write the way a
     ///     closed socket does.
     /// </summary>
-    private sealed class TransportCloseEndsWriteConnection : IZlinkByteStreamConnection
+    private sealed class TransportCloseEndsWriteConnection : ZlinkByteStreamConnection
     {
         private int _writeCount;
 
@@ -440,7 +440,7 @@ public sealed partial class StreamConnectorTests
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int WriteCount => Volatile.Read(ref _writeCount);
 
-        public async ValueTask<int> ReadAsync(
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -449,7 +449,7 @@ public sealed partial class StreamConnectorTests
             return 0;
         }
 
-        public async ValueTask WriteAsync(
+        public override async ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -459,7 +459,7 @@ public sealed partial class StreamConnectorTests
             await ReleaseWrite.Task.WaitAsync(cancellationToken);
         }
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken)
+        public override ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             ReleaseWrite.TrySetException(new IOException("The transport was closed."));
             return ValueTask.CompletedTask;
@@ -470,14 +470,14 @@ public sealed partial class StreamConnectorTests
     ///     A transport whose close does not finish until the test releases it. With
     ///     <c>failWrites</c> every frame write fails as a broken transport does.
     /// </summary>
-    private sealed class HeldCloseConnection(bool failWrites = false) : IZlinkByteStreamConnection
+    private sealed class HeldCloseConnection(bool failWrites = false) : ZlinkByteStreamConnection
     {
         public TaskCompletionSource CloseStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseClose { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public async ValueTask<int> ReadAsync(
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -486,7 +486,7 @@ public sealed partial class StreamConnectorTests
             return 0;
         }
 
-        public ValueTask WriteAsync(
+        public override ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         ) =>
@@ -494,7 +494,7 @@ public sealed partial class StreamConnectorTests
                 ? ValueTask.FromException(new IOException("The transport is broken."))
                 : ValueTask.CompletedTask;
 
-        public async ValueTask CloseAsync(CancellationToken cancellationToken)
+        public override async ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             CloseStarted.TrySetResult();
             await ReleaseClose.Task;

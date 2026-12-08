@@ -54,22 +54,16 @@ internal sealed class ZlinkStreamOneWaySubmitQueue
         ZlinkStreamOutboundFrame frame,
         CancellationToken cancellationToken,
         byte? unreliableChannel = null,
-        ushort? actorSlot = null
+        ZlinkStreamActor? actor = null
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
         var connection = GetConnection();
-        if (unreliableChannel is { } channel && connection is UdpStreamConnection udp)
-        {
-            if (actorSlot.HasValue)
-                throw ZlinkStreamConnector.Error(
-                    ZlinkStreamErrorCode.ValidationFailed,
-                    "UDP unreliable Actor sends require a negotiated Actor binding generation."
-                );
-
-            udp.SubmitUnreliable(frame, channel, cancellationToken);
+        if (
+            unreliableChannel is { } channel
+            && connection.TrySubmitUnreliable(frame, channel, actor, cancellationToken)
+        )
             return default;
-        }
 
         return SendAcceptedAsync(connection, frame, cancellationToken);
     }

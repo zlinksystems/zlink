@@ -46,6 +46,7 @@ public class UdpDeviceTest : MonoBehaviour
             }
         }
         if (unreliableHz <= 0 || reliableInterval <= 0 || maxUnreliableBurst <= 0
+            || reliableChannel != 0 || unreliableChannel < 0 || unreliableChannel > byte.MaxValue
             || unreliablePayloadBytes < 4 || unreliablePayloadBytes > 48
             || reliablePayloadBytes < 4 || reliablePayloadBytes > 48)
             throw new InvalidOperationException("udp_scenario.txt has an out-of-range value");
@@ -104,7 +105,7 @@ public class UdpDeviceTest : MonoBehaviour
         if (quitAfter > 0 && !quitting && now >= quitAfter) { quitting = true; Log("quit requested after " + now.ToString("F1") + "s"); Application.Quit(); return; }
         if (wantConnect && now >= nextConnectAt) StartConnect();
         if (client == null) return;
-        int rc = client.Update(100.0 + now);
+        int rc = client.Update();
         if (rc != 0) Log("update rc=" + rc);
         int n = client.Poll(evs);
         for (int i = 0; i < n; i++)
@@ -120,14 +121,14 @@ public class UdpDeviceTest : MonoBehaviour
             }
             else if (e.Type == EventType.Message)
             {
-                if (e.Channel == 0) { rx0++; if (rx0 <= 5 || rx0 % 60 == 0) Log("MESSAGE ch=0 len=" + e.Len + " n=" + rx0); }
+                if (!e.Unreliable) { rx0++; if (rx0 <= 5 || rx0 % 60 == 0) Log("MESSAGE ch=0 len=" + e.Len + " n=" + rx0); }
                 else { rx1++; if (rx1 <= 3) Log("MESSAGE ch=1 len=" + e.Len + " n=" + rx1); }
             }
         }
         if (connected && client != null)
         {
             double step = 1.0 / unreliableHz; int guard = 0;
-            while (now >= nextUnrel && guard++ < maxUnreliableBurst) { nextUnrel += step; if (client.Send(unreliableChannel, MakePayload(seqU++, unreliablePayloadBytes)) == 0) tx1++; }
+            while (now >= nextUnrel && guard++ < maxUnreliableBurst) { nextUnrel += step; if (client.SendUnreliable((byte)unreliableChannel, MakePayload(seqU++, unreliablePayloadBytes)) == 0) tx1++; }
             if (now >= nextUnrel + 1) nextUnrel = now;
             if (now >= nextRel) { nextRel += reliableInterval; if (nextRel < now) nextRel = now + reliableInterval; if (client.Send(reliableChannel, MakePayload(seqR++, reliablePayloadBytes)) == 0) tx0++; }
         }

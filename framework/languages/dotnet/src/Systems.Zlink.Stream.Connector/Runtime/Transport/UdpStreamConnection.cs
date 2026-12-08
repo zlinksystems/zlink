@@ -144,9 +144,10 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         );
     }
 
-    public void SubmitUnreliable(
+    public bool TrySubmitUnreliable(
         ZlinkStreamOutboundFrame frame,
         byte channel,
+        ZlinkStreamActor? actor,
         CancellationToken cancellationToken
     )
     {
@@ -160,16 +161,23 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
             lock (_clientGate)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_client is null || _updateError is not null)
+                IZlinkUdpClient sender;
+                try
+                {
+                    sender = GetSendClient();
+                }
+                catch (IOException failure)
+                {
                     throw ZlinkStreamConnector.Error(
                         ZlinkStreamErrorCode.Disconnected,
                         "The UDP connection is closed.",
-                        _updateError?.SourceException
+                        failure
                     );
+                }
 
-                _client.SendUnreliable(
+                sender.SendUnreliable(
                     channel,
-                    bindingGeneration: 0,
+                    actor?.GetUnreliableBindingGeneration() ?? 0,
                     (ushort)frame.HeaderBytes.Length,
                     packet[ZlinkStreamFrameCodec.PrefixSize..]
                 );
@@ -179,6 +187,14 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         {
             ArrayPool<byte>.Shared.Return(buffer);
         }
+
+        return true;
+    }
+
+    public ZlinkUdpReceiveDrops GetReceiveDrops()
+    {
+        lock (_clientGate)
+            return _client?.GetReceiveDrops() ?? default;
     }
 
     public async ValueTask WriteAsync(
@@ -192,9 +208,7 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
             lock (_clientGate)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_disconnected)
-                    throw new IOException("The UDP connection was disconnected.");
-                if (GetClient().TrySendReliable(buffer))
+                if (GetSendClient().TrySendReliable(buffer))
                     return;
                 // The native client releases its send budget while processing ACKs.
                 updated = NextUpdate();
@@ -215,6 +229,9 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
 
         return default;
     }
+
+    private IZlinkUdpClient GetSendClient() =>
+        _disconnected ? throw new IOException("The UDP connection was disconnected.") : GetClient();
 
     private IZlinkUdpClient GetClient()
     {

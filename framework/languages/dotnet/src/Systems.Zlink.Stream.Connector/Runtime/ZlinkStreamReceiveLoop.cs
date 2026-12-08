@@ -15,16 +15,9 @@ internal sealed class ZlinkStreamReceiveLoop(
             if (connection is null)
                 return;
 
-            var packet = connection is UdpStreamConnection udp
-                ? await udp.ReadFrameAsync(maxReceivePayloadSize, cancellationToken)
-                    .ConfigureAwait(false)
-                : await ZlinkStreamFrameCodec
-                    .ReadAsync(
-                        (IZlinkByteStreamConnection)connection,
-                        maxReceivePayloadSize,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
+            var packet = await connection
+                .ReadFrameAsync(maxReceivePayloadSize, cancellationToken)
+                .ConfigureAwait(false);
             recordInbound();
             await dispatcher.DispatchPacketAsync(packet, cancellationToken).ConfigureAwait(false);
         }

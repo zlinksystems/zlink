@@ -62,20 +62,24 @@ public:
         CHECK(server.Start(1));
     }
 
-    void Connect() {
+    void StartConnection(zlink_udp_client *target, uint64_t client_id) {
         uint8_t token[ZLINK_UDP_CONNECT_TOKEN_BYTES];
         size_t token_size = 0;
         const auto address = "127.0.0.1:" + std::to_string(transport.Port());
         const char *addresses[] = {address.c_str()};
-        CHECK(zlink_udp_issue_connect_token(Protocol, Client, addresses, 1, nullptr, 0, 60,
+        CHECK(zlink_udp_issue_connect_token(Protocol, client_id, addresses, 1, nullptr, 0, 60,
                                             key, sizeof key, token, sizeof token, &token_size)
               == ZLINK_UDP_ISSUE_OK);
-        CHECK(zlink_udp_client_connect(client.get(), token, token_size) == 0);
+        CHECK(zlink_udp_client_connect(target, token, token_size) == 0);
+    }
+
+    void Connect() {
+        StartConnection(client.get(), Client);
         CHECK(Until([&] {
             zlink_udp_packet_event event{};
             if (!zlink_udp_client_poll_packet(client.get(), &event, 1)) return false;
             const auto type = event.event.type;
-            CHECK(event.info.unreliable == 0);
+            CHECK(event.info.unreliable == 0 && !event.event.denied);
             zlink_udp_event_release(&event.event);
             return type == ZLINK_UDP_CONNECTED;
         }));
@@ -90,7 +94,7 @@ public:
             server.AdvanceTime(now);
             server.ReceivePackets();
             server.SendPackets();
-            CHECK(zlink_udp_client_update(client.get(), now) == 0);
+            CHECK(zlink_udp_client_update_now(client.get()) == 0);
             if (predicate()) return true;
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
@@ -135,6 +139,24 @@ int main() {
           == ZLINK_UDP_SUBMIT_NOT_CONNECTED && errno == ENOTCONN);
     f.Connect();
 
+    // A second client with a valid token receives an explicit denial from the full server.
+    constexpr uint64_t SecondClient = Client + 1;
+    std::unique_ptr<zlink_udp_client, decltype(&zlink_udp_client_destroy)> rejected{
+        zlink_udp_client_create(Protocol, SecondClient), zlink_udp_client_destroy};
+    CHECK(rejected != nullptr);
+    f.StartConnection(rejected.get(), SecondClient);
+    CHECK(f.Until([&] {
+        CHECK(zlink_udp_client_update_now(rejected.get()) == 0);
+        zlink_udp_packet_event event{};
+        if (!zlink_udp_client_poll_packet(rejected.get(), &event, 1)) return false;
+        CHECK(event.event.type == ZLINK_UDP_DISCONNECTED && event.event.denied);
+        zlink_udp_event_release(&event.event);
+        return true;
+    }));
+
+    CHECK(zlink_udp_client_send_unreliable(f.client.get(), 255, 42, 0, body, 2)
+          == ZLINK_UDP_SUBMIT_INVALID_ARGUMENT && errno == EINVAL);
+    CHECK(zlink_udp_client_send(f.client.get(), 1, body, 2) == -1);
     CHECK(zlink_udp_client_send_unreliable(f.client.get(), 255, 42, 1, body, sizeof body)
           == ZLINK_UDP_SUBMIT_MESSAGE_TOO_LARGE && errno == EMSGSIZE);
     CHECK(zlink_udp_client_send_unreliable(f.client.get(), 255, 42, 3, body, 2)
@@ -184,6 +206,8 @@ int main() {
     }, 40));
     f.Send(255, 1, 43, 'f');
     f.ExpectPacket(255, 1, 43, 'f');
+    const auto drops = zlink_udp_client_get_receive_drops(f.client.get());
+    CHECK(drops.stale_sequence == 3 && drops.invalid_frame == 0);
     f.Send(7, 0, 0, 'g');
     f.ExpectPacket(7, 0, 0, 'g');
 
@@ -192,10 +216,12 @@ int main() {
         zlink_udp_event event{};
         if (!zlink_udp_client_poll(f.client.get(), &event, 1)) return false;
         const auto type = event.type;
+        CHECK(!event.denied);
         zlink_udp_event_release(&event);
         return type == ZLINK_UDP_DISCONNECTED;
     }));
     f.Connect();
+    CHECK(zlink_udp_client_get_receive_drops(f.client.get()).stale_sequence == 0);
     f.Send(255, 0, 0, 'h');
     f.ExpectPacket(255, 0, 0, 'h');
 
@@ -213,11 +239,12 @@ int main() {
 
     f.Send(255, 1, 0, 'i');
     zlink_udp_event legacy{};
-    CHECK(f.Until([&] { return zlink_udp_client_poll(f.client.get(), &legacy, 1) == 1; }));
-    const uint8_t legacy_body[] = {'H', 'i'};
-    CHECK(legacy.type == ZLINK_UDP_MESSAGE && legacy.channel == Unreliable);
-    CHECK(legacy.len == sizeof legacy_body
-          && std::memcmp(legacy.data, legacy_body, sizeof legacy_body) == 0);
-    zlink_udp_event_release(&legacy);
+    CHECK(!f.Until([&] {
+        if (!zlink_udp_client_poll(f.client.get(), &legacy, 1)) return false;
+        zlink_udp_event_release(&legacy);
+        return true;
+    }, 40));
+    f.Send(255, 2, 0, 'j');
+    f.ExpectPacket(255, 2, 0, 'j');
     return 0;
 }
