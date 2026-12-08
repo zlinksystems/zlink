@@ -2,8 +2,6 @@
 
 package systems.zlink.perf.single;
 
-
-
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.perf.PerfUtil;
 
@@ -13,7 +11,6 @@ public final class PerfMain {
 
     public static void main(String[] args) {
         Thread.currentThread().setName("perf-single");
-        System.err.printf("WARMUP_MS,%d%n", PerfSingleBatch.SINGLE_WARMUP_MS);
         PerfUtil.Config config = PerfUtil.parseSingleArgs(args);
         PerfUtil.Result result;
         try {

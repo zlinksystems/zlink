@@ -3,8 +3,7 @@
 package systems.zlink.perf.single;
 
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -23,7 +22,6 @@ import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.RequestOperation;
 import systems.zlink.contracts.messaging.RequestSubmitOperation;
 import systems.zlink.contracts.sockets.DealerSocket;
-import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.Socket;
 import systems.zlink.contracts.sockets.SubmitResult;
@@ -36,10 +34,6 @@ final class PerfSocketReqRep {
         "CLIENT".getBytes(StandardCharsets.UTF_8));
     private static final RoutingId DEALER_RID = RoutingId.from(
         "DEALER-REQ".getBytes(StandardCharsets.UTF_8));
-
-    // The public REQREP option requires a finite timeout. Give the runner's
-    // case timeout precedence over the Core request timer.
-    private static final Duration MAX_REQUEST_TIMEOUT = Duration.ofMillis(Integer.MAX_VALUE);
 
     private PerfSocketReqRep() {
     }
@@ -59,41 +53,39 @@ final class PerfSocketReqRep {
                 server.options().mandatory(true);
                 router.setRoutingId(CLIENT_RID);
                 router.options().mandatory(true);
-                router.options().requestTimeout(MAX_REQUEST_TIMEOUT);
                 router.options().setConnectRoutingId(SERVER_RID);
                 request = () -> router.request(SERVER_RID);
                 connect = router::connect;
             } else {
                 DealerSocket dealer = (DealerSocket) client;
                 dealer.setRoutingId(DEALER_RID);
-                dealer.options().requestTimeout(MAX_REQUEST_TIMEOUT);
                 request = dealer::request;
                 connect = dealer::connect;
             }
             batch.connect(server, client, server::bind, connect);
+            server.options().recvTimeout(PerfSingleBatch.WAIT_FOREVER);
 
             // The requester owns completion progress before the first submit.
             // poll() settles reply stages inline on this same thread.
-            try (var poller = Zlink.createPoller()) {
-                poller.add(client, 0, PollEventFlags.POLLCOMPLETION);
-                var events = new PollEvents(1);
-                var replies = new ArrayList<CompletableFuture<List<Message>>>(batch.size());
+            try (var completionPoller = Zlink.createPoller()) {
+                completionPoller.add(client, 0, PollEventFlags.POLLCOMPLETION);
+                var completionEvents = new PollEvents(1);
+                var replies = new ArrayDeque<CompletableFuture<List<Message>>>(batch.size());
+                PerfSingleBatch.Receive receive = flags -> server.recv(received, flags);
                 try {
                     return batch.run(current -> {
                         for (int i = 0; i < current.size(); i++) {
                             replies.add(submitRequest(request, current, multipart));
                         }
                         for (int i = 0; i < current.size(); i++) {
-                            if (!server.recv(received, RecvFlags.NONE)) {
-                                throw new IllegalStateException("batch request receive failed");
-                            }
+                            current.receiveBatchMessage(server, receive, i == 0);
                             try {
                                 reply(received);
                             } finally {
                                 received.close();
                             }
                         }
-                        finish(poller, events, current, replies);
+                        finish(completionPoller, completionEvents, current, replies);
                     });
                 } catch (RuntimeException | Error failure) {
                     releaseReplies(replies);
@@ -130,29 +122,28 @@ final class PerfSocketReqRep {
     }
 
     private static void finish(Poller poller, PollEvents events, PerfSingleBatch batch,
-                               ArrayList<CompletableFuture<List<Message>>> replies) {
+                               ArrayDeque<CompletableFuture<List<Message>>> replies) {
         while (!replies.isEmpty()) {
-            poller.wait(events, PerfSingleBatch.WAIT_FOREVER);
+            if (poller.wait(events, batch.receiveWaitTimeout()) == 0) {
+                throw new IllegalStateException("batch reply completion timed out");
+            }
             // A poll can settle several replies inline. Timestamp them at the
             // first point where their completion is observable by the runner.
             long receivedAt = PerfUtil.nowNs();
-            for (int index = 0; index < replies.size();) {
+            // The single replier sends replies in request order on one connection.
+            // Consume each settled head and leave the pending suffix for the next poll.
+            while (!replies.isEmpty()) {
                 List<Message> parts;
                 try {
-                    parts = replies.get(index).getNow(null);
+                    parts = replies.getFirst().getNow(null);
                 } catch (CompletionException failure) {
                     throw new IllegalStateException("single request completion failed",
                         failure.getCause());
                 }
                 if (parts == null) {
-                    index++;
-                    continue;
+                    break;
                 }
-                // Remove the settled stage without shifting pending entries.
-                var last = replies.removeLast();
-                if (index < replies.size()) {
-                    replies.set(index, last);
-                }
+                replies.removeFirst();
                 try {
                     batch.record(parts, receivedAt);
                 } finally {
@@ -162,7 +153,7 @@ final class PerfSocketReqRep {
         }
     }
 
-    private static void releaseReplies(List<CompletableFuture<List<Message>>> replies) {
+    private static void releaseReplies(ArrayDeque<CompletableFuture<List<Message>>> replies) {
         for (var reply : replies) {
             Future.State state = reply.state();
             if (state == Future.State.SUCCESS) {

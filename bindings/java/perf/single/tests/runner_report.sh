@@ -51,19 +51,22 @@ done
 printf '%s,%s,%s,%s,%s,%s,%s\n' "${pattern}" "${transport}" "${size}" \
   "${PERF_SINGLE_BATCH:-}" "${batch_option}" "${recv_option}" "${send_hwm_option}" >> "${PERF_TEST_CASES}"
 # Fixed report fixtures. PerfArgsRegressionTest checks the real Java defaults.
-printf 'WARMUP_MS,1234\n' >&2
+printf 'SOCKET_OPTIONS,sender,%s,0,17\n' "${PERF_TEST_SNDHWM:-0}" >&2
 if [[ "${PERF_TEST_FAIL:-0}" == 1 ]]; then
-  printf 'FAIL,current,%s,%s,%s,fixture_failure\n' "${pattern}" "${transport}" "${size}"
+  printf 'FAIL,current,%s,%s,%s,fixture_failure,"with detail"\n' "${pattern}" "${transport}" "${size}"
   exit 1
 fi
-case "${transport}:${size}" in
-  wss:65536) printf 'UNSUPPORTED,current,%s,%s,%s\n' "${pattern}" "${transport}" "${size}"; exit 0 ;;
-  tcp:65536) printf 'SKIP,current,%s,%s,%s\n' "${pattern}" "${transport}" "${size}"; exit 0 ;;
-esac
-for socket in binder connector; do
-  printf 'SOCKET_OPTIONS,%s,%s,%s,17,%s,0,0\n' \
-    "${pattern}" "${transport}" "${size}" "${socket}" >&2
-done
+if [[ "${transport}:${size}" == wss:65536 ]]; then
+  printf 'UNSUPPORTED,current,%s,%s,%s\n' "${pattern}" "${transport}" "${size}"
+  exit 0
+fi
+if [[ "${PERF_TEST_SKIP:-0}" == 1 ]]; then
+  printf 'SKIP,current,%s,%s,%s\n' "${pattern}" "${transport}" "${size}"
+  exit 0
+fi
+if [[ "${PERF_TEST_MISSING_RECEIVER:-0}" != 1 ]]; then
+  printf 'SOCKET_OPTIONS,receiver,0,0,17\n' >&2
+fi
 for metric in throughput bandwidth latency latency_p95 latency_p99; do
   printf 'RESULT,current,%s,%s,%s,%s,1\n' "${pattern}" "${transport}" "${size}" "${metric}"
 done
@@ -89,7 +92,13 @@ run_report() {
   fi
   local reports=("${scratch}/${name}/single/report/"*.txt)
   report="${reports[0]}"
-  awk '/^## Socket Options$/ { capture = 1 } capture && /^$/ { exit } capture' "${report}" > "${scratch}/sockets"
+  if [[ "${status}" == 2 ]]; then
+    test ! -e "${report}"
+    ! grep -q '^## Effective Options' "${scratch}/stdout"
+    return
+  fi
+  awk '/^## Socket Options$/ { capture = 1 } /^## Effective Options \(result\)$/ { capture = 0 } capture' \
+    "${report}" > "${scratch}/sockets"
 }
 
 assert_line() {
@@ -101,64 +110,75 @@ assert_line() {
 }
 
 run_report defaults 0 --pattern PAIR,DEALER_ROUTER_REQREP \
-  --transports tcp,ws,inproc,wss --msg-sizes 64,65536 --runs 2
+  --transports tcp,ws,inproc,wss --msg-sizes 64,65536 --runs 2 --output "${scratch}/report-copy"
+cmp "${report}" "${scratch}/report-copy"
 assert_line '- status: complete'
-assert_line '- success: 24'
-assert_line '- unsupported: 4'
-assert_line '- skip: 4'
-assert_line '- expected_result_lines: 120'
-assert_line '- actual_result_lines: 120'
-assert_line '- batch: pattern- and size-based default'
+assert_line '- expected_result_lines: 70'
+assert_line '- actual_result_lines: 70'
+assert_line '- batch: §1.1.3'
 assert_line '## Socket Options' "${scratch}/sockets"
-assert_line '| Pattern | Transport | Size(B) | Batch | Socket | SNDHWM | RCVHWM |' "${scratch}/sockets"
-assert_line '- warmup_ms: 1234'
+assert_line '| Pattern | Transport | Size(B) | Run | Role | SNDHWM | RCVHWM | Batch |' "${scratch}/sockets"
+assert_line '- warmup_ms: 1000'
 assert_line 'PAIR,inproc,65536,,,,' "${PERF_TEST_CASES}"
 assert_line 'DEALER_ROUTER_REQREP,inproc,65536,,,,' "${PERF_TEST_CASES}"
-assert_line '| PAIR | inproc | 65536 | 17 | binder | 0 | 0 |' "${scratch}/sockets"
-assert_line '| PAIR | inproc | 65536 | 17 | connector | 0 | 0 |' "${scratch}/sockets"
-# The 12 distinct successful combinations each have two socket rows across both runs.
-diff -u <(printf '27\n') <(awk 'END { print NR }' "${scratch}/sockets")
+assert_line '| PAIR | inproc | 65536 | 1 | sender | 0 | 0 | 17 |' "${scratch}/sockets"
+assert_line '| PAIR | inproc | 65536 | 2 | receiver | 0 | 0 | 17 |' "${scratch}/sockets"
+assert_line '| DEALER_ROUTER_REQREP | wss | 65536 | 2 | sender | 0 | 0 | 17 |' "${scratch}/sockets"
+# Two roles over two runs for 14 successful cases, and four observed rows for unsupported runs.
+diff -u <(printf '60\n') <(awk '/^\| (PAIR|DEALER_ROUTER_REQREP) / { count++ } END { print count }' "${scratch}/sockets")
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS.
 diff -u <(printf '3000\n30000\n3000\n3000\n30000\n3000\n') "${PERF_TEST_SLEEPS}"
-diff -u "${PERF_TEST_SLEEPS}" <(sed -n 's/^    \[transport cooldown \([0-9]*\)ms\]$/\1/p' "${report}")
+diff -u "${PERF_TEST_SLEEPS}" <(sed -n 's/^    \[transport cooldown \([0-9]*\)ms\]$/\1/p' "${scratch}/stdout")
 
-PERF_SINGLE_BATCH=31 PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 \
+PERF_SINGLE_BATCH=31 PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 PERF_TEST_SNDHWM=7 \
   PERF_SINGLE_RCVTIMEO_MS=23 PERF_SINGLE_PUBSUB_RCVTIMEO_MS=37 \
   run_report env_override 0 --pattern PUBSUB --transports tcp --msg-sizes 64 --send-hwm 7
 assert_line 'PUBSUB,tcp,64,31,,,7' "${PERF_TEST_CASES}"
 assert_line '- batch: 31'
-assert_line '- rcvtimeo_ms: 23'
-assert_line '- pubsub_rcvtimeo_ms: 37'
+assert_line '- rcvtimeo_ms: 37'
+assert_line '- sndhwm: 7'
+assert_line '- diagnostic: manual socket overrides allowed' "${scratch}/sockets"
+assert_line '| PUBSUB | tcp | 64 | 1 | sender | 7 | 0 | 17 |' "${scratch}/sockets"
 
 PERF_SINGLE_BATCH=31 PERF_SINGLE_PUBSUB_RCVTIMEO_MS=37 \
   run_report cli_override 0 --pattern PUBSUB --transports wss,inproc --msg-sizes 64 --batch 11 --rcvtimeo 13
 assert_line 'PUBSUB,wss,64,31,11,13,' "${PERF_TEST_CASES}"
 assert_line '- batch: 11'
-assert_line '- pubsub_rcvtimeo_ms: 13'
+assert_line '- rcvtimeo_ms: 13'
 diff -u <(printf '30000\n') "${PERF_TEST_SLEEPS}"
-assert_line '    [transport cooldown 30000ms]'
+assert_line '    [transport cooldown 30000ms]' "${scratch}/stdout"
 
 PERF_TRANSPORT_TRANSITION_MS=40000 \
   run_report large_cooldown 0 --pattern PAIR --transports wss,inproc --msg-sizes 64
 diff -u <(printf '40000\n') "${PERF_TEST_SLEEPS}"
-assert_line '    [transport cooldown 40000ms]'
+assert_line '    [transport cooldown 40000ms]' "${scratch}/stdout"
 
 PERF_TRANSPORT_TRANSITION_MS=0 \
   run_report minimum_cooldown 0 --pattern PAIR --transports ws,inproc --msg-sizes 64
 diff -u <(printf '30000\n') "${PERF_TEST_SLEEPS}"
-assert_line '    [transport cooldown 30000ms]'
 
 PERF_TRANSPORT_TRANSITION_MS=0 \
   run_report no_cooldown 0 --pattern PAIR --transports tcp,inproc --msg-sizes 64
 diff -u /dev/null "${PERF_TEST_SLEEPS}"
-diff -u /dev/null <(sed -n '/^    \[transport cooldown /p' "${report}")
 
 PERF_TEST_FAIL=1 PERF_FAIL_FAST=1 run_report fail_fast 1 --pattern PAIR,DEALER_ROUTER_REQREP \
   --transports ws,inproc --msg-sizes 64,65536 --runs 2
-assert_line 'Failed PAIR ws 64B (run 1, exit 1) fixture_failure' "${scratch}/stderr"
+assert_line 'Failed PAIR ws 64B (run 1, exit 1) fixture_failure,"with detail"' "${scratch}/stderr"
+assert_line '- PAIR current ws 64B: fixture_failure,"with detail"'
+assert_line '- PAIR current inproc 65536B: fail_fast'
 assert_line '- status: partial'
-assert_line '- fail: 1'
-assert_line '- expected_result_lines: 80'
+assert_line '- expected_result_lines: 40'
 assert_line '- actual_result_lines: 0'
+assert_line '| PAIR | ws | 64 | 1 | sender | 0 | 0 | 17 |' "${scratch}/sockets"
 diff -u <(printf 'PAIR,ws,64,,,,\n') "${PERF_TEST_CASES}"
 diff -u /dev/null "${PERF_TEST_SLEEPS}"
+
+# Keep the SKIP case visible with its reason. The shared renderer only excludes UNSUPPORTED.
+PERF_TEST_SKIP=1 run_report skipped 1 --pattern PAIR --transports tcp --msg-sizes 64
+assert_line '- PAIR current tcp 64B: skip'
+
+PERF_TEST_MISSING_RECEIVER=1 run_report missing_role 2 --pattern PAIR --transports tcp --msg-sizes 64
+grep -Fq 'missing SOCKET_OPTIONS for PAIR,tcp,64, run 1, receiver' "${scratch}/stderr"
+
+PERF_TEST_SNDHWM=7 run_report invalid_hwm 2 --pattern PAIR --transports wss --msg-sizes 65536
+grep -Fq 'nonzero HWM' "${scratch}/stderr"

@@ -124,8 +124,10 @@ Both REQREP patterns accept only the payload sizes listed in
 `--batch N` takes priority over `PERF_SINGLE_BATCH`. Explicit batch or I/O
 thread settings and `--part-count 1` are diagnostic settings.
 
-The receive timeout bounds waits for the remaining messages of a one-way batch.
-The runner's case timeout bounds a stalled first receive or REQREP exchange.
+The receive timeout bounds batch finish after the active deadline, including
+request receives and reply completion in REQREP. Receives during the active
+window wait indefinitely. The runner's case timeout bounds a stalled case.
+Requests use Core's default 5,000 ms timeout.
 For PUBSUB, an explicit `--rcvtimeo N` takes priority over
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`, which takes priority over the general receive
 timeout. The `PERF_TRANSPORT_TRANSITION_MS` row in
@@ -141,8 +143,8 @@ The HWM and OS buffer diagnostic options (`--hwm`, `--send-hwm`, `--recv-hwm`,
 `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1`. A directional CLI setting takes
 priority over its directional environment setting, then the common fallback.
 The common HWM defaults to 0 and OS buffer overrides are unset by default.
-The report's `Socket Options` section shows both sockets' applied HWM values
-and the resolved batch size for each case.
+The shared renderer writes sender and receiver HWM values and the resolved
+batch size for each case and run in the report's `Socket Options` section.
 
 [single-batch-policy]: ../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창
 [single-timeout-policy]: ../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout

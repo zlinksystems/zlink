@@ -70,9 +70,10 @@ IO_THREADS="${PERF_IO_THREADS:-}"
 socket_args=()
 SNDTIMEO_MS="${PERF_SINGLE_SNDTIMEO_MS:-200}"
 RCVTIMEO_OPTION=""
+# Keep in sync with PerfSingleBatch.SINGLE_WARMUP_MS (§1.1.3).
+readonly SINGLE_WARMUP_MS=1000
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS.
 TRANSPORT_TRANSITION_MS="${PERF_TRANSPORT_TRANSITION_MS:-3000}"
-# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS.
 readonly SINGLE_WS_TO_INPROC_COOLDOWN_MS=30000
 
 usage() {
@@ -101,7 +102,7 @@ Options:
   --sndbuf SIZE          Debug-only send buffer override.
   --rcvbuf SIZE          Debug-only receive buffer override.
   --sndtimeo N           Send timeout ms.
-  --rcvtimeo N           Receive timeout for the remaining messages of a one-way batch (ms).
+  --rcvtimeo N           Receive timeout for batch finish after the active deadline (ms).
   --send-timeout-ms N    Alias of --sndtimeo.
   --recv-timeout-ms N    Alias of --rcvtimeo.
   --results-dir PATH     Results root override.
@@ -221,13 +222,11 @@ default_transports() {
   fi
 }
 
-filter_transports_for_pattern() {
-  local pattern="$1"
-  local transports_csv="$2"
-  python3 - "${pattern}" "${transports_csv}" <<'PY'
+filter_transports() {
+  python3 - "$1" <<'PY'
 import sys
 
-items = [item.strip() for item in sys.argv[2].split(",") if item.strip()]
+items = [item.strip() for item in sys.argv[1].split(",") if item.strip()]
 allowed = {"tcp", "tls", "ws", "wss", "inproc", "ipc"}
 print(",".join(item for item in items if item in allowed))
 PY
@@ -331,12 +330,10 @@ fi
 report="${report}.txt"
 
 tmp_metrics="$(mktemp)"
-tmp_failures="$(mktemp)"
+tmp_cases="$(mktemp)"
 tmp_socket_options="$(mktemp)"
 tmp_stderr="$(mktemp)"
-tmp_plan="$(mktemp)"
-tmp_cooldowns="$(mktemp)"
-trap 'rm -f "${tmp_metrics}" "${tmp_failures}" "${tmp_socket_options}" "${tmp_stderr}" "${tmp_plan}" "${tmp_cooldowns}"' EXIT
+trap 'rm -f "${tmp_metrics}" "${tmp_cases}" "${tmp_socket_options}" "${tmp_stderr}"' EXIT
 
 metrics_regex='^(throughput|bandwidth|latency|latency_p95|latency_p99)$'
 runner_cmd=("${RUNNER}")
@@ -357,43 +354,30 @@ if command -v timeout >/dev/null 2>&1; then
   runner_cmd=("timeout" "${TIMEOUT_SECONDS}s" "${runner_cmd[@]}")
 fi
 
-expected_result_lines=0
-actual_result_lines=0
-unsupported_count=0
-skip_count=0
-warmup_ms=""
+PATTERN="$(trim_csv "${PATTERN}" | tr '[:lower:]' '[:upper:]')"
+MSG_SIZES="$(trim_csv "${MSG_SIZES}")"
+TRANSPORTS="$(filter_transports "${TRANSPORTS:-$(default_transports)}")"
+IFS=',' read -r -a patterns <<< "${PATTERN}"
+IFS=',' read -r -a msg_sizes <<< "${MSG_SIZES}"
+IFS=',' read -r -a transports <<< "${TRANSPORTS}"
 
-record_failure() {
-  local pattern="$1"
-  local transport="$2"
-  local size="$3"
-  local run="$4"
-  local reason="$5"
-  printf '%s,%s,%s,%s,%s\n' \
-    "${pattern}" "${transport}" "${size}" "${run}" "${reason}" >> "${tmp_failures}"
-}
-
-IFS=',' read -r -a patterns <<< "$(trim_csv "${PATTERN}")"
-IFS=',' read -r -a msg_sizes <<< "$(trim_csv "${MSG_SIZES}")"
-
-# Record the planned cases and report order before running any of them.
+fail_fast="${PERF_FAIL_FAST:-0}"
+stopped=0
 for pattern in "${patterns[@]}"; do
-  current_transports="${TRANSPORTS:-$(default_transports)}"
-  current_transports="$(filter_transports_for_pattern "${pattern}" "${current_transports}")"
-  if [[ -z "${current_transports}" ]]; then
-    continue
-  fi
-  IFS=',' read -r -a transports <<< "${current_transports}"
-  printf '%s\t%s\n' "${pattern}" "${current_transports}" >> "${tmp_plan}"
-  expected_result_lines=$((expected_result_lines + ${#transports[@]} * ${#msg_sizes[@]} * RUNS * 5))
-done
-
-while IFS=$'\t' read -r pattern current_transports; do
-  IFS=',' read -r -a transports <<< "${current_transports}"
   for transport_index in "${!transports[@]}"; do
     transport="${transports[$transport_index]}"
-    echo "    Testing ${transport}:"
+    if (( ! stopped )); then
+      echo "    Testing ${transport}:"
+    fi
     for size in "${msg_sizes[@]}"; do
+      if (( stopped )); then
+        printf '%s,%s,%s,fail,fail_fast\n' "${pattern}" "${transport}" "${size}" >> "${tmp_cases}"
+        continue
+      fi
+
+      case_status=success
+      case_reason=""
+      case_metrics=""
       for ((run=1; run<=RUNS; run++)); do
         cmd=("${runner_cmd[@]}" "${pattern}" "${transport}" "${size}" \
           --duration "${DURATION}" --sndtimeo "${SNDTIMEO_MS}" \
@@ -409,29 +393,29 @@ while IFS=$'\t' read -r pattern current_transports; do
         fi
         status=0
         output="$("${cmd[@]}" </dev/null 2>"${tmp_stderr}")" || status=$?
-        grep '^SOCKET_OPTIONS,' "${tmp_stderr}" >> "${tmp_socket_options}" || true
-        if [[ -z "${warmup_ms}" ]]; then
-          warmup_ms="$(sed -n 's/^WARMUP_MS,\([0-9][0-9]*\)$/\1/p' "${tmp_stderr}")"
-        fi
-        grep -vE '^(SOCKET_OPTIONS|WARMUP_MS),' "${tmp_stderr}" >&2 || true
+        awk -v prefix="${pattern},${transport},${size},${run}" \
+          '/^SOCKET_OPTIONS(,|$)/ { print prefix "," $0 }' "${tmp_stderr}" >> "${tmp_socket_options}"
+        grep -vE '^SOCKET_OPTIONS(,|$)' "${tmp_stderr}" >&2 || true
         if (( RUNS > 1 )); then
           printf '      run %s/%s:\n' "${run}" "${RUNS}"
         fi
         if [[ "${status}" -eq 124 ]]; then
-          reason="timeout_after_${TIMEOUT_SECONDS}s"
+          case_reason="timeout_after_${TIMEOUT_SECONDS}s"
         elif [[ "${output}" == UNSUPPORTED,* ]]; then
-          unsupported_count=$((unsupported_count + 1))
+          case_status=unsupported
           continue
         elif [[ "${output}" == SKIP,* ]]; then
-          skip_count=$((skip_count + 1))
+          case_status=skip
+          case_reason=skip
           continue
         elif [[ "${status}" -ne 0 ]]; then
-          reason="$(failure_reason_from_output "${output}")"
+          case_reason="$(failure_reason_from_output "${output}")"
         else
           if metrics="$(awk -F',' -v pattern="${pattern}" -v transport="${transport}" \
             -v size="${size}" -v run="${run}" -v names="${metrics_regex}" '
-            $1 == "RESULT" && $2 == "current" && $3 == toupper(pattern) &&
-              $4 == tolower(transport) && $5 == size && $6 ~ names {
+            NF == 7 && $1 == "RESULT" && $2 == "current" && $3 == toupper(pattern) &&
+              $4 == tolower(transport) && $5 == size && $6 ~ names &&
+              $7 ~ /^-?[0-9]+(\.[0-9]+)?[[:space:]]*$/ {
                 if (seen[$6]++) duplicate = 1
                 metrics[++count] = pattern "," transport "," size "," run "," $6 "," $7
               }
@@ -439,21 +423,28 @@ while IFS=$'\t' read -r pattern current_transports; do
               if (duplicate || count != 5) exit 1
               for (i = 1; i <= count; i++) print metrics[i]
             }' <<< "${output}")"; then
-            printf '%s\n' "${metrics}" >> "${tmp_metrics}"
-            actual_result_lines=$((actual_result_lines + 5))
+            case_metrics+="${metrics}"$'\n'
             continue
           fi
-          reason="missing_required_result_lines"
+          case_reason="missing_required_result_lines"
         fi
-        record_failure "${pattern}" "${transport}" "${size}" "${run}" "${reason}"
+        case_status=fail
         printf 'Failed %s %s %sB (run %s, exit %s) %s\n' \
-          "${pattern}" "${transport}" "${size}" "${run}" "${status}" "${reason}" >&2
-        if [[ "${PERF_FAIL_FAST:-0}" == "1" ]]; then
-          break 4
+          "${pattern}" "${transport}" "${size}" "${run}" "${status}" "${case_reason}" >&2
+        if [[ "${fail_fast}" == "1" ]]; then
+          stopped=1
         fi
         break
       done
+      if [[ "${case_status}" == success ]]; then
+        printf '%s' "${case_metrics}" >> "${tmp_metrics}"
+      fi
+      printf '%s,%s,%s,%s,"%s"\n' "${pattern}" "${transport}" "${size}" "${case_status}" \
+        "${case_reason//\"/\"\"}" >> "${tmp_cases}"
     done
+    if (( stopped )); then
+      continue
+    fi
     echo "    Testing ${transport}: Done"
     if (( transport_index + 1 < ${#transports[@]} )); then
       cooldown_ms=$((10#${TRANSPORT_TRANSITION_MS}))
@@ -465,264 +456,37 @@ while IFS=$'\t' read -r pattern current_transports; do
       if (( cooldown_ms > 0 )); then
         printf '    [transport cooldown %sms]\n' "${cooldown_ms}"
         sleep_ms "${cooldown_ms}"
-        printf '%s\t%s\t%s\n' "${pattern}" "${transport_index}" "${cooldown_ms}" >> "${tmp_cooldowns}"
       fi
     fi
   done
-done < "${tmp_plan}"
+done
 
-expected_result_lines=$((expected_result_lines - (unsupported_count + skip_count) * 5))
-
-python_status=0
-commit_sha="$(git -C "${REPO_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-python3 - "${ROOT_DIR}/report_common.py" "${tmp_metrics}" "${tmp_failures}" "${tmp_socket_options}" "${tmp_plan}" "${tmp_cooldowns}" "${report}" "${MSG_SIZES}" \
-  "${RUNS}" "${DURATION}" "${TIMEOUT_SECONDS}" "${PIN_CPU}" "${expected_result_lines}" "${actual_result_lines}" \
-  "${unsupported_count}" "${skip_count}" "${IO_THREADS}" "${SNDTIMEO_MS}" "${RCVTIMEO_MS}" \
-  "${PUBSUB_RCVTIMEO_MS}" "${BATCH_OPTION}" "${OUTPUT_PATH}" \
-  "${PERF_FAIL_FAST:-0}" "${commit_sha}" "${ZLINK_CORE_SOURCE}" "${ZLINK_CORE_VERSION}" \
-  "${CORE_RUNTIME}" "${warmup_ms}" <<'PY' || python_status=$?
-import csv
-import math
-import os
-import sys
-from collections import defaultdict
-from pathlib import Path
-
-(
-    helper_path, metrics_path, failures_path, socket_options_path, plan_path, cooldowns_path,
-    report_path, msg_sizes_csv, runs, duration, timeout_seconds,
-    pin_cpu, expected_result_lines, actual_result_lines, unsupported_count,
-    skip_count, io_threads, sndtimeo_ms, rcvtimeo_ms, pubsub_rcvtimeo_ms, batch_option,
-    output_path, fail_fast, commit_sha, core_source, core_version, core_runtime, warmup_ms,
-) = sys.argv[1:]
-sys.path.insert(0, str(Path(helper_path).resolve().parent))
-from report_common import load_failures
-
-runs = int(runs)
-expected_result_lines = int(expected_result_lines)
-actual_result_lines = int(actual_result_lines)
-all_metrics = ["throughput", "bandwidth", "latency", "latency_p95", "latency_p99"]
-
-# Iteration plan (pattern -> ordered transports), preserving benchmark order.
-plan = []
-with open(plan_path, encoding="utf-8") as f:
-    for raw in f:
-        raw = raw.rstrip("\n")
-        if not raw or "\t" not in raw:
-            continue
-        pat, tr_csv = raw.split("\t", 1)
-        transports = [t.strip() for t in tr_csv.split(",") if t.strip()]
-        plan.append((pat, transports))
-
-with open(cooldowns_path, newline="", encoding="utf-8") as f:
-    cooldowns = {(pat, int(idx)): ms for pat, idx, ms in csv.reader(f, delimiter="\t")}
-
-rows = defaultdict(lambda: defaultdict(list))
-plan_sizes = []
-with open(metrics_path, newline="", encoding="utf-8") as f:
-    for pattern, transport, size, run, metric, value in csv.reader(f):
-        key = (pattern, transport, int(size))
-        if int(size) not in plan_sizes:
-            plan_sizes.append(int(size))
-        try:
-            rows[key][metric].append(float(value))
-        except ValueError:
-            rows[key][metric].append(math.nan)
-plan_sizes.sort()
-
-failures = load_failures(failures_path)
-
-with open(socket_options_path, newline="", encoding="utf-8") as f:
-    socket_options = dict.fromkeys(tuple(row[1:]) for row in csv.reader(f))
-
-
-def median(values):
-    usable = [v for v in values if not math.isnan(v)]
-    if not usable:
-        return math.nan
-    usable.sort()
-    mid = len(usable) // 2
-    if len(usable) % 2 == 1:
-        return usable[mid]
-    return (usable[mid - 1] + usable[mid]) / 2.0
-
-
-# Median-aggregate per combo (matches C statistics.median over runs).
-combo = {}
-for pattern, transports in plan:
-    for transport in transports:
-        for size in plan_sizes:
-            key = (pattern, transport, size)
-            mv = {m: median(rows[key].get(m, [])) for m in all_metrics}
-            if any(math.isnan(mv[m]) for m in all_metrics):
-                continue
-            combo[key] = mv
-
-lines = []
-
-
-def emit(line=""):
-    lines.append(line)
-
-
-# ---- C: format_throughput / format_bandwidth / format_latency_ms ----
-def fmt_tp(pattern, value):
-    unit = "Kops/s" if pattern.endswith("_REQREP") else "Kmsg/s"
-    return f"{value / 1e3:6.2f} {unit}"
-
-
-def fmt_bw(value):
-    return f"{value:8.2f} MB/s"
-
-
-def fmt_lat(value):
-    return f"{value:8.3f} ms"
-
-
-def table_header():
-    return (
-        "| Size     |       Throughput |    Bandwidth |  Lat.Mean(ms) |"
-        "   Lat.P95(ms) |   Lat.P99(ms) |"
-    )
-
-
-def table_separator():
-    return (
-        "|----------|------------------|--------------|--------------|--------------|"
-        "--------------|"
-    )
-
-
-def table_row(pattern, size, mv):
-    tp_s = fmt_tp(pattern, mv["throughput"])
-    bw_s = fmt_bw(mv["bandwidth"])
-    lat_s = fmt_lat(mv["latency"])
-    lat95_s = fmt_lat(mv["latency_p95"])
-    lat99_s = fmt_lat(mv["latency_p99"])
-    return (
-        f"| {f'{size}B':<8} | {tp_s:>16} | {bw_s:>12} | {lat_s:>12} | "
-        f"{lat95_s:>12} | {lat99_s:>12} |"
-    )
-
-
-def emit_options(label):
-    emit(f"## Effective Options ({label})")
-    emit("- lang: java")
-    emit("- suite: single")
-    emit(f"- runs: {runs}")
-    emit(f"- duration_seconds: {duration}")
-    emit(f"- warmup_ms: {warmup_ms or 'unavailable'}")
-    batch = batch_option or os.environ.get("PERF_SINGLE_BATCH") or "pattern- and size-based default"
-    emit(f"- batch: {batch}")
-    emit(f"- part_count: {os.environ['PERF_PART_COUNT']}")
-    emit(f"- timeout_seconds: {timeout_seconds}")
-    emit(f"- fail_fast: {fail_fast}")
-    emit(f"- pin_cpu: {pin_cpu}")
-    emit(f"- io_threads: {io_threads or '1'}")
-    emit(f"- io_threads_diagnostic: {'yes' if io_threads else 'no'}")
-    emit(f"- sndtimeo_ms: {sndtimeo_ms}")
-    emit(f"- rcvtimeo_ms: {rcvtimeo_ms}")
-    emit(f"- pubsub_rcvtimeo_ms: {pubsub_rcvtimeo_ms}")
-    all_tr = sorted({t for _, trs in plan for t in trs})
-    emit(f"- patterns: {','.join(p for p, _ in plan)}")
-    emit(f"- transports: {','.join(all_tr) if all_tr else 'none'}")
-    emit(f"- msg_sizes: {msg_sizes_csv}")
-
-
-PATTERN_SEPARATOR = "=" * 79
-
-# Leading blank line then start options (matches C print("\n## Effective ...")).
-emit("")
-emit(f"META,commit,{commit_sha}")
-emit(f"META,core_source,{core_source}")
-emit(f"META,core_version,{core_version}")
-emit(f"META,core_runtime,{core_runtime}")
-emit("")
-emit_options("start")
-
-first_pattern = True
-for pattern, transports in plan:
-    if not first_pattern:
-        emit("")
-        emit(PATTERN_SEPARATOR)
-        emit("")
-    first_pattern = False
-    direction = "request/reply" if pattern.endswith("_REQREP") else "one-way"
-    emit(f"## PATTERN: {pattern} ({direction})")
-    emit(f"  > Benchmarking current for {pattern}...")
-    for t_idx, transport in enumerate(transports):
-        emit(f"    Testing {transport}:")
-        emit(f"      {table_header()}")
-        emit(f"      {table_separator()}")
-        for size in plan_sizes:
-            mv = combo.get((pattern, transport, size))
-            if mv is None:
-                continue
-            emit(f"      {table_row(pattern, size, mv)}")
-        emit(f"    Testing {transport}: Done")
-        cooldown_ms = cooldowns.get((pattern, t_idx))
-        if cooldown_ms:
-            emit(f"    [transport cooldown {cooldown_ms}ms]")
-
-all_failures = []
-for f_pattern, f_transport, f_size, f_run, f_reason in failures:
-    all_failures.append((f_pattern, f_transport, f_size, f_reason))
-if all_failures:
-    emit("")
-    emit("## Failures")
-    for f_pattern, f_transport, f_size, f_reason in all_failures:
-        emit(f"- {f_pattern} current {f_transport} {f_size}B: {f_reason}")
-
-emit("")
-emit("## Socket Options")
-emit("| Pattern | Transport | Size(B) | Batch | Socket | SNDHWM | RCVHWM |")
-emit("|---------|-----------|---------|-------|--------|--------|--------|")
-for row in socket_options:
-    emit("| " + " | ".join(row) + " |")
-
-emit("")
-emit_options("result")
-
-has_results = bool(combo)
-if has_results:
-    emit("")
-    emit("## Result Data")
-    for key in sorted(combo.keys()):
-        p, tr, sz = key
-        mv = combo[key]
-        for metric in all_metrics:
-            precision = 6 if metric.startswith("latency") else 3
-            emit(f"RESULT,current,{p},{tr},{sz},{metric},{mv[metric]:.{precision}f}")
-
-status = "complete" if expected_result_lines == actual_result_lines else "partial"
-success_count = actual_result_lines // len(all_metrics)
-fail_count = len(failures)
-emit("")
-emit("## Completion")
-emit(f"- success: {success_count}")
-emit(f"- unsupported: {unsupported_count}")
-emit(f"- skip: {skip_count}")
-emit(f"- fail: {fail_count}")
-emit(f"- status: {status}")
-emit(f"- expected_result_lines: {expected_result_lines}")
-emit(f"- actual_result_lines: {actual_result_lines}")
-emit("")
-emit(f"Saved result file: {Path(report_path).resolve()} (status={status})")
-
-text = "\n".join(lines) + "\n"
-with open(report_path, "w", encoding="utf-8") as fh:
-    fh.write(text)
-if output_path:
-    with open(output_path, "a", encoding="utf-8") as fh:
-        fh.write(text)
-sys.stdout.write(text)
-sys.exit(0 if status == "complete" else 1)
-PY
-
-prune_reports "${RESULTS_ROOT}/single/report"
-if [[ -n "${OUTPUT_PATH}" ]]; then
-  echo "saved report: ${report}" | tee -a "${OUTPUT_PATH}"
-else
-  echo "saved report: ${report}"
+report_rcvtimeo_ms="${RCVTIMEO_MS}"
+if [[ "${PATTERN}" == PUBSUB ]]; then
+  report_rcvtimeo_ms="${PUBSUB_RCVTIMEO_MS}"
 fi
-exit "${python_status}"
+report_args=(
+  --metrics "${tmp_metrics}" --cases "${tmp_cases}" --socket-options "${tmp_socket_options}"
+  --report "${report}" --lang java --patterns "${PATTERN}" --transports "${TRANSPORTS}"
+  --msg-sizes "${MSG_SIZES}" --runs "${RUNS}" --duration "${DURATION}"
+  --sndtimeo-ms "${SNDTIMEO_MS}" --rcvtimeo-ms "${report_rcvtimeo_ms}" --warmup-ms "${SINGLE_WARMUP_MS}"
+  --output "${OUTPUT_PATH}" --results-tag "${RESULTS_TAG}" --fail-fast "${fail_fast}"
+  --pin-cpu "${PIN_CPU}" --io-threads "${IO_THREADS}" --batch "${BATCH_OPTION:-${PERF_SINGLE_BATCH:-}}"
+  "--hwm=${PERF_SINGLE_HWM:-}" "--send-hwm=${PERF_SINGLE_SNDHWM:-}" "--recv-hwm=${PERF_SINGLE_RCVHWM:-}"
+  "--sndbuf=${PERF_SINGLE_SNDBUF:-}" "--rcvbuf=${PERF_SINGLE_RCVBUF:-}"
+)
+for ((i=0; i<${#socket_args[@]}; i+=2)); do
+  report_args+=("${socket_args[i]}=${socket_args[i+1]}")
+done
+if [[ "${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}" == "1" ]]; then
+  report_args+=(--allow-manual-socket-overrides)
+fi
+
+report_status=0
+PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}" PERF_CORE_VERSION="${ZLINK_CORE_VERSION}" \
+  PERF_CORE_RUNTIME="${CORE_RUNTIME}" \
+  python3 "${REPO_DIR}/bindings/python/perf/perf_report.py" render-single "${report_args[@]}" || report_status=$?
+if (( report_status <= 1 )); then
+  prune_reports "${RESULTS_ROOT}/single/report"
+fi
+exit "${report_status}"

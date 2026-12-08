@@ -23,7 +23,7 @@ final class PerfPubSub {
              var received = new TopicMessage()) {
             publisher.options().noDrop(!"0".equals(System.getenv("PERF_SINGLE_PUBSUB_XPUB_NODROP")));
             subscriber.setSubscription("");
-            batch.connect(publisher, subscriber, publisher::bind, subscriber::connect);
+            batch.connect(publisher, subscriber, publisher::bind, subscriber::connect, true);
             settleAfterReady();
             return batch.runOneWay(subscriber, payload -> {
                 var publish = publisher.publish(TOPIC).message(payload);
