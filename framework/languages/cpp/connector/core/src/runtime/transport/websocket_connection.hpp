@@ -17,6 +17,7 @@ namespace zlink::stream_connector::detail
 struct websocket_endpoint_parts_t
 {
     std::string host;
+    std::string authority;
     std::string port;
     std::string target;
 };

@@ -4668,6 +4668,11 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "connector-unit;connector-contract;stream;liveness"
     contract)
   add_zlink_connector_test(
+    test_cpp_stream_connector_websocket_endpoint
+    tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_websocket_endpoint.cpp
+    "connector-unit;connector-transport"
+    unit)
+  add_zlink_connector_test(
     test_cpp_stream_connector
     tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_main.cpp
     "connector-unit;connector-integration;connector-e2e;connector-contract;connector-protocol;connector-transport;connector-typed;connector-coroutine;connector-dispatch;connector-timeout"
