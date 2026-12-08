@@ -154,14 +154,14 @@ int verify_metadata_compression_and_framing ()
         if (zlink::stream_connector::detail::frame_codec_t::encode_prefix (
               static_cast<std::size_t> (std::numeric_limits<std::uint16_t>::max ()) + 1, 0)
                 .error_code ()
-            != zlink::stream_connector::error_code_t::frame_too_large) {
+            != zlink::stream_connector::error_code_t::validation_failed) {
             return fail (73);
         }
         if constexpr (sizeof (std::size_t) > sizeof (std::uint32_t)) {
             if (zlink::stream_connector::detail::frame_codec_t::encode_prefix (
                   0, static_cast<std::size_t> (std::numeric_limits<std::uint32_t>::max ()) + 1)
                     .error_code ()
-                != zlink::stream_connector::error_code_t::frame_too_large) {
+                != zlink::stream_connector::error_code_t::validation_failed) {
                 return fail (73);
             }
         }

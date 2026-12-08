@@ -28,11 +28,11 @@ result_t<std::vector<std::uint8_t>> frame_codec_t::encode_prefix (std::size_t he
                                                                   std::size_t payload_size)
 {
     if (header_size > std::numeric_limits<std::uint16_t>::max ()) {
-        return result_t<std::vector<std::uint8_t>>::failure (error_code_t::frame_too_large,
+        return result_t<std::vector<std::uint8_t>>::failure (error_code_t::validation_failed,
                                                              "Header exceeds u16 header_size.");
     }
     if (payload_size > std::numeric_limits<std::uint32_t>::max ()) {
-        return result_t<std::vector<std::uint8_t>>::failure (error_code_t::frame_too_large,
+        return result_t<std::vector<std::uint8_t>>::failure (error_code_t::validation_failed,
                                                              "Payload exceeds u32 payload_size.");
     }
     std::vector<std::uint8_t> prefix;
