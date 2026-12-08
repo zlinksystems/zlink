@@ -143,6 +143,40 @@ test('checking an empty routed part with size selects managed storage on refill'
   }
 });
 
+test('managed receive storage follows the live Buffer pool threshold', () => {
+  const { canShareNativeMessage } = require('../../dist/zlink/contracts/messaging/message');
+  const context = zlink.createContext();
+  const router = zlink.createRouterSocket(context);
+  const dealer = zlink.createDealerSocket(context);
+  const received = new zlink.Received();
+  const savedPoolSize = Buffer.poolSize;
+  const receiveOne = (payload: Buffer) => {
+    dealer.send().message(payload).message('').submit_sync();
+    assert.equal(router.recv(received), true);
+    const shared = canShareNativeMessage(received.parts[0]);
+    assert.deepEqual(received.parts[0].data(), payload);
+    assert.equal(received.parts[1].size(), 0);
+    return shared;
+  };
+  try {
+    router.bind('inproc://multipart-pool-threshold');
+    dealer.connect('inproc://multipart-pool-threshold');
+    const payload = Buffer.alloc(40, 0x33);
+    // The first receive is unread and native; it selects managed storage next.
+    assert.equal(receiveOne(payload), true);
+    assert.equal(receiveOne(payload), false);
+    // 40 B is at or above the pooled limit (poolSize >>> 1 = 32 B): stay native.
+    Buffer.poolSize = 64;
+    assert.equal(receiveOne(payload), true);
+    assert.equal(receiveOne(payload), true);
+    Buffer.poolSize = savedPoolSize;
+    assert.equal(receiveOne(payload), false);
+  } finally {
+    Buffer.poolSize = savedPoolSize;
+    received.close(); dealer.close(); router.close(); context.close();
+  }
+});
+
 for (const payloadSize of [512, 65536]) test(`routed relay keeps size-checked and unread nonempty parts native (${payloadSize} B)`, () => {
   const { canShareNativeMessage } = require('../../dist/zlink/contracts/messaging/message');
   const context = zlink.createContext();

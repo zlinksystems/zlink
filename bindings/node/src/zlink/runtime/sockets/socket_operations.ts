@@ -220,21 +220,26 @@ export class RoutedMessageSocket extends ConnectableSocket {
    * Receives into caller-provided storage. See {@link MessageSocket.recv}.
    */
   recv(result: Received, flags: RecvFlags = RecvFlags.None): boolean {
-    const preferManagedParts = routedReceivedPrefersManagedBuffer(result);
+    // Zero keeps parts native. Otherwise eager copies stay below the size
+    // where Buffer.allocUnsafe stops using Node's pool; read it live because
+    // applications may change Buffer.poolSize.
+    const managedPartLimit = routedReceivedPrefersManagedBuffer(result)
+      ? Buffer.poolSize >>> 1
+      : 0;
     const routingIdStorage = routedReceivedRoutingBytes(result);
     let raw;
     try {
       raw = ((flags | 0) & (RecvFlags.DontWait | 0))
         ? native.routerRecvMessageNoWait(
             this.receiveHandle(),
-            preferManagedParts,
+            managedPartLimit,
             routingIdStorage,
             Buffer.allocUnsafe
           )
         : native.routerRecvMessage(
             this.receiveHandle(),
             flags | 0,
-            preferManagedParts,
+            managedPartLimit,
             routingIdStorage,
             Buffer.allocUnsafe
           );

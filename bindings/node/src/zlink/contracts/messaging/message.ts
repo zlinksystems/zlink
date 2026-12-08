@@ -189,6 +189,7 @@ export class Message {
     }
     if (this._nativeMessage !== undefined) {
       if (this._nativeReadOnly) {
+        // The cached value is also the read signal for empty parts.
         return this._nativeReceiveSize ??=
           requireMessageNativeOperations().size(this._nativeMessage);
       }
@@ -383,7 +384,14 @@ export function canShareNativeMessage(message: Message): boolean {
   return state._nativeMessage !== undefined;
 }
 
-/** @internal True when a managed receive would avoid a later payload read. */
+/**
+ * @internal True when the caller has finished with this received part, so a
+ * managed receive would avoid a later native read. Payload access through
+ * data() counts. size() counts only when it returned zero: an empty part has
+ * nothing left to expose, for any caller. A nonempty part that was only sized,
+ * or never touched, stays eligible for native forwarding. The rule is
+ * conservative: a caller that skips a part only misses the eager copy.
+ */
 export function hasReadReceivePart(message: Message): boolean {
   const state = message as unknown as MutableMessageState;
   return state._nativeReadOnly

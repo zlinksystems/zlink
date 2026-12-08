@@ -500,17 +500,32 @@ napi_value create_router_recv_message_value (napi_env env,
                                              zlink_msg_t *parts,
                                              size_t part_count,
                                              napi_value allocator,
-                                             bool prefer_managed_parts,
+                                             uint32_t managed_part_limit,
                                              napi_value routing_id_storage)
 {
-    // Buffer.allocUnsafe uses Node's default small-buffer pool below 4 KiB.
-    // Keep larger parts movable instead of allocating and copying eagerly.
-    const size_t managed_part_limit = 4096;
-    const bool use_managed_parts = prefer_managed_parts
-      && std::none_of (parts, parts + part_count, [] (const zlink_msg_t &part) {
+    // managed_part_limit is the caller's runtime Buffer pool threshold, and
+    // zero keeps every part native. A part at or above the threshold would not
+    // come from Node's small-buffer pool, so an eager copy gains nothing.
+    const bool prefers_managed = managed_part_limit != 0;
+    const bool use_managed_parts = prefers_managed
+      && std::none_of (parts, parts + part_count, [managed_part_limit] (const zlink_msg_t &part) {
           return zlink_msg_size (&part) >= managed_part_limit;
       });
     napi_value obj;
+    if (prefers_managed && !use_managed_parts && part_count > 1) {
+        // A reader that asked for managed storage but holds a large part keeps
+        // the unchanged multipart receive shape.
+        obj = create_recv_message_value (
+          env, routing_id, parts, part_count, allocator, routing_id_storage);
+        if (!obj)
+            return NULL;
+        if (reply_token != 0) {
+            napi_value value;
+            napi_create_bigint_uint64 (env, reply_token, &value);
+            napi_set_named_property (env, obj, "replyToken", value);
+        }
+        return obj;
+    }
     if (use_managed_parts) {
         // Terminal readers own JS Buffers for the whole record. Materialize
         // every part before returning so payload access and close stay on the
@@ -555,7 +570,7 @@ int router_recv_message_value (napi_env env,
                                void *router,
                                int32_t flags,
                                napi_value allocator,
-                               bool prefer_managed_parts,
+                               uint32_t managed_part_limit,
                                napi_value routing_id_storage,
                                napi_value *out)
 {
@@ -576,7 +591,7 @@ int router_recv_message_value (napi_env env,
     copy_routing_id (&peer_rid, peer_rid_ptr);
     *out = create_router_recv_message_value (
       env, peer_rid, reply_token, parts.data (), parts.size (),
-      allocator, prefer_managed_parts, routing_id_storage);
+      allocator, managed_part_limit, routing_id_storage);
     parts.close ();
     if (!*out)
         return ZLINK_RECV_INTERNAL_ERROR;
@@ -3312,14 +3327,14 @@ napi_value router_recv_message (napi_env env, napi_callback_info info)
     int32_t flags = 0;
     if (argc >= 2)
         napi_get_value_int32 (env, argv[1], &flags);
-    bool prefer_managed_parts = false;
+    uint32_t managed_part_limit = 0;
     if (argc >= 3)
-        napi_get_value_bool (env, argv[2], &prefer_managed_parts);
+        napi_get_value_uint32 (env, argv[2], &managed_part_limit);
     napi_value routing_id_storage = argc >= 4 ? argv[3] : NULL;
 
     napi_value out = NULL;
     const int rc = router_recv_message_value (
-      env, router, flags, argv[4], prefer_managed_parts, routing_id_storage, &out);
+      env, router, flags, argv[4], managed_part_limit, routing_id_storage, &out);
     if (rc != ZLINK_RECV_OK)
         return throw_result_error (env, "routerRecvMessage failed", rc);
     return out;
@@ -3332,14 +3347,14 @@ napi_value router_try_recv_message (napi_env env, napi_callback_info info)
     napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
     void *router = NULL;
     napi_get_value_external (env, argv[0], &router);
-    bool prefer_managed_parts = false;
+    uint32_t managed_part_limit = 0;
     if (argc >= 2)
-        napi_get_value_bool (env, argv[1], &prefer_managed_parts);
+        napi_get_value_uint32 (env, argv[1], &managed_part_limit);
     napi_value routing_id_storage = argc >= 3 ? argv[2] : NULL;
 
     napi_value out = NULL;
     const int rc = router_recv_message_value (
-      env, router, ZLINK_RECV_FLAGS_DONTWAIT, argv[3], prefer_managed_parts,
+      env, router, ZLINK_RECV_FLAGS_DONTWAIT, argv[3], managed_part_limit,
       routing_id_storage, &out);
     if (rc != ZLINK_RECV_OK) {
         if (rc == ZLINK_RECV_NO_DATA) {
