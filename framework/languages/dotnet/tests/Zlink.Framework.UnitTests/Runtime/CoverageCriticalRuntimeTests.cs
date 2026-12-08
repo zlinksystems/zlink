@@ -17,12 +17,15 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed class CoverageCriticalRuntimeTests
 {
     [Fact]
-    public void StreamProtocolLz4DecompressRejectsDecodedPayloadAboveDefaultLimit()
+    public void StreamProtocolLz4DecompressedSizeIsJudgedAgainstMaxMessageSize()
     {
+        var codec = ZLinkStreamProtocolDefaults.CreateLz4CompressionCodec();
         var compressed = LZ4Pickler.Pickle(new byte[64 * 1024 + 1]);
 
-        Assert.Throws<InvalidOperationException>(() =>
-            ZLinkLz4StreamCompressionCodec.DecompressPayload(compressed, 64 * 1024)
+        ZLinkStreamProtocolDefaults.EnsureDecompressedWithinLimit(codec, compressed, 64 * 1024 + 1);
+        ZLinkStreamProtocolDefaults.EnsureDecompressedWithinLimit(codec, compressed, 0);
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkStreamProtocolDefaults.EnsureDecompressedWithinLimit(codec, compressed, 64 * 1024)
         );
     }
 
