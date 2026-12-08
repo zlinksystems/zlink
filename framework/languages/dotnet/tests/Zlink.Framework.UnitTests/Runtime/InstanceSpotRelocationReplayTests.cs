@@ -20,9 +20,13 @@ public sealed partial class EntrySpotActorDispatchTests
     );
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task InstanceSpotRelocationReplaysSavedWorkAndBoundaryRelay(bool relay)
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(true, 1)]
+    public async Task InstanceSpotRelocationReplaysSavedWorkAndBoundaryRelay(
+        bool relay,
+        int replayedPrefixCount
+    )
     {
         var node = new JoinedActivationNode();
         var (runtime, _) = await CreateStartedRuntimeAsync(
@@ -63,13 +67,15 @@ public sealed partial class EntrySpotActorDispatchTests
                             new(new(1), new Wire.RelocationApplicationStateCase0(Wire.Bool8.False)),
                         ]),
                         new(
-                            relay
-                                ? []
-                                :
+                            !relay
+                                ?
                                 [
                                     new(new(1), new(1), RelocatedRoomRecord(false)),
                                     new(new(1), new(2), RelocatedRoomRecord(true)),
                                 ]
+                            : replayedPrefixCount > 0
+                                ? [new(new(1), new(5), RelocatedRoomRecord(false))]
+                            : []
                         ),
                         new([]),
                         new([]),
@@ -132,7 +138,8 @@ public sealed partial class EntrySpotActorDispatchTests
                             )
                         ),
                     };
-                    foreach (var record in new[] { data, request })
+                    var batch = new[] { data, request };
+                    foreach (var record in batch.Take(replayedPrefixCount).Concat(batch))
                     {
                         Assert.True(
                             ZLinkServiceWireCodec.TryDecodeRelocationData(
@@ -157,6 +164,13 @@ public sealed partial class EntrySpotActorDispatchTests
                             ])
                         )
                     );
+                    var held = stage.SnapshotHeldRecords();
+                    Assert.Equal(
+                        replayedPrefixCount > 0 ? new[] { 6UL, 7UL } : new[] { 1UL, 2UL },
+                        held.Select(static job => job.AcceptedSequence)
+                    );
+                    Assert.Equal(data.FrozenRecord.Encoded.ToArray(), held[0].Payload.ToArray());
+                    Assert.Equal(request.FrozenRecord.Encoded.ToArray(), held[1].Payload.ToArray());
                 }
                 var spot = Assert.IsType<RelocatedRoomSpot>(activation.Spot);
                 Assert.Empty(spot.Deliveries);
@@ -211,7 +225,12 @@ public sealed partial class EntrySpotActorDispatchTests
                     )
                 );
                 await Task.WhenAll(deliveries).WaitAsync(TimeSpan.FromSeconds(30), ct);
-                Assert.Equal(new[] { "send", "request" }, spot.Deliveries);
+                Assert.Equal(
+                    replayedPrefixCount > 0
+                        ? new[] { "send", "send", "request" }
+                        : new[] { "send", "request" },
+                    spot.Deliveries
+                );
                 Assert.Equal(new[] { 41UL }, replies);
             }
             finally
