@@ -190,13 +190,14 @@ set_target_properties(zlink::libzlink PROPERTIES
   IMPORTED_LOCATION_RELWITHDEBINFO "\${_IMPORT_PREFIX}/${runtime_path}"
 )
 CMAKE
-PERF_SINGLE_BATCH=31 PERF_SINGLE_PUBSUB_RCVTIMEO_MS=37 PERF_SINGLE_TIMEOUT_SECONDS=4 \
+PERF_CORE_RUNTIME=unused-runtime PERF_SINGLE_BATCH=31 PERF_SINGLE_PUBSUB_RCVTIMEO_MS=37 PERF_SINGLE_TIMEOUT_SECONDS=4 \
   run_report cli_override 0 --pattern PUBSUB --transports wss,inproc --msg-sizes 64 --batch 11 --rcvtimeo 13
 assert_line 'PUBSUB,wss,64,31,11,13,' "${PERF_TEST_CASES}"
 assert_line '- batch: 11'
 assert_line '- rcvtimeo_ms: 13'
 assert_line '- pubsub_rcvtimeo_ms: 13'
 assert_line '- timeout_seconds: 4'
+assert_line "META,core_runtime,${prefix}/${runtime_path}"
 assert_line 'META,core_revision,abc123'
 assert_line 'META,build,RelWithDebInfo'
 diff -u <(printf '4s\n4s\n') "${PERF_TEST_TIMEOUTS}"
@@ -276,13 +277,15 @@ diff -u /dev/null "${PERF_TEST_SLEEPS}"
 PERF_TEST_SKIP=1 run_report skipped 1 --pattern PAIR --transports tcp --msg-sizes 64
 assert_line '      | 64B | SKIP | SKIP | SKIP | SKIP | SKIP |'
 assert_line '- expected_result_lines: 0'
-assert_line 'No single benchmark cases produced valid RESULT metrics.' "${scratch}/stderr"
+assert_line '- status: partial'
+assert_line '- reason: no measured case'
 
 PERF_TEST_PLATFORM=windows run_report windows_ipc 1 --pattern PAIR --transports ipc --msg-sizes 64
 assert_line '      SKIP PAIR ipc 64B (Windows IPC)' "${scratch}/stdout"
 assert_line '      | 64B | SKIP | SKIP | SKIP | SKIP | SKIP |'
 assert_line '- expected_result_lines: 0'
-assert_line 'No single benchmark cases produced valid RESULT metrics.' "${scratch}/stderr"
+assert_line '- status: partial'
+assert_line '- reason: no measured case'
 diff -u /dev/null "${PERF_TEST_CASES}"
 
 PERF_TEST_PLATFORM=windows PERF_TRANSPORT_TRANSITION_MS=0 \
@@ -291,7 +294,8 @@ assert_line '      | 64B | SKIP | SKIP | SKIP | SKIP | SKIP |'
 assert_line '- actual_result_lines: 5'
 
 run_report unsupported_only 1 --pattern PAIR --transports wss --msg-sizes 65536
-assert_line 'No single benchmark cases produced valid RESULT metrics.' "${scratch}/stderr"
+assert_line '- status: partial'
+assert_line '- reason: no measured case'
 assert_line '- actual_result_lines: 0'
 
 PERF_TEST_MISSING_RECEIVER=1 run_report missing_role 1 --pattern PAIR --transports tcp --msg-sizes 64

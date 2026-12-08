@@ -495,13 +495,8 @@ fi
 
 report_status=0
 PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}" PERF_CORE_VERSION="${ZLINK_CORE_VERSION}" \
-  PERF_CORE_RUNTIME="${CORE_RUNTIME}" \
   python3 "${REPO_DIR}/bindings/python/perf/perf_report.py" render-single "${report_args[@]}" || report_status=$?
 if (( report_status <= 1 )); then
   prune_reports "${RESULTS_ROOT}/single/report"
-fi
-if (( report_status == 0 )) && [[ ! -s "${tmp_metrics}" ]]; then
-  echo "No single benchmark cases produced valid RESULT metrics." >&2
-  exit 1
 fi
 exit "${report_status}"
