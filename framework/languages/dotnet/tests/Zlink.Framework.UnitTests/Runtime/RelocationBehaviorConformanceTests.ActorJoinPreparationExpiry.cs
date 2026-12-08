@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
@@ -59,12 +60,16 @@ public sealed partial class RelocationBehaviorConformanceTests
         bool holdAdmissionLane = false
     )
     {
-        using var flowListener = Environment.GetEnvironmentVariable(
+        var actorId = $"preparation-expiry-{Guid.NewGuid():N}";
+        var flowPath = Environment.GetEnvironmentVariable(
             RelocationBehaviorHost.FlowPathEnvironmentVariable
-        )
-            is { } flowPath
-            ? new TestHostMessageFlowListener(flowPath)
-            : null;
+        );
+        if (deferExpiryTimers && flowPath is null)
+            flowPath = Path.Combine(
+                Common.FrameworkTestEnvironment.CreateTestLogDirectory("late-prepare"),
+                $"{actorId}.flow"
+            );
+        using var flowListener = flowPath is null ? null : new TestHostMessageFlowListener(flowPath);
         var clock = new ControllableTimeProvider();
         var releaseCapture = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
@@ -72,7 +77,6 @@ public sealed partial class RelocationBehaviorConformanceTests
         var releaseRestore = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        var actorId = $"preparation-expiry-{Guid.NewGuid():N}";
         var trace = new RelocationBehaviorTrace
         {
             ActorId = actorId,
@@ -129,6 +133,10 @@ public sealed partial class RelocationBehaviorConformanceTests
             locationTimeProvider: TimeProvider.System
         );
         trace.TargetNodeRid = target.LocalNodeRid;
+        if (deferExpiryTimers)
+            target.Runtime.Registration.DispatchOptions.Diagnostics.SetLevel(
+                ZLinkDiagnosticsLevel.Detailed
+            );
         var preparationTimeout = target.Runtime.Registration.DefaultRequestTimeout;
         if (!expireBeforeRestore)
             trace.BeforeTargetAdmissionReply = () =>
@@ -254,6 +262,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                 // PREPARE has submitted its claim, but the lane cannot execute it yet.
                 await WaitUntilAsync(() => admissionLane.QueuedWorkCount == 1);
                 clock.AdvanceMonotonic(preparationTimeout);
+                // Expiry is queued behind PREPARE while both turns are still held.
+                await WaitUntilAsync(() => admissionLane.QueuedWorkCount >= 2);
                 releaseAdmissionLane.SetResult();
                 await heldAdmissionLane;
             }
@@ -277,6 +287,17 @@ public sealed partial class RelocationBehaviorConformanceTests
                 Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failed.Kind);
                 Assert.DoesNotContain("targetStateRestoring", trace.Events);
                 Assert.False(trace.HasTargetAuthorityMutation);
+                if (deferExpiryTimers)
+                {
+                    Assert.NotNull(flowListener);
+                    await WaitUntilAsync(() =>
+                        flowListener.HasRelocationDetail(actorId, "target_prepare_failed")
+                    );
+                    Assert.False(
+                        flowListener.HasRelocationDetail(actorId, "chunks_assembled"),
+                        "An expired PREPARE must be rejected before assembling its payload."
+                    );
+                }
             }
             else
             {
