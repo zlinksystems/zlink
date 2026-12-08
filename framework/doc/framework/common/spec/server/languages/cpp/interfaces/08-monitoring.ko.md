@@ -221,7 +221,8 @@ struct mesh_node_snapshot_t {
 
 class route_mesh_runtime_t {
 public:
-    virtual mesh_node_snapshot_t snapshot(std::string mesh_name) const = 0;
+    virtual std::shared_ptr<const mesh_node_snapshot_t> snapshot(
+      std::string mesh_name) const = 0;
     virtual std::unique_ptr<mesh_runtime_observation_t> observe(
       std::string mesh_name,
       std::size_t capacity,
@@ -230,6 +231,11 @@ public:
     virtual bool is_ready(std::string mesh_name) const = 0;
 };
 ```
+
+`snapshot(...)`은 성공하면 게시 status의 수명을 공유하는, 비어 있지 않은
+`std::shared_ptr<const mesh_node_snapshot_t>`를 반환한다. 호출자가 포인터를 보유하는 동안
+그 status는 이후 게시와 runtime 종료 뒤에도 유지된다. 빈 이름과 등록되지 않은 mesh 이름의
+오류 동작은 바뀌지 않는다.
 
 `observe(...)`는 `observed_status_t<TStatus>`를 전달한다. `status`는 `TStatus`,
 `loss`는 `observation_loss_t`이며 두 유실 counter의 타입은 `std::uint64_t`다.
