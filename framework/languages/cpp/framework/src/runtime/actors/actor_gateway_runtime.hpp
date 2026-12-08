@@ -183,14 +183,7 @@ class session_actor_binding_context_t
                                                                       std::uint64_t)>
       disconnect_snapshot;
     std::function<task_t<void> (runtime::stateful::stream_binding_t)> disconnect_cleanup;
-    struct udp_slot_t
-    {
-        std::uint16_t generation = 0;
-        bool reserved = false;
-    };
-
     std::uint32_t next_actor_slot = 1;
-    std::map<std::uint16_t, udp_slot_t> udp_slots;
 };
 
 class session_actor_manager_access_t

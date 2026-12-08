@@ -7,6 +7,7 @@
 #include <zlink/framework/contracts/configuration/framework_options.hpp>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace
@@ -118,6 +119,49 @@ void generation_dispatch ()
     std::cout << "PASS generation control, send generation and stale drops\n";
 }
 
+void slots_are_not_reused ()
+{
+    auto builder = zlink::framework::test::runtime_failure_builder ();
+    builder.stream ("udp").bind ("udp://127.0.0.1:44555");
+    auto runtime = stream_runtime_t::from (builder);
+    actor_gateway_runtime_t gateway;
+    const auto actor = actor_ref_access_t::make (
+      node_rid_t::from_string ("node"), "player", "udp-slot-actor", 1);
+    auto stream = runtime.open_session ("udp");
+    auto manager = gateway.manager ();
+    session_actor_manager_access_t::attach (manager, stream);
+    std::vector<std::uint8_t> generation_control;
+    const auto attach_writer = [&] (stream_t &session) {
+        runtime.attach_udp_transport (session, {});
+        runtime.attach_transport_writer (
+          session, [&] (const stream_header_t &header, const zlink::message_t &payload) {
+              if (header.packet_name () == "$zlink.actor.generation")
+                  generation_control = payload.to_bytes ();
+              return task_t<void> (result_t<void>::success ());
+          });
+    };
+    attach_writer (stream);
+    for (unsigned slot = 1; slot <= std::numeric_limits<std::uint16_t>::max (); ++slot) {
+        manager.bind (actor).async ().result ().value ();
+        require (generation_control == std::vector<std::uint8_t>{
+                   1, static_cast<std::uint8_t> (slot >> 8), static_cast<std::uint8_t> (slot), 0, 1},
+                 "each fresh UDP slot must have generation 1");
+        gateway.unbind_session_stream ("udp-slot-actor", stream.session_id (), 0);
+    }
+    const auto exhausted = manager.bind (actor).async ().result ();
+    require (!exhausted && exhausted.error_kind () == framework_error_kind_t::invalid_operation,
+             "an exhausted UDP session must not reissue a retired slot");
+
+    auto next_session = runtime.open_session ("udp");
+    auto next_manager = gateway.manager ();
+    session_actor_manager_access_t::attach (next_manager, next_session);
+    attach_writer (next_session);
+    next_manager.bind (actor).async ().result ().value ();
+    require (generation_control == std::vector<std::uint8_t>{1, 0, 1, 0, 1},
+             "a new UDP session must start at slot 1 and generation 1");
+    std::cout << "PASS UDP slot exhaustion and new-session generation\n";
+}
+
 void remote_send ()
 {
     serializer_registry_t serializers;
@@ -155,6 +199,7 @@ int main ()
     } guard;
     try {
         generation_dispatch ();
+        slots_are_not_reused ();
         remote_send ();
     }
     catch (const std::exception &error) {

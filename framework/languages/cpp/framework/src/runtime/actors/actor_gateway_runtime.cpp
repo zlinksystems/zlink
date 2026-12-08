@@ -20,7 +20,6 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
-#include <bitset>
 #include <atomic>
 #include <cassert>
 #include <limits>
@@ -135,6 +134,8 @@ class bound_session_delivery_fence_t
 
 namespace
 {
+constexpr std::uint16_t udp_actor_generation = 1;
+
 
 void require_valid_raw_message (const zlink::message_t &message)
 {
@@ -2188,30 +2189,12 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
             throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                          "Session binding generation is exhausted");
         constexpr auto max_slot = std::numeric_limits<std::uint16_t>::max ();
-        const bool udp = binding_context->stream_state->udp;
-        if (binding_context->next_actor_slot <= max_slot) {
-            actor_slot = static_cast<std::uint16_t> (binding_context->next_actor_slot++);
-        } else if (udp) {
-            std::bitset<static_cast<std::size_t> (max_slot) + 1> occupied;
-            for (const auto &[_, actor] : state->actors_by_id) {
-                if (actor.bound && actor.binding_session_id == session_id)
-                    occupied.set (actor.actor_slot);
-            }
-            for (const auto &[slot, entry] : binding_context->udp_slots) {
-                if (!entry.reserved && !occupied.test (slot)) {
-                    actor_slot = slot;
-                    break;
-                }
-            }
-        }
-        if (actor_slot == 0)
+        if (binding_context->next_actor_slot > max_slot)
             throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                          "Session Actor slots are exhausted");
-        if (udp) {
-            auto &entry = binding_context->udp_slots[actor_slot];
-            entry.reserved = true;
-            udp_generation = entry.generation == max_slot ? 1 : entry.generation + 1;
-        }
+        actor_slot = static_cast<std::uint16_t> (binding_context->next_actor_slot++);
+        if (binding_context->stream_state->udp)
+            udp_generation = udp_actor_generation;
         token = state->next_binding_token++;
         if (current != binding_context->actor_tokens.end ())
             previous_context_token = current->second;
@@ -2238,11 +2221,11 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
     }
     try {
         auto publish_stream = [state, actor_ref, actor_slot, udp_generation, token, actor_id,
-                               binding_context, publication,
+                               publication,
                                stream = *stream, codec, session_id] {
             publication->previous = detail::actor_gateway_runtime_t::bind_session_stream_owned (
               state, actor_id, stream, codec, session_id, token, actor_ref, actor_slot,
-              [stream, actor_slot, udp_generation, actor_id, binding_context, publication] () mutable {
+              [stream, actor_slot, udp_generation, actor_id, publication] () mutable {
                   const auto payload =
                     detail::stream_runtime_t::encode_actor_bound_payload (actor_slot, actor_id);
                   stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
@@ -2255,8 +2238,6 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                         zlink::message_t::from (std::string (payload.begin (), payload.end ())))
                       .async ());
                   if (udp_generation != 0) {
-                      // A published generation remains consumed if a later bind step fails.
-                      binding_context->udp_slots.at (actor_slot).generation = udp_generation;
                       const auto generation = detail::stream_runtime_t::encode_actor_generation_payload (
                         actor_slot, udp_generation);
                       stream_header_t generation_header (
@@ -2282,8 +2263,6 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
             registrar (actor_ref).value ();
         co_await detail::request_admitted_t{};
         state->sync ([&] {
-            if (udp_generation != 0)
-                binding_context->udp_slots.at (actor_slot).reserved = false;
             const auto current = binding_context->actor_tokens.find (actor_id);
             if (current != binding_context->actor_tokens.end () && current->second == token)
                 binding_context->ready_actors.insert (actor_id);
@@ -2291,8 +2270,6 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
     }
     catch (...) {
         state->sync ([&] {
-            if (udp_generation != 0)
-                binding_context->udp_slots.at (actor_slot).reserved = false;
             const auto current = binding_context->actor_tokens.find (actor_id);
             if (current == binding_context->actor_tokens.end () || current->second != token)
                 return;
@@ -2404,12 +2381,9 @@ detail::session_actor_manager_access_t::find_slot (session_actor_manager_t &mana
     if (actor_slot == 0 || !manager._binding_context)
         return std::nullopt;
     return manager._state->sync ([&] () -> std::optional<session_actor_t> {
-        if (generation) {
-            const auto &slots = manager._binding_context->udp_slots;
-            const auto found = slots.find (actor_slot);
-            if (*generation == 0 || found == slots.end () || found->second.generation != *generation)
-                return std::nullopt;
-        }
+        if (generation
+            && (!manager._binding_context->stream_state->udp || *generation != udp_actor_generation))
+            return std::nullopt;
         return find_slot_on_lane (manager, actor_slot);
     });
 }
