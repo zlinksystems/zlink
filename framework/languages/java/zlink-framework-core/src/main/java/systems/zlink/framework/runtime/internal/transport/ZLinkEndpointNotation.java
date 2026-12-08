@@ -167,7 +167,8 @@ public final class ZLinkEndpointNotation {
         return schemeLower.equals("tcp")
                 || schemeLower.equals("tls")
                 || schemeLower.equals("ws")
-                || schemeLower.equals("wss");
+                || schemeLower.equals("wss")
+                || schemeLower.equals("udp");
     }
 
     private static boolean allAsciiDigits(String value) {
