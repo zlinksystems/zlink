@@ -145,6 +145,10 @@ namespace yojimbo
 
         const Address & GetAddress() const { return m_boundAddress; }
 
+    protected:
+
+        const ClientServerConfig & GetConfig() const { return m_config; }
+
     private:
 
         void TransmitPacketFunction( int clientIndex, uint16_t packetSequence, uint8_t * packetData, int packetBytes ) YOJIMBO_OVERRIDE;

@@ -225,52 +225,49 @@ private:
         timer_.async_wait([this](boost::system::error_code ec) {
             if (ec) return;
             const auto tick_start = Clock::now();
-            const bool base_tick = tick_start >= next_base_tick_;
-            if (base_tick) {
-                // Skip missed deadlines without permitting a burst of catch-up base ticks.
-                next_base_tick_ += interval_ * ((tick_start - next_base_tick_) / interval_ + 1);
-            }
-
-            const double now = zlink_udp::Now();
-            server_.AdvanceTime(now);
-            server_.ReceivePackets();
-            const bool adaptive = interval_ > zlink_udp::FastTickPolicy::Interval;
-            bool recent_upload = false;
-            int fast_sends = 0;
-            int fast_data_sends = 0;
-            if (base_tick || server_.GetNumConnectedClients() != 0) {
-                for (int i = 0; i < yojimbo::MaxClients; ++i) {
-                    if (!server_.IsClientConnected(i)) continue;
-                    if (adaptive) recent_upload |= fast_tick_.ObserveReceiveProgress(server_, i, now);
-                    if (base_tick) {
-                        UpdateClient(i);
-                        if (adaptive) fast_tick_.NoteSent(server_, i);
-                    } else if (const int bytes = fast_tick_.SendFast(server_, i, now)) {
-                        ++fast_sends;
-                        // An empty connection packet serializes to a one-byte channel count.
-                        fast_data_sends += bytes > 1;
+            const auto next = zlink_udp::FastTickPolicy::RunScheduledTick(
+                tick_start, next_base_tick_, interval_, [this, tick_start](bool base_tick) {
+                const double now = zlink_udp::Now();
+                server_.AdvanceTime(now);
+                server_.ReceivePackets();
+                const bool adaptive = interval_ > zlink_udp::FastTickPolicy::Interval;
+                bool recent_upload = false;
+                int fast_sends = 0;
+                int fast_data_sends = 0;
+                if (base_tick || server_.GetNumConnectedClients() != 0) {
+                    for (int i = 0; i < yojimbo::MaxClients; ++i) {
+                        if (!server_.IsClientConnected(i)) continue;
+                        if (adaptive) recent_upload |= fast_tick_.ObserveReceiveProgress(server_, i, now);
+                        if (base_tick) {
+                            UpdateClient(i);
+                            if (adaptive) fast_tick_.NoteSent(server_, i);
+                        } else if (const int bytes = fast_tick_.SendFast(server_, i, now)) {
+                            ++fast_sends;
+                            // An empty connection packet serializes to a one-byte channel count.
+                            fast_data_sends += bytes > 1;
+                        }
                     }
                 }
-            }
-            if (base_tick && age_metrics_file) {
-                const auto now_us=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
-                    std::chrono::steady_clock::now().time_since_epoch()).count());
-                const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-metrics_origin).count();
-                for (int i=0;i<yojimbo::MaxClients;i++) if (latest_state_sent_us_[i] && now_us>=latest_state_sent_us_[i])
-                age_metrics_file << std::setprecision(12) << elapsed << ',' << now_us / 1000000.0 << ',' << port_ << ',' << i << ',' << (now_us-latest_state_sent_us_[i]) << '\n';
-            }
-            if (base_tick) zlink_udp::SendPacketsForTick(server_);
-            if (metrics_file) {
-                const auto now = std::chrono::steady_clock::now();
-                const auto elapsed = std::chrono::duration<double>(now - metrics_origin).count();
-                const auto tick_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now - tick_start).count();
-                const auto monotonic_s = std::chrono::duration<double>(now.time_since_epoch()).count();
-                metrics_file << std::setprecision(12) << elapsed << ',' << monotonic_s << ',' << port_ << ',' << tick_ns << ',' << rx_packets_ << ',' << tx_packets_ << ',' << server_.GetNumConnectedClients() << ',' << request_packets_rx_ << ',' << challenge_packets_tx_ << ',' << response_packets_rx_ << ',' << adapter_.ConnectedEvents() << ',' << adapter_.DroppedPackets() << ',' << adapter_.PeakQueueDepth() << ',' << receive_errors_ << ',' << send_errors_ << ',' << (base_tick ? "base" : "fast") << ',' << fast_sends << ',' << fast_data_sends << '\n';
-                rx_packets_ = tx_packets_ = 0;
-            }
+                if (base_tick && age_metrics_file) {
+                    const auto now_us=static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count());
+                    const auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-metrics_origin).count();
+                    for (int i=0;i<yojimbo::MaxClients;i++) if (latest_state_sent_us_[i] && now_us>=latest_state_sent_us_[i])
+                    age_metrics_file << std::setprecision(12) << elapsed << ',' << now_us / 1000000.0 << ',' << port_ << ',' << i << ',' << (now_us-latest_state_sent_us_[i]) << '\n';
+                }
+                if (base_tick) zlink_udp::SendPacketsForTick([this] { server_.SendPackets(); });
+                if (metrics_file) {
+                    const auto now = std::chrono::steady_clock::now();
+                    const auto elapsed = std::chrono::duration<double>(now - metrics_origin).count();
+                    const auto tick_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(now - tick_start).count();
+                    const auto monotonic_s = std::chrono::duration<double>(now.time_since_epoch()).count();
+                    metrics_file << std::setprecision(12) << elapsed << ',' << monotonic_s << ',' << port_ << ',' << tick_ns << ',' << rx_packets_ << ',' << tx_packets_ << ',' << server_.GetNumConnectedClients() << ',' << request_packets_rx_ << ',' << challenge_packets_tx_ << ',' << response_packets_rx_ << ',' << adapter_.ConnectedEvents() << ',' << adapter_.DroppedPackets() << ',' << adapter_.PeakQueueDepth() << ',' << receive_errors_ << ',' << send_errors_ << ',' << (base_tick ? "base" : "fast") << ',' << fast_sends << ',' << fast_data_sends << '\n';
+                    rx_packets_ = tx_packets_ = 0;
+                }
+                return recent_upload;
+            });
             if(io_failed_){std::fprintf(stderr,"server send adapter failed on port %u\n",port_); Stop(); io_.stop(); return;}
-            Tick(recent_upload ? std::min(next_base_tick_, tick_start + zlink_udp::FastTickPolicy::Interval)
-                               : next_base_tick_);
+            Tick(next);
         });
     }
     struct ReliablePeer {

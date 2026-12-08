@@ -5,6 +5,7 @@
 #include "reliable.h"
 #include "../external/yojimbo/source/yojimbo_address_conversion.h"
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <chrono>
@@ -16,7 +17,9 @@ class FastTickServer : public yojimbo::Server {
 public:
     FastTickServer(yojimbo::Allocator &allocator, const uint8_t privateKey[], const yojimbo::Address &address,
                    const yojimbo::ClientServerConfig &config, yojimbo::Adapter &adapter, double time)
-        : Server(allocator, privateKey, address, config, adapter, time), max_packet_bytes_(config.maxPacketSize) {}
+        : Server(allocator, privateKey, address, config, adapter, time) {}
+
+    double BlockFragmentResendSeconds() const { return GetConfig().channel[0].blockFragmentResendTime; }
 
     int SendAck(int client) {
         auto &connection = GetClientConnection(client);
@@ -27,7 +30,7 @@ public:
         uint8_t *packet = GetPacketBuffer();
         int bytes = 0;
         const uint16_t sequence = reliable_endpoint_next_packet_sequence(endpoint);
-        if (!connection.GeneratePacket(GetContext(), sequence, packet, max_packet_bytes_, bytes) ||
+        if (!connection.GeneratePacket(GetContext(), sequence, packet, GetConfig().maxPacketSize, bytes) ||
             bytes == 0)
             return 0;
         reliable_endpoint_send_packet(endpoint, packet, bytes);
@@ -38,20 +41,35 @@ public:
         return reliable_endpoint_counters(GetClientEndpoint(client))[RELIABLE_ENDPOINT_COUNTER_NUM_PACKETS_RECEIVED];
     }
 
-private:
-    int max_packet_bytes_;
 };
 
 // Poll recent uploads between base ticks to ACK receive progress sooner.
 class FastTickPolicy {
 public:
+    static constexpr uint8_t NetcodePayloadPacket = 5;
+    // #6533 scope 3, ft/logs/test-listener-after.log: 256 B gate, no idle fast ticks.
     static constexpr int LargeDatagramBytes = 256;
-    static constexpr double HoldSeconds = 0.25;  // blockFragmentResendTime default
+    // #6533 scope 3, ft/logs/test-listener-after.log: 2 ms interval, 64-341 fast ACKs per case.
     static constexpr std::chrono::milliseconds Interval{2};
 
+    template <typename RunTick>
+    static std::chrono::steady_clock::time_point RunScheduledTick(
+        std::chrono::steady_clock::time_point started,
+        std::chrono::steady_clock::time_point &next_base,
+        std::chrono::milliseconds base_interval, RunTick run_tick) {
+        const bool base_tick = started >= next_base;
+        // Skip missed base deadlines without sending catch-up packets.
+        if (base_tick)
+            next_base += base_interval * ((started - next_base) / base_interval + 1);
+        return run_tick(base_tick) ? std::min(next_base, started + Interval) : next_base;
+    }
+
+    static bool IsPayloadDatagram(const uint8_t *data, size_t bytes) {
+        return bytes != 0 && (data[0] & 0x0f) == NetcodePayloadPacket;
+    }
+
     static bool IsLargeDatagram(const uint8_t *data, size_t bytes) {
-        constexpr uint8_t NetcodePayloadPacket = 5;
-        return bytes >= LargeDatagramBytes && (data[0] & 0x0f) == NetcodePayloadPacket;
+        return bytes >= LargeDatagramBytes && IsPayloadDatagram(data, bytes);
     }
 
     void ObserveDatagram(FastTickServer &server, const yojimbo::Address &from,
@@ -69,13 +87,9 @@ public:
 
     bool ObserveReceiveProgress(FastTickServer &server, int client, double now) {
         if (large_datagram_[client] && HasNewPackets(server, client))
-            NoteLargeDatagram(client, now);
+            upload_until_[client] = now + server.BlockFragmentResendSeconds();
         large_datagram_.reset(client);
         return RecentUpload(client, now);
-    }
-
-    void NoteLargeDatagram(int client, double now) {
-        upload_until_[client] = now + HoldSeconds;
     }
 
     bool RecentUpload(int client, double now) const {

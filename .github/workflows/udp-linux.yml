@@ -1,0 +1,33 @@
+name: UDP Linux tests
+
+on:
+  pull_request:
+    paths:
+      - 'core/udp/**'
+      - 'core/external/boost/**'
+      - '.github/workflows/udp-linux.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: udp-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  udp-ctest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libssl-dev ninja-build
+      - name: Configure and build UDP tests
+        run: |
+          cmake -S core/udp -B build-udp -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-udp --parallel 4
+      - name: Run UDP tests
+        run: ctest --test-dir build-udp --output-on-failure

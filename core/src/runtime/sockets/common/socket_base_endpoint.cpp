@@ -273,11 +273,6 @@ int zlink::socket_base_t::connect_internal (const char *endpoint_uri_,
         return -1;
     }
 
-    if (protocol == protocol_name::udp) {
-        errno = EPROTONOSUPPORT;
-        return -1;
-    }
-
     if (protocol == protocol_name::inproc) {
         const endpoint_t peer = find_endpoint (endpoint_uri_);
         const bool paired_transport =

@@ -19,10 +19,10 @@ static constexpr int BlockFragmentBytes = 1024;
 // Two send rounds let reliable blocks use a 1 Mbps link at a 16 ms tick.
 inline constexpr int MaxSendRoundsPerTick = 2;
 
-template <typename Peer>
-void SendPacketsForTick(Peer &peer) {
-    for (int round = 0; round < MaxSendRoundsPerTick; ++round)
-        peer.SendPackets();
+template <typename SendRound>
+void SendPacketsForTick(SendRound send_round, bool first_packet_sent = false) {
+    for (int round = first_packet_sent ? 1 : 0; round < MaxSendRoundsPerTick; ++round)
+        send_round();
 }
 
 class PendingReliableBytes;
