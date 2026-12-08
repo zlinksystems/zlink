@@ -11,6 +11,11 @@ internal static class ZlinkStreamFrameCodec
 {
     internal const int PrefixSize = sizeof(ushort) + sizeof(uint);
 
+    /// <summary>
+    ///     The only frame length limit: the largest array the platform can allocate.
+    /// </summary>
+    internal static int MaxFrameLength => Array.MaxLength;
+
     public static byte[] Encode(ReadOnlySpan<byte> header, ReadOnlySpan<byte> payload)
     {
         ValidateSendFrame(header.Length, payload.Length);
@@ -36,7 +41,7 @@ internal static class ZlinkStreamFrameCodec
         var payloadSize = BinaryPrimitives.ReadUInt32BigEndian(
             frame.Slice(sizeof(ushort), sizeof(uint))
         );
-        if (payloadSize > int.MaxValue)
+        if (PrefixSize + (long)headerSize + payloadSize > MaxFrameLength)
             return false;
 
         var totalSize = PrefixSize + headerSize + (int)payloadSize;
@@ -56,7 +61,11 @@ internal static class ZlinkStreamFrameCodec
                 "Header exceeds u16 header_size."
             );
 
-        _ = checked(PrefixSize + headerLength + payloadLength);
+        if ((long)PrefixSize + headerLength + payloadLength > MaxFrameLength)
+            throw ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.ValidationFailed,
+                "Frame length exceeds the platform array range."
+            );
     }
 
     public static void WritePrefix(Span<byte> destination, int headerLength, int payloadLength)
@@ -110,8 +119,7 @@ internal static class ZlinkStreamFrameCodec
         var payloadSize = BinaryPrimitives.ReadUInt32BigEndian(
             prefix.AsSpan(sizeof(ushort), sizeof(uint))
         );
-        var bodySize = checked((long)headerSize + payloadSize);
-        if (bodySize > int.MaxValue)
+        if (PrefixSize + (long)headerSize + payloadSize > MaxFrameLength)
             throw ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.FrameDecodeFailed,
                 "Frame length exceeds the platform array range."

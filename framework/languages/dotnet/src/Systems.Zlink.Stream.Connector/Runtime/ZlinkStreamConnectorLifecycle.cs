@@ -570,8 +570,8 @@ internal sealed class ZlinkStreamConnectorLifecycle(
 
             // The receive loop is where a read or a decode fails, so the close reason is
             // decided here (stream-connector spec §9): a frame or header that does not decode
-            // and a frame over the receive limit are protocol violations, and every other
-            // failure of the read is the transport failing.
+            // is a protocol violation, and every other failure of the read is the transport
+            // failing.
             var error = ex switch
             {
                 ZlinkStreamException streamException => streamException.Error,

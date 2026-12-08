@@ -320,8 +320,10 @@ public sealed partial class StreamConnectorTests
         await server;
     }
 
-    [Fact]
-    public async Task WebSocketRoundTripsLargeBinaryFrame()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WebSocketRoundTripsLargeBinaryFrame(bool compress)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var builder = WebApplication.CreateBuilder();
@@ -388,16 +390,22 @@ public sealed partial class StreamConnectorTests
         var payload = new byte[256 * 1024];
         payload[^1] = 0x34;
 
-        await connector
+        var send = connector
             .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, payload))
-            .PacketName("wh")
-            .Async(deadline.Token);
+            .PacketName("wh");
+        if (compress)
+            send.Compress();
+        await send.Async(deadline.Token);
 
         var packet = DecodePacket(await serverFrame.Task.WaitAsync(deadline.Token));
         var header = headerCodec.Decode(packet.Header);
         Assert.Equal("wh", header.Name);
         Assert.Equal(ZlinkStreamCodec.Raw, header.Codec);
-        Assert.Equal(payload, packet.Payload);
+        Assert.Equal(compress, header.Flags.HasFlag(ZlinkStreamHeaderFlags.PayloadCompressed));
+        if (compress)
+            Assert.True(packet.Payload.Length < 64 * 1024);
+        else
+            Assert.Equal(payload, packet.Payload);
         Assert.Equal(payload, await received.Task.WaitAsync(deadline.Token));
     }
 
@@ -436,6 +444,61 @@ public sealed partial class StreamConnectorTests
             .PacketName("th")
             .Async();
 
+        await server;
+    }
+
+    [Fact]
+    public async Task TlsRoundTripsLargePayload()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var certificate = CreateSelfSignedCertificate();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var endpoint = (IPEndPoint)listener.LocalEndpoint;
+        var headerCodec = new ZlinkStreamHeaderCodec();
+        var payload = new byte[256 * 1024];
+        payload[0] = 0x12;
+        payload[^1] = 0x34;
+        var server = Task.Run(async () =>
+        {
+            using var tcp = await listener.AcceptTcpClientAsync(deadline.Token);
+            await using var ssl = new SslStream(tcp.GetStream(), false);
+            await ssl.AuthenticateAsServerAsync(certificate);
+            var packet = await ReadPacketAsync(ssl).WaitAsync(deadline.Token);
+            Assert.Equal("tl", headerCodec.Decode(packet.Header).Name);
+            Assert.Equal(payload, packet.Payload);
+            await WritePacketAsync(ssl, packet.Header, packet.Payload).WaitAsync(deadline.Token);
+            await Task.Delay(TimeSpan.FromSeconds(1), deadline.Token);
+        });
+
+        await using var connector = ZlinkStreamConnectorFactory.Create(
+            new ZlinkStreamConnectorOptions
+            {
+                Endpoint = new Uri($"tls://127.0.0.1:{endpoint.Port}"),
+                Heartbeat = DisabledHeartbeat(),
+                SkipServerCertificateValidation = true,
+                DispatchMode = ZlinkStreamDispatchMode.Immediate,
+            }
+        );
+        var received = new TaskCompletionSource<byte[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var subscription = connector.On(
+            "tl",
+            (message, _) =>
+            {
+                received.SetResult(message.Payload.Payload.ToArray());
+                return ValueTask.CompletedTask;
+            }
+        );
+        await connector.Connect.Async(deadline.Token);
+
+        await connector
+            .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, payload))
+            .PacketName("tl")
+            .Async(deadline.Token);
+
+        Assert.Equal(payload, await received.Task.WaitAsync(deadline.Token));
         await server;
     }
 
