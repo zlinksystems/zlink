@@ -136,9 +136,6 @@ final class PerfSocketReqRep {
                 }
             }
             int pending = replies.size();
-            // A poll can settle several replies inline. Timestamp them at the
-            // first point where their completion is observable by the runner.
-            long receivedAt = PerfUtil.nowNs();
             // The single replier sends replies in request order on one connection.
             // Consume each settled head and leave the pending suffix for the next poll.
             while (!replies.isEmpty()) {
@@ -152,6 +149,7 @@ final class PerfSocketReqRep {
                 if (parts == null) {
                     break;
                 }
+                long receivedAt = PerfUtil.nowNs();
                 replies.removeFirst();
                 try {
                     batch.record(parts, receivedAt);

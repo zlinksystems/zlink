@@ -121,8 +121,8 @@ internal static class PerfMultiPubSubClient
         long referenceSeen = 0;
         double sampleSum = 0.0;
         double referenceSum = 0.0;
-        uint rng = 0xA341316Cu;
-        uint referenceRng = 0x183720AFu;
+        uint rng = LatencyReservoirSeed;
+        uint referenceRng = LatencyReservoirSeed;
         var activeReceived = new long[activeClients.Count];
         var pacedReceived = new long[activeClients.Count];
         var latencyReceived = new long[activeClients.Count];

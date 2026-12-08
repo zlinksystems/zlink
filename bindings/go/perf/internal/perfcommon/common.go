@@ -35,7 +35,7 @@ type latencySamples struct {
 	latNs       []float64
 	sumNs       float64
 	latencySeen uint64
-	latencyRng  uint64
+	latencyRng  uint32
 	latencyCap  int
 }
 
@@ -124,12 +124,15 @@ func (s *SingleStats) AddLatencyNs(latencyNs float64) {
 func (s *latencySamples) add(latencyNs float64) {
 	s.sumNs += latencyNs
 	s.latencySeen++
+	if s.latencyCap == 0 {
+		return
+	}
 	if len(s.latNs) < s.latencyCap {
 		s.latNs = append(s.latNs, latencyNs)
 		return
 	}
 	s.latencyRng = s.latencyRng*1664525 + 1013904223
-	slot := s.latencyRng % s.latencySeen
+	slot := uint64(s.latencyRng) % s.latencySeen
 	if slot < uint64(s.latencyCap) {
 		s.latNs[slot] = latencyNs
 	}

@@ -15,7 +15,7 @@ internal sealed class SingleBatch
     private readonly PerfOptions _options;
     private readonly byte[] _payload;
     private readonly List<double> _samples;
-    private readonly Random _random = new(1);
+    private uint _rng = LatencyReservoirSeed;
     private ulong _sequence;
     private uint _phase;
     private long _deadline;
@@ -67,8 +67,8 @@ internal sealed class SingleBatch
         }
         else if (_samples.Count > 0)
         {
-            long index = _random.NextInt64(_received);
-            if (index < _samples.Count)
+            ulong index = NextLatencyReservoirSlot(ref _rng, (ulong)_received);
+            if (index < (ulong)_samples.Count)
                 _samples[(int)index] = latency;
         }
     }

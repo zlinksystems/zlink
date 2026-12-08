@@ -715,8 +715,7 @@ internal static partial class PerfRunner
             return;
         }
 
-        rngState = unchecked(rngState * 1664525u + 1013904223u);
-        ulong slot = rngState % (ulong)seenCount;
+        ulong slot = PerfShared.NextLatencyReservoirSlot(ref rngState, (ulong)seenCount);
         if (slot < (ulong)samples.Count)
             samples[(int)slot] = value;
     }

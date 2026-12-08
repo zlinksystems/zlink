@@ -84,24 +84,13 @@ public static class PerfShared
         return deltaTicks / (double)Stopwatch.Frequency;
     }
 
+    public const uint LatencyReservoirSeed = 0xA341316Cu;
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static void ReservoirSample(List<double> samples, double value,
-        ref long seenCount, int cap, ref uint rngState)
+    public static ulong NextLatencyReservoirSlot(ref uint state, ulong seenCount)
     {
-        if (cap == 0)
-        {
-            seenCount++;
-            if (samples.Count == 0)
-                samples.Add(value);
-            else
-                samples[0] += (value - samples[0]) / seenCount;
-            return;
-        }
-        // The cap-zero boundary retains only the exact running mean, so its
-        // p95/p99 naturally equal mean like the C reservoir.
-        _ = rngState;
-        samples.Add(value);
-        seenCount++;
+        state = unchecked(state * 1664525u + 1013904223u);
+        return state % seenCount;
     }
 
     public static (double mean, double p95, double p99) ComputeLatencyStats(
