@@ -18,11 +18,13 @@ bool run (const std::string &transport, size_t size, const std::string &lib)
     measurement.report_socket ("sender", sender);
     measurement.report_socket ("receiver", receiver);
     return run_one_way<zlink::received_t> (
-      measurement, pattern, transport, lib,
+      measurement, pattern, transport, lib, receiver,
       [&sender] (zlink::message_t payload, bool multipart) {
           with_payload (sender.send (), std::move (payload), multipart).submit ();
       },
-      receive_from (receiver, &zlink::router_socket_t::recv));
+      [&receiver] (zlink::received_t &message, zlink::recv_flags_t flags) {
+          return receiver.recv (message, flags);
+      });
 }
 } // namespace
 

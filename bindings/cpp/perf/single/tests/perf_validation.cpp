@@ -35,7 +35,13 @@ void run_measurement (bool include_valid)
             measurement.record (parts, received_at); // Wrong header magic.
             if (include_valid) {
                 parts.front () = measurement.make_payload ();
-                measurement.record (parts, metric::now_ns ());
+                const auto received = metric::now_ns ();
+                require (metric::stamp_payload (parts.front ().data (), parts.front ().size (),
+                                                header.run_id, metric::phase_active,
+                                                header.msg_size, 0,
+                                                received + std::chrono::nanoseconds (10s).count ()),
+                         "failed to stamp test payload");
+                measurement.record (parts, received);
             }
         }
         std::this_thread::sleep_for (10ms);
@@ -67,6 +73,50 @@ void run_malformed_reqrep ()
                 requester, replier, [&] {
                     return request_with_extra_part_t{requester.request ()};
                 });
+}
+
+void run_reqrep_without_reply_token ()
+{
+    zlink::context_t context;
+    configure_context (context);
+    zlink::dealer_socket_t requester (context);
+    zlink::router_socket_t replier (context);
+    configure_router (replier, "replier");
+    setup_connected_pair (replier, requester, "inproc", "perf-missing-token", true);
+    requester.send ().message (zlink::message_t::from ("one-way")).submit ();
+
+    measurement_t measurement (64, measurement_kind::request_reply);
+    run_reqrep (measurement, "DEALER_ROUTER_REQREP", "inproc", "current",
+                requester, replier, [&] { return requester.request (); });
+}
+
+void check_batch_receive_timeout ()
+{
+    zlink::context_t context;
+    configure_context (context);
+    zlink::pair_socket_t sender (context);
+    zlink::pair_socket_t receiver (context);
+    setup_connected_pair (receiver, sender, "inproc", "perf-batch-receive");
+    zlink::poller_t poller;
+    poller.add (receiver, zlink::poll_event_flag_t::pollin, 0);
+    zlink::received_t message;
+    auto receive = [&receiver] (zlink::received_t &received, zlink::recv_flags_t flags) {
+        return receiver.recv (received, flags);
+    };
+
+    sender.send ().message (zlink::message_t::from ("first")).submit ();
+    receive_batch_message (message, receive, true, poller, 0ms);
+    require (message.parts ().size () == 1 && message.parts ().front ().to_string () == "first",
+             "missing first batch part");
+    message.close ();
+    try {
+        receive_batch_message (message, receive, false, poller, 0ms);
+    }
+    catch (const zlink::recv_error_t &error) {
+        require (error.result () == zlink::recv_result_t::no_data, "unexpected receive error");
+        return;
+    }
+    throw std::runtime_error ("expected batch receive timeout");
 }
 
 template <typename Operation>
@@ -101,6 +151,8 @@ int main ()
                  "expected exactly one valid message after malformed messages");
         expect_failure ([] { run_measurement (false); }, "no valid messages in active window");
         expect_failure (run_malformed_reqrep, "no valid messages in active window");
+        expect_failure (run_reqrep_without_reply_token, "REQREP message has no reply token");
+        check_batch_receive_timeout ();
 
         zlink::context_t context;
         zlink::pair_socket_t socket (context);

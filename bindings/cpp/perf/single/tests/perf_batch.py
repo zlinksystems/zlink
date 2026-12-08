@@ -43,13 +43,16 @@ def check_case(binary, pattern, size, batch, override, roles):
     }
 
 
-check_case(sys.argv[1], "PAIR", 65536, 64, False, ("sender", "receiver"))
+one_way_roles = ("sender", "receiver")
+check_case(sys.argv[1], "PAIR", 65536, 64, False, one_way_roles)
+check_case(sys.argv[1], "PAIR", 64, 1025, True, one_way_roles)
 reqrep_roles = ("requester", "replier")
 for size, batch in ((4096, 466), (16384, 7), (65536, 1)):
     check_case(sys.argv[2], "DEALER_ROUTER_REQREP", size, batch, False, reqrep_roles)
 check_case(sys.argv[2], "DEALER_ROUTER_REQREP", 64, 3, True, reqrep_roles)
 
 env = {key: value for key, value in os.environ.items() if not key.startswith("PERF_SINGLE_")}
+env["PERF_SINGLE_BATCH"] = "1"
 unsupported_size = subprocess.run(
     [sys.argv[2], "current", "inproc", "2048"],
     env=env,

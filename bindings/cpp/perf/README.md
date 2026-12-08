@@ -45,22 +45,20 @@ PUBSUB then waits for the subscription to settle.
 The thread submits N messages and receives N messages. For request/reply it
 submits N requests, receives and replies to all N on the replier, then
 progresses N requester completions using the public completion poller. The
-same loop runs for a fixed 1,000 ms warmup and then the active window. An
+same loop runs during the warmup and the active window. An
 in-progress batch finishes after the deadline. Throughput and latency include
 only valid messages received or completed during the active window. Submit
 backpressure fails the case immediately.
 
 - `--duration N` / `PERF_SINGLE_DURATION_SECONDS` sets the active window in
   seconds (default 5).
-- `--batch N` / `PERF_SINGLE_BATCH` overrides the batch size. One-way patterns
-  default to `min(1024, max(1, floor(4 MiB / message_size)))`. REQREP supports
-  the sizes below and defaults to the policy's N_rr.
-
-  | Payload (B) | 64 | 256 | 1024 | 4096 | 16384 | 65536 |
-  | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-  | N_rr | 1024 | 1024 | 1024 | 466 | 7 | 1 |
-
-- REQREP completion waits are bounded by `PERF_SINGLE_RCVTIMEO_MS` (default 200 ms).
+- `--batch N` / `PERF_SINGLE_BATCH` overrides the batch size. See
+  [the single test policy §1.1.3](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창)
+  for warmup, batch defaults, and supported REQREP payload sizes.
+- `PERF_SINGLE_RCVTIMEO_MS` bounds waits for remaining receives in a batch.
+  PUBSUB may override it with `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`.
+  The runner bounds each case with `PERF_SINGLE_TIMEOUT_SECONDS`.
+  Transport cooldown follows [the single test policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout).
 - `--hwm` defaults to 0. `--hwm`, `--send-hwm`, `--recv-hwm`, `--buf`,
   `--sndbuf` and `--rcvbuf` are debug options gated by
   `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1`. The report records applied

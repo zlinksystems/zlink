@@ -2,6 +2,7 @@
 #include "perf_single_report.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cctype>
 #include <cstdlib>
@@ -67,26 +68,27 @@ bool manual_socket_overrides_enabled ()
     return value && std::string_view (value) == "1";
 }
 
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+constexpr size_t SINGLE_BATCH_BYTE_BUDGET = 4194304;
+
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+constexpr size_t SINGLE_BATCH_MAX = 1024;
+
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3, as amended by #6743.
+constexpr std::array<std::pair<size_t, size_t>, 6> SINGLE_REQREP_BATCH{{
+  {64, 1024}, {256, 1024}, {1024, 1024}, {4096, 466}, {16384, 7}, {65536, 1}
+}};
+
 size_t default_batch_size (size_t size, measurement_kind kind)
 {
     if (kind == measurement_kind::one_way)
-        return std::clamp<size_t> (4 * 1024 * 1024 / size, 1, 1024);
+        return std::clamp<size_t> (SINGLE_BATCH_BYTE_BUDGET / size, 1, SINGLE_BATCH_MAX);
 
-    // PERF_SINGLE_TEST_POLICY.md §1.1.3, request-reply batch sizes.
-    switch (size) {
-    case 64:
-    case 256:
-    case 1024:
-        return 1024;
-    case 4096:
-        return 466;
-    case 16384:
-        return 7;
-    case 65536:
-        return 1;
-    default:
-        throw std::invalid_argument ("no REQREP batch size for payload " + std::to_string (size));
+    for (const auto &[payload_size, batch] : SINGLE_REQREP_BATCH) {
+        if (size == payload_size)
+            return batch;
     }
+    throw std::invalid_argument ("no REQREP batch size for payload " + std::to_string (size));
 }
 
 struct socket_options_t
@@ -96,7 +98,6 @@ struct socket_options_t
     int send_buffer = -1;
     int recv_buffer = -1;
     std::chrono::milliseconds send_timeout{env_number ("PERF_SINGLE_SNDTIMEO_MS", 200)};
-    std::chrono::milliseconds recv_timeout{receive_timeout_ms ()};
 
     socket_options_t ()
     {
@@ -118,7 +119,6 @@ struct socket_options_t
         options.recv_hwm (recv_hwm);
         options.linger (0ms);
         options.send_timeout (send_timeout);
-        options.recv_timeout (recv_timeout);
         if (send_buffer >= 0)
             options.send_buffer (send_buffer);
         if (recv_buffer >= 0)
@@ -163,12 +163,6 @@ std::string bind_endpoint (zlink::socket_t &socket, const std::string &transport
 
 } // namespace
 
-void require (bool ok, const char *operation)
-{
-    if (!ok)
-        throw std::runtime_error (operation);
-}
-
 void configure_context (zlink::context_t &context)
 {
     auto options = context.options ();
@@ -181,9 +175,11 @@ void configure_context (zlink::context_t &context)
     options.auto_hwm_enabled (false);
 }
 
-int receive_timeout_ms ()
+std::chrono::milliseconds batch_receive_timeout (bool pubsub)
 {
-    return env_number ("PERF_SINGLE_RCVTIMEO_MS", 200);
+    const int timeout = env_number ("PERF_SINGLE_RCVTIMEO_MS", 200);
+    return std::chrono::milliseconds (
+      pubsub ? env_number ("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", timeout) : timeout);
 }
 
 void setup_connected_pair (zlink::socket_t &binder, zlink::socket_t &connector,
@@ -215,10 +211,8 @@ bool pubsub_no_drop ()
     return env_number ("PERF_SINGLE_PUBSUB_XPUB_NODROP", 1) != 0;
 }
 
-void settle_pubsub (zlink::sub_socket_t &subscriber)
+void settle_pubsub ()
 {
-    subscriber.options ().recv_timeout (std::chrono::milliseconds (
-      env_number ("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", receive_timeout_ms ())));
     std::this_thread::sleep_for (std::chrono::milliseconds (
       env_number ("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000)));
 }
@@ -256,8 +250,7 @@ void measurement_t::record (const std::vector<zlink::message_t> &parts, int64_t 
     if (parts.size () != (multipart ? 2u : 1u) || (multipart && parts[1].size () != 0)
         || parts.front ().size () != message_size
         || !metric::decode_header (parts.front ().data (), message_size, &header)
-        || !metric::is_expected (header, run_id, metric::phase_active, message_size)
-        || header.sent_ts_ns >= deadline)
+        || !metric::is_expected (header, run_id, metric::phase_active, message_size))
         return;
     latency.add (metric::elapsed_latency_ns (received_at, header.sent_ts_ns));
 }

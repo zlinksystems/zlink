@@ -9,6 +9,7 @@
 #include <chrono>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 namespace perf::single
 {
@@ -16,8 +17,15 @@ namespace perf::single
 using namespace std::chrono_literals;
 namespace metric = perf_single_metric;
 
-void require (bool ok, const char *operation);
+inline void require (bool ok, const char *operation)
+{
+    if (!ok)
+        throw std::runtime_error (operation);
+}
 void configure_context (zlink::context_t &ctx);
+
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+inline constexpr std::chrono::milliseconds SINGLE_WARMUP_MS{1000};
 
 enum class measurement_kind { one_way, request_reply };
 
@@ -30,7 +38,7 @@ class measurement_t
     bool run (const char *pattern, const std::string &transport, const std::string &lib,
               Batch batch)
     {
-        run_phase (1s, metric::phase_warmup, batch);
+        run_phase (SINGLE_WARMUP_MS, metric::phase_warmup, batch);
         run_phase (std::chrono::seconds (duration), metric::phase_active, batch);
         return report (pattern, transport, lib);
     }
@@ -44,7 +52,7 @@ class measurement_t
 
   private:
     template <typename Batch>
-    void run_phase (std::chrono::seconds window, metric::phase_t phase, Batch &batch)
+    void run_phase (std::chrono::milliseconds window, metric::phase_t phase, Batch &batch)
     {
         current_phase = phase;
         deadline = metric::now_ns () +
@@ -68,9 +76,9 @@ void setup_connected_pair (zlink::socket_t &binder, zlink::socket_t &connector,
                            const std::string &transport, const char *id,
                            bool binder_is_router = false, bool connector_is_router = false);
 zlink::routing_id_t configure_router (zlink::router_socket_t &socket, const char *id);
-void settle_pubsub (zlink::sub_socket_t &subscriber);
+void settle_pubsub ();
 bool pubsub_no_drop ();
-int receive_timeout_ms ();
+std::chrono::milliseconds batch_receive_timeout (bool pubsub = false);
 
 template <typename Operation>
 auto with_payload (Operation operation, zlink::message_t payload, bool multipart)
@@ -81,38 +89,40 @@ auto with_payload (Operation operation, zlink::message_t payload, bool multipart
     return submit;
 }
 
-template <typename Envelope, typename Receive>
-void receive_batch_message (Envelope &message, Receive receive, bool first)
+inline void check_receive (int rc)
 {
-    using flags = zlink::recv_flags_t;
-    int rc = receive (message, first ? flags::none : flags::dontwait);
-    // The transport can deliver a batch in bursts. After draining the ready
-    // messages, block for the next one using the socket's receive timeout.
-    if (!first && rc == static_cast<int> (zlink::recv_result_t::no_data))
-        rc = receive (message, flags::none);
     if (rc != 0)
         throw zlink::recv_error_t (static_cast<zlink::recv_result_t> (rc));
 }
 
-template <typename Socket, typename Envelope>
-auto receive_from (Socket &socket, int (Socket::*recv) (Envelope &, zlink::recv_flags_t))
+template <typename Envelope, typename Receive>
+void receive_batch_message (Envelope &message, Receive &receive, bool first,
+                            zlink::poller_t &poller, std::chrono::milliseconds timeout)
 {
-    return [&socket, recv] (Envelope &message, zlink::recv_flags_t flags) {
-        return (socket.*recv) (message, flags);
-    };
+    using flags = zlink::recv_flags_t;
+    int rc = receive (message, first ? flags::none : flags::dontwait);
+    if (!first && rc == static_cast<int> (zlink::recv_result_t::no_data)) {
+        zlink::poll_event_t event;
+        if (poller.wait (&event, 1, timeout))
+            rc = receive (message, flags::dontwait);
+    }
+    check_receive (rc);
 }
 
-template <typename Envelope, typename Send, typename Receive>
+template <typename Envelope, typename Socket, typename Send, typename Receive>
 bool run_one_way (measurement_t &measurement, const char *pattern,
                   const std::string &transport, const std::string &lib,
-                  Send send, Receive receive)
+                  Socket &receiver, Send send, Receive receive)
 {
     Envelope message;
+    zlink::poller_t poller;
+    poller.add (receiver, zlink::poll_event_flag_t::pollin, 0);
+    const auto timeout = batch_receive_timeout (std::is_same_v<Envelope, zlink::topic_message_t>);
     return measurement.run (pattern, transport, lib, [&] {
         for (size_t i = 0; i < measurement.batch_size; ++i)
             send (measurement.make_payload (), measurement.multipart);
         for (size_t i = 0; i < measurement.batch_size; ++i) {
-            receive_batch_message (message, receive, i == 0);
+            receive_batch_message (message, receive, i == 0, poller, timeout);
             measurement.record (message.parts (), metric::now_ns ());
             message.close ();
         }

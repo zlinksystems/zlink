@@ -52,6 +52,9 @@ if not IS_WINDOWS:
 
 DEFAULT_RESULTS_DIR = os.path.join(PERF_DIR, "results")
 DEFAULT_MAX_RESULT_FILES = 100
+
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, as amended by #6755.
+SINGLE_WS_TO_INPROC_COOLDOWN_MS = 30000
 RESULT_LANG = "cpp"
 RESULT_SUITE = "single"
 LATENCY_P95_METRIC = "latency_p95"
@@ -259,25 +262,29 @@ def single_result_dir(results_root: str) -> str:
     return os.path.join(results_root, "single", "report")
 
 
+def parse_raw_csv_list(value: str, cast_fn=str) -> List:
+    items = []
+    for part in (value or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            items.append(cast_fn(part))
+        except ValueError:
+            return []
+    return items
+
+
 def is_default_full_matrix(args: argparse.Namespace, patterns: List[str]) -> bool:
-    if args.pattern.upper() != "ALL" and not env_flag_enabled("PERF_FULL_MATRIX"):
+    if args.pattern.upper() != "ALL" and os.getenv("PERF_FULL_MATRIX", "") != "1":
         return False
-    if patterns != DEFAULT_PATTERNS or env_get("PERF_PART_COUNT") not in ("", "2"):
+    env_transports = env_get("PERF_TRANSPORTS").strip()
+    if env_transports and parse_raw_csv_list(env_transports) != DEFAULT_SOCKET_TRANSPORTS:
         return False
-    for name, cast, defaults in (
-        ("PERF_TRANSPORTS", str, DEFAULT_SOCKET_TRANSPORTS),
-        ("PERF_MSG_SIZES", int, DEFAULT_MSG_SIZES_STANDARD),
-    ):
-        value = env_get(name).strip()
-        if value:
-            try:
-                if [cast(part.strip()) for part in value.split(",")] != defaults:
-                    return False
-            except ValueError:
-                return False
-    return not env_get("PERF_SINGLE_BATCH") and not env_flag_enabled(
-        "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES"
-    )
+    env_msg_sizes = env_get("PERF_MSG_SIZES").strip()
+    if env_msg_sizes and parse_raw_csv_list(env_msg_sizes, int) != DEFAULT_MSG_SIZES_STANDARD:
+        return False
+    return list(patterns) == DEFAULT_PATTERNS
 
 
 def copy_successful_full_run_to_baseline(result_file: str) -> str:
@@ -427,8 +434,6 @@ def derive_cmake_build_dir(runtime_build_dir: str) -> str:
 
 def run_cmake_build(cmake_build_dir: str, targets: List[str]) -> int:
     cmd = ["cmake", "--build", cmake_build_dir]
-    if IS_WINDOWS:
-        cmd.extend(["--config", "Release"])
     if IS_WINDOWS:
         cmd.extend(["--config", "Release"])
     if targets:
@@ -959,38 +964,16 @@ def main() -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    cmake_build_dir = ""
-    core_runtime_dir = None
-    windows_default_build = os.path.join(ROOT_DIR, "bindings", "cpp", "build")
-    if IS_WINDOWS and os.path.normcase(os.path.abspath(
-        args.build_dir or windows_default_build
-    )) == os.path.normcase(windows_default_build):
-        cmake_build_dir = windows_default_build
-        # The binding's CMake build writes single executables to this source
-        # directory even when its CMake cache lives under bindings/cpp/build.
-        build_dir = os.path.join(SCRIPT_DIR, "build")
-        cache_path = os.path.join(cmake_build_dir, "CMakeCache.txt")
-        if os.path.isfile(cache_path):
-            with open(cache_path, encoding="utf-8") as cache:
-                for line in cache:
-                    if line.startswith("CMAKE_CONFIGURATION_TYPES:"):
-                        build_dir = os.path.join(build_dir, "Release")
-                    elif line.startswith("ZLINK_CPP_CORE_BUILD_DIR:PATH="):
-                        core_build = line.partition("=")[2].strip()
-                        for subdir in ("bin", "lib"):
-                            candidate = os.path.join(core_build, subdir)
-                            if os.path.isfile(os.path.join(candidate, "zlink.dll")):
-                                core_runtime_dir = candidate
-                                break
-        else:
-            cmake_build_dir = ""
-    elif IS_WINDOWS:
-        build_dir = normalize_build_dir(args.build_dir)
+    if IS_WINDOWS:
+        build_dir = normalize_build_dir(
+            args.build_dir
+            or os.path.join(ROOT_DIR, "bindings", "c", "build")
+        )
     else:
         auto_build_dir, _ = resolve_linux_paths()
         build_dir = normalize_build_dir(args.build_dir or auto_build_dir)
 
-    current_lib_dir = core_runtime_dir or derive_current_lib_dir(build_dir)
+    current_lib_dir = derive_current_lib_dir(build_dir)
     default_timeout_sec = max(
         30,
         parse_env_int("PERF_SINGLE_DURATION_SECONDS", 5) * 6 + 15,
@@ -1016,7 +999,7 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 1
-        cmake_build_dir = cmake_build_dir or derive_cmake_build_dir(build_dir)
+        cmake_build_dir = derive_cmake_build_dir(build_dir)
         if not cmake_build_dir:
             print(
                 "Error: missing benchmark binaries and failed to derive CMake build dir.",
@@ -1319,7 +1302,7 @@ def main() -> int:
             if transport_transition_ms > 0 and has_next_transport:
                 cooldown_ms = transport_transition_ms
                 if transport in ("ws", "wss") and transports[transport_idx + 1] == "inproc":
-                    cooldown_ms = max(cooldown_ms, 30000)
+                    cooldown_ms = max(cooldown_ms, SINGLE_WS_TO_INPROC_COOLDOWN_MS)
                 cooldown_line = f"    [transport cooldown {cooldown_ms}ms]"
                 print(cooldown_line)
                 table_lines.append(cooldown_line)
@@ -1363,6 +1346,10 @@ def main() -> int:
     completion_status = (
         "complete" if expected_result_lines == actual_result_lines else "partial"
     )
+    should_update_baseline = completion_status == "complete" and is_default_full_matrix(
+        args, patterns
+    )
+
     print_effective_options("result", effective_options)
     if any(record.status == "success" for record in combo_results.values()):
         print("\n## Result Data")
@@ -1387,11 +1374,11 @@ def main() -> int:
     sys.stdout = orig_stdout
     sys.stderr = orig_stderr
     result_log_fh.close()
-    if completion_status != "complete":
-        return 1
-    if not skip_combo_count and is_default_full_matrix(args, patterns):
+    if should_update_baseline:
         baseline_file = copy_successful_full_run_to_baseline(result_file)
         print(f"Updated baseline file: {baseline_file}")
+    if completion_status != "complete":
+        return 1
     return 0
 
 

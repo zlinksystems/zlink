@@ -8,35 +8,26 @@ namespace perf::single
 
 using reply_result_t = zlink::async_result_t<std::vector<zlink::message_t>>;
 
-inline perf::async_task_t<void> complete_replies (std::vector<reply_result_t> &replies,
-                                                 measurement_t &measurement)
-{
-    for (auto &result : replies) {
-        auto parts = co_await std::move (result);
-        measurement.record (parts, metric::now_ns ());
-    }
-}
-
 template <typename Requester, typename Request>
 bool run_reqrep (measurement_t &measurement, const char *pattern, const std::string &transport,
                  const std::string &lib, Requester &requester, zlink::router_socket_t &replier,
                  Request make_request)
 {
-    // The public poller owns the requester's completions. Awaiters resume inline
-    // when this same thread drains completion events in poller.wait().
-    zlink::poller_t poller;
-    poller.add (requester, zlink::poll_event_flag_t::pollcompletion, 0);
+    zlink::poller_t completions;
+    completions.add (requester, zlink::poll_event_flag_t::pollcompletion, 0);
+    zlink::poller_t incoming;
+    incoming.add (replier, zlink::poll_event_flag_t::pollin, 0);
     std::vector<reply_result_t> replies;
     replies.reserve (measurement.batch_size);
     zlink::received_t request;
-    auto receive = receive_from (replier, &zlink::router_socket_t::recv);
-    const std::chrono::milliseconds request_timeout (receive_timeout_ms ());
+    auto receive = [&replier] (zlink::received_t &message, zlink::recv_flags_t flags) {
+        return replier.recv (message, flags);
+    };
 
     return measurement.run (pattern, transport, lib, [&] {
         for (size_t i = 0; i < measurement.batch_size; ++i) {
             auto submission = with_payload (make_request (), measurement.make_payload (),
                                             measurement.multipart)
-                                .timeout (request_timeout)
                                 .async ();
             if (submission.result != ZLINK_SUBMIT_OK)
                 throw std::runtime_error ("request submission " + std::to_string (i + 1)
@@ -45,15 +36,10 @@ bool run_reqrep (measurement_t &measurement, const char *pattern, const std::str
             replies.push_back (std::move (submission.reply));
         }
 
-        for (size_t i = 0; i < measurement.batch_size;) {
-            receive_batch_message (request, receive, i == 0);
-            if (!request.reply_token ()) {
-                request.close ();
-                continue;
-            }
+        for (size_t i = 0; i < measurement.batch_size; ++i) {
+            receive_batch_message (request, receive, i == 0, incoming, -1ms);
+            require (request.reply_token ().has_value (), "REQREP message has no reply token");
 
-            // Preserve the application parts so completion can retire the request
-            // and apply the same metric validation as one-way receives.
             auto &parts = request.parts ();
             if (parts.empty ())
                 parts.emplace_back (0);
@@ -62,15 +48,18 @@ bool run_reqrep (measurement_t &measurement, const char *pattern, const std::str
                 std::move (reply).message (parts[part]);
             std::move (reply).submit ();
             request.close ();
-            ++i;
         }
 
-        auto completions = complete_replies (replies, measurement);
-        while (!completions.done ()) {
-            zlink::poll_event_t event;
-            (void) poller.wait (&event, 1, -1ms);
+        // Drive the public awaiters on this thread without a coroutine frame per batch.
+        for (auto &result : replies) {
+            auto reply = std::move (result).operator co_await ();
+            while (!reply.await_ready ()) {
+                zlink::poll_event_t event;
+                (void) completions.wait (&event, 1, -1ms);
+            }
+            auto parts = reply.await_resume ();
+            measurement.record (parts, metric::now_ns ());
         }
-        completions.get ();
         replies.clear ();
     });
 }

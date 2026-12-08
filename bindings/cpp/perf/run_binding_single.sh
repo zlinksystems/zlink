@@ -92,7 +92,7 @@ case "$(uname -m)" in
     ;;
 esac
 
-BUILD_DIR="${OFFICIAL_BUILD_DIR}"
+BUILD_DIR="${ROOT_DIR}/bindings/cpp/build"
 
 STANDARD_PATTERNS="PAIR,PUBSUB,DEALER_DEALER,DEALER_ROUTER,DEALER_ROUTER_REQREP,ROUTER_ROUTER,ROUTER_ROUTER_REQREP"
 PATTERN="ALL"
@@ -130,7 +130,7 @@ Measure current zlink C++ binding single-pattern performance.
 Options:
   -h, --help                  Show this help.
   --pattern NAME              Pattern list (comma-separated) or ALL.
-  --build-dir PATH            CMake build directory (default: bindings/cpp/build).
+  --build-dir PATH            Official build directory (must be bindings/cpp/build).
   --reuse-build               Reuse configuration and incrementally rebuild selected targets.
   --clean-build               Remove build directory and do a clean build.
   --output PATH               Tee console logs to a file.
@@ -139,10 +139,8 @@ Options:
   --runs N                    Iterations per pattern/transport/size (default: 1).
   --duration N                Override single duration seconds (default: 5).
   --batch N                   Override messages per batch (also PERF_SINGLE_BATCH).
-                              One-way default: min(1024, max(1, floor(4 MiB / size))).
-                              REQREP payload (B)     64   256  1024  4096  16384  65536
-                              REQREP batch (N_rr)  1024  1024  1024   466      7      1
-                              Other REQREP payload sizes are rejected.
+                              Defaults and supported REQREP sizes:
+                              doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
   --hwm N                     Debug-only PERF_SINGLE_HWM override (default: 0).
                               Requires PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1.
   --send-hwm N                Debug-only PERF_SINGLE_SNDHWM override.
@@ -158,7 +156,8 @@ Options:
   --core-version VERSION      Download and use the specified released Core version.
 
 Notes:
-  - each case uses one application thread and a 1,000 ms warmup after ready.
+  - single-thread batches and warmup follow doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+  - transport cooldown follows doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
   - the report records each socket's applied HWM and batch size.
   - result is saved under results/single/report/ as
     perf_cpp_single_<platform>_YYYYMMDD_HHMMSS[_<tag>].txt.
@@ -438,6 +437,11 @@ BUILD_DIR="$(realpath -m "${BUILD_DIR}")"
 ROOT_DIR="$(realpath -m "${ROOT_DIR}")"
 PERF_COMPARISON_SCRIPT="$(realpath -m "${PERF_COMPARISON_SCRIPT}")"
 
+if [[ "${BUILD_DIR}" != "${OFFICIAL_BUILD_DIR}" ]]; then
+  echo "Build directory must be exactly: ${OFFICIAL_BUILD_DIR}" >&2
+  exit 1
+fi
+
 if [[ -z "${RESULTS_DIR}" ]]; then
   RESULTS_DIR="${SCRIPT_DIR}/results"
 fi
@@ -491,8 +495,6 @@ cleanup_old_results_dirs() {
   done
 }
 
-CMAKE_SOURCE_DIR="${ROOT_DIR}/bindings/cpp"
-
 case "${BUILD_MODE}" in
   reuse)
     if [[ ! -d "${BUILD_DIR}" ]]; then
@@ -502,13 +504,6 @@ case "${BUILD_MODE}" in
     echo "Reusing build directory: ${BUILD_DIR}"
     ;;
   clean)
-    if [[ -d "${BUILD_DIR}" && "${BUILD_DIR}" != "${OFFICIAL_BUILD_DIR}" ]]; then
-      if [[ ! -f "${BUILD_DIR}/CMakeCache.txt" ]] ||
-        [[ "$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "${BUILD_DIR}/CMakeCache.txt")" != "${CMAKE_SOURCE_DIR}" ]]; then
-        echo "Error: --clean-build requires a C++ binding build directory: ${BUILD_DIR}" >&2
-        exit 1
-      fi
-    fi
     echo "Cleaning build directory: ${BUILD_DIR}"
     rm -rf "${BUILD_DIR}"
     ;;
@@ -524,6 +519,21 @@ case "${BUILD_MODE}" in
     exit 1
     ;;
 esac
+
+CMAKE_SOURCE_DIR="${ROOT_DIR}/bindings/cpp"
+if [[ "${BUILD_MODE}" != "reuse" && -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
+  CACHE_CMAKE_SOURCE="$(
+    sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "${BUILD_DIR}/CMakeCache.txt" \
+      | tail -n 1
+  )"
+  if [[ -n "${CACHE_CMAKE_SOURCE}" && "${CACHE_CMAKE_SOURCE}" != "${CMAKE_SOURCE_DIR}" ]]; then
+    echo "Build cache source mismatch detected:"
+    echo "  cache source: ${CACHE_CMAKE_SOURCE}"
+    echo "  required source: ${CMAKE_SOURCE_DIR}"
+    echo "Resetting build directory: ${BUILD_DIR}"
+    rm -rf "${BUILD_DIR}"
+  fi
+fi
 
 echo "Using CMake source directory: ${CMAKE_SOURCE_DIR}"
 
