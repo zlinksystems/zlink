@@ -149,13 +149,12 @@ Protobuf는 선택 package가 구현을 제공한다.
 
 ## 7. 크기 한도
 
-서버의 [`MaxMessageSize`](../../../common/spec/server/04-session/01-stream-session.ko.md)는
-클라이언트가 보낸 메시지의 header와 payload를 합한 크기에 적용된다. 메시지가 이 값을 넘으면
-서버가 연결을 끊고 connector는 연결 종료로 관찰한다.
+송신 payload가 한도를 넘으면 **transport에 쓰기 전에** `ValidationFailed`로 실패한다. 연결은
+그대로 유지되므로 그 호출만 실패하고 다른 packet은 영향을 받지 않는다. 압축을 지정한 송신은 압축한 결과를 한도와
+비교한다.
 
-UDP transport는 신뢰 메시지를 64 KiB까지, 비신뢰 메시지를 header와 payload 합계 890 bytes까지
-전송할 수 있다. UDP 한도를 넘거나 메시지를 frame 길이 필드로 표현할 수 없으면 transport에 쓰기
-전에 `ValidationFailed`로 실패하고 연결은 유지된다.
+64KB보다 큰 payload를 정상적으로 주고받아야 하면 [Connector 옵션](03-connector-options.ko.md)에서
+송신 한도를 명시적으로 키운다.
 
 ## 8. 다음 장
 

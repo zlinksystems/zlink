@@ -14,6 +14,7 @@ export const zlinkStreamLz4CompressionCodec: ZlinkStreamCompressionCodec = {
     return lz4PickleUncompressed(payload);
   },
   decompress(payload) {
+    // Spec stream-connector 32 §4.7: the connector puts no size limit on a message.
     return lz4UnpicklePayload(payload, Infinity);
   }
 };

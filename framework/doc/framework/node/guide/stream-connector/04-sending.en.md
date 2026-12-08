@@ -156,14 +156,12 @@ payload.
 
 ## 7. Size Limits
 
-The server's [`MaxMessageSize`](../../../common/spec/server/04-session/01-stream-session.en.md)
-applies to the combined header and payload size of a message sent by a client. If the message
-exceeds that value, the server closes the connection and the connector observes a connection close.
+A send payload over the limit fails with `ValidationFailed` **before the write to the transport**. The connection stays, so
+only that call fails and other packets are unaffected. A send that asked for compression is
+compared against the limit after compression.
 
-UDP can carry reliable messages up to 64 KiB and unreliable messages up to 890 bytes of header
-plus payload. If a message exceeds the UDP transport limit or its lengths cannot fit in the frame
-length fields, the send fails with `ValidationFailed` before the transport write and the
-connection stays open.
+To exchange payloads larger than 64KB, raise the send limit explicitly in
+[Connector Options](03-connector-options.en.md).
 
 ## 8. Next Chapters
 
