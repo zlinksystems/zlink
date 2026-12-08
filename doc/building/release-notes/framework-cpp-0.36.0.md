@@ -44,5 +44,4 @@ The release tag is [`framework-cpp/v0.36.0`](https://github.com/zlink-systems/zl
 
 ## Behavior Change Candidates
 
-- #6627 removes the send-call reservation gate in the C++ binding and leaves close-race decisions to Core. The pinned C++ binding 1.29.0 includes this change together with the Core 1.29.0 close-race fix (#6716); whether users see an error difference has not been confirmed.
 - No confirmed public API breaking change was identified. #6652 changes the internal transport for Stream nodes without a mesh when TLS and WebSocket are disabled. Users relying on connection lifetime, errors, or address behavior from the former Asio path should check compatibility. The PR says drain rejection, Actor detach, and session addresses were aligned with the Core path.

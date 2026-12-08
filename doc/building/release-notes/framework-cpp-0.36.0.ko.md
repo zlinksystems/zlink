@@ -44,5 +44,4 @@ Framework 0.36.0은 C++ binding 1.29.0과 Core 1.29.0을 사용합니다.
 
 ## 동작 변화 후보
 
-- #6627은 C++ binding의 send 호출 예약 gate를 제거하고 close 경합 판정을 Core에 맡깁니다. 고정된 C++ binding 1.29.0에는 이 변경과 Core 1.29.0의 close 경합 수정(#6716)이 함께 들어 있습니다. 사용자에게 오류 차이가 보이는지는 확인되지 않았습니다.
 - 확인된 공개 API 파괴 변경은 없습니다. #6652는 mesh가 없고 TLS와 WebSocket을 사용하지 않는 Stream node의 내부 transport를 바꿉니다. 기존 Asio 경로의 연결 수명·오류·주소 동작에 의존하는 사용자는 호환성을 확인해야 합니다. PR은 drain 거절, Actor detach, session 주소를 Core 경로에 맞췄다고 설명합니다.
