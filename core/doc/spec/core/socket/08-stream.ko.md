@@ -280,6 +280,38 @@ queue에는 영향을 주지 않는다.
 Queue는 `RCVHWM`을 따르며 가득 차면 pipe read를 멈춰 backpressure를 전파한다. Packet을
 조용히 버리거나 별도 무제한 queue를 만들지 않는다.
 
+### 6.4 Packet 수신 정보: 비신뢰 packet의 channel과 binding 세대
+
+```c
+typedef struct zlink_stream_packet_info_t
+{
+    uint32_t size;               // caller가 sizeof(zlink_stream_packet_info_t)로 채운다
+    uint8_t unreliable;          // 0: 신뢰 경로, 1: 비신뢰 경로(§4.1)
+    uint8_t channel;             // unreliable == 1일 때만 의미가 있다
+    uint16_t binding_generation; // unreliable == 1일 때만 의미가 있다
+} zlink_stream_packet_info_t;
+
+ZLINK_EXPORT zlink_recv_result_t zlink_stream_recv_packet_info (
+  void *stream_,
+  const zlink_routing_id_t **source_rid_out_,
+  zlink_msg_t *header_out_,
+  zlink_msg_t *body_out_,
+  zlink_stream_packet_info_t *info_out_,
+  zlink_recv_flags_t flags_);
+```
+
+`zlink_stream_recv_packet_info`는 `zlink_stream_recv_packet`과 같은 packet을 같은 순서·결과·ownership 규칙([§6.2](#62-output과-ownership))으로 받고,
+그 packet이 어느 경로로 왔는지를 `info_out_`에 함께 돌려준다. 비신뢰 packet이면 `unreliable = 1`과 송신자가 [§4.1](#41-udp-endpoint와-비신뢰-송신) prefix에 실은
+`channel`·`binding_generation`을 그대로 넣는다. core는 binding 세대를 해석하지 않는다. 지금 세대와 다른 packet을 버리고 세는 일은
+세대를 소유한 Framework가 한다(Framework UDP 전송 스펙 §3.3). 신뢰 경로(TCP·TLS·WS·WSS 연결과 UDP 신뢰 채널)의 packet은
+`unreliable = 0`, `channel = 0`, `binding_generation = 0`이다.
+
+- **기존 호출자 호환:** `zlink_stream_recv_packet`의 시그니처와 동작은 바뀌지 않는다. 비신뢰 packet도 일반 packet으로 받고 경로 정보만 받지 못한다.
+- **구조 크기:** `info_out_->size`는 호출 전에 caller가 `sizeof(zlink_stream_packet_info_t)`(이 판에서 8 byte)로 채운다. core는 `size` 이하 범위만 쓴다.
+  필드를 더할 때는 구조 끝에만 더하고 `size`로 판을 구분한다. `size`가 이 판의 크기(8)보다 작으면 `ZLINK_RECV_INVALID_STATE`+`EINVAL`이고 packet을 꺼내지 않는다.
+- `info_out_`이 NULL이면 다른 필수 output과 같이 `ZLINK_RECV_INVALID_HANDLE`+`EFAULT`이다. `NO_DATA`와 모든 실패는 `info_out_`을 바꾸지 않는다.
+- `ZLINK_HAVE_UDP` 없이 빌드한 core에서도 이 함수는 있고, 모든 packet이 `unreliable = 0`이다.
+
 ## 7. Completion과 thread safety
 
 STREAM wait token의 RID별 종료는 [§4 Routed send](#4-routed-send)를,

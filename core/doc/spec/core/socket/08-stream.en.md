@@ -290,6 +290,38 @@ RID is preserved; packets from different sources are returned in Core receive-qu
 The queue follows `RCVHWM`; when full, Core stops pipe reads and propagates backpressure. It neither
 silently drops packets nor creates a separate unbounded queue.
 
+### 6.4 Packet receive info: channel and binding generation of unreliable packets
+
+```c
+typedef struct zlink_stream_packet_info_t
+{
+    uint32_t size;               // the caller sets sizeof(zlink_stream_packet_info_t)
+    uint8_t unreliable;          // 0: reliable path, 1: unreliable path (§4.1)
+    uint8_t channel;             // meaningful only when unreliable == 1
+    uint16_t binding_generation; // meaningful only when unreliable == 1
+} zlink_stream_packet_info_t;
+
+ZLINK_EXPORT zlink_recv_result_t zlink_stream_recv_packet_info (
+  void *stream_,
+  const zlink_routing_id_t **source_rid_out_,
+  zlink_msg_t *header_out_,
+  zlink_msg_t *body_out_,
+  zlink_stream_packet_info_t *info_out_,
+  zlink_recv_flags_t flags_);
+```
+
+`zlink_stream_recv_packet_info` receives the same packets as `zlink_stream_recv_packet` with the same order, results, and ownership rules ([§6.2](#62-output-and-ownership)),
+and also returns in `info_out_` the path the packet came on. For an unreliable packet it sets `unreliable = 1` and copies the `channel` and `binding_generation` the sender put in the
+[§4.1](#41-udp-endpoint-and-unreliable-send) prefix. The core does not interpret the binding generation; dropping and counting packets whose generation differs from the current one is done by
+the Framework, which owns the generation (Framework UDP transport spec §3.3). A packet from a reliable path (TCP, TLS, WS, WSS connections and the UDP reliable channel) has
+`unreliable = 0`, `channel = 0`, and `binding_generation = 0`.
+
+- **Existing callers:** the signature and behavior of `zlink_stream_recv_packet` do not change. It also receives unreliable packets as ordinary packets, only without the path information.
+- **Structure size:** before the call the caller sets `info_out_->size` to `sizeof(zlink_stream_packet_info_t)` (8 bytes in this version). The core writes only within `size`.
+  New fields are added only at the end and `size` tells the versions apart. A `size` smaller than this version's size (8) fails with `ZLINK_RECV_INVALID_STATE`+`EINVAL` without taking a packet.
+- A NULL `info_out_` fails like the other required outputs with `ZLINK_RECV_INVALID_HANDLE`+`EFAULT`. `NO_DATA` and every failure leave `info_out_` unchanged.
+- The function exists in a core built without `ZLINK_HAVE_UDP`; every packet then has `unreliable = 0`.
+
 ## 7. Completion and thread safety
 
 STREAM RID-specific wait-token termination follows
