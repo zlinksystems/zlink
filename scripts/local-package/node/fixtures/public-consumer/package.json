@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@zlink-systems/zlink": "1.27.0"
+    "@zlink-systems/zlink": "1.28.0"
   }
 }

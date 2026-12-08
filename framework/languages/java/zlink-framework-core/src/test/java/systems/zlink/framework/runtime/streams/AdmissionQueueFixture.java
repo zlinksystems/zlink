@@ -7,7 +7,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.params.provider.Arguments;
 
-import systems.zlink.framework.testsupport.ZLinkConformanceFixtures;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -21,7 +21,7 @@ final class AdmissionQueueFixture {
     private AdmissionQueueFixture() {}
 
     static Stream<Arguments> scenarios(String group, int expectedCount) throws Exception {
-        var fixture = ZLinkConformanceFixtures.file("login-admission-queue-v1.json");
+        var fixture = ZLinkWireFiles.conformance("login-admission-queue-v1.json");
         var scenarios = new ObjectMapper().readTree(fixture.toFile()).required(group);
         assertEquals(expectedCount, scenarios.size());
         return StreamSupport.stream(scenarios.spliterator(), false)

@@ -1103,7 +1103,9 @@ record를 동시에 제출할 수 있다(미완성 record 상태가 없으므로
 `0`으로 초기화한다. `user_context_`는 `DONTWAIT`에서만 non-NULL을 허용한다. `NONE`의 non-NULL
 context는 `ZLINK_SUBMIT_INVALID_ARGUMENT`, `errno == EINVAL`이다. Core는 context pointer를 읽거나
 해제하지 않으며 caller는 completion을 receive·close하거나 socket을 폐기할 때까지 pointee의
-수명을 유지한다.
+수명을 유지한다. `DONTWAIT` SEND 제출이 실패해도 `user_context_`와 `completion_id_out_`이 모두 NULL이면
+Core는 대기 토큰을 등록하지 않는다. 호출은 그대로 `ZLINK_SUBMIT_BACKPRESSURED`, `errno == EAGAIN`을
+반환하며 완료 예약과 WRITABLE record는 만들어지지 않는다. REQUEST는 같은 상황에서도 대기 토큰과 WRITABLE record를 유지한다.
 
 | 호출 결과 | submit 반환 | 완료 ID | 후속 completion |
 |---|---|---:|---|
@@ -1131,7 +1133,8 @@ ID `0`이며 토큰을 만들지 않는다. ROUTER directed send의 route 없음
 
 REQUEST completion과 대기 토큰은 socket당 65,536개의 unified completion reservation을 공유한다.
 SEND는 `DONTWAIT`이 대기 토큰을 반환할 때만 slot을 예약하고, REQUEST는 admission되어
-nonzero REQUEST ID를 반환할 때와 대기 토큰을 반환할 때 예약한다. Slot은 reservation부터
+nonzero REQUEST ID를 반환할 때와 대기 토큰을 반환할 때 예약한다.
+`user_context_`와 `completion_id_out_`이 모두 NULL인 `DONTWAIT` SEND는 slot을 예약하지 않는다. Slot은 reservation부터
 `zlink_completion_recv()`가 record를 queue에서 제거할 때까지 유지한다. Socket close가 unread
 record를 정리하면 함께 해제한다. 상한이 차면 Core는 operation을 접수하지 않고 모든 입력 슬롯을
 소비한다. 이때 SEND `DONTWAIT`과 REQUEST는 모두 `ZLINK_SUBMIT_BACKPRESSURED`, `errno == EAGAIN`,

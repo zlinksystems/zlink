@@ -35,7 +35,7 @@
     "oneWayUnavailable": { "section": "framework/doc/framework/common/spec/server/00-foundation/07-framework-error-model.ko.md#4-send-완료와-실패", "startsWith": "`Send`의 정상 완료 경계는" }
   },
   "wire": {
-    "schema": "framework/runtime/protocol/service-wire-v1.schema.json",
+    "schema": "framework/runtime/wire/schema/service-wire-v1.schema.json",
     "actorAuthorityPayload": {
       "Ready": { "object.state": 1, "operationKind": 0 },
       "Closing": { "object.state": 2, "operationKind": 3 }

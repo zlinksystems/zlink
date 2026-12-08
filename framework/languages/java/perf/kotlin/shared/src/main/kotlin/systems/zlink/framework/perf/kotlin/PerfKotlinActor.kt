@@ -91,7 +91,7 @@ class PerfKotlinActorSendHandler(
             measurement.validateRequest(message, config.channelName(), null)
             val reply = PayloadPattern.reply(message, received)
             measurement.recordApplicationCall(message, "send")
-            route.kotlin().sendToChannel(message.returnChannel(), reply).await()
+            route.kotlin().sendToChannel(requireNotNull(message.returnChannel()), reply).await()
             if (measurement.phase() == "setup") {
                 measurement.setupEvidence(listOf(Evidence.of("typedProbeReply", "Kotlin Channel send wrapper await()", message.correlationId())))
             }

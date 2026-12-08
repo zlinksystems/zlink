@@ -435,7 +435,7 @@ replace the original ClientServer request's value.
 ### 5.3 Application Record Contract
 
 The header frame of a ClientServer application record is the protobuf encoding of the `ChannelHeader` message
-in `framework/runtime/protocol/channel-header-v1.proto`. Each runtime's header codec is generated from that
+in `framework/runtime/wire/schema/channel-header-v1.proto`. Each runtime's header codec is generated from that
 `.proto` by the official protobuf generator ([wire protocol §1](06-wire-protocol.en.md#1-schema-and-generation-boundary)).
 The header's `metadata` field carries [application metadata](02-channel-messaging.en.md#9-metadata-and-observation)
 as a list of `MetadataEntry` (key, value). No entries means empty metadata. A sender writes entries in ascending

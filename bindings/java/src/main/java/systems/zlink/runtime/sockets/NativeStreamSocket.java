@@ -84,6 +84,7 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
         return true;
     }
     public boolean recvPacket(StreamPacket result, RecvFlags flags) {
+        MemorySegment handle = runtime().handle();
         Objects.requireNonNull(result, "result");
         Objects.requireNonNull(flags, "flags");
 
@@ -97,7 +98,7 @@ final class NativeStreamSocket extends NativeSocketBase implements StreamSocket 
                 MemorySegment ridOut = arena.allocate(
                     java.lang.foreign.ValueLayout.ADDRESS);
                 int rc = systems.zlink.runtime.nativeapi.Native.streamRecvPacket(
-                    runtime().handle(), ridOut,
+                    handle, ridOut,
                     InternalAccess.messageNativeHandle(header),
                     InternalAccess.messageNativeHandle(body), flags.value());
                 if (rc == RecvResult.NO_DATA.value()) {

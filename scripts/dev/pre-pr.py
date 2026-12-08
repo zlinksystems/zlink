@@ -23,6 +23,7 @@ CHECKS = (
 # The step names select the Linux x64 main-queue checks. The workflows supply
 # their commands, arguments, working directories, environment and order.
 CPP = (
+    "Fetch the zlink-wire generated module",
     "Report oversized Framework C++ test sources",
     "Verify framework relocation conformance inventory",
     "Resolve the runner vcpkg",
@@ -484,7 +485,7 @@ def docs(temp):
 
 def format_check(temp):
     job = Job(ROOT, temp, "framework-format", "framework-format")
-    return job.run("Check generated service-wire codecs", "Check Framework SPDX licenses",
+    return job.run("Fetch zlink-wire", "Check Framework SPDX licenses",
                    "Check source format")
 
 

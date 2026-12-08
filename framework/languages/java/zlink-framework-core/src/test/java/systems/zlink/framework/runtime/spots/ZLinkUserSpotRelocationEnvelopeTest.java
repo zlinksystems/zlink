@@ -4,16 +4,22 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -139,6 +145,79 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
         assertEquals("actor-heartbeat", actorTimer.name());
         assertEquals(10, actorTimer.pending().deliveryIndex());
         assertEquals(7, decoded.acceptedJournal().get("actor:actor-a").getFirst().sequence());
+    }
+
+    /**
+     * Golden A (canonical-wire-regressions-v1): the PREPARE (command 40) Java sends carries the
+     * target application version the source put into the User Spot envelope. The send path is
+     * the production envelope encoder, the envelope decoder the source state machine reads, and
+     * the hand-written command 40 encoder. The PREPARE fields mirror the state machine's
+     * projection (ZLinkCanonicalRelocationStateMachine source prepare): object fence from the
+     * primary participant and the envelope, application version from the envelope. The manifest
+     * describes the golden payload, because golden A's manifest is not that of an envelope.
+     */
+    @Test
+    void prepareSendPathMatchesCanonicalWireRegressionTargetVersion() throws Exception {
+        var golden =
+                new ObjectMapper()
+                        .readTree(
+                                Files.readString(
+                                        ZLinkWireFiles.golden(
+                                                "canonical-wire-regressions-v1.json")))
+                        .path("A");
+        var hex = HexFormat.of();
+        long targetApplicationVersion =
+                Long.parseLong(golden.path("targetApplicationVersion").asText());
+        assertEquals(
+                golden.path("expected").path("applicationVersion").asText(),
+                Long.toString(targetApplicationVersion));
+        UUID relocationId = new UUID(4, 5);
+        var primary =
+                new ZLinkSpotRetireControl.ParticipantFence(
+                        "spot/spot-1", 2, "spot-1", "room", false, 9, 10);
+        byte[] envelopeBytes =
+                ZLinkCanonicalUserSpotRelocationEnvelope.encode(
+                        new ZLinkUserSpotAggregateStagingOwner.Request(
+                                TestSpot.class,
+                                "room",
+                                "spot-1",
+                                9,
+                                new byte[0],
+                                false,
+                                new byte[0],
+                                List.of(),
+                                Map.of()),
+                        relocationId,
+                        primary.sourceAuthorityOwnerGeneration(),
+                        targetApplicationVersion,
+                        List.of(primary));
+        var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(envelopeBytes);
+        RoutingId sourceNode = RoutingId.from("node-a");
+        var prepare =
+                new ZLinkCanonicalRelocationProtocol.Prepare(
+                        relocationId,
+                        6,
+                        new ZLinkCanonicalRelocationProtocol.Coordinator(
+                                "coordinator", 7, sourceNode, 11, "store-3"),
+                        new ZLinkCanonicalRelocationProtocol.Target(
+                                RoutingId.from("node-b"), 12, "target-owner", 8),
+                        ZLinkCanonicalRelocationProtocol.SOURCE,
+                        new ZLinkCanonicalRelocationProtocol.ObjectFence(
+                                primary.objectKind(),
+                                primary.objectId(),
+                                envelope.object().stableType(),
+                                primary.objectGeneration(),
+                                envelope.object().expectedAuthorityOwnerGeneration()),
+                        sourceNode,
+                        11,
+                        ZLinkRelocationPayloadTransfer.manifest(
+                                hex.parseHex(golden.path("payloadHex").asText()), 12),
+                        envelope.applicationVersion(),
+                        1_700_000_000_000L);
+
+        assertArrayEquals(
+                hex.parseHex(golden.path("hex").asText()),
+                ZLinkCanonicalRelocationProtocol.encodePrepare(prepare));
     }
 
     @Test

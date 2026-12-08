@@ -311,8 +311,7 @@ int reqrep::ensure_socket_pull_pending_request (
 
     std::shared_ptr<reqrep::socket_request_reply_state_t> state =
       reqrep::find_or_create_request_reply_state (handle_);
-    if (!state || !handle_.socket
-        || handle_.socket->ensure_completion_processing () != 0)
+    if (!state)
         return -1;
 
     zlink::socket_completion::reservation_t *reservation = NULL;

@@ -113,22 +113,13 @@ def test_publish_empty_and_closed_socket_errors():
     context.close()
 
 
-def test_native_publish_op_initializes_every_base_slot_like_base():
-    # _NativePublisherSendOp inlines _PublishOpBase.__init__ on the per-publish
-    # path; this keeps the two initializers from drifting apart.
-    from zlink._runtime.sockets.socket_base_impl import (
-        _NativePublisherSendOp,
-        _PublishOpBase,
-    )
+def test_native_publish_op_captures_topic_and_socket_handle():
+    from zlink._runtime.sockets.socket_base_impl import _NativePublisherSendOp
 
     with zlink.create_context() as context, zlink.create_pub_socket(context) as publisher:
         operation = publisher.publish("topic")
         if not isinstance(operation, _NativePublisherSendOp):
             pytest.skip("native publisher builder unavailable")
-        reference = _PublishOpBase.__new__(_PublishOpBase)
-        _PublishOpBase.__init__(reference, publisher)
-        for slot in _PublishOpBase.__slots__:
-            assert getattr(operation, slot) == getattr(reference, slot), slot
         assert operation._topic == "topic"
         assert operation._handle == int(publisher._socket_handle.handle)
 

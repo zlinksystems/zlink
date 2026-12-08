@@ -40,6 +40,7 @@ class RequestRetryCloseContractTest {
             core.writable(core.submissions.getLast(), 0, 0);
             core.attempts.add(new CompletionNativeFixture.Attempt(
                 SubmitResult.OK, 0, 42, true));
+            core.closeBusyDuringAdmission = true;
             FutureTask<Integer> drain = new FutureTask<>(owner::drain);
             Thread drainer = Thread.ofPlatform().start(drain);
             try {
@@ -52,6 +53,7 @@ class RequestRetryCloseContractTest {
             } finally {
                 core.releaseAdmission.countDown();
                 drainer.join(TestSupport.DEFAULT_TIMEOUT_MS);
+                core.closeBusyDuringAdmission = false;
             }
             assertEquals(1, drain.get(TestSupport.DEFAULT_TIMEOUT_MS,
                 TimeUnit.MILLISECONDS));

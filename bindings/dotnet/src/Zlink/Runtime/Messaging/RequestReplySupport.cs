@@ -88,7 +88,8 @@ internal static class RequestReplySupport
     {
         int rc;
         int errno;
-        using (var call = socket.ReserveSubmit())
+        var handle = socket.SubmitHandle(out var context);
+        try
         {
             EnsureParts(parts, nameof(parts));
             ZlinkMsg[]? rented = null;
@@ -102,7 +103,7 @@ internal static class RequestReplySupport
                 // Preserve the managed originals until admission succeeds.
                 for (; built < parts.Count; built++)
                     parts[built].CopyToForSubmit(ref nativeParts[built]);
-                rc = T.Submit(ref submitter, call.Handle, nativeParts[..built]);
+                rc = T.Submit(ref submitter, handle, nativeParts[..built]);
                 errno = NativeMethods.GetLastPInvokeError();
                 built = 0;
             }
@@ -113,6 +114,11 @@ internal static class RequestReplySupport
                 if (rented != null)
                     ArrayPool<ZlinkMsg>.Shared.Return(rented);
             }
+        }
+        finally
+        {
+            GC.KeepAlive(context);
+            GC.KeepAlive(socket);
         }
         if (rc == (int)SubmitResult.Ok)
             ConsumeParts(parts);

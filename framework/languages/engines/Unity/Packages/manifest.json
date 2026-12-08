@@ -3,6 +3,6 @@
     "com.github-glitchenzo.nugetforunity": "https://github.com/GlitchEnzo/NuGetForUnity.git?path=/src/NuGetForUnity#v4.5.0",
     "com.unity.ugui": "2.0.0",
     "com.unity.modules.jsonserialize": "1.0.0",
-    "com.zlink.stream-connector.webgl": "https://github.com/zlink-systems/zlink.git?path=framework/languages/unity/com.zlink.stream-connector.webgl#framework-node/v0.35.0"
+    "com.zlink.stream-connector.webgl": "https://github.com/zlink-systems/zlink.git?path=framework/languages/unity/com.zlink.stream-connector.webgl#framework-node/v0.36.0"
   }
 }

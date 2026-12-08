@@ -459,3 +459,42 @@ package와 clean consumer가 모두 같은 공개 계약인지 확인한다.
 <!-- framework-adapter-nav:bottom:end -->
 
 입장 대기와 기본 마감은 [공통 스펙 §5.8](../../32-stream-connector.ko.md#58-입장-대기와-자동-재시도)이 정한다.
+
+## 14. Payload 크기 제한과 추가 contract 표면
+
+`MaxSendPayloadSize`는 송신 payload의 최대 크기이며 압축 송신에서는 압축한 뒤의 크기에 적용한다. `MaxReceivePayloadSize`는 수신 payload의 최대 크기다. 두 옵션의 기본값은 각각 64 KiB이고, 0 이하이면 factory 생성 단계에서 `ValidationFailed`로 거부한다. 크기 제한 초과는 송신 시 `ValidationFailed`, 수신 시 `FrameTooLarge` 오류로 전달한다. 압축 수신은 압축 해제 뒤에도 수신 크기 제한을 적용한다.
+
+```csharp
+public int MaxSendPayloadSize { get; init; } = 64 * 1024;
+public int MaxReceivePayloadSize { get; init; } = 64 * 1024;
+```
+
+`ZlinkStreamAssert`는 connector 상태에 의존하지 않는 assertion helper다. `Ensure`는 메시지가 공백이면 `ArgumentException`, 조건이 false이면 전달된 메시지의 `InvalidOperationException`을 던진다. `ExpectFailureAsync`는 동작이 성공하면 `InvalidOperationException`, `action`이 `null`이면 `ArgumentNullException`을 던진다. `errorKind`는 오류 코드 이름과 ordinal 비교하며, 불일치하면 원래 예외를 inner exception으로 담은 `InvalidOperationException`을 던진다. `ZlinkStreamException`이 아닌 예외는 그대로 다시 던진다. `ExpectTimeoutAsync`는 `action`이 `null`이면 `ArgumentNullException`, 동작이 성공하면 `InvalidOperationException`을 던진다. `RequestTimeout` 또는 `ConnectTimeout`만 성공으로 취급하며 다른 예외는 전파한다.
+
+```csharp
+public static void Ensure(bool condition, string message);
+public static ValueTask<ZlinkStreamError> ExpectFailureAsync(
+    Func<CancellationToken, ValueTask> action,
+    string? errorKind = null);
+public static ValueTask ExpectTimeoutAsync(Func<CancellationToken, ValueTask> action);
+```
+
+`ZlinkStreamJsonExtensions`는 encoded payload의 JSON 변환을 제공한다. `FromJson<T>`는 payload codec이 JSON이 아니면 `InvalidOperationException`을 던지고, 역직렬화 전에 `ZLinkFrameworkJsonDocument.ValidateDocument`로 문서를 검증한다. `ToJson<T>`는 `ZlinkStreamJsonCodec` 설정으로 직렬화하며 기본값은 framework JSON 설정이다. typed `Send<TPayload>`는 connector 또는 Actor extension이며, 설정된 `PayloadCodec`이 있으면 이를 사용하고 없으면 JSON으로 인코딩한다. 반환된 `ZlinkStreamTypedSendBuilder`에서 packet 이름, metadata 또는 `Compress()`를 설정하고 `Async`로 one-way 전송을 완료한다.
+
+```csharp
+T FromJson<T>(this ZlinkStreamEncodedPayload payload);
+ZlinkStreamEncodedPayload ToJson<T>(this T value);
+ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamConnector connector, TPayload payload);
+ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamActor actor, TPayload payload);
+ZlinkStreamTypedSendBuilder Metadata(ZlinkStreamMetadata metadata);
+ZlinkStreamTypedSendBuilder Compress();
+```
+
+```csharp
+await connector.Send("ready")
+    .PacketName("notice")
+    .Metadata("source", "worker")
+    .Async(cancellationToken);
+```
+
+packet 이름을 생략하면 encoded payload의 `MessageType`이 있을 때 설정된 `NameResolver`가 이름을 정한다. `MessageType`이 없으면 `PacketName`을 지정해야 한다.

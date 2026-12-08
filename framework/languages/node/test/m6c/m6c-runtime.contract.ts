@@ -648,6 +648,49 @@ test('Retire preflight precedes publication and starts every ready unit without 
   assert.equal(states.at(-1), 'completed');
 });
 
+test('Two successfully completed units leave the relocation batch completed', async () => {
+  let resolveFirst!: () => void;
+  let resolveLast!: () => void;
+  const first = new Promise<void>((resolve) => {
+    resolveFirst = resolve;
+  });
+  const last = new Promise<void>((resolve) => {
+    resolveLast = resolve;
+  });
+  const runtime = new ServiceMaintenanceRuntime({
+    preflight: async () => true,
+    publishState: () => undefined,
+    forceStop: () => undefined
+  });
+  for (const [index, promise] of [first, last].entries()) {
+    runtime.enqueue({
+      id: `completed-${index}`,
+      ready: () => true,
+      relocate: () => promise
+    });
+  }
+
+  let bothStarted = false;
+  const unobserve = runtime.observe(({ activeOutbound }) => {
+    if (activeOutbound === 2) {
+      bothStarted = true;
+      setImmediate(resolveFirst);
+    } else if (activeOutbound === 1 && bothStarted) {
+      let release = Promise.resolve();
+      for (let step = 0; step < 3; step++) release = release.then(() => {});
+      void release.then(resolveLast);
+    }
+  });
+  try {
+    const terminal = await runtime.start('retire', 1_000);
+    assert.equal(terminal.queued, 0);
+    assert.equal(terminal.activeOutbound, 0);
+    assert.equal(terminal.state, 'completed', terminal.terminalError?.toString());
+  } finally {
+    unobserve();
+  }
+});
+
 test('external maintenance abort cancels an admitted relocation unit', async () => {
   const abort = new AbortController();
   let started!: () => void;

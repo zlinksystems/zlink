@@ -63,7 +63,9 @@ target_link_libraries(yojimbo PUBLIC zlink_udp_crypto)
 include(CheckSymbolExists)
 check_symbol_exists(explicit_bzero "string.h" ZLINK_UDP_HAVE_EXPLICIT_BZERO)
 add_library(zlink_udp_issuer issuer/issuer.c)
-target_include_directories(zlink_udp_issuer PUBLIC issuer/include)
+target_include_directories(zlink_udp_issuer PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/issuer/include>
+    $<INSTALL_INTERFACE:include>)
 target_compile_features(zlink_udp_issuer PRIVATE c_std_11)
 target_link_libraries(zlink_udp_issuer PRIVATE yojimbo Threads::Threads)
 target_compile_definitions(zlink_udp_issuer PRIVATE
@@ -74,6 +76,24 @@ if(BUILD_SHARED_LIBS)
         C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
     target_compile_definitions(zlink_udp_issuer PUBLIC ZLINK_UDP_ISSUER_SHARED
         PRIVATE ZLINK_UDP_ISSUER_BUILD)
+endif()
+
+# A shared issuer is the only installable form: its private static dependencies
+# (yojimbo, crypto) stay inside the library, so the export needs no other targets.
+# Consumers use find_package(zlink_udp_issuer CONFIG) and the zlink::udp_issuer
+# imported target. Core's own packages do not carry this library.
+if(BUILD_SHARED_LIBS)
+    include(GNUInstallDirs)
+    set_target_properties(zlink_udp_issuer PROPERTIES EXPORT_NAME udp_issuer)
+    install(TARGETS zlink_udp_issuer EXPORT zlink_udp_issuerTargets
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(FILES issuer/include/zlink_udp_issuer.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+    install(EXPORT zlink_udp_issuerTargets NAMESPACE zlink:: FILE zlink_udp_issuerTargets.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/zlink_udp_issuer)
+    install(FILES cmake/zlink_udp_issuerConfig.cmake
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/zlink_udp_issuer)
 endif()
 
 # Shared native reader used by cross-platform .NET issuer tests.
@@ -137,6 +157,8 @@ else()
 endif()
 add_executable(udp_crypto_probe tests/crypto_probe.c)
 target_link_libraries(udp_crypto_probe PRIVATE zlink_udp_crypto)
+add_executable(udp_issuer_open_probe tests/issuer_open_probe.c)
+target_link_libraries(udp_issuer_open_probe PRIVATE zlink_udp_issuer)
 add_executable(udp_channel_tests tests/channel_tests.cpp)
 target_include_directories(udp_channel_tests PRIVATE server)
 add_executable(udp_receive_buffer_warning_tests tests/receive_buffer_warning.cpp)
