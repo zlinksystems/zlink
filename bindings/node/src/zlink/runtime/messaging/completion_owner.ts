@@ -32,6 +32,7 @@ import { requireNative } from '../native/native';
 import { getNativeHandle } from '../handles/native_handle';
 import type { OperationPayloadValue } from './send_operation_base';
 import { messagesFromNativeBuffers } from './request_executor';
+import { createNativeCompletion, type NativeCompletion } from './native_completion';
 
 const COMPLETION_REQUEST = 2;
 const COMPLETION_WRITABLE = 3;
@@ -39,17 +40,6 @@ const SEND_ADMITTED = 0;
 const SEND_NOT_FOUND = 801;
 const SEND_NOT_CONNECTED = 802;
 const DONTWAIT = 1;
-
-export interface NativeCompletion {
-  readonly kind: number;
-  readonly completionId: bigint;
-  readonly userContext: bigint;
-  readonly peerRoutingId: Buffer | null;
-  readonly sendResult: number;
-  readonly terminalErrno: number;
-  readonly requestResult: number;
-  readonly parts?: Buffer[];
-}
 
 export interface NativeSubmitResult {
   readonly result: number;
@@ -62,6 +52,7 @@ export interface NativeSyncRequestResult extends NativeSubmitResult {
 }
 
 type CompletionKind = 'send' | 'request';
+type AdmissionState = 'pending' | 'admitted';
 
 interface RetryState {
   readonly kind: CompletionKind;
@@ -71,6 +62,8 @@ interface RetryState {
 }
 
 const RESOLVED_SEND = Promise.resolve();
+
+function ignoreUnobservedRejection(): void {}
 
 function snapshotRetryPart(part: MessageLike): Buffer {
   return part instanceof Message ? part.toBytes() : Buffer.from(part);
@@ -133,10 +126,15 @@ export class CompletionEntry<T> {
   private capturedCompletionId = 0n;
   private resolvePromise!: (value: T) => void;
   private rejectPromise!: (error: unknown) => void;
-  private resolveAdmitted!: () => void;
-  private rejectAdmitted!: (error: unknown) => void;
+  private resolveAdmitted?: () => void;
+  private rejectAdmitted?: (error: unknown) => void;
 
-  constructor(token: bigint, kind: CompletionKind, expectsUserContext = true) {
+  constructor(
+    token: bigint,
+    kind: CompletionKind,
+    expectsUserContext = true,
+    admission: AdmissionState = 'pending'
+  ) {
     this.token = token;
     this.kind = kind;
     this.expectsUserContext = expectsUserContext;
@@ -144,23 +142,24 @@ export class CompletionEntry<T> {
       this.resolvePromise = resolve;
       this.rejectPromise = reject;
     });
+    // Either request stage can be ignored independently. Observe rejection
+    // before returning the promises to application code.
+    void this.promise.catch(ignoreUnobservedRejection);
     if (kind === 'send') {
       this.admitted = this.promise as Promise<void>;
+    } else if (admission === 'admitted') {
+      this.admitted = Promise.resolve();
     } else {
       this.admitted = new Promise<void>((resolve, reject) => {
         this.resolveAdmitted = resolve;
         this.rejectAdmitted = reject;
       });
+      void this.admitted.catch(ignoreUnobservedRejection);
     }
-    // A caller may intentionally observe only one request stage. Keep both
-    // promises awaitable without turning the unobserved sibling into an
-    // unhandled rejection.
-    void this.promise.catch(() => {});
-    if (this.admitted !== this.promise) void this.admitted.catch(() => {});
   }
 
   admit(): void {
-    if (this.kind === 'request') this.resolveAdmitted();
+    this.resolveAdmitted?.();
   }
 
   publish(completionId: bigint): void {
@@ -209,7 +208,7 @@ export class CompletionEntry<T> {
 
   fail(error: unknown, admissionPending = false): void {
     if (this.settled) return;
-    if (this.kind === 'request' && admissionPending) this.rejectAdmitted(error);
+    if (admissionPending) this.rejectAdmitted?.(error);
     this.published = true;
     this.captured = true;
     this.error = error;
@@ -404,13 +403,8 @@ export class CompletionOwner {
           'successful request returned no completion id'
         );
       }
-      try {
-        consumeSubmittedMessages(payload);
-      } catch (error) {
-        throw error;
-      }
-      const entry = this.createEntry<Message[]>('request', token);
-      entry.admit();
+      consumeSubmittedMessages(payload);
+      const entry = this.createEntry<Message[]>('request', token, true, 'admitted');
       this.publish(entry, result.completionId);
       return {
         result: SubmitResult.Ok,
@@ -455,7 +449,6 @@ export class CompletionOwner {
     timeoutMs: number
   ): Message[] {
     const entry = this.register<Message[]>('request', false);
-    void entry.promise.catch(() => {});
     let result: NativeSyncRequestResult;
     try {
       result = this.native.socketRequestSync(
@@ -463,7 +456,8 @@ export class CompletionOwner {
         target,
         normalizeOperationPayload(payload),
         timeoutMs,
-        Buffer.allocUnsafe
+        Buffer.allocUnsafe,
+        createNativeCompletion
       ) as NativeSyncRequestResult;
     } catch (error) {
       this.failEntry(entry, submitNativeError(error, 'request submit failed'));
@@ -529,7 +523,7 @@ export class CompletionOwner {
     let processed = 0;
     for (;;) {
       const completion = this.native.socketCompletionRecv(
-        this.handle, 1, Buffer.allocUnsafe
+        this.handle, DONTWAIT, Buffer.allocUnsafe, createNativeCompletion
       ) as NativeCompletion | null;
       if (!completion) break;
       this.capture(completion);
@@ -607,9 +601,10 @@ export class CompletionOwner {
   private createEntry<T>(
     kind: CompletionKind,
     token: bigint,
-    expectsUserContext = true
+    expectsUserContext = true,
+    admission: AdmissionState = 'pending'
   ): CompletionEntry<T> {
-    const entry = new CompletionEntry<T>(token, kind, expectsUserContext);
+    const entry = new CompletionEntry<T>(token, kind, expectsUserContext, admission);
     this.byToken.set(entry.token, entry as CompletionEntry<unknown>);
     return entry;
   }

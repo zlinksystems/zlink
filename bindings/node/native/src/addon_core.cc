@@ -2118,53 +2118,52 @@ class completion_close_guard_t
 };
 
 static napi_value create_completion_value (
-  napi_env env, zlink_completion_t *completion, napi_value allocator)
+  napi_env env, zlink_completion_t *completion, napi_value allocator,
+  napi_value create_value)
 {
     completion_close_guard_t guard (completion);
-    napi_value out;
-    napi_create_object (env, &out);
-    set_int64_property (env, out, "kind", completion->kind);
-    set_uint64_bigint_property (
-      env, out, "completionId", completion->completion_id);
-    set_uint64_bigint_property (
-      env, out, "userContext",
-      static_cast<uint64_t> (
-        reinterpret_cast<uintptr_t> (completion->user_context)));
-    napi_value peer_rid = create_routing_id_value (env, completion->peer_rid);
-    if (!peer_rid)
+    napi_value receiver;
+    napi_get_undefined (env, &receiver);
+    napi_value args[8];
+    napi_create_int64 (env, completion->kind, &args[0]);
+    napi_create_bigint_uint64 (env, completion->completion_id, &args[1]);
+    napi_create_bigint_uint64 (
+      env, static_cast<uint64_t> (
+        reinterpret_cast<uintptr_t> (completion->user_context)), &args[2]);
+    args[3] = create_routing_id_value (env, completion->peer_rid);
+    if (!args[3])
         return NULL;
-    napi_set_named_property (env, out, "peerRoutingId", peer_rid);
-    set_int64_property (env, out, "sendResult", completion->send_result);
-    set_int64_property (
-      env, out, "terminalErrno", completion->send_terminal_errno);
-    set_int64_property (
-      env, out, "requestResult", completion->request_result);
+    napi_create_int64 (env, completion->send_result, &args[4]);
+    napi_create_int64 (env, completion->send_terminal_errno, &args[5]);
+    napi_create_int64 (env, completion->request_result, &args[6]);
+    args[7] = receiver;
     if (completion->kind == ZLINK_COMPLETION_REQUEST
         && completion->request_result == ZLINK_REQUEST_OK) {
-        napi_value parts;
         napi_create_array_with_length (
-          env, completion->reply_part_count, &parts);
+          env, completion->reply_part_count, &args[7]);
         for (size_t index = 0; index < completion->reply_part_count; ++index) {
             napi_value part = create_received_message_buffer (
               env, &completion->reply_parts[index], allocator);
             if (!part)
                 return NULL;
             napi_set_element (
-              env, parts, static_cast<uint32_t> (index), part);
+              env, args[7], static_cast<uint32_t> (index), part);
         }
-        napi_set_named_property (env, out, "parts", parts);
     }
+    napi_value out;
+    if (napi_call_function (env, receiver, create_value, 8, args, &out) != napi_ok)
+        return NULL;
     return out;
 }
 
 napi_value socket_completion_recv (napi_env env, napi_callback_info info)
 {
-    napi_value argv[3];
-    size_t argc = 3;
+    napi_value argv[4];
+    size_t argc = 4;
     napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
-    if (argc < 3) {
+    if (argc < 4) {
         napi_throw_type_error (
-          env, NULL, "socketCompletionRecv requires (socket, flags, allocator)");
+          env, NULL, "socketCompletionRecv requires (socket, flags, allocator, createCompletion)");
         return NULL;
     }
     void *socket = NULL;
@@ -2183,7 +2182,7 @@ napi_value socket_completion_recv (napi_env env, napi_callback_info info)
     }
     if (result != ZLINK_RECV_OK)
         return throw_result_error (env, "completion recv failed", result);
-    return create_completion_value (env, &completion, argv[2]);
+    return create_completion_value (env, &completion, argv[2], argv[3]);
 }
 
 namespace
@@ -2490,13 +2489,13 @@ napi_value test_completion_close_count (napi_env env, napi_callback_info info)
 
 napi_value socket_request_sync (napi_env env, napi_callback_info info)
 {
-    napi_value argv[5];
-    size_t argc = 5;
+    napi_value argv[6];
+    size_t argc = 6;
     napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
-    if (argc < 5) {
+    if (argc < 6) {
         napi_throw_type_error (
           env, NULL,
-          "socketRequestSync requires (socket, targetOrNull, parts, timeoutMs, allocator)");
+          "socketRequestSync requires (socket, targetOrNull, parts, timeoutMs, allocator, createCompletion)");
         return NULL;
     }
     void *socket = NULL;
@@ -2546,7 +2545,7 @@ napi_value socket_request_sync (napi_env env, napi_callback_info info)
         if (recv_result != ZLINK_RECV_OK)
             return throw_result_error (env, "request completion recv failed", recv_result);
         found = completion.completion_id == completion_id;
-        napi_value value = create_completion_value (env, &completion, argv[4]);
+        napi_value value = create_completion_value (env, &completion, argv[4], argv[5]);
         if (!value)
             return NULL;
         napi_set_element (env, completions, index++, value);

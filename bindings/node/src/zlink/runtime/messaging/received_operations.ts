@@ -50,11 +50,7 @@ class RuntimeReceivedReplyOperation
   }
 
   submit(): void {
-    const parts = this.consumeParts();
-    this._invoke(parts);
-    for (const part of parts) {
-      if (part instanceof Message) consumeSubmittedMessage(part);
-    }
+    this._invoke(this.consumeParts());
   }
 }
 
