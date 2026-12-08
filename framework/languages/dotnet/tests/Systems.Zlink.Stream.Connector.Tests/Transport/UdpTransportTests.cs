@@ -1,0 +1,382 @@
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime;
+using Systems.Zlink.Stream.Connector.Runtime.Transport;
+using Xunit;
+
+public sealed partial class StreamConnectorTests
+{
+    private static readonly TimeSpan UdpTestTimeout = TimeSpan.FromSeconds(5);
+
+    [Fact]
+    public async Task UdpReliableStreamFrameRoundTripSurvivesBusyAndReportsPeerDisconnect()
+    {
+        var token = new byte[2048];
+        token[0] = 23;
+        var native = new FakeUdpClient { ConnectImmediately = true, BusySends = 1 };
+        var options = UdpOptions(new Uri("tls://127.0.0.1:1"), token);
+        await using var connector = CreateUdpConnector(options, native);
+        var received = ObserveUdpEcho(connector);
+        var disconnected = new TaskCompletionSource<ZlinkStreamDisconnected>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var subscription = connector.OnDisconnected(
+            (reason, _) =>
+            {
+                disconnected.TrySetResult(reason);
+                return ValueTask.CompletedTask;
+            }
+        );
+
+        await connector.Connect.Async();
+        Assert.Equal(token, native.Token);
+        await SendUdpEchoAsync(connector);
+        Assert.Equal("payload"u8.ToArray(), await received.WaitAsync(UdpTestTimeout));
+
+        var packet = DecodePacket(Assert.Single(native.Frames));
+        Assert.Equal("udp-echo", new ZlinkStreamHeaderCodec().Decode(packet.Header).Name);
+        Assert.Equal("payload"u8.ToArray(), packet.Payload);
+        Assert.Equal(2, native.SendAttempts);
+
+        native.Events.Enqueue(new(ZlinkUdpEventType.Disconnected));
+        Assert.Equal(
+            ZlinkStreamCloseReason.TransportError,
+            (await disconnected.Task.WaitAsync(UdpTestTimeout)).CloseReason
+        );
+        Assert.Equal(1, native.Disposals);
+    }
+
+    [Fact]
+    public async Task UdpRejectsTruncatedReliableMessageWithoutJoiningTheNextMessage()
+    {
+        var native = new FakeUdpClient { ConnectImmediately = true };
+        await using var connector = CreateUdpConnector(
+            UdpOptions(new Uri("tls://127.0.0.1:1"), new byte[2048]),
+            native
+        );
+        var error = new TaskCompletionSource<ZlinkStreamError>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var subscription = connector.OnErrorReceived(
+            (failure, _) =>
+            {
+                error.TrySetResult(failure);
+                return ValueTask.CompletedTask;
+            }
+        );
+
+        await connector.Connect.Async();
+        native.Events.Enqueue(new(ZlinkUdpEventType.Message, Data: new byte[4]));
+        native.Events.Enqueue(new(ZlinkUdpEventType.Message, Data: new byte[2]));
+        Assert.Equal(
+            ZlinkStreamErrorCode.FrameDecodeFailed,
+            (await error.Task.WaitAsync(UdpTestTimeout)).Code
+        );
+    }
+
+    [Fact]
+    public async Task UdpWithoutHandshakeFallsBackToTlsWithinTheConnectAttempt()
+    {
+        using var certificate = CreateSelfSignedCertificate();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var server = Task.Run(async () =>
+        {
+            using var client = await listener.AcceptTcpClientAsync().WaitAsync(UdpTestTimeout);
+            await using var stream = new SslStream(client.GetStream());
+            await stream.AuthenticateAsServerAsync(certificate).WaitAsync(UdpTestTimeout);
+            var (header, payload) = await ReadPacketAsync(stream).WaitAsync(UdpTestTimeout);
+            await WritePacketAsync(stream, header, payload);
+        });
+
+        var native = new FakeUdpClient();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var options = UdpOptions(new Uri($"tls://127.0.0.1:{port}"), new byte[2048]);
+        await using var connector = CreateUdpConnector(options, native);
+        var received = ObserveUdpEcho(connector);
+
+        await connector.Connect.Async();
+        Assert.Equal(1, native.Disposals);
+        await SendUdpEchoAsync(connector);
+        Assert.Equal("payload"u8.ToArray(), await received.WaitAsync(UdpTestTimeout));
+        Assert.Empty(native.Frames);
+        await server;
+    }
+
+    [Fact]
+    public async Task UdpHandshakeWinsOverPendingTlsAndClosesItsSocket()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var native = new FakeUdpClient();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        await using var connector = CreateUdpConnector(
+            UdpOptions(new Uri($"tls://127.0.0.1:{port}"), new byte[2048]),
+            native
+        );
+        var echo = ObserveUdpEcho(connector);
+
+        var connecting = connector.Connect.Async().AsTask();
+        using var secure = await listener.AcceptTcpClientAsync().WaitAsync(UdpTestTimeout);
+        native.Events.Enqueue(new(ZlinkUdpEventType.Connected));
+        await connecting;
+        Assert.Equal(0, native.Disposals);
+
+        await SendUdpEchoAsync(connector);
+        Assert.Equal("payload"u8.ToArray(), await echo.WaitAsync(UdpTestTimeout));
+        using var stream = secure.GetStream();
+        var buffer = new byte[4096];
+        while (await stream.ReadAsync(buffer).AsTask().WaitAsync(UdpTestTimeout) != 0) { }
+    }
+
+    [Fact]
+    public async Task UdpTransportErrorFallsBackToWss()
+    {
+        using var certificate = CreateSelfSignedCertificate();
+        var builder = WebApplication.CreateBuilder();
+        builder.WebHost.ConfigureKestrel(options =>
+            options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate))
+        );
+        await using var app = builder.Build();
+        app.UseWebSockets();
+        app.Map(
+            "/echo",
+            async (HttpContext context) =>
+            {
+                using var socket = await context.WebSockets.AcceptWebSocketAsync();
+                var frame = await ReceiveWebSocketMessageAsync(socket).WaitAsync(UdpTestTimeout);
+                await socket.SendAsync(
+                    frame,
+                    WebSocketMessageType.Binary,
+                    true,
+                    context.RequestAborted
+                );
+            }
+        );
+        await app.StartAsync();
+
+        var fallback = new UriBuilder(app.Urls.Single()) { Scheme = "wss", Path = "/echo" };
+        var native = new FakeUdpClient { FailUpdate = true };
+        await using var connector = CreateUdpConnector(
+            UdpOptions(fallback.Uri, new byte[2048]),
+            native
+        );
+        var received = ObserveUdpEcho(connector);
+
+        await connector.Connect.Async();
+        Assert.Equal(1, native.Disposals);
+        await SendUdpEchoAsync(connector);
+        Assert.Equal("payload"u8.ToArray(), await received.WaitAsync(UdpTestTimeout));
+    }
+
+    [Fact]
+    public async Task ExplicitUdpDenialDoesNotStartSecureFallback()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var native = new FakeUdpClient();
+        native.Events.Enqueue(new(ZlinkUdpEventType.Disconnected, ConnectionDenied: true));
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        await using var connector = CreateUdpConnector(
+            UdpOptions(new Uri($"tls://127.0.0.1:{port}"), new byte[2048]),
+            native
+        );
+
+        var failure = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
+            await connector.Connect.Async()
+        );
+
+        Assert.Contains("UDP connection denied", failure.Error.Message);
+        Assert.False(listener.Pending());
+        Assert.Equal(1, native.Disposals);
+    }
+
+    [Theory]
+    [InlineData("tcp")]
+    [InlineData("ws")]
+    public void UdpRejectsPlaintextFallback(string scheme)
+    {
+        var options = UdpOptions(new Uri($"{scheme}://127.0.0.1:12345"), new byte[2048]);
+        var error = Assert.Throws<ZlinkStreamException>(() =>
+            ZlinkStreamConnectorFactory.Create(options)
+        );
+
+        Assert.Equal(ZlinkStreamErrorCode.ConfigurationError, error.Error.Code);
+        Assert.Contains("must use tls:// or wss://", error.Error.Message);
+    }
+
+    [Fact]
+    public async Task UdpConnectTimeoutClosesPendingNativeAttemptBeforeSecureDelay()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var native = new FakeUdpClient();
+        var options = UdpOptions(
+            new Uri($"tls://127.0.0.1:{port}"),
+            new byte[2048],
+            connectTimeout: TimeSpan.FromMilliseconds(100)
+        );
+        await using var connector = new ZlinkStreamConnector(
+            options,
+            cancellation =>
+                ZlinkStreamTransportFactory.ConnectAsync(options, cancellation, (_, _, _) => native)
+        );
+
+        var failure = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
+            await connector.Connect.Async()
+        );
+        Assert.Equal(ZlinkStreamErrorCode.ConnectTimeout, failure.Error.Code);
+        Assert.Equal(1, native.Disposals);
+        Assert.False(listener.Pending());
+    }
+
+    [NativeUdpFact]
+    public async Task NativeUdpServerEchoesReliableStreamFrame()
+    {
+        var endpoint = new Uri(Environment.GetEnvironmentVariable("ZLINK_UDP_TEST_ENDPOINT")!);
+        var token = await File.ReadAllBytesAsync(
+            Environment.GetEnvironmentVariable("ZLINK_UDP_TEST_TOKEN_FILE")!
+        );
+        await using var connector = ZlinkStreamConnectorFactory.Create(
+            UdpOptions(new Uri("tls://127.0.0.1:1"), token, endpoint)
+        );
+        var received = ObserveUdpEcho(connector);
+        var payload = new byte[12000];
+        new Random(6533).NextBytes(payload);
+
+        await connector.Connect.Async();
+        await connector
+            .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, payload))
+            .PacketName("udp-echo")
+            .Async();
+
+        Assert.Equal(payload, await received.WaitAsync(UdpTestTimeout));
+    }
+
+    public sealed class NativeUdpFactAttribute : FactAttribute
+    {
+        public NativeUdpFactAttribute()
+        {
+            if (
+                Environment.GetEnvironmentVariable("ZLINK_UDP_TEST_ENDPOINT") is null
+                || Environment.GetEnvironmentVariable("ZLINK_UDP_TEST_TOKEN_FILE") is null
+            )
+                Skip =
+                    "Set ZLINK_UDP_TEST_ENDPOINT and ZLINK_UDP_TEST_TOKEN_FILE for the native server.";
+        }
+    }
+
+    private static ZlinkStreamConnectorOptions UdpOptions(
+        Uri fallback,
+        byte[] token,
+        Uri? endpoint = null,
+        ulong protocolId = 1234567,
+        ulong clientId = 2345678,
+        TimeSpan? connectTimeout = null
+    ) =>
+        new()
+        {
+            Endpoint = endpoint ?? new Uri("udp://127.0.0.1:12345"),
+            Udp = new ZlinkStreamUdpOptions
+            {
+                ProtocolId = protocolId,
+                ClientId = clientId,
+                FallbackEndpoint = fallback,
+                ConnectTokenProvider = _ => ValueTask.FromResult<ReadOnlyMemory<byte>>(token),
+            },
+            Heartbeat = DisabledHeartbeat(),
+            DispatchMode = ZlinkStreamDispatchMode.Immediate,
+            ConnectTimeout = connectTimeout ?? UdpTestTimeout,
+            Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
+            SkipServerCertificateValidation = true,
+        };
+
+    private static IZlinkStreamConnector CreateUdpConnector(
+        ZlinkStreamConnectorOptions options,
+        FakeUdpClient native
+    ) =>
+        new ZlinkStreamConnector(
+            options,
+            cancellation =>
+                ZlinkStreamTransportFactory.ConnectAsync(
+                    options,
+                    cancellation,
+                    (protocol, client, _) =>
+                    {
+                        Assert.Equal(options.Udp!.ProtocolId, protocol);
+                        Assert.Equal(options.Udp.ClientId, client);
+                        return native;
+                    },
+                    TimeSpan.FromMilliseconds(25)
+                )
+        );
+
+    private static Task<byte[]> ObserveUdpEcho(IZlinkStreamConnector connector)
+    {
+        var received = new TaskCompletionSource<byte[]>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        connector.On(
+            "udp-echo",
+            (message, _) =>
+            {
+                received.TrySetResult(message.Payload.Payload.ToArray());
+                return ValueTask.CompletedTask;
+            }
+        );
+        return received.Task;
+    }
+
+    private static ValueTask SendUdpEchoAsync(IZlinkStreamConnector connector) =>
+        connector
+            .Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, "payload"u8.ToArray()))
+            .PacketName("udp-echo")
+            .Async();
+
+    private sealed class FakeUdpClient : IZlinkUdpClient
+    {
+        internal System.Collections.Concurrent.ConcurrentQueue<ZlinkUdpEvent> Events { get; } =
+            new();
+        internal List<byte[]> Frames { get; } = [];
+        internal bool ConnectImmediately { get; init; }
+        internal bool FailUpdate { get; init; }
+        internal int BusySends { get; init; }
+        internal int SendAttempts { get; private set; }
+        internal byte[]? Token { get; private set; }
+        internal int Disposals { get; private set; }
+
+        public void Connect(byte[] token)
+        {
+            Token = token;
+            if (ConnectImmediately)
+                Events.Enqueue(new(ZlinkUdpEventType.Connected));
+        }
+
+        public void Update()
+        {
+            if (FailUpdate)
+                throw new IOException("Fake UDP update failed.");
+        }
+
+        public ZlinkUdpEvent Poll() => Events.TryDequeue(out var entry) ? entry : default;
+
+        public bool TrySendReliable(ReadOnlyMemory<byte> frame)
+        {
+            if (++SendAttempts <= BusySends)
+                return false;
+            var copy = frame.ToArray();
+            Frames.Add(copy);
+            Events.Enqueue(new(ZlinkUdpEventType.Message, Data: copy));
+            return true;
+        }
+
+        public void Dispose() => Disposals++;
+    }
+}

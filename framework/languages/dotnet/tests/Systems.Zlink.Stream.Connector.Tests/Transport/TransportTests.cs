@@ -13,6 +13,19 @@ using Xunit;
 
 public sealed partial class StreamConnectorTests
 {
+    [Fact]
+    public void UdpEndpointRequiresTokenAndFallbackConfiguration()
+    {
+        var failure = Assert.Throws<ZlinkStreamException>(() =>
+            ZlinkStreamConnectorFactory.Create(
+                new ZlinkStreamConnectorOptions { Endpoint = new Uri("udp://127.0.0.1:12345") }
+            )
+        );
+
+        Assert.Equal(ZlinkStreamErrorCode.ConfigurationError, failure.Error.Code);
+        Assert.Contains("UDP connect options", failure.Error.Message);
+    }
+
     [Theory]
     [InlineData("tls")]
     [InlineData("wss")]
