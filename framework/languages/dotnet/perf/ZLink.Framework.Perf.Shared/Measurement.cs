@@ -19,6 +19,7 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
     private ulong inflight,
         maxInflight;
     private int activeHandlers;
+    private int firstSendProbeRecorded;
     private TaskCompletionSource? drainWaiter;
     private long start,
         end;
@@ -138,6 +139,13 @@ public sealed class Measurement(RoleConfig config, bool primary) : IDisposable
     public ulong Connected { get; set; }
     public ulong ConnectionFailures { get; set; }
     public object[] SetupEvidence { get; set; } = [];
+    public void RecordFirstSendProbe(string correlationId)
+    {
+        if (Volatile.Read(ref firstSendProbeRecorded) != 0 ||
+            Interlocked.CompareExchange(ref firstSendProbeRecorded, 1, 0) != 0)
+            return;
+        SetupEvidence = [new { kind = "typedProbeSend", source = "IZLinkSendHandler<PerfEchoRequest>", observedValue = correlationId }];
+    }
     public string? CoreVersion { get; set; }
     public Func<object>? SamplePublicState { get; set; }
 

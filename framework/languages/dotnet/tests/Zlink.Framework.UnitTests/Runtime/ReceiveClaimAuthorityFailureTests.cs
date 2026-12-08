@@ -13,6 +13,113 @@ namespace Zlink.Framework.UnitTests;
 public sealed class ReceiveClaimAuthorityFailureTests
 {
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActorRecord_InvalidInputReleasesMessages(bool invalidSpotId)
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                GetType(),
+                nameof(ActorRecord_InvalidInputReleasesMessages)
+            )
+        )
+            return;
+
+        using var probe = new MessageFinalizerProbe();
+        var finalizers = await probe.CountAsync(() =>
+        {
+            using var batch = new MeshReceiveBatch();
+            var record = InvalidRecord(
+                MeshRecordKind.ActorRequest,
+                invalidSpotId ? "sender\0spot" : "sender",
+                invalidSpotId ? 0 : (ulong)long.MaxValue + 1
+            );
+            batch.Add(record, [Message.From("header"), Message.From("body")]);
+
+            if (invalidSpotId)
+                Assert.Throws<ArgumentException>(() =>
+                    ZLinkMeshRecordAdapters.ToActorParts(batch, 0, record)
+                );
+            else
+                Assert.Equal(
+                    ZLinkFrameworkErrorKind.ProtocolError,
+                    Assert
+                        .Throws<ZLinkFrameworkException>(() =>
+                            ZLinkMeshRecordAdapters.ToActorParts(batch, 0, record)
+                        )
+                        .Kind
+                );
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(0, finalizers);
+    }
+
+    [Fact]
+    public async Task SpotRecord_InvalidDeadlineReleasesMessagesAndPayloadOwner()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                GetType(),
+                nameof(SpotRecord_InvalidDeadlineReleasesMessagesAndPayloadOwner)
+            )
+        )
+            return;
+
+        using var probe = new MessageFinalizerProbe();
+        var owner = new PayloadOwner();
+        var finalizers = await probe.CountAsync(async () =>
+        {
+            var node = DispatchProxy.Create<IMeshNode, ClaimedNode>();
+            var source = (ClaimedNode)(object)node;
+            var failures = new Failures();
+            var runner = new ZLinkRuntimeTaskRunner(failures, CancellationToken.None);
+            await using var pump = new ZLinkMeshDispatchPump(node, new ZLinkMeshCompletionTable());
+            pump.SetNodeRouteHandler((_, _) => ValueTask.CompletedTask, runner);
+            var record = InvalidRecord(MeshRecordKind.SpotSend, "sender", (ulong)long.MaxValue + 1);
+            source.FillBatch = batch =>
+                batch.Add(record, [Message.From("header"), Message.From("body")], owner);
+            pump.EnsureStarted();
+            source.Publish();
+
+            var failure = await failures.RuntimeError.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await pump.DisposeAsync();
+            await runner.StopAsync();
+            Assert.Equal(
+                ZLinkFrameworkErrorKind.ProtocolError,
+                Assert.IsType<ZLinkFrameworkException>(failure).Kind
+            );
+        });
+
+        Assert.Equal((0L, 1), (finalizers, owner.DisposeCount));
+    }
+
+    private static MeshReceiveRecord InvalidRecord(
+        MeshRecordKind kind,
+        string sourceSpotId,
+        ulong deadline
+    ) =>
+        new(
+            kind,
+            MeshReadyDomains.Application,
+            RoutingId.From("source-node"),
+            sourceSpotId,
+            1,
+            new ActorRef("source-actor", 1, "mesh", RoutingId.From("source-node")),
+            default,
+            default,
+            channelName: null,
+            topic: null,
+            applicationMetadata: null,
+            partOffset: 0,
+            partCount: 2,
+            terminalResult: 0,
+            failureErrno: 0,
+            kindData: null,
+            deadlineUnixMs: deadline
+        );
+
+    [Theory]
     [InlineData(0, false)]
     [InlineData(1, false)]
     [InlineData(3, false)]
@@ -129,19 +236,32 @@ public sealed class ReceiveClaimAuthorityFailureTests
     private sealed class Failures : IZLinkRuntimeFailureReporter
     {
         internal ConcurrentQueue<Exception> Errors { get; } = new();
+        internal TaskCompletionSource<Exception> RuntimeError { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public void ReportHandlerException(Exception exception) => Errors.Enqueue(exception);
 
         public void ReportUnhandledCallbackException(Exception exception) =>
             Errors.Enqueue(exception);
 
-        public void ReportRuntimeTaskException(string name, Exception exception) =>
+        public void ReportRuntimeTaskException(string name, Exception exception)
+        {
             Errors.Enqueue(exception);
+            RuntimeError.TrySetResult(exception);
+        }
+    }
+
+    private sealed class PayloadOwner : IDisposable
+    {
+        internal int DisposeCount { get; private set; }
+
+        public void Dispose() => DisposeCount++;
     }
 
     private class ClaimedNode : DispatchProxy
     {
         internal List<MeshReceiveRecord> Records { get; } = [];
+        internal Action<MeshReceiveBatch>? FillBatch { get; set; }
         internal int ReceiveCount;
         private int _pending;
         private Func<MeshReadyDomains, MeshReadyDomains>? _ready;
@@ -178,6 +298,7 @@ public sealed class ReceiveClaimAuthorityFailureTests
             ReceiveCount++;
             foreach (var record in Records)
                 batch.Add(record, Array.Empty<Message>());
+            FillBatch?.Invoke(batch);
             return ValueTask.FromResult(true);
         }
     }

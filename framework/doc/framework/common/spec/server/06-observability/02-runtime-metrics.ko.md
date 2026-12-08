@@ -259,6 +259,7 @@ ID로 처음 호출할 때 Framework가 만들 수 있는 Spot을
 | `zlink.stream.connections.active` | updown | `{connection}` | `transport` | 현재 STREAM session 수를 제공한다. |
 | `zlink.stream.connections.opened` | counter | `{connection}` | `transport` | STREAM session을 연 횟수를 누적한다. |
 | `zlink.stream.connections.closed` | counter | `{connection}` | `transport`, `close_reason` | STREAM session을 닫은 횟수를 누적한다. |
+| `zlink.stream.connect_token.validations` | counter | `{validation}` | `result` | 접속 토큰 검증 결과를 누적한다. `result`는 `accepted`·`invalid_or_expired`·`wrong_client`·`wrong_server`·`spent`다. |
 
 | Label | 값과 제한 |
 |---|---|

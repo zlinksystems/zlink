@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -41,6 +45,25 @@ class CompareResultsTest(unittest.TestCase):
         self.assertIn("meets geometric-mean rule", output)
         self.assertIn("outside geometric-mean rule", output)
         self.assertIn("Depth before → after", output)
+
+    def test_rejects_quick_measurement_input(self):
+        # §8.4: quick raw data is compared only by bench_aggregate.py --quick-measure.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(os.path.join(FIXTURE, "complete"), root, dirs_exist_ok=True)
+            for result in (root / "before").rglob("results.json"):
+                data = json.loads(result.read_text(encoding="utf-8"))
+                data["metadata"] = {"warmupSeconds": 3, "measurementMode": "quick", "repetitions": 1}
+                result.write_text(json.dumps(data), encoding="utf-8")
+            completed = subprocess.run(
+                [sys.executable, SCRIPT, root / "before", root / "after"],
+                check=False,
+                capture_output=True,
+                encoding="utf-8",
+            )
+        self.assertEqual(completed.returncode, 2, completed.stdout)
+        self.assertIn("use bench_aggregate.py --quick-measure", completed.stderr)
+        self.assertEqual(completed.stdout, "")
 
     def test_keeps_missing_error_abandoned_and_drain_states_visible(self):
         output = self.run_compare("mixed-state")

@@ -233,6 +233,19 @@ jobs:
         if: ${{ !inputs.skip_tests && startsWith(matrix.target.name, 'linux-') }}
         uses: ./.github/actions/test-redis
 
+      # STREAM connect token tests issue tokens with the Core UDP issuer. Without
+      # ZLINK_UDP_NATIVE_DIR they skip and the TLS/WSS stream node cannot start, so build the
+      # issuer (shared, OpenSSL) with the script the Node job uses. Other platforms keep skipping.
+      - name: Build the Core UDP issuer for the connect token tests
+        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libssl-dev
+          native="${RUNNER_TEMP}/zlink-udp-native"
+          bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/zlink-udp-build" "${native}"
+          echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
+
       - name: Run Framework Java core, integration and Spring starter tests
         if: ${{ !inputs.skip_tests }}
         working-directory: framework/languages/java
@@ -241,6 +254,23 @@ jobs:
           ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/${{ matrix.target.local_package_root }}
           ZLINK_CI_TEST_PROGRESS: "true"
         run: bash ../../../scripts/ci/framework-java-test.sh "${{ matrix.target.name }}"
+
+      # Gradle reports a skipped test as a pass, so fail when a connect token suite skipped or the
+      # TLS/WSS suite did not run.
+      - name: Require the connect token tests to run without skips
+        if: ${{ !inputs.skip_tests && matrix.target.name == 'linux-x64' }}
+        working-directory: framework/languages/java/zlink-framework-core/build/test-results
+        shell: bash
+        run: |
+          test -n "${ZLINK_UDP_NATIVE_DIR}"
+          test -f integrationTest/TEST-systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenTlsWssIntegrationTest.xml
+          for suite in ZLinkStreamConnectTokenOptionsTest ZLinkStreamConnectTokenSettlementTest ZLinkStreamConnectTokenSpentKeyTest ZLinkStreamConnectTokenValidationTest; do
+            file="test/TEST-systems.zlink.framework.runtime.streams.${suite}.xml"
+            test -f "${file}"
+            grep -q 'skipped="0"' "${file}" || { echo "::error::${suite} skipped tests"; exit 1; }
+          done
+          grep -q 'skipped="0"' integrationTest/TEST-systems.zlink.framework.runtime.streams.ZLinkStreamConnectTokenTlsWssIntegrationTest.xml \
+            || { echo "::error::TLS/WSS connect token test skipped"; exit 1; }
 
       - name: Upload Java test thread dumps
         if: ${{ !inputs.skip_tests && always() }}

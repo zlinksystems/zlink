@@ -15,9 +15,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.spots.ZLinkSpotKind;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
@@ -222,19 +222,9 @@ final class ZLinkMessageFollowSuppressionConformanceTest {
     }
 
     private static JsonNode fixture() throws Exception {
-        return new ObjectMapper().readTree(Files.readString(sharedFixture()));
-    }
-
-    private static Path sharedFixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate =
-                    current.resolve("runtime/conformance/message-follow-suppression-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared Message Follow suppression fixture was not found");
+        return new ObjectMapper()
+                .readTree(
+                        Files.readString(
+                                ZLinkWireFiles.conformance("message-follow-suppression-v1.json")));
     }
 }

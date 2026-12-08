@@ -17,8 +17,8 @@ for (const endpointOnly of [false, true]) {
         await right.observeSelectedRoutes();
         assert.equal(await right.pumpOne(), 'infrastructure');
         assert.equal(await left.pumpOne(), 'infrastructure');
-        assert.equal(left.topology.notRequiredPeers().length, 1);
-        assert.equal(right.topology.notRequiredPeers().length, 1);
+        assert.equal(left.topology.notRequiredPeerDescriptor('right')?.nodeRoutingId, 'right');
+        assert.equal(right.topology.notRequiredPeerDescriptor('left')?.nodeRoutingId, 'left');
         assert.deepEqual(disconnected, [], 'Hello alone must not terminate the outbound intent');
         const response = sent.at(-1);
         assert.equal(wire.decodeHeader(response.parts[0]).command, wire.M6aServiceWireCommand.admit);
@@ -45,8 +45,8 @@ test('NotRequired Admit conveys the peer descriptor before the connector closes'
   try {
     assert.equal(await left.observeSelectedRoutes(), 1);
     assert.equal(await right.pumpOne(), 'infrastructure');
-    assert.equal(right.topology.notRequiredPeers().length, 1);
-    assert.equal(left.topology.notRequiredPeers().length, 0);
+    assert.equal(right.topology.notRequiredPeerDescriptor('left')?.nodeRoutingId, 'left');
+    assert.equal(left.topology.notRequiredPeerDescriptor('right'), undefined);
     assert.deepEqual(disconnected, []);
     assert.equal(await left.pumpOne(), 'infrastructure');
     assert.deepEqual(disconnected, [], 'HELLO leaves the intent in place');
@@ -59,8 +59,8 @@ test('NotRequired Admit conveys the peer descriptor before the connector closes'
 });
 
 async function assertTerminalPair({ left, right, disconnected, sent, selectRoute }) {
-  assert.deepEqual(left.topology.notRequiredPeers(), [right.topology.localDescriptor()]);
-  assert.deepEqual(right.topology.notRequiredPeers(), [left.topology.localDescriptor()]);
+  assert.deepEqual(left.topology.notRequiredPeerDescriptor('right'), right.topology.localDescriptor());
+  assert.deepEqual(right.topology.notRequiredPeerDescriptor('left'), left.topology.localDescriptor());
   assert.equal(left.topology.peers().length, 0);
   assert.equal(right.topology.peers().length, 0);
   assert.equal(left.liveness.size, 0);
@@ -77,8 +77,8 @@ async function assertTerminalPair({ left, right, disconnected, sent, selectRoute
   assert.equal(left[inspectRuntime]().expectedPeers, 0);
   assert.equal(left.endpointOnlyPeers.size, 0);
   assert.deepEqual(disconnected, [right.topology.localDescriptor().advertisedEndpoint]);
-  assert.equal(left.topology.notRequiredPeers().length, 1);
-  assert.equal(right.topology.notRequiredPeers().length, 1);
+  assert.equal(left.topology.notRequiredPeerDescriptor('right')?.nodeRoutingId, 'right');
+  assert.equal(right.topology.notRequiredPeerDescriptor('left')?.nodeRoutingId, 'left');
 }
 
 test('HELLO repeats on liveness maintenance until NotRequired ADMIT retires the intent', async (t) => {

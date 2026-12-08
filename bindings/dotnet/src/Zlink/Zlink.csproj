@@ -69,19 +69,19 @@
     </ItemGroup>
     <Target Name="ValidateCorePackageInput" BeforeTargets="Pack">
         <Error Condition="'$(ZLinkLinuxX64NativeRoot)' == '' And '$(ZLinkWindowsX64NativeRoot)' == ''"
-                Text="ZLinkLinuxX64NativeRoot or ZLinkWindowsX64NativeRoot must identify the approved Core 1.27.0 package runtime directory." />
+                Text="ZLinkLinuxX64NativeRoot or ZLinkWindowsX64NativeRoot must identify the approved Core 1.28.0 package runtime directory." />
         <Error Condition="'$(ZLinkCoreVersion)' == ''"
-               Text="ZLinkCoreVersion must identify the approved Core 1.27.0 package version." />
+               Text="ZLinkCoreVersion must identify the approved Core 1.28.0 package version." />
         <Error Condition="'$(ZLinkCoreSource)' != 'local' And ('$(ZLinkCoreProvenancePath)' == '' Or !Exists('$(ZLinkCoreProvenancePath)'))"
-               Text="ZLinkCoreProvenancePath must identify the approved Core 1.27.0 package provenance." />
+               Text="ZLinkCoreProvenancePath must identify the approved Core 1.28.0 package provenance." />
         <Error Condition="'$(ZLinkLinuxX64NativeRoot)' != '' And !Exists('$(ZLinkLinuxX64NativeRoot)\libzlink.so')"
-               Text="The approved Core 1.27.0 package is missing libzlink.so." />
+               Text="The approved Core 1.28.0 package is missing libzlink.so." />
         <Error Condition="'$(ZLinkLinuxX64NativeRoot)' != '' And !Exists('$(ZLinkLinuxX64NativeRoot)\libzlink.so.0')"
-               Text="The approved Core 1.27.0 package is missing libzlink.so.0." />
+               Text="The approved Core 1.28.0 package is missing libzlink.so.0." />
         <Error Condition="'$(ZLinkLinuxX64NativeRoot)' != '' And !Exists('$(ZLinkLinuxX64NativeRoot)\libzlink.so.$(ZLinkCoreVersion)')"
-               Text="The approved Core 1.27.0 package is missing its exact versioned runtime." />
+               Text="The approved Core 1.28.0 package is missing its exact versioned runtime." />
         <Error Condition="'$(ZLinkWindowsX64NativeRoot)' != '' And !Exists('$(ZLinkWindowsX64NativeRoot)\zlink.dll')"
-                Text="The approved Core 1.27.0 package is missing zlink.dll." />
+                Text="The approved Core 1.28.0 package is missing zlink.dll." />
         <Error Condition="'$(ZLinkLinuxX64UdpIssuerRoot)' != '' And !Exists('$(ZLinkLinuxX64UdpIssuerRoot)\libzlink_udp_issuer.so')"
                Text="libzlink_udp_issuer.so was not found under ZLinkLinuxX64UdpIssuerRoot." />
         <Error Condition="'$(ZLinkWindowsX64UdpIssuerRoot)' != '' And !Exists('$(ZLinkWindowsX64UdpIssuerRoot)\zlink_udp_issuer.dll')"

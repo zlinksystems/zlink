@@ -87,12 +87,11 @@ import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -1264,26 +1263,17 @@ final class ZLinkStreamRuntimeIngressTest {
 
     static Stream<org.junit.jupiter.params.provider.Arguments> authenticationAdmissionScenarios()
             throws Exception {
-        for (Path directory = Path.of("").toAbsolutePath();
-                directory != null;
-                directory = directory.getParent()) {
-            Path fixture =
-                    directory.resolve("framework/runtime/conformance/login-admission-v1.json");
-            if (Files.isRegularFile(fixture)) {
-                JsonNode scenarios =
-                        AUTHENTICATION_FIXTURE_JSON
-                                .readTree(fixture.toFile())
-                                .required("serverScenarios");
-                // Version 1 contains only stage-one server scenarios. Queue and ticket cases
-                // belong to stage two and are outside the scope of this test.
-                return StreamSupport.stream(scenarios.spliterator(), false)
-                        .map(
-                                scenario ->
-                                        org.junit.jupiter.params.provider.Arguments.of(
-                                                scenario.required("name").asText(), scenario));
-            }
-        }
-        throw new AssertionError("login-admission-v1.json was not found");
+        JsonNode scenarios =
+                AUTHENTICATION_FIXTURE_JSON
+                        .readTree(ZLinkWireFiles.conformance("login-admission-v1.json").toFile())
+                        .required("serverScenarios");
+        // Version 1 contains only stage-one server scenarios. Queue and ticket cases
+        // belong to stage two and are outside the scope of this test.
+        return StreamSupport.stream(scenarios.spliterator(), false)
+                .map(
+                        scenario ->
+                                org.junit.jupiter.params.provider.Arguments.of(
+                                        scenario.required("name").asText(), scenario));
     }
 
     @ParameterizedTest(name = "{0}")

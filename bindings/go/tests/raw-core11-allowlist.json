@@ -1,14 +1,14 @@
 {
   "schema": 1,
-  "coreVersion": "1.27.0",
+  "coreVersion": "1.28.0",
   "headers": [
     {
       "path": "include/zlink.h",
-      "sha256": "9951ded6a760bbf71e4c0c750b3fcb9ece38823f857ebb83a8d37470df0624ba"
+      "sha256": "b611c1488d9444d7391d11e25c0d97421485164e13e558a7b8b4ee29e37831ad"
     },
     {
       "path": "include/zlink/common.h",
-      "sha256": "cfb16bb3e55d86b172d613d6f002b29220ba87172688b41931cd4986dcf49abb"
+      "sha256": "b2a381dc85aba10e14efdc41ad2d908ef1fdad5015d7efcc7c28531d6c8b6089"
     },
     {
       "path": "include/zlink/core/api.h",

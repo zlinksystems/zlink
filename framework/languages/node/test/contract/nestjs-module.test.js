@@ -92,6 +92,8 @@ function exposeLegacyTestSpotAsMeshNode(spotNode) {
   const connectPeerRid = spotNode.connectPeerRid?.bind(spotNode);
   const dispose = spotNode.dispose?.bind(spotNode);
   Object.assign(spotNode, {
+    routeMeshState: () => spotNode.status().state,
+    visitRouteMeshPeers: () => 0,
     setBind(endpoint) {
       spotNode.setRouterBind(endpoint);
     },

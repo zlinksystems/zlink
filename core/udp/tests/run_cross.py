@@ -34,6 +34,16 @@ def cross_crypto(openssl_probe, sodium_probe):
         print(f"PASS {cipher} cross-backend ciphertext and decrypt")
 
 
+def cross_issuer_open(openssl_probe, sodium_probe):
+    # Opens the same token with the OpenSSL and sodium issuer builds; the sealed claims must match.
+    for issuer, label in ((openssl_probe, "OpenSSL"), (sodium_probe, "sodium")):
+        token = run([issuer, "issue"]).stdout.strip()
+        opened = [run([probe, "open", token]).stdout.strip() for probe in (openssl_probe, sodium_probe)]
+        if opened[0] != opened[1] or "client_id=424242" not in opened[0] or "spot=203.0.113.7:40000" not in opened[0]:
+            raise RuntimeError(f"{label}-issued token opens differently:\nOpenSSL: {opened[0]}\nsodium: {opened[1]}")
+        print(f"PASS {label}-issued connect token opens identically with OpenSSL and sodium zlink_udp_open_connect_token")
+
+
 def yojimbo_interop(server, client):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind(("127.0.0.1", 0))
@@ -80,9 +90,10 @@ def main():
         run(["cmake", "-S", str(source), "-B", str(directory),
              f"-DZLINK_UDP_CRYPTO={backend}", "-DZLINK_UDP_CROSS_CHILD=ON",
              "-DCMAKE_BUILD_TYPE=Release", *cmake_options])
-    run(["cmake", "--build", str(dirs["openssl"]), "--target", "udp_crypto_probe", "udp_crypto_tests", "udp_yjmb_server", "zlink_udp_server", "udp_token_issuer", "-j3"])
-    run(["cmake", "--build", str(dirs["sodium"]), "--target", "udp_crypto_probe", "udp_yjmb_client", "zlink_udp_client", "zlink_udp_client_test", "udp_auth_probe", "udp_client_lifecycle_tests", "-j3"])
+    run(["cmake", "--build", str(dirs["openssl"]), "--target", "udp_crypto_probe", "udp_issuer_open_probe", "udp_crypto_tests", "udp_yjmb_server", "zlink_udp_server", "udp_token_issuer", "-j3"])
+    run(["cmake", "--build", str(dirs["sodium"]), "--target", "udp_crypto_probe", "udp_issuer_open_probe", "udp_yjmb_client", "zlink_udp_client", "zlink_udp_client_test", "udp_auth_probe", "udp_client_lifecycle_tests", "-j3"])
     cross_crypto(str(dirs["openssl"] / "udp_crypto_probe"), str(dirs["sodium"] / "udp_crypto_probe"))
+    cross_issuer_open(str(dirs["openssl"] / "udp_issuer_open_probe"), str(dirs["sodium"] / "udp_issuer_open_probe"))
     run([str(dirs["openssl"] / "udp_crypto_tests")])
     print("PASS OpenSSL udp_crypto_tests vectors, tamper rejection, and in-place decrypt")
     yojimbo_interop(str(dirs["openssl"] / "udp_yjmb_server"), str(dirs["sodium"] / "udp_yjmb_client"))

@@ -49,10 +49,10 @@ public sealed class LagCompensationTests
     }
 
     [Theory]
-    [InlineData(RewindFailurePolicy.Current, NetworkSyncActionValidationStatus.Current, true)]
-    [InlineData(RewindFailurePolicy.Reject, NetworkSyncActionValidationStatus.Rejected, false)]
+    [InlineData(NetworkSyncRewindFailurePolicy.Current, NetworkSyncActionValidationStatus.Current, true)]
+    [InlineData(NetworkSyncRewindFailurePolicy.Reject, NetworkSyncActionValidationStatus.Rejected, false)]
     public async Task ViewOlderThanTwoHundredMillisecondsUsesConfiguredPolicy(
-        RewindFailurePolicy policy, NetworkSyncActionValidationStatus status, bool actionApplied)
+        NetworkSyncRewindFailurePolicy policy, NetworkSyncActionValidationStatus status, bool actionApplied)
     {
         var (match, spot, peer) = await StartRawAsync(NetworkProfile.All[0], policy,
             TimeSpan.FromSeconds(1), snapshotRate: 20);
@@ -95,7 +95,7 @@ public sealed class LagCompensationTests
     [Fact]
     public async Task UnsentSnapshotTickIsRejected()
     {
-        var (match, spot, peer) = await StartRawAsync(NetworkProfile.All[1], RewindFailurePolicy.Reject);
+        var (match, spot, peer) = await StartRawAsync(NetworkProfile.All[1], NetworkSyncRewindFailurePolicy.Reject);
         var controlPeer = await match.JoinAsync("control");
         var snapshot = await PrimeAsync(match, peer);
         var controlSnapshot = controlPeer.Snapshots[^1];
@@ -130,7 +130,7 @@ public sealed class LagCompensationTests
     [Fact]
     public async Task ClientTimestampDoesNotChangeRewindValidation()
     {
-        var (firstMatch, firstSpot, firstPeer) = await StartRawAsync(NetworkProfile.All[1], RewindFailurePolicy.Current);
+        var (firstMatch, firstSpot, firstPeer) = await StartRawAsync(NetworkProfile.All[1], NetworkSyncRewindFailurePolicy.Current);
         var firstSnapshot = await PrimeAsync(firstMatch, firstPeer);
         var firstFrom = firstPeer.Snapshots[^2].Anchor.Tick;
         var firstTo = firstPeer.Snapshots[^1].Anchor.Tick;
@@ -140,7 +140,7 @@ public sealed class LagCompensationTests
         var first = Assert.Single(firstSpot.Shots);
         Assert.Equal(NetworkSyncActionValidationStatus.Accepted, first.Status);
 
-        var (secondMatch, secondSpot, secondPeer) = await StartRawAsync(NetworkProfile.All[1], RewindFailurePolicy.Current);
+        var (secondMatch, secondSpot, secondPeer) = await StartRawAsync(NetworkProfile.All[1], NetworkSyncRewindFailurePolicy.Current);
         var secondSnapshot = await PrimeAsync(secondMatch, secondPeer);
         var secondView = new NetworkSyncView
         {
@@ -163,7 +163,7 @@ public sealed class LagCompensationTests
     private static async Task<(VirtualMatch Match, LagMatch Spot, NetworkSyncClient<int, int, int> Client,
         VirtualMatch.Peer Shooter)> StartAsync(NetworkProfile profile)
     {
-        var match = new VirtualMatch(20, profile, (context, settings, logger) => new LagMatch(context, settings, logger));
+        var match = new VirtualMatch(20, profile, (context, settings, logger) => new LagMatch(context, settings, logger, snapshotRate: 20));
         await match.StartAsync();
         var shooter = await match.JoinAsync("shooter");
         await match.JoinAsync("target");
@@ -173,7 +173,7 @@ public sealed class LagCompensationTests
     }
 
     private static async Task<(VirtualMatch Match, LagMatch Spot, VirtualMatch.Peer Peer)> StartRawAsync(
-        NetworkProfile profile, RewindFailurePolicy policy, TimeSpan? maxInterpolationDelay = null,
+        NetworkProfile profile, NetworkSyncRewindFailurePolicy policy, TimeSpan? maxInterpolationDelay = null,
         int snapshotRate = 10)
     {
         var match = new VirtualMatch(20, profile, (context, settings, logger) =>
@@ -231,12 +231,11 @@ public sealed class LagCompensationTests
     private sealed record ShotResult(string Shooter, NetworkSyncActionValidationStatus Status,
         long ValidationFromTick, double Fraction, bool Applied, bool Rewound, bool Hit, bool CurrentPositionWouldHit);
 
-    private sealed class LagMatch : TestMatch
+    private sealed class LagMatch : TestMatch, INetworkSyncRewindable<ShotFrame>
     {
         private readonly int _tickRate;
-        private readonly RewindFailurePolicy _policy;
+        private readonly NetworkSyncRewindFailurePolicy _policy;
         private readonly List<ShotResult> _shots = [];
-        private NetworkSyncRewindHistory<ShotFrame> _history = null!;
         private readonly Dictionary<string, double> _positions = new(StringComparer.Ordinal);
         public IReadOnlyList<ShotResult> Shots => _shots;
 
@@ -244,7 +243,7 @@ public sealed class LagCompensationTests
         private readonly int _snapshotRate;
 
         public LagMatch(IZLinkSpotContext context, MatchSettings settings, ILogger<TestMatch> logger,
-            RewindFailurePolicy policy = RewindFailurePolicy.Current, TimeSpan? maxInterpolationDelay = null,
+            NetworkSyncRewindFailurePolicy policy = NetworkSyncRewindFailurePolicy.Current, TimeSpan? maxInterpolationDelay = null,
             int snapshotRate = 10)
             : base(context, settings, logger)
         {
@@ -254,41 +253,44 @@ public sealed class LagCompensationTests
             _snapshotRate = snapshotRate;
         }
 
-        protected override ValueTask OnPlayerJoinedAsync(TestPlayer actor, CancellationToken ct)
+        protected override ValueTask OnJoinedActorAsync(TestPlayer actor, CancellationToken ct)
         {
             _positions.Add(actor.Context.ActorId, 0);
-            return base.OnPlayerJoinedAsync(actor, ct);
+            return base.OnJoinedActorAsync(actor, ct);
         }
 
-        protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
+        protected override NetworkSyncOptions Options => base.Options with
         {
-            match.TickRate(_tickRate).SnapshotRate(_snapshotRate).RewindFailurePolicy(_policy);
-            if (_maxInterpolationDelay is { } delay)
-                match.MaxInterpolationDelay(delay);
-            _history = match.RewindHistory<ShotFrame>(() => new(new Dictionary<string, double>(_positions)));
-        }
+            TickRate = _tickRate,
+            SnapshotRate = _snapshotRate,
+            RewindFailure = _policy,
+        };
 
-        protected override void Step(long epoch, long tick, NetworkSyncInputs<int, int> inputs)
+        internal override TimeSpan? MaxInterpolationDelay => _maxInterpolationDelay;
+
+        ShotFrame INetworkSyncRewindable<ShotFrame>.CaptureRewind() => new(new Dictionary<string, double>(_positions));
+
+        public override void Step(in NetworkSyncStep<int, int> step)
         {
             foreach (var actorId in _positions.Keys.ToArray())
                 _positions[actorId] += 20;
-            for (var playerIndex = 0; playerIndex < inputs.Count; playerIndex++)
+            for (var playerIndex = 0; playerIndex < step.Players.Length; playerIndex++)
             {
-                var player = inputs[playerIndex];
+                var player = step.Players[playerIndex];
                 var targetId = _positions.ContainsKey("target") ? "target" : player.ActorId;
                 var currentPosition = _positions[targetId];
-                for (var i = 0; i < player.ActionCount; i++)
+                for (var i = 0; i < player.Actions.Length; i++)
                 {
-                    var action = player.GetAction(i);
-                    var status = action.ViewValidation?.Status ?? NetworkSyncActionValidationStatus.Current;
+                    var action = player.Actions[i];
+                    var status = action.Validation?.Status ?? NetworkSyncActionValidationStatus.Current;
                     if (status == NetworkSyncActionValidationStatus.Rejected)
                     {
-                        _shots.Add(new(player.ActorId, status, action.ViewValidation?.FromTick ?? -1,
-                            action.ViewValidation?.Fraction ?? 0,
+                        _shots.Add(new(player.ActorId, status, action.Validation?.FromTick ?? -1,
+                            action.Validation?.Fraction ?? 0,
                             false, false, false, false));
                         continue;
                     }
-                    var rewind = _history.TryGet(action.ViewValidation, out var frame);
+                    var rewind = action.TryGetRewound<ShotFrame>(out var frame);
                     var position = currentPosition;
                     if (rewind && frame.From.Positions.TryGetValue(targetId, out var from)
                         && frame.To.Positions.TryGetValue(targetId, out var to))
@@ -297,13 +299,13 @@ public sealed class LagCompensationTests
                         rewind = false;
                     var hit = Math.Abs(action.Payload - position) <= 10;
                     var currentHit = Math.Abs(action.Payload - currentPosition) <= 10;
-                    _shots.Add(new(player.ActorId, status, action.ViewValidation?.FromTick ?? -1,
-                        action.ViewValidation?.Fraction ?? 0,
+                    _shots.Add(new(player.ActorId, status, action.Validation?.FromTick ?? -1,
+                        action.Validation?.Fraction ?? 0,
                         true, rewind, hit, currentHit));
                 }
             }
         }
 
-        protected override int CaptureSnapshot() => (int)_positions[_positions.ContainsKey("target") ? "target" : _positions.Keys.First()];
+        public override int Capture() => (int)_positions[_positions.ContainsKey("target") ? "target" : _positions.Keys.First()];
     }
 }

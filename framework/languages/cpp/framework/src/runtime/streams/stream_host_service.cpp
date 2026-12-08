@@ -46,8 +46,13 @@ std::optional<std::string> socket_endpoint_text (const tcp::endpoint &endpoint)
 
 bool stream_trace_enabled ()
 {
-    const char *value = std::getenv ("ZLINK_CPP_STREAM_TRACE");
-    return value != nullptr && std::string_view (value) != "0" && std::string_view (value) != "";
+    // The trace is opt-in for the whole process: read the environment once, as the
+    // connector runtime does, instead of on every received packet.
+    static const bool enabled = [] {
+        const char *value = std::getenv ("ZLINK_CPP_STREAM_TRACE");
+        return value != nullptr && std::string_view (value) != "0" && std::string_view (value) != "";
+    }();
+    return enabled;
 }
 
 namespace
@@ -244,6 +249,7 @@ stream_host_service_t::listener_t::listener_t (
   std::shared_ptr<framework::detail::monitoring_runtime_state_t> monitoring,
   std::shared_ptr<runtime_failure_collector_t> runtime_failures,
   std::shared_ptr<detail::mesh_node_runtime_t> mesh_node,
+  std::shared_ptr<zlink::context_t> core_context,
   std::shared_ptr<application_job_queue_t> application_jobs,
   stream_host_ingress_t &ingress,
   std::chrono::milliseconds session_replacement_callback_timeout,
@@ -266,6 +272,7 @@ stream_host_service_t::listener_t::listener_t (
     _monitoring (std::move (monitoring)),
     _runtime_failures (std::move (runtime_failures)),
     _mesh_node (std::move (mesh_node)),
+    _core_context (std::move (core_context)),
     _application_jobs (std::move (application_jobs)),
     _ingress (ingress),
     _session_replacement_callback_timeout (session_replacement_callback_timeout),
@@ -309,7 +316,7 @@ void stream_host_service_t::listener_t::run ()
 {
     validate_stream_listener_identity (_stream, _advertise_host);
     _receive_scheduler.start ();
-    if (_mesh_node && !stream_uses_tls (_stream) && !stream_uses_websocket (_stream)) {
+    if (!stream_uses_tls (_stream) && !stream_uses_websocket (_stream)) {
         run_core_stream ();
         return;
     }
@@ -500,7 +507,8 @@ stream_host_service_t::stream_host_service_t (
   std::map<std::string, std::optional<std::string>> advertise_hosts,
   std::shared_ptr<listener_status_registry_t> listener_statuses,
   std::shared_ptr<application_job_queue_t> application_jobs,
-  std::shared_ptr<host_capacity_runtime_t> host_capacity) :
+  std::shared_ptr<host_capacity_runtime_t> host_capacity,
+  std::shared_ptr<zlink::context_t> core_context) :
     hosted_service_lifecycle_t (std::move (failures)),
     _runtime (std::move (runtime)),
     _streams (std::move (streams)),
@@ -509,6 +517,8 @@ stream_host_service_t::stream_host_service_t (
     _advertise_hosts (std::move (advertise_hosts)),
     _listener_statuses (std::move (listener_statuses)),
     _mesh_node (std::move (mesh_node)),
+    _core_context (core_context || _mesh_node ? std::move (core_context)
+                                              : std::make_shared<zlink::context_t> ()),
     _application_jobs (
       application_jobs
         ? std::move (application_jobs)
@@ -606,7 +616,7 @@ task_t<void> stream_host_service_t::start (service_provider_t &services)
             auto listener = std::make_shared<listener_t> (
               _runtime, stream, advertise_host, factory->second, services, _delay_owner, *this,
               _drain_flag, _shutdown_cancellation, _monitoring, _runtime_failures, _mesh_node,
-              _application_jobs, *_ingress, _session_replacement_callback_timeout, _liveness_io);
+              _core_context, _application_jobs, *_ingress, _session_replacement_callback_timeout, _liveness_io);
             with_listeners ([&] (listeners_t &listeners) { listeners.push_back (listener); });
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
             probe_stream_startup (stream_startup_event_t::before_bind);

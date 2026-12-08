@@ -38,34 +38,38 @@ public class TestMatch(IZLinkSpotContext context, MatchSettings settings, ILogge
     private int _actions;
     private MatchSettings Settings { get; } = settings;
 
-    protected override void ConfigureMatch(NetworkSyncMatchBuilder match)
+    protected override NetworkSyncOptions Options => new()
     {
-        match.TickRate(Settings.TickRate).SnapshotRate(MatchSettings.SnapshotRate);
+        TickRate = Settings.TickRate,
+        SnapshotRate = MatchSettings.SnapshotRate,
+    };
+
+    protected override void Configure() =>
         Context.Handlers.AddActorPacket<BarrierHandler, TestPlayer>(nameof(SpotBarrier));
-    }
-    protected override ValueTask<ZLinkSpotActorJoinResult> AdmitPlayerAsync(
+
+    protected override ValueTask<ZLinkSpotActorJoinResult> OnActorJoinAsync(
         string actorId, ZLinkMessage request, CancellationToken ct) =>
         ValueTask.FromResult(ZLinkSpotActorJoinResult.Accept());
 
-    protected override ValueTask OnPlayerJoinedAsync(TestPlayer actor, CancellationToken ct)
+    protected override ValueTask OnJoinedActorAsync(TestPlayer actor, CancellationToken ct)
     {
         Settings.Joined.TrySetResult();
         return ValueTask.CompletedTask;
     }
 
-    protected override int GetMissingInput(string actorId) => 0;
+    public override int MissingInput(string actorId) => 0;
 
-    protected override void Step(long epoch, long tick, NetworkSyncInputs<int, int> inputs)
+    public override void Step(in NetworkSyncStep<int, int> step)
     {
-        for (var i = 0; i < inputs.Count; i++)
+        for (var i = 0; i < step.Players.Length; i++)
         {
-            var input = inputs[i];
-            for (var j = 0; j < input.ActionCount; j++)
-                _actions += input.GetAction(j).Payload;
+            var input = step.Players[i];
+            for (var j = 0; j < input.Actions.Length; j++)
+                _actions += input.Actions[j].Payload;
         }
     }
 
-    protected override int CaptureSnapshot() => _actions;
+    public override int Capture() => _actions;
 
     public sealed class BarrierHandler : IZLinkSpotActorSendHandler<TestMatch, TestPlayer, SpotBarrier>
     {

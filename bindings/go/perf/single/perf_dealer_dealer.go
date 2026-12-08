@@ -33,10 +33,10 @@ func runDealerDealer(cfg benchmarkConfig) perfcommon.Result {
 	perfcommon.ApplySingleBenchmarkSocketOptions(client, cfg.transport)
 	perfcommon.WaitConnectedWithTimeout(perfcommon.SingleReadyTimeout(), serverMon, clientMon)
 
-	result := runSingleOneWay(cfg, server, client, func(message *zlink.Message) (zlink.SendSubmission, error) {
-		return perfcommon.SubmitMeasurementSendSubmission(context.Background(), client.Send(), message)
-	}, func(message *zlink.Message) (zlink.SendSubmission, error) {
-		return client.Send().MoveMessage(message).Submit(context.Background())
+	result := runSingleOneWay(cfg, server, client, func(payload []byte) (zlink.SendSubmission, error) {
+		return perfcommon.MeasurementParts(client.Send(), payload).Submit(context.Background())
+	}, func(payload []byte) (zlink.SendSubmission, error) {
+		return client.Send().Bytes(payload).Submit(context.Background())
 	})
 	perfcommon.PrintSingleAutoHWMDetail(serverMon, cfg.pattern, cfg.transport, "receiver", zlink.SocketTypeDealer, cfg.msgSize)
 	perfcommon.PrintSingleAutoHWMDetail(clientMon, cfg.pattern, cfg.transport, "sender", zlink.SocketTypeDealer, cfg.msgSize)

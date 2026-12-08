@@ -4,22 +4,9 @@
 cmake_minimum_required(VERSION 3.20)
 project(zlink_udp_client_shared LANGUAGES C CXX)
 set(UDP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../..")
-include("${UDP_DIR}/cmake/paths.cmake")
-set(YJ "${ZLINK_UDP_EXTERNAL_DIR}/yojimbo")
-file(GLOB YJ_CPP "${YJ}/source/*.cpp")
-set(ZLINK_UDP_CLIENT_SRC "${UDP_DIR}/client/client.cpp" CACHE FILEPATH "client.cpp to build (override to test a patched copy)")
-add_library(zlink_udp_client SHARED
-    "${ZLINK_UDP_CLIENT_SRC}" ${YJ_CPP}
-    "${YJ}/tlsf/tlsf.c" "${YJ}/netcode/netcode.c" "${YJ}/reliable/reliable.c")
-target_sources(zlink_udp_client PRIVATE "${YJ}/sodium/sodium.c")
-target_include_directories(zlink_udp_client PRIVATE
-    "${UDP_DIR}/client/include" "${UDP_DIR}/server" "${ZLINK_UDP_BOOST_DIR}"
-    "${YJ}" "${YJ}/include" "${YJ}/netcode" "${YJ}/reliable" "${YJ}/serialize" "${YJ}/tlsf" "${YJ}/sodium")
+include("${UDP_DIR}/cmake/client.cmake")
+zlink_udp_add_client(zlink_udp_client SHARED "${UDP_DIR}")
 set_target_properties(zlink_udp_client PROPERTIES LINKER_LANGUAGE CXX)
-target_compile_features(zlink_udp_client PRIVATE cxx_std_17)
-target_compile_definitions(zlink_udp_client PRIVATE NETCODE_ENABLE_TESTS=0 RELIABLE_ENABLE_TESTS=0)
-set_source_files_properties("${YJ}/sodium/sodium.c" PROPERTIES COMPILE_OPTIONS
-    "$<IF:$<C_COMPILER_ID:MSVC>,/w,-w>")
 if(WIN32)
     target_sources(zlink_udp_client PRIVATE zlink_udp_client.def)
     target_compile_definitions(zlink_udp_client PRIVATE _CRT_SECURE_NO_WARNINGS NOMINMAX WIN32_LEAN_AND_MEAN NOUSER _WIN32_WINNT=0x0A00)

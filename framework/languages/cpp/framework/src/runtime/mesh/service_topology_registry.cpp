@@ -184,9 +184,9 @@ service_topology_registry_t::publish_local_on_lane (service_node_descriptor_t de
     }
     auto topology = std::make_shared<topology_state_t> (*current);
     topology->local = std::move (descriptor);
-    for (auto it = _not_required_peers.begin (); it != _not_required_peers.end ();) {
+    for (auto it = topology->not_required.begin (); it != topology->not_required.end ();) {
         if (!route_mesh_connection_not_required (topology->local, it->second))
-            it = _not_required_peers.erase (it);
+            it = topology->not_required.erase (it);
         else
             ++it;
     }
@@ -355,19 +355,29 @@ void service_topology_registry_t::set_change_handler (std::function<void ()> han
 
 service_node_descriptor_t service_topology_registry_t::local_descriptor () const
 {
-    return std::atomic_load_explicit (_topology.get (), std::memory_order_acquire)->local;
+    auto topology = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+    return topology->local;
 }
 
-task_t<std::tuple<service_node_descriptor_t,
-                  std::vector<admitted_peer_t>,
-                  std::vector<service_node_descriptor_t>>>
+service_topology_registry_t::monitoring_view_t
+service_topology_registry_t::monitoring_snapshot_on_lane () const
+{
+    auto topology = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+    return {{topology, &topology->local},
+            {topology, &topology->peers},
+            {topology, &topology->not_required}};
+}
+
+service_topology_registry_t::monitoring_view_t
+service_topology_registry_t::monitoring_snapshot () const
+{
+    return _lane.run_sync_result ([this] { return monitoring_snapshot_on_lane (); });
+}
+
+task_t<service_topology_registry_t::monitoring_view_t>
 service_topology_registry_t::monitoring_snapshot_async () const
 {
-    return _lane.run_task ([this] {
-        return std::tuple{
-          std::atomic_load_explicit (_topology.get (), std::memory_order_acquire)->local,
-          peers_on_lane (), not_required_peers_on_lane ()};
-    });
+    return _lane.run_task ([this] { return monitoring_snapshot_on_lane (); });
 }
 
 peer_admission_result_t
@@ -433,9 +443,9 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
         return std::pair{peer_admission_result_t::stale_descriptor, std::function<void ()>{}};
     }
     const auto admitted = topology->peers.find (descriptor.node_routing_id);
-    const auto not_required = _not_required_peers.find (descriptor.node_routing_id);
+    const auto not_required = topology->not_required.find (descriptor.node_routing_id);
     const auto *current = admitted != topology->peers.end () ? &admitted->second.descriptor
-                          : not_required != _not_required_peers.end () ? &not_required->second
+                          : not_required != topology->not_required.end () ? &not_required->second
                                                                        : nullptr;
     if ((current == nullptr || descriptor.lifecycle_generation != current->lifecycle_generation)
         && (command == protocol::command::update
@@ -456,7 +466,7 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
         auto key = descriptor.node_routing_id;
         next->peers.erase (key);
         next->ended_admissions.erase (key);
-        _not_required_peers.insert_or_assign (std::move (key), std::move (descriptor));
+        next->not_required.insert_or_assign (std::move (key), std::move (descriptor));
         ++_topology_version;
         auto changed = publish_topology (std::move (next), _change_handler);
         rebuild_channel_selections ();
@@ -485,7 +495,7 @@ service_topology_registry_t::admit_on_lane (service_node_descriptor_t descriptor
     }
 
     auto next = std::make_shared<topology_state_t> (*topology);
-    _not_required_peers.erase (descriptor.node_routing_id);
+    next->not_required.erase (descriptor.node_routing_id);
     auto key = descriptor.node_routing_id;
     const auto ended = next->ended_admissions.find (key);
     if (ended != next->ended_admissions.end ()
@@ -572,8 +582,9 @@ std::vector<service_node_descriptor_t>
 service_topology_registry_t::not_required_peers_on_lane () const
 {
     std::vector<service_node_descriptor_t> result;
-    result.reserve (_not_required_peers.size ());
-    for (const auto &[_, descriptor] : _not_required_peers)
+    const auto topology = std::atomic_load_explicit (_topology.get (), std::memory_order_acquire);
+    result.reserve (topology->not_required.size ());
+    for (const auto &[_, descriptor] : topology->not_required)
         result.push_back (descriptor);
     return result;
 }

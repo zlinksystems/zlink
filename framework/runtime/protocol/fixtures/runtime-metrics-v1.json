@@ -578,6 +578,23 @@
       }
     },
     {
+      "name": "zlink.stream.connect_token.validations",
+      "kind": "counter",
+      "unit": "{validation}",
+      "labels": [
+        "result"
+      ],
+      "labelValues": {
+        "result": [
+          "accepted",
+          "invalid_or_expired",
+          "wrong_client",
+          "wrong_server",
+          "spent"
+        ]
+      }
+    },
+    {
       "name": "zlink.instance_spot.activations",
       "kind": "counter",
       "unit": "{activation}",

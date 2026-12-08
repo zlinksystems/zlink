@@ -371,6 +371,11 @@ struct socket_receive_runtime_t
     bool acquire_turn ();
     void release_turn ();
     void report_turn_contention ();
+    // A public receive attempt takes lifecycle admission with its turn in
+    // the same lifecycle-word step: 1 owns both, 0 nested in this thread's
+    // turn, -1 close was accepted (ESHUTDOWN). Waiting happens outside.
+    int acquire_attempt_turn ();
+    void release_attempt_turn ();
 
     // C3 publication. The registration/publication seq_cst pair prevents a
     // missed edge; only a registered waiter makes notification take a mutex.
@@ -427,6 +432,32 @@ class socket_receive_entry_scope_t
     socket_receive_runtime_t &_runtime;
     bool _owns_turn;
     ZLINK_NON_COPYABLE_NOR_MOVABLE (socket_receive_entry_scope_t)
+};
+
+// One public receive attempt: admission and socket turn, never held while
+// waiting. An accepted close makes the attempt fail with ESHUTDOWN.
+class socket_receive_attempt_scope_t
+{
+  public:
+    explicit socket_receive_attempt_scope_t (socket_receive_runtime_t &runtime_) :
+        _runtime (runtime_), _state (runtime_.acquire_attempt_turn ()) {}
+    ~socket_receive_attempt_scope_t ()
+    {
+        if (_state > 0)
+            _runtime.release_attempt_turn ();
+    }
+    bool admitted () const { return _state >= 0; }
+    bool release ()
+    {
+        const bool owns = _state > 0;
+        _state = 0;
+        return owns;
+    }
+
+  private:
+    socket_receive_runtime_t &_runtime;
+    int _state;
+    ZLINK_NON_COPYABLE_NOR_MOVABLE (socket_receive_attempt_scope_t)
 };
 
 // A complete physical record retains the same socket turn across frame
@@ -501,10 +532,12 @@ class socket_receive_record_scope_t
             hook (runtime_->record_hook_userdata.load (std::memory_order_acquire));
 #endif
     }
+    // An owned turn is always adopted from a public receive attempt, so it
+    // carries that attempt's lifecycle admission.
     void release ()
     {
         if (_runtime && _owns_turn)
-            _runtime->release_turn ();
+            _runtime->release_attempt_turn ();
         _runtime = NULL;
         _owns_turn = false;
     }
