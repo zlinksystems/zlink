@@ -20,6 +20,7 @@ public final class NativeErrorCodes {
     public static final int EBUSY;
     public static final int EEXIST;
     public static final int EINVAL;
+    public static final int EMSGSIZE;
     public static final int EPROTO;
     public static final int EADDRINUSE;
     public static final int ENOTSUP;
@@ -53,6 +54,7 @@ public final class NativeErrorCodes {
         EBUSY = value(values, "EBUSY");
         EEXIST = value(values, "EEXIST");
         EINVAL = value(values, "EINVAL");
+        EMSGSIZE = value(values, "EMSGSIZE");
         EPROTO = value(values, "EPROTO");
         EADDRINUSE = value(values, "EADDRINUSE");
         ENOTSUP = value(values, "ENOTSUP");

@@ -84,7 +84,7 @@ interface ZLinkSessionContextRuntime {
     compressed: boolean,
     payload: unknown
   ): Promise<ZLinkSubmitResult>;
-  decompressPayload(payload: Message): Message;
+  decompressPayload(payload: Message, maxMessageSize: number): Message;
   bind(
     context: DefaultZLinkSessionContext,
     actor: ZLinkActor | ActorRef,
@@ -368,11 +368,19 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
     this.currentReplyClaimed = true;
   }
 
-  payloadForHeader(header: ZLinkStreamFrameHeader, payload: Message): Message {
+  /**
+   * `maxMessageSize` is the STREAM node's MaxMessageSize (0 or below: unlimited). It is the only
+   * bound on a decompressed payload.
+   */
+  payloadForHeader(
+    header: ZLinkStreamFrameHeader,
+    payload: Message,
+    maxMessageSize = 0
+  ): Message {
     if ((header.flags & ZLinkStreamHeaderFlags.PayloadCompressed) === 0) {
       return payload;
     }
-    return this.runtime.decompressPayload(payload);
+    return this.runtime.decompressPayload(payload, maxMessageSize);
   }
 
   get boundActors(): readonly DefaultZLinkSessionActor[] {

@@ -1,11 +1,8 @@
 import {
-  defaultMaxDecompressedPayloadSize,
   lz4PickledLength as pickledLength,
   lz4PickleUncompressed as pickleUncompressed,
   lz4UnpicklePayload as unpicklePayload
 } from './lz4-pickle';
-
-export { defaultMaxDecompressedPayloadSize } from './lz4-pickle';
 
 export interface ZLinkStreamWireFrame {
   readonly header: Uint8Array;
@@ -623,7 +620,7 @@ export function lz4PickledLength(payload: Uint8Array): number {
 }
 
 export function lz4UnpicklePayload(payload: Uint8Array, maxDecompressedSize?: number): Uint8Array {
-  return unpicklePayload(payload, maxDecompressedSize ?? defaultMaxDecompressedPayloadSize);
+  return unpicklePayload(payload, maxDecompressedSize ?? Infinity);
 }
 
 export function utf8Encode(value: string): Uint8Array {

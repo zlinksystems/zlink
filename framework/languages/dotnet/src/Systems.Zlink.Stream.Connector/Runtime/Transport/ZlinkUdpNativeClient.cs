@@ -40,27 +40,21 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
     private const int ConnectionDenied = 3;
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
 
-    private readonly long _maxReceiveFrameSize;
     private IntPtr _client;
 
-    private ZlinkUdpNativeClient(IntPtr client, int maxReceivePayloadSize)
+    private ZlinkUdpNativeClient(IntPtr client)
     {
         _client = client;
-        _maxReceiveFrameSize = ZlinkStreamFrameCodec.GetMaxReceiveFrameSize(maxReceivePayloadSize);
     }
 
-    public static IZlinkUdpClient Create(
-        ulong protocolId,
-        ulong clientId,
-        int maxReceivePayloadSize
-    )
+    public static IZlinkUdpClient Create(ulong protocolId, ulong clientId)
     {
         // Anchor the managed clock before the first native create initializes its clock.
         _ = Clock.ElapsedTicks;
         var client = Native.Create(protocolId, clientId);
         if (client == IntPtr.Zero)
             throw new IOException("Could not create the UDP client.");
-        return new ZlinkUdpNativeClient(client, maxReceivePayloadSize);
+        return new ZlinkUdpNativeClient(client);
     }
 
     public void Connect(byte[] token)
@@ -98,10 +92,10 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
                 return new ZlinkUdpEvent(entry.Type, entry.Channel);
 
             var length = entry.Length.ToUInt64();
-            if (length > (ulong)_maxReceiveFrameSize || length > int.MaxValue)
+            if (length > ZlinkStreamFrameCodec.MaxFrameLength)
                 throw ZlinkStreamConnector.Error(
-                    ZlinkStreamErrorCode.FrameTooLarge,
-                    "UDP frame exceeds MaxReceivePayloadSize."
+                    ZlinkStreamErrorCode.FrameDecodeFailed,
+                    "UDP frame length exceeds the platform array range."
                 );
 
             var frame = new byte[(int)length];

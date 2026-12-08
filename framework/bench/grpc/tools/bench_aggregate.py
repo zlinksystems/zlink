@@ -22,7 +22,6 @@ import glob
 import json
 import os
 import sys
-from dataclasses import asdict
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -238,13 +237,7 @@ def main(argv=None) -> int:
             comparisons = quick.compare_layers(previous, current)
             report = quick.render(comparisons, previous, current)
             if args.json_out:
-                data = {
-                    "schema": "with-grpc-quick-comparison-v1",
-                    "measurement_mode": "quick",
-                    "previous": previous,
-                    "current": current,
-                    "comparisons": [asdict(row) for row in comparisons],
-                }
+                data = quick.as_json(comparisons, previous, current)
         else:
             run_set, rows, sizes, judgements = build(args)
             report = emit(args, run_set, rows, sizes, judgements)

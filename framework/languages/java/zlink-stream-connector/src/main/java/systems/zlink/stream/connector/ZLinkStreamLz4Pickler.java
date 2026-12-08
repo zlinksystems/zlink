@@ -38,21 +38,10 @@ final class ZLinkStreamLz4Pickler {
     }
 
     static byte[] unpickle(byte[] source) {
-        return unpickle(source, ZLinkStreamConnectorOptions.DEFAULT_MAX_PAYLOAD_SIZE);
-    }
-
-    static byte[] unpickle(byte[] source, int maxDecompressedSize) {
         if (source.length == 0) {
             return new byte[0];
         }
         PickleHeader header = decodeHeader(source);
-        if (header.resultLength() > maxDecompressedSize) {
-            //  Spec 32 4.7, 9: a decompressed payload over the receive limit is
-            //  FrameTooLarge.
-            throw ZLinkStreamException.of(
-                    ZLinkStreamErrorCode.FRAME_TOO_LARGE,
-                    "LZ4 decoded stream payload exceeds maximum stream payload size");
-        }
         if (!header.compressed()) {
             return Arrays.copyOfRange(source, header.dataOffset(), source.length);
         }

@@ -103,8 +103,7 @@ internal sealed class ZlinkStreamConnector : IZlinkStreamConnectorInternal
         _receiveLoop = new ZlinkStreamReceiveLoop(
             _receiveDispatcher,
             () => _lifecycle.Connection,
-            _lifecycle.RecordInbound,
-            options.MaxReceivePayloadSize
+            _lifecycle.RecordInbound
         );
         Connect = new ZlinkStreamLifecycleCall(ConnectCoreAsync);
         Close = new ZlinkStreamLifecycleCall(CloseCoreAsync);

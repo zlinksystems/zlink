@@ -398,7 +398,7 @@ public sealed partial class StreamConnectorTests
         await using var connector = new ZlinkStreamConnector(
             options,
             cancellation =>
-                ZlinkStreamTransportFactory.ConnectAsync(options, cancellation, (_, _, _) => native)
+                ZlinkStreamTransportFactory.ConnectAsync(options, cancellation, (_, _) => native)
         );
 
         var failure = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
@@ -480,7 +480,7 @@ public sealed partial class StreamConnectorTests
                 ZlinkStreamTransportFactory.ConnectAsync(
                     options,
                     cancellation,
-                    (protocol, client, _) =>
+                    (protocol, client) =>
                     {
                         Assert.Equal(options.Udp!.ProtocolId, protocol);
                         Assert.Equal(options.Udp.ClientId, client);
@@ -501,8 +501,7 @@ public sealed partial class StreamConnectorTests
         return ZlinkStreamUdpFallback
             .ConnectAsync(
                 options.Udp!,
-                options.MaxReceivePayloadSize,
-                (_, _, _) => native,
+                (_, _) => native,
                 connectTls,
                 udpFallbackDelay,
                 cancellationToken

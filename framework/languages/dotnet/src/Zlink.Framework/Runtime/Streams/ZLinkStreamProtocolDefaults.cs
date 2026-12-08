@@ -4,8 +4,6 @@ namespace Zlink.Framework.Runtime.Streams;
 
 internal static class ZLinkStreamProtocolDefaults
 {
-    private const int DefaultMaxDecompressedPayloadSize = 64 * 1024;
-
     public static IZlinkStreamPacketNameResolver PacketNameResolver { get; } =
         new ZlinkStreamPacketNameResolver();
 
@@ -40,19 +38,44 @@ internal static class ZLinkStreamProtocolDefaults
 
     public static ReadOnlyMemory<byte> Decompress(
         IZlinkStreamCompressionCodec? compressionCodec,
-        ReadOnlyMemory<byte> payload,
-        int maxDecompressedPayloadSize = DefaultMaxDecompressedPayloadSize
+        ReadOnlyMemory<byte> payload
     )
     {
         if (compressionCodec is null)
             throw new InvalidOperationException("Compression codec is not configured.");
 
-        var decompressed = compressionCodec.Decompress(payload, maxDecompressedPayloadSize);
-        if (decompressed.Length > maxDecompressedPayloadSize)
-            throw new InvalidOperationException(
-                "Decoded stream payload exceeds maximum stream payload size."
-            );
+        return compressionCodec.Decompress(payload);
+    }
 
-        return decompressed;
+    // The only size bound is the STREAM node's MaxMessageSize; this is its single
+    // decision point for compressed payloads. It runs on receive, before the packet
+    // is admitted, and fails like the uncompressed EMSGSIZE path.
+    public static void EnsureDecompressedWithinLimit(
+        IZlinkStreamCompressionCodec? compressionCodec,
+        ReadOnlyMemory<byte> payload,
+        long maxMessageSize
+    )
+    {
+        if (maxMessageSize <= 0 || compressionCodec is null)
+            return;
+
+        long decompressedSize;
+        try
+        {
+            decompressedSize =
+                compressionCodec is ZLinkLz4StreamCompressionCodec
+                    ? ZLinkLz4StreamCompressionCodec.GetDecompressedSize(payload)
+                    : compressionCodec.Decompress(payload).Length;
+        }
+        catch (Exception)
+        {
+            // A malformed payload is reported by the decode that follows.
+            return;
+        }
+
+        if (decompressedSize > maxMessageSize)
+            throw new InvalidDataException(
+                "EMSGSIZE: decompressed STREAM payload exceeds MaxMessageSize."
+            );
     }
 }

@@ -615,7 +615,11 @@ request timeout, counted from when the target approves that Join as
 doesn't use the source's deadline, and it keeps no separate retention time
 or copied constant. An Actor Restore request that arrives after the preparation
 validity period has passed ends with `Unavailable`, because the target has already
-removed the preparation. There's no path where a merely-prepared target becomes
+removed the preparation. The first Actor Restore request (command 40) that arrives within the preparation
+validity period takes over that target attempt's preparation resources, and once it has
+taken them over the target doesn't remove the preparation when the preparation validity
+period expires. From then on the deadline is the source operation deadline of command 40
+(confirmed: PM decision 2026-12-08). There's no path where a merely-prepared target becomes
 owner, and even with the temporary queue registered, no application
 handler runs before the Location Store CAS.
 

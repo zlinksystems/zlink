@@ -87,7 +87,7 @@ export interface ZLinkFormalRemoteActorAdmissionRecord {
 }
 
 interface ZLinkFormalRemoteActorAdmissionEntry extends ZLinkFormalRemoteActorAdmissionRecord {
-  timer: ReturnType<typeof setTimeout>;
+  timer: (receivedAtMs?: number) => boolean;
   readonly resolveResult: (result: ZLinkFormalRemoteActorAdmissionResult) => void;
   admission: ZLinkFormalRemoteActorAdmission;
   state: ZLinkFormalRemoteActorAdmissionState;
@@ -119,13 +119,22 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
   }
 
   /** PREPARE transfers prepared resources to the target attempt until its terminal. */
-  beginRestore(transferId: string): ZLinkFormalRemoteActorAdmissionRecord | undefined {
+  beginRestore(
+    transferId: string,
+    receivedAtMs = performance.now(),
+    sourceDeadline?: { readonly remainingMs: number; readonly expire: () => void }
+  ): ZLinkFormalRemoteActorAdmissionRecord | undefined {
     const entry = this.admissions.get(transferId);
-    if (entry === undefined || (entry.state !== 'admitted' && entry.state !== 'restoring')) {
-      return undefined;
-    }
-    clearTimeout(entry.timer);
+    if (entry?.state !== 'admitted' || !entry.timer(receivedAtMs)) return undefined;
     entry.state = 'restoring';
+    if (sourceDeadline !== undefined) {
+      // The same timer slot now bounds assembly by the source operation deadline.
+      entry.timer = this.scheduleExpiry(
+        transferId,
+        sourceDeadline.remainingMs,
+        sourceDeadline.expire
+      );
+    }
     return entry;
   }
 
@@ -148,14 +157,23 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
     }
   }
 
-  private scheduleExpiry(transferId: string): ReturnType<typeof setTimeout> {
-    const timer = setTimeout(() => this.delete(transferId), this.defaultRequestTimeoutMs);
+  private scheduleExpiry(
+    transferId: string,
+    timeoutMs = this.defaultRequestTimeoutMs,
+    expire = () => this.delete(transferId)
+  ): ZLinkFormalRemoteActorAdmissionEntry['timer'] {
+    const expiresAtMs = performance.now() + timeoutMs;
+    const timer = setTimeout(expire, timeoutMs);
     timer.unref();
-    return timer;
+    return (receivedAtMs = -Infinity) => {
+      if (receivedAtMs >= expiresAtMs) return false;
+      clearTimeout(timer);
+      return true;
+    };
   }
 
   private restartExpiry(entry: ZLinkFormalRemoteActorAdmissionEntry, transferId: string): void {
-    clearTimeout(entry.timer);
+    entry.timer();
     entry.timer = this.scheduleExpiry(transferId);
   }
 
@@ -409,7 +427,7 @@ export class ZLinkFormalRemoteActorAdmissionRegistry {
   delete(transferId: string): void {
     const pending = this.admissions.get(transferId);
     if (pending === undefined || pending.state === 'restoring') return;
-    clearTimeout(pending.timer);
+    pending.timer();
     this.admissions.delete(transferId);
     this.failParked(pending);
     const key = objectKey(pending.admission.actorId, pending.admission.actorRef.objectGeneration);

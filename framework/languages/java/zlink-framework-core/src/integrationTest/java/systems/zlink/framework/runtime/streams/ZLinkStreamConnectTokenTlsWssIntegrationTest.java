@@ -132,7 +132,6 @@ final class ZLinkStreamConnectTokenTlsWssIntegrationTest {
                         Duration.ofSeconds(10),
                         1,
                         Duration.ofSeconds(5),
-                        64 * 1024,
                         false,
                         Duration.ofSeconds(1),
                         Duration.ofSeconds(5),

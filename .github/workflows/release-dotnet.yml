@@ -175,6 +175,7 @@ jobs:
           path: ${{ runner.temp }}/dotnet-win-x64-udp-issuer
           if-no-files-found: error
 
+
       - uses: actions/upload-artifact@v6
         with:
           name: binding-dotnet-windows-native-${{ needs.resolve-dotnet-binding.outputs.version }}
@@ -273,6 +274,8 @@ jobs:
             -p:ZLinkWindowsX64NativeRoot="${{ runner.temp }}/dotnet-win-x64-native" \
             -p:ZLinkLinuxX64UdpIssuerRoot="${RUNNER_TEMP}/udp-issuer-build" \
             -p:ZLinkWindowsX64UdpIssuerRoot="${{ runner.temp }}/dotnet-win-x64-udp-issuer" \
+            -p:ZLinkLinuxX64UdpClientRoot="${{ steps.dotnet-core.outputs.prefix }}/lib" \
+            -p:ZLinkWindowsX64UdpClientRoot="${{ runner.temp }}/dotnet-win-x64-native" \
             -p:ZLinkCoreVersion="${{ needs.resolve-dotnet-binding.outputs.core_version }}" \
             -p:ZLinkCoreProvenancePath="${{ steps.dotnet-core.outputs.prefix }}/share/zlink/core-package-provenance.json"
           unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
@@ -283,6 +286,10 @@ jobs:
             | grep -F 'runtimes/linux-x64/native/libzlink_udp_issuer.so'
           unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
             | grep -F 'runtimes/win-x64/native/zlink_udp_issuer.dll'
+          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
+            | grep -F 'runtimes/linux-x64/native/libzlink_udp_client.so'
+          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
+            | grep -F 'runtimes/win-x64/native/zlink_udp_client.dll'
 
       - uses: actions/upload-artifact@v6
         with:

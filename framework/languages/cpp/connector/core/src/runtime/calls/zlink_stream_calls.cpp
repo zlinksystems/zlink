@@ -249,25 +249,12 @@ decode_packet (connector_state_t &state,
             return result_t<dispatch_envelope_t>::failure (error_code_t::decompression_failed,
                                                            "LZ4 compression is not enabled");
         }
-        /* stream-connector §4.7: a payload over the receive limit after
-     * decompression is FrameTooLarge, whether the codec refuses it
-     * (std::length_error) or returns it. */
         try {
-            payload =
-              state.compression_codec->decompress (payload, state.options.max_receive_payload_size);
-        }
-        catch (const std::length_error &ex) {
-            return result_t<dispatch_envelope_t>::failure (error_code_t::frame_too_large,
-                                                           ex.what ());
+            payload = state.compression_codec->decompress (payload);
         }
         catch (const std::exception &ex) {
             return result_t<dispatch_envelope_t>::failure (error_code_t::decompression_failed,
                                                            ex.what ());
-        }
-        if (payload.size () > state.options.max_receive_payload_size) {
-            return result_t<dispatch_envelope_t>::failure (
-              error_code_t::frame_too_large,
-              "decompressed stream payload exceeds maximum stream payload size");
         }
     }
     // Only state application holds the transport lock. The codec above can
@@ -377,17 +364,6 @@ decode_packet (connector_state_t &state,
     return result_t<dispatch_envelope_t>::success (std::move (envelope));
 }
 
-result_t<void> validate_inbound_frame_limits (const connector_state_t &state,
-                                              std::size_t header_size,
-                                              std::size_t payload_size)
-{
-    if (!frame_codec_t::validate_receive_frame_size (header_size, payload_size, state.options)) {
-        return result_t<void>::failure (error_code_t::frame_too_large,
-                                        "Inbound stream frame exceeds configured limits.");
-    }
-    return result_t<void>::success ();
-}
-
 result_t<std::vector<std::uint8_t>>
 encode_packet_header (message_kind_t kind,
                       const packet_t &packet,
@@ -438,15 +414,15 @@ result_t<std::vector<std::uint8_t>> encode_packet_payload (connector_state_t &st
                                                                  ex.what ());
         }
     }
-    return frame_codec_t::encode (header, *payload_message, state.options);
+    return frame_codec_t::encode (header, *payload_message);
 }
 
 /* Builds one outbound frame. Callers must run this with transport_mutex
  * released: LZ4 compression of a large payload takes as long as the payload is
  * big, and the read pump needs that same lock to make progress. It is safe to
  * run unlocked because it reads only state that is fixed at construction
- * (options, compression_codec), and mutates
- * nothing in connector_state_t. The packet it is handed must be owned by the
+ * (compression_codec), and mutates nothing in connector_state_t. The packet
+ * it is handed must be owned by the
  * caller, not borrowed from a container the lock protects. */
 result_t<std::vector<std::uint8_t>>
 encode_packet_frame (connector_state_t &state,
@@ -676,22 +652,19 @@ std::optional<result_t<inbound_frame_t>> try_take_inbound_frame (connector_state
       | (static_cast<std::size_t> (state.inbound_buffer[consumed + 3]) << 16)
       | (static_cast<std::size_t> (state.inbound_buffer[consumed + 4]) << 8)
       | static_cast<std::size_t> (state.inbound_buffer[consumed + 5]);
-    if (auto limits = validate_inbound_frame_limits (state, header_size, payload_size); !limits) {
-        return result_t<inbound_frame_t>::failure (
-          limits.error ()->code,
-          limits.error () ? limits.error ()->message : "stream connector frame is too large");
-    }
-    const auto frame_size = frame_codec_t::prefix_size + header_size + payload_size;
-    if (state.inbound_buffer.size () - consumed < frame_size) {
+    const auto payload_offset = frame_codec_t::prefix_size + header_size;
+    const auto available = state.inbound_buffer.size () - consumed;
+    if (available < payload_offset || available - payload_offset < payload_size) {
         return std::nullopt;
     }
+    const auto frame_size = payload_offset + payload_size;
 
     const auto frame_begin = state.inbound_buffer.begin () + static_cast<std::ptrdiff_t> (consumed);
     std::vector<std::uint8_t> header_bytes (frame_begin + frame_codec_t::prefix_size,
                                             frame_begin + frame_codec_t::prefix_size
                                               + static_cast<std::ptrdiff_t> (header_size));
     std::vector<std::uint8_t> payload_bytes (
-      frame_begin + frame_codec_t::prefix_size + static_cast<std::ptrdiff_t> (header_size),
+      frame_begin + static_cast<std::ptrdiff_t> (payload_offset),
       frame_begin + static_cast<std::ptrdiff_t> (frame_size));
     consumed += frame_size;
 
@@ -946,7 +919,7 @@ std::optional<error_t> enqueue_admission_locked (const std::shared_ptr<connector
     if (!encoded) {
         return *encoded.error ();
     }
-    auto frame = frame_codec_t::encode (encoded.value (), {'{', '}'}, state->options);
+    auto frame = frame_codec_t::encode (encoded.value (), {'{', '}'});
     if (!frame) {
         return *frame.error ();
     }
@@ -1261,12 +1234,7 @@ void process_inbound_buffer (std::shared_ptr<connector_state_t> state,
             return;
         }
         if (read_error) {
-            /* stream-connector §9: a message over the receive limit is FrameTooLarge
-       * on every transport; any other read failure is a lost connection. */
-            transport_error =
-              error_t{read_error == boost::asio::error::message_size ? error_code_t::frame_too_large
-                                                                     : error_code_t::disconnected,
-                      read_error.message ()};
+            transport_error = error_t{error_code_t::disconnected, read_error.message ()};
             state->read_state = read_state_t::ending;
         }
 

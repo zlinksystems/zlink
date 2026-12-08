@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -244,6 +245,8 @@ final class ZLinkActorJoinStoreAdmissionTest {
             AtomicInteger callbacks = new AtomicInteger();
             AtomicReference<ZLinkActorJoinRelocationPort.CanonicalAdmission> admitted =
                     new AtomicReference<>();
+            var acceptedAt = Instant.EPOCH.plusSeconds(5);
+            var targetClock = new AtomicReference<>(Instant.EPOCH);
             var result =
                     admission(Map.of("canonical-type", Factory.class), admitted::set)
                             .prepareCanonicalRoutedActor(
@@ -260,8 +263,10 @@ final class ZLinkActorJoinStoreAdmissionTest {
                                     decoded.payload() == null
                                             ? new byte[0]
                                             : decoded.payload().payload(),
+                                    targetClock::get,
                                     ignored -> CompletableFuture.completedFuture(null),
                                     ignored -> {
+                                        targetClock.set(acceptedAt);
                                         callbacks.incrementAndGet();
                                         return CompletableFuture.completedFuture(
                                                 ZLinkSpotActorJoinResult.accept());
@@ -270,7 +275,7 @@ final class ZLinkActorJoinStoreAdmissionTest {
                             .join();
             assertEquals(true, result.accepted());
             assertEquals(1, callbacks.get());
-            assertEquals(REQUEST_TIMEOUT, admitted.get().timeout());
+            assertEquals(acceptedAt.plus(REQUEST_TIMEOUT), admitted.get().preparationDeadline());
             assertEquals(
                     "canonical-type",
                     admitted.get().actorType(),
@@ -313,6 +318,7 @@ final class ZLinkActorJoinStoreAdmissionTest {
                                                 forged,
                                                 "application/octet-stream",
                                                 new byte[0],
+                                                () -> Instant.EPOCH,
                                                 ignored -> CompletableFuture.completedFuture(null),
                                                 ignored ->
                                                         CompletableFuture.completedFuture(

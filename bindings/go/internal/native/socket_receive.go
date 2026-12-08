@@ -49,13 +49,14 @@ func recvTopicMessageInto(
 	var topicLen C.size_t
 	reuse := out.parts
 	_ = out.Close()
-	parts, err := recvMultipart(&out.nativeParts, reuse, flags, func(native *C.zlink_msg_t, capacity C.size_t, count *C.size_t, recvFlags C.zlink_recv_flags_t) (C.zlink_recv_result_t, error) {
+	parts, err := recvMultipart(&out.nativeParts, reuse, flags, func(native *C.zlink_msg_t, capacity C.size_t, recvFlags C.zlink_recv_flags_t) (C.size_t, C.zlink_recv_result_t, error) {
+		var count C.size_t
 		var result C.zlink_recv_result_t
 		var cerr error
 		topicLen, result, cerr = recvTopicWithRetry(&topicBuf, func(topic *C.char, topicCapacity C.size_t, required *C.size_t) (C.zlink_recv_result_t, error) {
-			return call(&sourceRID, topic, topicCapacity, required, native, capacity, count, recvFlags)
+			return call(&sourceRID, topic, topicCapacity, required, native, capacity, &count, recvFlags)
 		})
-		return result, cerr
+		return count, result, cerr
 	})
 	out.topicBuf = topicBuf
 	if err != nil {

@@ -56,7 +56,7 @@ final class ZLinkJavaRawSpotNodeBoundSessionAdmissionOwnershipTest {
                 actor = node.spotNode().createActor("local-actor-push", create);
             }
             stream.startSessionService();
-            stream.bindActor(sessionRid, actor, 11)
+            stream.bindActor(sessionRid, actor, 11, 1)
                     .submit(Duration.ofSeconds(1))
                     .toCompletableFuture()
                     .get(1, TimeUnit.SECONDS);
