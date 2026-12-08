@@ -82,7 +82,7 @@ final class ZLinkStreamCoreWireInteropTest {
         assertArrayEquals(encodedHeader, ZLinkStreamHeaderCodec.encode(coreHeader));
 
         byte[] connectorFrame =
-                ZLinkStreamWireProtocol.encodeFrame(encodedHeader, payload, 64 * 1024);
+                ZLinkStreamWireProtocol.encodeFrame(encodedHeader, payload);
         ZLinkStreamFrameCodec.DecodedFrame coreFrame =
                 ZLinkStreamFrameCodec.tryDecode(connectorFrame).orElseThrow();
 

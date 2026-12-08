@@ -4,6 +4,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Systems.Zlink;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime;
+using Systems.Zlink.Stream.Connector.Runtime.Protocol.Framing;
 using Xunit;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;
@@ -114,6 +116,149 @@ public sealed class BoundSessionCloseOrderTests
                 foreach (var result in results)
                     result.Peer.Dispose();
             }
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    public static IEnumerable<object[]> TokenNodePairs()
+    {
+        yield return ["tcp", "ws"];
+        if (Systems.Zlink.Zlink.Has("tls"))
+            yield return ["tls", "wss"];
+    }
+
+    // 02-udp-transport.md:87,115: one consumption record per server instance, so a token
+    // committed on one STREAM node is spent on every node of the same Spot address and key.
+    [Theory]
+    [MemberData(nameof(TokenNodePairs))]
+    [Trait("native", "true")]
+    public async Task ConnectTokenSpentAcrossStreamNodesOfOneRuntime(string first, string second)
+    {
+        var key = "test-only UDP issuer fixture key"u8.ToArray();
+        const ulong protocol = 0x11223344556677;
+        const string spot = "127.0.0.1:4000";
+        var certs = Path.Combine(
+            Zlink.Framework.Tests.Common.FrameworkTestEnvironment.GetRepoRoot(),
+            "bindings",
+            "dotnet",
+            "tests",
+            "certs"
+        );
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddZLinkFramework(options =>
+        {
+            options.DisableImplicitHandlerAutoRegistration();
+            options.AddLocationStore(new ZLinkInMemoryProviderLocationStore());
+            var objects = options
+                .AddRouteMesh("token-nodes")
+                .Listen("tcp://127.0.0.1:0")
+                .Objects()
+                .Server();
+            objects.AddEntrySpot<DEntry>();
+            objects.AddActorFactory<DActor, DFactory>(
+                "actor",
+                factory => factory.DisableRelocation()
+            );
+            // Each STREAM node needs its own session type.
+            void AddNode<TSession>(string transport)
+                where TSession : DTokenNodeSession
+            {
+                var stream = options.AddStreamNode("token-" + transport);
+                stream.AuthenticationPacketName = nameof(DTokenNodeLogin);
+                stream.ConnectTokenVerification = new(true, key, null, protocol, spot);
+                stream
+                    .Bind($"{transport}://127.0.0.1:0")
+                    .EnableActorDispatch()
+                    .AddSession<TSession>();
+                if (transport is "tls" or "wss")
+                    stream.SetTlsServer(
+                        Path.Combine(certs, "server.crt"),
+                        Path.Combine(certs, "server.key")
+                    );
+            }
+            AddNode<DTokenFirstSession>(first);
+            AddNode<DTokenSecondSession>(second);
+        });
+        using var app = builder.Build();
+        await app.StartAsync();
+        try
+        {
+            var actors = app.Services.GetRequiredService<IZLinkActorManager>();
+            foreach (var transport in new[] { first, second })
+            {
+                var created = Assert.IsType<ZLinkActorCreateResult.Created>(
+                    await actors.Create("token-" + transport, "actor").InMesh("token-nodes").Async()
+                );
+                DTokenNodeSession.Actors[transport] = created.Actor;
+            }
+            DTokenNodeSession.Accepted = 0;
+            var token = ZLinkUdpConnectTokenIssuer.Issue(
+                new ZLinkUdpConnectTokenKeys(key),
+                protocol,
+                42,
+                spot,
+                "match"u8,
+                60
+            );
+            var runtime = app.Services.GetRequiredService<IZLinkFrameworkRuntime>();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            async Task<ZlinkStreamMessageKind> LoginAsync(string transport)
+            {
+                var endpoint = new Uri(
+                    runtime
+                        .GetListenerStatus(ZLinkListenerKind.Stream, "token-" + transport)
+                        .Endpoint
+                );
+                var connection = await ZlinkStreamTransportFactory.ConnectAsync(
+                    new ZlinkStreamConnectorOptions
+                    {
+                        Endpoint = endpoint,
+                        SkipServerCertificateValidation = true,
+                    },
+                    deadline.Token
+                );
+                try
+                {
+                    var header = new ZlinkStreamHeader(
+                        ZlinkStreamMessageKind.Request,
+                        ZlinkStreamCodec.Json,
+                        ZlinkStreamHeaderFlags.HasRequestSeq,
+                        new ZlinkStreamRequestSeq(1),
+                        nameof(DTokenNodeLogin),
+                        ZlinkStreamMetadata.Empty
+                    );
+                    await connection.WriteAsync(
+                        ZLinkStreamFrameCodec.Encode(
+                            ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
+                            ZLinkFrameworkJsonPayloadCodec.Serialize(
+                                new DTokenNodeLogin(token, 42, transport)
+                            )
+                        ),
+                        deadline.Token
+                    );
+                    while (true)
+                    {
+                        var frame = await ZlinkStreamFrameCodec.ReadAsync(
+                            connection,
+                            deadline.Token
+                        );
+                        var kind = ZLinkStreamProtocolDefaults.DecodeHeader(frame.Header).Kind;
+                        if (kind != ZlinkStreamMessageKind.Control)
+                            return kind;
+                    }
+                }
+                finally
+                {
+                    await connection.CloseAsync(CancellationToken.None);
+                }
+            }
+
+            Assert.Equal(ZlinkStreamMessageKind.Response, await LoginAsync(first));
+            Assert.Equal(ZlinkStreamMessageKind.Error, await LoginAsync(second));
+            Assert.Equal(1, Volatile.Read(ref DTokenNodeSession.Accepted));
         }
         finally
         {
@@ -377,6 +522,46 @@ public sealed class DTokenSession(IZLinkSessionContext context) : IZLinkSession
             );
         await Context.Actors.BindAsync(Actor, ct);
         Interlocked.Increment(ref BindCount);
+        await Context.Client.Reply(new Pong()).Async();
+    }
+}
+
+public sealed record DTokenNodeLogin(byte[] Token, ulong ClientId, string Actor);
+
+public sealed class DTokenFirstSession(IZLinkSessionContext context) : DTokenNodeSession(context);
+
+public sealed class DTokenSecondSession(IZLinkSessionContext context) : DTokenNodeSession(context);
+
+public abstract class DTokenNodeSession(IZLinkSessionContext context) : IZLinkSession
+{
+    internal static readonly System.Collections.Concurrent.ConcurrentDictionary<
+        string,
+        ActorRef
+    > Actors = new();
+    internal static int Accepted;
+    public IZLinkSessionContext Context { get; } = context;
+
+    public ValueTask OnConnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+    public ValueTask OnDisconnectedAsync(CancellationToken ct) => ValueTask.CompletedTask;
+
+    public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken ct) =>
+        ValueTask.CompletedTask;
+
+    public async ValueTask OnDispatchAsync(
+        ZLinkSessionDispatchContext dispatch,
+        ZLinkMessage message,
+        CancellationToken ct
+    )
+    {
+        var login = message.Decode<DTokenNodeLogin>();
+        if (!Context.ConnectTokens.TryVerify(login.Token, login.ClientId, out _))
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Rejected,
+                "Authentication failed."
+            );
+        Interlocked.Increment(ref Accepted);
+        await Context.Actors.BindAsync(Actors[login.Actor], ct);
         await Context.Client.Reply(new Pong()).Async();
     }
 }

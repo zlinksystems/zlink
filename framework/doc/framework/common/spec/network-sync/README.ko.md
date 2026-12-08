@@ -16,6 +16,9 @@
 | [08. 재접속](08-reconnect.ko.md) | 끊김, 다시 붙을 때, 행동 번호 이어받기 |
 | [09. 과부하와 늦은 행동](09-overload-and-late-actions.ko.md) | 재동기화, 늦은 일회성 행동 정책, 지표 |
 | [10. 기법과 적용 범위](10-techniques-and-coverage.ko.md) | 기법별 채택·제외·필수·보류, 구현 위치와 상태, 시작 조건, 아래층·위층 |
+| [11. 공개 인터페이스](11-public-interface.ko.md) | 서버 게임 계약·Spot·옵션·callback, session 연결, client 공개 표면, 선택 인터페이스(델타·관심 영역)의 시그니처·호출 시점·오류와 최소 사용 예시 |
+| [12. 델타 스냅샷](12-delta-snapshot.ko.md) | 바뀐 상태만 보내는 델타의 기준·선택·wire·복구 |
+| [13. 관심 영역](13-area-of-interest.ko.md) | 수신자마다 다른 상태를 보내는 관심 영역 |
 
 ## 사용하는 전송
 

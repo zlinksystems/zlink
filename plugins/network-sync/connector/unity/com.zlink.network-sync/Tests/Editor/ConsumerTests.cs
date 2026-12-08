@@ -16,7 +16,7 @@ namespace Zlink.NetworkSync.Tests
             {
                 using var client = new NetworkSyncClient<int, int, int>();
                 client.Attach(connector, "unity-edit-mode");
-                Assert.That(client.TryGetInterpolation(out _), Is.False);
+                Assert.That(client.Advance(TimeSpan.FromMilliseconds(16), 0).AsTask().GetAwaiter().GetResult().HasState, Is.False);
             }
             finally
             {

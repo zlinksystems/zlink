@@ -76,6 +76,8 @@ def main(argv: List[str]) -> int:
         str(results_dir),
     ]
 
+    if args.build_dir and suite == "single":
+        cmd.extend(["--build-dir", args.build_dir])
     if args.results_tag:
         cmd.extend(["--results-tag", args.results_tag])
     if args.duration > 0:

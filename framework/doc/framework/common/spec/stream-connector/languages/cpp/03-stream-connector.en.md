@@ -358,7 +358,6 @@ enum class error_code_t
     request_timeout,
     connect_timeout,
     frame_decode_failed,
-    frame_too_large,
     send_failed,
     compression_failed,
     tls_validation_failed,
@@ -456,8 +455,6 @@ struct connector_options_t {
     std::chrono::milliseconds wait_timeout{5000};
     heartbeat_options_t heartbeat;
     reconnect_options_t reconnect;
-    std::size_t max_send_payload_size = 64 * 1024;
-    std::size_t max_receive_payload_size = 64 * 1024;
     std::optional<std::chrono::milliseconds> max_admission_wait;
     bool skip_server_certificate_validation = false;
     dispatch_mode_t dispatch_mode = dispatch_mode_t::manual;

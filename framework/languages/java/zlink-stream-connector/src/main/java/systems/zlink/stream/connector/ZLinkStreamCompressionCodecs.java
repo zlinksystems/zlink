@@ -9,8 +9,8 @@ public final class ZLinkStreamCompressionCodecs {
                 }
 
                 @Override
-                public byte[] decompress(byte[] payload, int maxDecompressedSize) {
-                    return ZLinkStreamLz4Pickler.unpickle(payload, maxDecompressedSize);
+                public byte[] decompress(byte[] payload) {
+                    return ZLinkStreamLz4Pickler.unpickle(payload);
                 }
             };
 

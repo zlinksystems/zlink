@@ -79,6 +79,12 @@ no-data와 일시적 back-pressure는 절대 일반 exception으로 보고되지
 
 ---
 
+## `ZlinkSubmitException.IsMessageTooLarge`
+
+읽기 전용 `bool`이다. Core가 `InvalidArgument`와 `EMSGSIZE`를 함께 반환하면
+`true`다. 크기 한도를 넘은 송신이 이 조합을 반환한다 — 비신뢰 STREAM body(890 B)와
+신뢰 송신(기본 64 KiB) 모두 해당한다(Core STREAM §4.1).
+
 ## `SubmitResult`
 
 `ZlinkSubmitException.ErrorCode`와 같은 값을 갖는 public enum으로, native result

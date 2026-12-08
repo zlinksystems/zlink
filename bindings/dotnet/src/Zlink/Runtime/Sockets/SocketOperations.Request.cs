@@ -4,11 +4,10 @@ using System.Runtime.CompilerServices;
 
 namespace Systems.Zlink;
 
-internal sealed class DealerRequestOperation : RequestOperation,
+internal sealed class DealerRequestOperation : MultipartOperation, RequestOperation,
     RequestSubmitOperation
 {
     private readonly DealerSocket _socket;
-    private OperationMessageBuffer _parts;
     private OperationSubmissionGuard _submission;
     private TimeSpan _timeout;
 
@@ -21,7 +20,7 @@ internal sealed class DealerRequestOperation : RequestOperation,
     public RequestSubmitOperation Message(Message message)
     {
         EnsureNotSubmitted();
-        _parts.Add(message);
+        Parts.Add(message);
         return this;
     }
 
@@ -37,21 +36,21 @@ internal sealed class DealerRequestOperation : RequestOperation,
         CancellationToken ct = default)
     {
         EnsureNotSubmitted();
-        _parts.EnsureNotEmpty();
+        Parts.EnsureNotEmpty();
         _submission.MarkSubmittedAfterValidation();
-        return _socket.RequestCore(_parts.Parts, _timeout, ct);
+        return _socket.RequestCore(this, _timeout, ct);
     }
 
     public IReadOnlyList<Message> Submit()
     {
         EnsureReadyToSubmit();
-        return _socket.RequestCore(_parts.Parts, _timeout);
+        return _socket.RequestCore(this, _timeout);
     }
 
     private void EnsureReadyToSubmit()
     {
         EnsureNotSubmitted();
-        _parts.EnsureNotEmpty();
+        Parts.EnsureNotEmpty();
         _submission.MarkSubmittedAfterValidation();
     }
 
@@ -62,12 +61,11 @@ internal sealed class DealerRequestOperation : RequestOperation,
     }
 }
 
-internal sealed class RouterPeerRequestOperation : RequestOperation,
+internal sealed class RouterPeerRequestOperation : MultipartOperation, RequestOperation,
     RequestSubmitOperation
 {
     private readonly RoutingId _peerRid;
     private readonly RouterSocket _socket;
-    private OperationMessageBuffer _parts;
     private OperationSubmissionGuard _submission;
     private TimeSpan _timeout;
 
@@ -82,7 +80,7 @@ internal sealed class RouterPeerRequestOperation : RequestOperation,
     public RequestSubmitOperation Message(Message message)
     {
         EnsureNotSubmitted();
-        _parts.Add(message);
+        Parts.Add(message);
         return this;
     }
 
@@ -98,21 +96,21 @@ internal sealed class RouterPeerRequestOperation : RequestOperation,
         CancellationToken ct = default)
     {
         EnsureNotSubmitted();
-        _parts.EnsureNotEmpty();
+        Parts.EnsureNotEmpty();
         _submission.MarkSubmittedAfterValidation();
-        return _socket.RequestCore(_peerRid, _parts.Parts, _timeout, ct);
+        return _socket.RequestCore(_peerRid, this, _timeout, ct);
     }
 
     public IReadOnlyList<Message> Submit()
     {
         EnsureReadyToSubmit();
-        return _socket.RequestCore(_peerRid, _parts.Parts, _timeout);
+        return _socket.RequestCore(_peerRid, this, _timeout);
     }
 
     private void EnsureReadyToSubmit()
     {
         EnsureNotSubmitted();
-        _parts.EnsureNotEmpty();
+        Parts.EnsureNotEmpty();
         _submission.MarkSubmittedAfterValidation();
     }
 

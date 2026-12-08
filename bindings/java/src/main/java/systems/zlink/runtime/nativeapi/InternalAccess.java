@@ -292,32 +292,13 @@ public final class InternalAccess {
 
     public static Message[] messageFromOwnedMessageVector(MemorySegment partsAddr,
                                                       long count) {
-        if (count <= 0) {
-            return new Message[0];
-        }
-        if (count > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException(
-                "message vector too large: " + count);
-        }
-        Message[] reusable = new Message[(int) count];
-        int acquired = 0;
-        try {
-            for (; acquired < reusable.length; acquired++) {
-                reusable[acquired] = MESSAGE_ACCESS.acquireReceive();
-            }
-        } catch (RuntimeException | Error failure) {
-            Message.closeAll(reusable);
-            throw failure;
-        }
-        return ContractAccess.nativeMessageMaterializeVector(partsAddr, count,
-            reusable);
+        return ContractAccess.nativeMessageMaterializeVector(partsAddr, count, true);
     }
 
     public static Message[] messageFromOwnedMessageVectorShared(
       MemorySegment partsAddr,
       long count) {
-        return ContractAccess.nativeMessageMaterializeVectorShared(partsAddr,
-            count);
+        return ContractAccess.nativeMessageMaterializeVector(partsAddr, count, false);
     }
 
     public static Message messageFromOwnedSingleMessageVectorShared(

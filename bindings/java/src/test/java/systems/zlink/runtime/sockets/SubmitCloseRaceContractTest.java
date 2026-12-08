@@ -28,6 +28,7 @@ import systems.zlink.contracts.sockets.RecvFlags;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.Socket;
 import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.runtime.nativeapi.NativeErrno;
 
 class SubmitCloseRaceContractTest {
     private enum Operation {
@@ -145,7 +146,9 @@ class SubmitCloseRaceContractTest {
                         if (failure != null
                             && !(failure instanceof ZlinkSubmitException submit
                                 && submit.getResult()
-                                    == SubmitResult.TERMINATED)
+                                    == SubmitResult.TERMINATED
+                                && submit.getNativeErrno()
+                                    == NativeErrno.ESHUTDOWN)
                             && firstFailure == null) {
                             firstFailure = failure;
                         }

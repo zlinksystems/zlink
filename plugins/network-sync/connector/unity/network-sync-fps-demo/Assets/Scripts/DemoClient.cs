@@ -12,7 +12,6 @@ namespace Zlink.NetworkSync.FpsDemo
         private readonly IZlinkStreamConnector connector;
         private NetworkSyncClient<Point, Point, RoomView>? match;
         private DemoPredictor? predictor;
-        private Point[]? pendingShot;
 
         public string Status { get; private set; } = "Connecting";
         public string PlayerId { get; }
@@ -29,7 +28,7 @@ namespace Zlink.NetworkSync.FpsDemo
             {
                 predictor = new DemoPredictor(PlayerId);
                 match = new NetworkSyncClient<Point, Point, RoomView>();
-                match.Prediction(predictor).Enable();
+                match.WithPrediction(predictor);
                 match.Attach(connector, message.Payload.RoomId);
                 Status = "Synchronizing";
                 return default;
@@ -39,7 +38,6 @@ namespace Zlink.NetworkSync.FpsDemo
                 match?.Dispose();
                 match = null;
                 predictor = null;
-                pendingShot = null;
                 Status = "Disconnected";
                 return default;
             });
@@ -57,38 +55,24 @@ namespace Zlink.NetworkSync.FpsDemo
             Status = "Waiting for an opponent";
         }
 
-        public async Task UpdateAsync(Point move, Point? shot, CancellationToken ct)
+        /// <summary>The frame to draw, updated by <see cref="UpdateAsync"/>.</summary>
+        public NetworkSyncFrame<RoomView> Frame { get; private set; }
+
+        public async Task UpdateAsync(Point move, Point? shot, TimeSpan deltaTime, CancellationToken ct)
         {
-            await connector.Dispatch.Async(ct);
+            await connector.Dispatch.Async(ct);       // receive pongs and snapshots
             if (match is null)
+            {
+                Frame = default;
                 return;
+            }
 
             if (shot is { } aim)
-                pendingShot = new[] { aim };
-            await match.Update();
-        }
-
-        public bool TryGetPredictionTickInterval(out ulong tick, out TimeSpan interval)
-        {
-            tick = 0;
-            interval = default;
-            return match is not null && match.TryGetPredictionTickInterval(out tick, out interval);
+                match.Fire(aim);                      // kept and resent until it is sent
+            Frame = await match.Advance(deltaTime, move, ct);   // ping, input, interpolation
         }
 
         public Point? PredictedPosition => predictor?.Position;
-
-        public async Task<bool> SendTickAsync(Point move, CancellationToken ct)
-        {
-            if (match is null || !await match.SendInputAsync(move, pendingShot, ct)) return false;
-            pendingShot = null;
-            return true;
-        }
-
-        public bool TryGetInterpolation(out SnapshotPair<RoomView> pair)
-        {
-            pair = default;
-            return match is not null && match.TryGetInterpolation(out pair);
-        }
 
         public async ValueTask DisposeAsync()
         {

@@ -294,7 +294,6 @@ int verify_write_failure_and_close ()
         zlink::stream_connector::connector_options_t report_options;
         report_options.dispatch_mode = zlink::stream_connector::dispatch_mode_t::immediate;
         report_options.reconnect.enabled = false;
-        report_options.max_send_payload_size = 4;
         auto report_connector =
           zlink::stream_connector::connector_factory_t::create (report_options);
         auto state = std::static_pointer_cast<zlink::stream_connector::detail::connector_state_t> (
@@ -328,12 +327,14 @@ int verify_write_failure_and_close ()
         state->connection = std::make_shared<async_write_connection_t> ();
         zlink::stream_connector::detail::change_state (
           state, zlink::stream_connector::connection_state_t::connected);
+        zlink::stream_connector::metadata_t invalid_metadata;
+        invalid_metadata.with ("", "value");
         callback_latch_t request_done;
         std::optional<zlink::stream_connector::error_code_t> request_code;
         zlink::stream_connector::detail::submit_request_async (
           state,
-          zlink::stream_connector::packet_t{.name = "oversized.request",
-                                            .payload = as_bytes ("oversized")},
+           zlink::stream_connector::packet_t{.name = "invalid.request",
+                                             .metadata = invalid_metadata},
           std::chrono::seconds (1),
           [&] (zlink::stream_connector::result_t<zlink::stream_connector::detail::request_reply_t>
                  result) {
@@ -342,8 +343,8 @@ int verify_write_failure_and_close ()
           },
           /*deliver_direct=*/false);
         report_connector
-          .send (zlink::stream_connector::packet_t{.name = "oversized.send",
-                                                   .payload = as_bytes ("oversized")})
+          .send (zlink::stream_connector::packet_t{.name = "invalid.send",
+                                                   .metadata = invalid_metadata})
           .submit ();
         const bool request_finished = request_done.wait_for (std::chrono::seconds (5));
         /* Check completion after the write invokes its error callback directly. */

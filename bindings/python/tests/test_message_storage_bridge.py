@@ -155,7 +155,7 @@ def test_admitted_send_leaves_no_completion_registration_or_private_condition():
                     # The entry is registered before the Core call so a
                     # completion drained during the call finds it.
                     assert owner._entries == {entry.context: entry}
-                    assert entry.condition is owner._state_changed
+                    assert entry.condition is owner._lock
                     result = attempt(*args, **kwargs)
                     observed.append((entry, result))
                     return result

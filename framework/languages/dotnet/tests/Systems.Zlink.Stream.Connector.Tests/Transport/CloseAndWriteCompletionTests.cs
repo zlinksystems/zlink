@@ -170,7 +170,7 @@ public sealed partial class StreamConnectorTests
             new Uri($"ws://127.0.0.1:{address.Port}/silent-close/"),
             CancellationToken.None
         );
-        var connection = new WebSocketConnection(client, 1024);
+        var connection = new WebSocketConnection(client);
         try
         {
             await connection
@@ -253,7 +253,7 @@ public sealed partial class StreamConnectorTests
                 Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
                 Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
             },
-            _ => ValueTask.FromResult<IZlinkStreamConnection>(new WebSocketConnection(client, 1024))
+            _ => ValueTask.FromResult<IZlinkStreamConnection>(new WebSocketConnection(client))
         );
         try
         {

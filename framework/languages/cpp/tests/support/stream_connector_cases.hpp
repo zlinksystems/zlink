@@ -49,7 +49,7 @@ int verify_write_order ();
 
 int verify_coroutine_frame_lifetime ();
 
-int verify_metadata_compression_and_payload_limits ();
+int verify_metadata_compression_and_framing ();
 
 int verify_typed_connection_setup ();
 
@@ -62,7 +62,6 @@ int verify_connection_callbacks ();
 int verify_wait_observations (zlink::context_t &context,
                               const std::string &endpoint,
                               std::atomic_bool &compressed_send_seen,
-                              std::atomic_bool &compressible_large_send_seen,
                               std::atomic_bool &uncompressed_send_seen,
                               stream_connector_fixture::joining_thread_t &server_thread,
                               const zlink::stream_connector::connector_options_t &options,
@@ -74,12 +73,10 @@ int verify_login_admission ();
 int verify_typed_send_and_request (zlink::context_t &context,
                                    const std::string &endpoint,
                                    std::atomic_bool &compressed_send_seen,
-                                   std::atomic_bool &compressible_large_send_seen,
                                    std::atomic_bool &uncompressed_send_seen,
                                    stream_connector_fixture::joining_thread_t &server_thread,
                                    const zlink::stream_connector::connector_options_t &options,
                                    zlink::stream_connector::connector_t &connector,
-                                   const bool &compressible_large_send_accepted,
                                    zlink::stream_connector::detail::connector_runtime_t &runtime);
 
 int verify_manual_receive (
@@ -167,11 +164,7 @@ int verify_close_from_callback (
   zlink::stream_connector::result_t<stream_connector_fixture::login_reply_t> &request,
   zlink::stream_connector::connector_t &immediate);
 
-int verify_receive_frame_limits (
-  zlink::context_t &context,
-  zlink::stream_connector::connector_t &connector,
-  zlink::stream_connector::detail::connector_runtime_t &runtime,
-  zlink::stream_connector::result_t<stream_connector_fixture::login_reply_t> &request);
+int verify_large_payload_round_trip ();
 
 int verify_heartbeat (
   zlink::context_t &context,

@@ -142,5 +142,47 @@
     "packet": "NetworkSyncSnapshotV1",
     "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"state\":{\"players\":[]},\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
     "valid": false
+  },
+  {
+    "name": "snapshot-us",
+    "packet": "NetworkSyncSnapshotV1",
+    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\",\"snapshot_us\":\"50000\"},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
+    "valid": true
+  },
+  {
+    "name": "snapshot-delta",
+    "packet": "NetworkSyncSnapshotV1",
+    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\",\"snapshot_us\":\"50000\"},\"base_tick\":\"40\",\"delta\":{\"moved\":[1]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
+    "valid": true
+  },
+  {
+    "name": "snapshot-delta-missing-base-tick",
+    "packet": "NetworkSyncSnapshotV1",
+    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\"},\"delta\":{\"moved\":[1]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
+    "valid": false
+  },
+  {
+    "name": "snapshot-state-and-delta",
+    "packet": "NetworkSyncSnapshotV1",
+    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\"},\"state\":{\"players\":[]},\"base_tick\":\"40\",\"delta\":{},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
+    "valid": false
+  },
+  {
+    "name": "snapshot-without-state-or-delta",
+    "packet": "NetworkSyncSnapshotV1",
+    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\"},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
+    "valid": false
+  },
+  {
+    "name": "snapshot-us-zero",
+    "packet": "NetworkSyncSnapshotV1",
+    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\",\"snapshot_us\":\"0\"},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
+    "valid": false
+  },
+  {
+    "name": "snapshot-us-numeric",
+    "packet": "NetworkSyncSnapshotV1",
+    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\",\"snapshot_us\":50000},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
+    "valid": false
   }
 ]

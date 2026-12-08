@@ -57,7 +57,6 @@ final class ZLinkNettyTransportConnection implements ZLinkStreamTransportConnect
             ZLinkStreamConnectorConfiguration configuration) {
         URI endpoint = configuration.endpoint();
         var transport = configuration.transport();
-        int maxReceivePayloadSize = configuration.limits().receivePayload();
         boolean skipServerCertificateValidation = transport.skipServerCertificateValidation();
         CompletableFuture<ZLinkNettyTransportConnection> result = new CompletableFuture<>();
         ZLinkNettyTransportConnection connection = new ZLinkNettyTransportConnection();
@@ -100,7 +99,7 @@ final class ZLinkNettyTransportConnection implements ZLinkStreamTransportConnect
                                                                     skipServerCertificateValidation));
                                         }
                                         channel.pipeline()
-                                                .addLast(new FrameDecoder(maxReceivePayloadSize));
+                                                .addLast(new FrameDecoder());
                                         channel.pipeline().addLast(new InboundHandler(connection));
                                     }
                                 });
@@ -253,12 +252,6 @@ final class ZLinkNettyTransportConnection implements ZLinkStreamTransportConnect
     }
 
     private static final class FrameDecoder extends ByteToMessageDecoder {
-        private final int maxReceivePayloadSize;
-
-        private FrameDecoder(int maxReceivePayloadSize) {
-            this.maxReceivePayloadSize = maxReceivePayloadSize;
-        }
-
         @Override
         protected void decode(ChannelHandlerContext context, ByteBuf input, List<Object> output) {
             if (input.readableBytes() < ZLinkStreamWireProtocol.FRAME_PREFIX_BYTES) {
@@ -268,8 +261,7 @@ final class ZLinkNettyTransportConnection implements ZLinkStreamTransportConnect
             int headerLength = input.readUnsignedShort();
             int payloadLength = input.readInt();
             int bodyLength =
-                    ZLinkStreamWireProtocol.checkedBodyLength(
-                            headerLength, payloadLength, maxReceivePayloadSize);
+                    ZLinkStreamWireProtocol.checkedBodyLength(headerLength, payloadLength);
             if (input.readableBytes() < bodyLength) {
                 input.resetReaderIndex();
                 return;

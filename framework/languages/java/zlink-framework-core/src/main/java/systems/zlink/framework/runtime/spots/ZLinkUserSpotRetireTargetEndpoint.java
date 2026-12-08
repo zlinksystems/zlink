@@ -45,6 +45,7 @@ import systems.zlink.framework.spots.ZLinkSpot;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -223,18 +224,26 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     @Override
-    public CompletionStage<Void> beginPrepare(
-            UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
-        return actorJoin == null
-                ? CompletableFuture.completedFuture(null)
-                : actorJoin.beginTarget(relocationId, terminal, superseded);
+    public ZLinkActorJoinCanonicalAdapter actorJoin() {
+        return actorJoin;
     }
 
     @Override
-    public CompletionStage<Void> endPrepare(UUID relocationId) {
+    public CompletionStage<Boolean> beginPrepare(
+            UUID relocationId,
+            Instant arrivedAt,
+            CompletionStage<Void> terminal,
+            Runnable superseded) {
+        return actorJoin == null
+                ? CompletableFuture.completedFuture(false)
+                : actorJoin.beginTarget(relocationId, arrivedAt, terminal, superseded);
+    }
+
+    @Override
+    public CompletionStage<Void> endPrepare(UUID relocationId, CompletionStage<Void> terminal) {
         return actorJoin == null
                 ? CompletableFuture.completedFuture(null)
-                : actorJoin.endTarget(relocationId);
+                : actorJoin.endTarget(relocationId, terminal);
     }
 
     @Override

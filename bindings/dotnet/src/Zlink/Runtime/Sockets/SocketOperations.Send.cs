@@ -2,12 +2,11 @@
 
 namespace Systems.Zlink;
 
-internal sealed class SocketSendOperation : SendOperation,
+internal sealed class SocketSendOperation : MultipartOperation, SendOperation,
     SendSubmitOperation
 {
     private readonly SocketBase _socket;
     private readonly RoutingId? _target;
-    private OperationMessageBuffer _parts;
     private OperationSubmissionGuard _submission;
 
     internal SocketSendOperation(SocketBase socket, RoutingId? target = null)
@@ -19,7 +18,7 @@ internal sealed class SocketSendOperation : SendOperation,
     public SendSubmitOperation Message(Message message)
     {
         EnsureNotSubmitted();
-        _parts.Add(message);
+        Parts.Add(message);
         return this;
     }
 
@@ -27,21 +26,21 @@ internal sealed class SocketSendOperation : SendOperation,
     {
         EnsureReady();
         _submission.MarkSubmittedAfterValidation();
-        _socket.Kernel.Completion.Send(_target, _parts.Parts);
+        _socket.Kernel.Completion.Send(_target, this);
     }
 
     public SendSubmission Async(CancellationToken cancellationToken = default)
     {
         EnsureReady();
         _submission.MarkSubmittedAfterValidation();
-        return _socket.Kernel.Completion.SendAsync(_target, _parts.Parts,
+        return _socket.Kernel.Completion.SendAsync(_target, this,
             cancellationToken);
     }
 
     private void EnsureReady()
     {
         EnsureNotSubmitted();
-        _parts.EnsureNotEmpty();
+        Parts.EnsureNotEmpty();
     }
 
     private void EnsureNotSubmitted()
@@ -50,11 +49,10 @@ internal sealed class SocketSendOperation : SendOperation,
     }
 }
 
-internal sealed class ReceivedSendOperationImpl : SendOperation,
+internal sealed class ReceivedSendOperationImpl : MultipartOperation, SendOperation,
     SendSubmitOperation
 {
     private readonly ReceivedSendContext _context;
-    private OperationMessageBuffer _parts;
     private OperationSubmissionGuard _submission;
 
     internal ReceivedSendOperationImpl(ReceivedSendContext context)
@@ -65,7 +63,7 @@ internal sealed class ReceivedSendOperationImpl : SendOperation,
     public SendSubmitOperation Message(Message message)
     {
         EnsureNotSubmitted();
-        _parts.Add(message);
+        Parts.Add(message);
         return this;
     }
 
@@ -73,20 +71,20 @@ internal sealed class ReceivedSendOperationImpl : SendOperation,
     {
         EnsureReady();
         _submission.MarkSubmittedAfterValidation();
-        _context.SendCore(_parts.Parts);
+        _context.SendCore(this);
     }
 
     public SendSubmission Async(CancellationToken cancellationToken = default)
     {
         EnsureReady();
         _submission.MarkSubmittedAfterValidation();
-        return _context.SendAsyncCore(_parts, cancellationToken);
+        return _context.SendAsyncCore(this, cancellationToken);
     }
 
     private void EnsureReady()
     {
         EnsureNotSubmitted();
-        _parts.EnsureNotEmpty();
+        Parts.EnsureNotEmpty();
     }
 
     private void EnsureNotSubmitted()

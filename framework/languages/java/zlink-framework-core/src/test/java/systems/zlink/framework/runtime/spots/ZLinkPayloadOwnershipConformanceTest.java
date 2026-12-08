@@ -21,9 +21,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.spots.ZLinkSpotSubscriptionHandler;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -254,19 +254,9 @@ final class ZLinkPayloadOwnershipConformanceTest {
     }
 
     private static JsonNode fixture() throws Exception {
-        return new ObjectMapper().readTree(Files.readString(sharedFixture()));
-    }
-
-    private static Path sharedFixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/conformance/payload-ownership-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared payload ownership fixture was not found");
+        return new ObjectMapper()
+                .readTree(
+                        Files.readString(ZLinkWireFiles.conformance("payload-ownership-v1.json")));
     }
 
     private record Probe(String value) {}

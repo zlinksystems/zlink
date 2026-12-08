@@ -380,7 +380,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                 return CompletableFuture.completedFuture(null);
                             },
                             ZLinkMessage.empty(),
-                            Duration.ofSeconds(30));
+                            Instant.now().plusSeconds(30));
             targetJoin.admit(admission);
         }
 

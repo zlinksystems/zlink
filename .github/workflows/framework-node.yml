@@ -250,16 +250,22 @@ jobs:
         uses: ./.github/actions/test-redis
 
       # STREAM connect token tests issue tokens with the Core UDP issuer through two Node-API
-      # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared,
-      # OpenSSL) and the addons here and point the gate at them. Other platforms keep skipping.
+      # addons. Without ZLINK_UDP_NATIVE_DIR their suites skip, so build the issuer (shared;
+      # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
+      # gate at them. linux-arm64 keeps skipping.
       - name: Build the Core UDP issuer and the connect token addons
-        if: matrix.target.name == 'linux-x64'
+        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes libssl-dev
-          native="${RUNNER_TEMP}/zlink-udp-native"
-          bash scripts/ci/framework-node-udp-native.sh "${RUNNER_TEMP}/zlink-udp-build" "${native}"
+          temp="${RUNNER_TEMP}"
+          if [ "${RUNNER_OS}" = Linux ]; then
+            sudo apt-get update
+            sudo apt-get install --yes libssl-dev
+          elif [ "${RUNNER_OS}" = Windows ]; then
+            temp="$(cygpath -m "${RUNNER_TEMP}")"
+          fi
+          native="${temp}/zlink-udp-native"
+          bash scripts/ci/framework-node-udp-native.sh "${temp}/zlink-udp-build" "${native}"
           echo "ZLINK_UDP_NATIVE_DIR=${native}" >> "${GITHUB_ENV}"
 
       # Samples stay out of CI on purpose (CONTRIBUTING.md, doc/building/release-pipeline.md):
@@ -273,7 +279,7 @@ jobs:
       # The release gate reports a skipped suite as a pass, so run the connect token tests,
       # including the bundled-folder load and missing-addon error tests, again and fail on any skip.
       - name: Require the connect token tests to run without skips
-        if: matrix.target.name == 'linux-x64'
+        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
         working-directory: framework/languages/node
         shell: bash
         run: |
@@ -285,6 +291,11 @@ jobs:
           fi
           grep -qx "# fail 0" "${RUNNER_TEMP}/connect-token-tap.txt"
           grep -qE "^# pass [1-9]" "${RUNNER_TEMP}/connect-token-tap.txt"
+          # The real TLS and WSS end-to-end test (stream-connect-token-tls-wss.test.js) must have run.
+          for scheme in tls wss; do
+            grep -qE "^ *ok [0-9]+ - ${scheme}: a token is accepted once" "${RUNNER_TEMP}/connect-token-tap.txt" \
+              || { echo "::error::the ${scheme} connect token test did not pass"; exit 1; }
+          done
 
       - name: Run Node M6B runtime gate
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
@@ -315,8 +326,14 @@ jobs:
       - name: Run the tutorial StreamClient receiving check
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
         working-directory: framework/languages/node/tutorial/StreamClient
+        # The tutorial pins the release version, which is not on npm until the
+        # release is published. Install the checkout packages instead.
         run: |
-          npm ci
+          pack_dir="$(mktemp -d)"
+          for package_dir in stream-wire stream-connector framework-codec-protobuf; do
+            npm pack --silent "../../packages/${package_dir}" --pack-destination "${pack_dir}" >/dev/null
+          done
+          npm install --no-save --no-audit --no-fund "${pack_dir}"/*.tgz
           npm run receiving:check
 
       # Packs every published workspace package and installs the tarballs into
@@ -329,9 +346,10 @@ jobs:
       - name: Build and test Node framework perf
         if: matrix.node-version == 22 && matrix.target.name == 'linux-x64'
         working-directory: framework/languages/node/perf
+        # Local mode links the checkout packages and resolves the rest from the
+        # workspace node_modules, so the release pins are never fetched from npm.
         run: |
           npm --prefix .. run use:bindings-source
-          npm ci --no-audit --no-fund
           export ZLINK_PERF_FRAMEWORK_VERSION="$(node -p 'require("../packages/framework/package.json").version')"
           export ZLINK_PERF_PACKAGE_SOURCE=local
           npm run build

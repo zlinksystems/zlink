@@ -145,7 +145,8 @@ import { internalFrameworkWireReply } from '../../framework-errors-internal';
 import type {
   ZLinkBackendActorRef,
   ZLinkBackendMeshNode,
-  ZLinkBackendObjectPlacement
+  ZLinkBackendObjectPlacement,
+  ZLinkBackendRouteMeshPeerVisitor
 } from '../contracts';
 import type { ZLinkRawBindingPort } from '../raw-binding-port';
 import { ZLinkBufferMessage } from '../runtime-message';
@@ -940,83 +941,199 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     };
   }
 
-  peers(): MeshPeerEntry[] {
-    const intents = [...this.peerIntents.entries()].map(([id, intent]) => ({
-      id,
-      ...intent
-    }));
-    const findIntent = (nodeRoutingId: string, endpoint: string) =>
-      intents.find(
-        (intent) =>
-          intent.nodeRoutingId === nodeRoutingId ||
-          (intent.nodeRoutingId === undefined && intent.endpoint === endpoint)
-      );
-    const admitted = (this.runtime?.topology.peers() ?? []).map((peer) => ({
-      connectionIntentId:
-        findIntent(peer.descriptor.nodeRoutingId, peer.descriptor.advertisedEndpoint)?.id ?? 0n,
-      source: 1,
-      state:
-        this.runtime?.isPeerRouteReady(peer.descriptor.nodeRoutingId) === false
-          ? MeshPeerRuntimeState.Connecting
-          : peerStateCode(peer.descriptor.state),
-      routingId: peer.descriptor.nodeRoutingId as RoutingId,
-      lifecycleGeneration: peer.descriptor.lifecycleGeneration,
-      descriptorRevision: peer.descriptor.descriptorRevision,
-      endpoint: peer.descriptor.advertisedEndpoint,
-      channelCount: peer.descriptor.channels.length,
-      lastError: 0,
-      lastChangedMs: BigInt(Math.trunc(performance.now()))
-    }));
-    const notRequired = (this.runtime?.topology.notRequiredPeers() ?? []).map((descriptor) => ({
-      connectionIntentId:
-        findIntent(descriptor.nodeRoutingId, descriptor.advertisedEndpoint)?.id ?? 0n,
-      source: 1,
-      state: MeshPeerRuntimeState.NotRequired,
-      routingId: descriptor.nodeRoutingId as RoutingId,
-      lifecycleGeneration: descriptor.lifecycleGeneration,
-      descriptorRevision: descriptor.descriptorRevision,
-      endpoint: descriptor.advertisedEndpoint,
-      channelCount: 0,
-      lastError: 0,
-      lastChangedMs: BigInt(Math.trunc(performance.now()))
-    }));
-    const projected = new Set([
-      ...admitted.map((peer) => peer.connectionIntentId),
-      ...notRequired.map((peer) => peer.connectionIntentId)
-    ]);
-    const disconnected = intents
-      .filter((intent) => intent.nodeRoutingId !== undefined && !projected.has(intent.id))
-      .map((intent) => {
-        const descriptor = this.runtime?.topology.knownDescriptor(intent.nodeRoutingId!);
-        return {
-          connectionIntentId: intent.id,
-          source: 1,
-          // A new manual intent is Connecting until its first descriptor is
-          // observed. A previously admitted required peer is NotConnected.
-          state: descriptor === undefined ? 1 : 0,
-          routingId: intent.nodeRoutingId! as RoutingId,
-          lifecycleGeneration: descriptor?.lifecycleGeneration ?? 0n,
-          descriptorRevision: descriptor?.descriptorRevision ?? 0n,
-          endpoint: descriptor?.advertisedEndpoint ?? intent.endpoint,
-          channelCount: descriptor?.channels.length ?? 0,
-          lastError: 0,
-          lastChangedMs: BigInt(Math.trunc(performance.now()))
-        };
-      });
-    return [...admitted, ...notRequired, ...disconnected].sort((left, right) =>
-      String(left.routingId).localeCompare(String(right.routingId))
-    );
+  routeMeshState(): MeshNodeRuntimeState {
+    return stateCode(this.runtime?.topology.localState() ?? 'preparing');
   }
 
-  peerChannels(peerRid: unknown, lifecycleGeneration: bigint) {
-    const descriptor = this.runtime?.topology.knownDescriptor(String(peerRid));
-    if (descriptor === undefined || descriptor.lifecycleGeneration !== lifecycleGeneration) {
-      return { names: [], weights: [] };
+  peers(): MeshPeerEntry[] {
+    const rows: { entry: MeshPeerEntry; source: RouteMeshPeerSource }[] = [];
+    const firstIntent = this.peerIntentLookup();
+    this.visitRouteMeshPeerRows(firstIntent, (rid, source, descriptor, intentId, endpoint) => {
+      const known = descriptor ?? this.runtime?.topology.knownDescriptor(rid);
+      const entry: MeshPeerEntry = {
+        connectionIntentId:
+          source === RouteMeshPeerSource.Disconnected
+            ? intentId
+            : firstIntent(rid, endpoint),
+        source: 1,
+        state: this.routeMeshPeerState(rid, source, descriptor),
+        routingId: rid as RoutingId,
+        lifecycleGeneration: known?.lifecycleGeneration ?? 0n,
+        descriptorRevision: known?.descriptorRevision ?? 0n,
+        endpoint: known?.advertisedEndpoint ?? endpoint,
+        channelCount: known?.channels.length ?? 0,
+        lastError: 0,
+        lastChangedMs: BigInt(Math.trunc(performance.now()))
+      };
+      rows.push({ entry, source });
+      return true;
+    });
+    return rows.sort((left, right) => {
+      const leftRid = String(left.entry.routingId);
+      const rightRid = String(right.entry.routingId);
+      const ridOrder = leftRid.localeCompare(rightRid);
+      return ridOrder !== 0 ? ridOrder : compareRouteMeshPeerOrder(
+        leftRid, left.source, left.entry.connectionIntentId,
+        rightRid, right.source, right.entry.connectionIntentId
+      );
+    }).map((row) => row.entry);
+  }
+
+  visitRouteMeshPeers(
+    order: readonly { readonly nodeRid: string }[] | undefined,
+    visit: ZLinkBackendRouteMeshPeerVisitor
+  ): number {
+    const topology = this.runtime?.topology;
+    if (order === undefined) {
+      const peers = this.peers();
+      for (let index = 0; index < peers.length; index++) {
+        const peer = peers[index]!;
+        const rid = String(peer.routingId);
+        if (!visit(index, rid, peer.state, topology?.peerDescriptorChannels(rid, peer.lifecycleGeneration))) {
+          return index;
+        }
+      }
+      return peers.length;
     }
-    return {
-      names: descriptor.channels.map((channel) => channel.name),
-      weights: descriptor.channels.map((channel) => channel.weight)
+
+    // The previous public order gives the positions without sorting a copy.
+    // Collation-equivalent RIDs are ordered by the same row order as peers().
+    const firstIntent = this.peerIntentLookup();
+    let count = 0;
+    let currentRid = '';
+    let currentSource = RouteMeshPeerSource.Admitted;
+    let currentIntent = 0n;
+    let rank = 0;
+    const countEarlierDescriptor = (descriptor: ServiceNodeDescriptor, admitted: boolean) => {
+      if (compareRouteMeshPeerOrder(
+        descriptor.nodeRoutingId, admitted ? RouteMeshPeerSource.Admitted : RouteMeshPeerSource.NotRequired, 0n,
+        currentRid, currentSource, currentIntent
+      ) < 0) rank++;
     };
+    const disconnectedIntents: { rid: string; id: bigint }[] = [];
+    this.peerIntents.forEach((intent, id) => {
+      const rid = intent.nodeRoutingId;
+      if (rid !== undefined && this.isDisconnectedIntent(rid, id, firstIntent)) {
+        disconnectedIntents.push({ rid, id });
+      }
+    });
+    disconnectedIntents.sort((left, right) => {
+      const ridOrder = left.rid.localeCompare(right.rid);
+      return ridOrder !== 0 ? ridOrder : left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
+    });
+    const disconnectedRanks = new Map<bigint, number>();
+    let previousDisconnectedRid: string | undefined;
+    let disconnectedRank = 0;
+    for (const intent of disconnectedIntents) {
+      if (previousDisconnectedRid === undefined ||
+          intent.rid.localeCompare(previousDisconnectedRid) !== 0) disconnectedRank = 0;
+      disconnectedRanks.set(intent.id, disconnectedRank++);
+      previousDisconnectedRid = intent.rid;
+    }
+    const complete = this.visitRouteMeshPeerRows(firstIntent, (rid, source, descriptor, intentId) => {
+      count++;
+      const first = routeMeshPeerLowerBound(order, rid);
+      currentRid = rid;
+      currentSource = source;
+      currentIntent = intentId;
+      rank = 0;
+      let end = first;
+      for (; end < order.length && order[end]!.nodeRid.localeCompare(rid) === 0; end++) {
+        const candidate = order[end]!.nodeRid;
+        // Distinct public rows can have the same RID. Look up each RID once.
+        let earlier = first;
+        while (earlier < end && order[earlier]!.nodeRid !== candidate) earlier++;
+        if (earlier === end) topology?.visitPeerDescriptorsByRid(candidate, countEarlierDescriptor);
+      }
+      if (source === RouteMeshPeerSource.Disconnected) {
+        rank += disconnectedRanks.get(intentId) ?? 0;
+      }
+      const position = first + rank < end ? first + rank : -1;
+      const state = this.routeMeshPeerState(rid, source, descriptor);
+      const channels = state === MeshPeerRuntimeState.Serving && descriptor !== undefined
+        ? topology?.peerDescriptorChannels(rid, descriptor.lifecycleGeneration)
+        : undefined;
+      return visit(position, rid, state, channels);
+    });
+    return complete ? count : -1;
+  }
+
+  private visitRouteMeshPeerRows(
+    firstIntent: (rid: string, endpoint: string) => bigint,
+    visit: (
+    rid: string,
+    source: RouteMeshPeerSource,
+    descriptor: ServiceNodeDescriptor | undefined,
+    intentId: bigint,
+    endpoint: string
+  ) => boolean): boolean {
+    let complete = true;
+    const topology = this.runtime?.topology;
+    topology?.visitPeerDescriptors((descriptor, admitted) => {
+      complete = visit(
+        descriptor.nodeRoutingId,
+        admitted ? RouteMeshPeerSource.Admitted : RouteMeshPeerSource.NotRequired,
+        descriptor,
+        0n,
+        descriptor.advertisedEndpoint
+      );
+      return complete;
+    });
+    this.peerIntents.forEach((intent, id) => {
+      const rid = intent.nodeRoutingId;
+      if (complete && rid !== undefined && this.isDisconnectedIntent(rid, id, firstIntent)) {
+        complete = visit(rid, RouteMeshPeerSource.Disconnected, undefined, id, intent.endpoint);
+      }
+    });
+    return complete;
+  }
+
+  private peerIntentLookup(): (rid: string, endpoint: string) => bigint {
+    let rid: string;
+    let endpoint: string;
+    let first: bigint;
+    const select = (intent: { readonly nodeRoutingId?: string; readonly endpoint: string }, id: bigint) => {
+      if (first === 0n && (intent.nodeRoutingId === rid ||
+          (intent.nodeRoutingId === undefined && intent.endpoint === endpoint))) first = id;
+    };
+    return (targetRid, targetEndpoint) => {
+      rid = targetRid;
+      endpoint = targetEndpoint;
+      first = 0n;
+      this.peerIntents.forEach(select);
+      return first;
+    };
+  }
+
+  private isDisconnectedIntent(
+    rid: string,
+    id: bigint,
+    firstIntent: (rid: string, endpoint: string) => bigint
+  ): boolean {
+    const topology = this.runtime?.topology;
+    const admitted = topology?.admittedPeer(rid)?.descriptor;
+    const notRequired = topology?.notRequiredPeerDescriptor(rid);
+    return (admitted === undefined || firstIntent(rid, admitted.advertisedEndpoint) !== id) &&
+      (notRequired === undefined || firstIntent(rid, notRequired.advertisedEndpoint) !== id);
+  }
+
+  private routeMeshPeerState(
+    rid: string,
+    source: RouteMeshPeerSource,
+    descriptor: ServiceNodeDescriptor | undefined
+  ): MeshPeerEntry['state'] {
+    switch (source) {
+      case RouteMeshPeerSource.Admitted:
+        return this.runtime!.isPeerRouteReady(rid)
+          ? peerStateCode(descriptor!.state)
+          : MeshPeerRuntimeState.Connecting;
+      case RouteMeshPeerSource.NotRequired:
+        return MeshPeerRuntimeState.NotRequired;
+      case RouteMeshPeerSource.Disconnected:
+        return this.runtime?.topology.hasKnownPeerDescriptor(rid) === true
+          ? 0
+          : MeshPeerRuntimeState.Connecting;
+    }
   }
 
   createPublisher(): MeshPublisher {
@@ -3170,4 +3287,39 @@ function requirePublicWeight(value: number, name: string): number {
     throw new RangeError(`${name} must be an integer in 0..${ZLINK_MAX_PUBLIC_WEIGHT}.`);
   }
   return value;
+}
+
+enum RouteMeshPeerSource {
+  Admitted,
+  NotRequired,
+  Disconnected
+}
+
+function compareRouteMeshPeerOrder(
+  leftRid: string,
+  leftSource: RouteMeshPeerSource,
+  leftIntent: bigint,
+  rightRid: string,
+  rightSource: RouteMeshPeerSource,
+  rightIntent: bigint
+): number {
+  if (leftSource !== rightSource) return leftSource - rightSource;
+  if (leftSource === RouteMeshPeerSource.Disconnected) {
+    return leftIntent < rightIntent ? -1 : leftIntent > rightIntent ? 1 : 0;
+  }
+  return leftRid < rightRid ? -1 : leftRid > rightRid ? 1 : 0;
+}
+
+function routeMeshPeerLowerBound(
+  peers: readonly { readonly nodeRid: string }[],
+  rid: string
+): number {
+  let first = 0;
+  let end = peers.length;
+  while (first < end) {
+    const middle = first + Math.floor((end - first) / 2);
+    if (peers[middle]!.nodeRid.localeCompare(rid) < 0) first = middle + 1;
+    else end = middle;
+  }
+  return first;
 }

@@ -196,6 +196,7 @@ final class ZLinkBoundSessionEgressOrderTest {
                                     new ZLinkJsonMessageSerializer(),
                                     0,
                                     new ZLinkSessionDisconnected(ref.nodeRid(), 1, 1),
+                                    new ZLinkSessionActorsRuntime.ActorSlot(1, 1),
                                     dispatcher,
                                     true,
                                     ZLinkStreamCodec.JSON,

@@ -7,6 +7,7 @@
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 
+#include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/framework/contracts/errors/error.hpp>
 #include "runtime/foundation/operation_registry.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
@@ -143,7 +144,6 @@ class raw_client_server_server_t
     std::string endpoint () const;
     protocol::client_server_server_admission_t descriptor () const;
     task_t<protocol::client_server_server_admission_t> descriptor_task () const;
-    void update_descriptor (protocol::client_server_server_admission_t descriptor);
     task_t<void> update_descriptor_task (protocol::client_server_server_admission_t descriptor);
     mesh::service_mailbox_t &mailbox () noexcept;
 
@@ -249,9 +249,15 @@ class raw_client_server_client_t
     {
         bool ready;
         std::optional<mesh::service_liveness_registry_t::clock_t::time_point> next_activity;
-        bool connecting = false;
     };
     task_t<pump_status_t> pump_status_task () const;
+    struct snapshot_status_t
+    {
+        bool ready = false;
+        bool connecting = false;
+        std::optional<zlink::routing_id_t> server_rid;
+    };
+    task_t<snapshot_status_t> snapshot_status_task () const;
     task_t<std::size_t>
     drain_monitor_events (mesh::service_liveness_registry_t::clock_t::time_point now);
     task_t<client_server_pump_result_t>

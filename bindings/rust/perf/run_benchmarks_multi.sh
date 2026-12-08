@@ -320,7 +320,7 @@ prune_reports() {
     fi
     find "${report_dir}" -maxdepth 1 -type f -name "${REPORT_PREFIX}*.txt" -printf '%f\n' \
         | sort \
-        | head -n "$((count - max_files))" \
+        | sed -n "1,$((count - max_files))p" \
         | while read -r old_file; do
             rm -f "${report_dir}/${old_file}"
         done

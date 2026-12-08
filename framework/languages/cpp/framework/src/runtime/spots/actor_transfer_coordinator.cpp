@@ -1259,6 +1259,31 @@ actor_transfer_coordinator_t::begin_commit (const std::string &transfer_id,
     return std::move (admission);
 }
 
+task_t<result_t<void>> actor_transfer_coordinator_t::take_join_preparation_async (
+  std::string transfer_id, std::string reservation_token,
+  std::chrono::steady_clock::time_point received_at,
+  std::chrono::steady_clock::time_point deadline)
+{
+    return _lane.run_task ([this, transfer_id = std::move (transfer_id),
+                            reservation_token = std::move (reservation_token),
+                            received_at, deadline] {
+        const auto found = _admissions.find (transfer_id);
+        if (found == _admissions.end ()
+            || found->second.admission.reservation_token != reservation_token
+            || found->second.admission.deadline <= received_at)
+            return result_t<void>::failure (framework_error_kind_t::unavailable,
+                                            "Actor Join preparation is unavailable");
+        if (deadline <= std::chrono::steady_clock::now ())
+            return result_t<void>::failure (framework_error_kind_t::deadline_exceeded,
+                                            "Actor Join Restore deadline elapsed");
+        // The existing assembly slot now owns the preparation. A returning
+        // Actor can still be using its previous source move slot on this node.
+        found->second.admission.deadline = deadline;
+        wake_management_on_lane ();
+        return result_t<void>::success ();
+    });
+}
+
 task_t<bool>
 actor_transfer_coordinator_t::begin_commit_async (std::string transfer_id,
                                                   actor_ref_t source_actor,
@@ -1569,11 +1594,13 @@ void actor_transfer_coordinator_t::complete_commit (const std::string &transfer_
 }
 
 task_t<actor_transfer_cleanup_snapshot_t>
-actor_transfer_coordinator_t::cleanup_expired_async (std::chrono::steady_clock::time_point now,
-                                                     std::vector<std::string> blocked_candidates)
+actor_transfer_coordinator_t::cleanup_expired_async (
+  std::chrono::steady_clock::time_point now, std::vector<std::string> blocked_candidates,
+  pending_restore_t has_pending_restore)
 {
-    return _lane.run_task ([this, now, blocked_candidates = std::move (blocked_candidates)] {
-        return cleanup_expired_on_lane (now, blocked_candidates);
+    return _lane.run_task ([this, now, blocked_candidates = std::move (blocked_candidates),
+                            has_pending_restore = std::move (has_pending_restore)] {
+        return cleanup_expired_on_lane (now, blocked_candidates, has_pending_restore);
     });
 }
 
@@ -1589,31 +1616,35 @@ actor_transfer_coordinator_t::discard_unclaimed_admissions_async ()
 
 std::vector<discarded_actor_admission_t>
 actor_transfer_coordinator_t::take_unclaimed_admissions_on_lane (
-  std::optional<std::chrono::steady_clock::time_point> now)
+  std::optional<std::chrono::steady_clock::time_point> now,
+  const pending_restore_t &has_pending_restore)
 {
     std::vector<discarded_actor_admission_t> discarded;
     for (auto found = _admissions.begin (); found != _admissions.end ();) {
-        const auto actor_key = found->second.admission.actor_key;
-        const auto moving = _moves.find (actor_key);
+        const auto &admission = found->second.admission;
+        const auto moving = _moves.find (admission.actor_key);
         const bool claimed =
           moving != _moves.end () && owns_target_slot (moving->second, found->first);
-        if (claimed || (now && found->second.admission.deadline > *now)) {
+        if (claimed || (now && (admission.deadline > *now
+                                || (admission.canonical_application_join && has_pending_restore
+                                    && has_pending_restore (found->first, admission))))) {
             ++found;
             continue;
         }
-        auto admission = _admissions.extract (found++);
-        discarded.push_back ({std::move (admission.key ()),
-                              std::move (admission.mapped ().admission),
-                              std::move (admission.mapped ().backlog)});
+        auto extracted = _admissions.extract (found++);
+        discarded.push_back ({std::move (extracted.key ()),
+                              std::move (extracted.mapped ().admission),
+                              std::move (extracted.mapped ().backlog)});
     }
     return discarded;
 }
 
 actor_transfer_cleanup_snapshot_t actor_transfer_coordinator_t::cleanup_expired_on_lane (
-  std::chrono::steady_clock::time_point now, const std::vector<std::string> &blocked_candidates)
+  std::chrono::steady_clock::time_point now, const std::vector<std::string> &blocked_candidates,
+  const pending_restore_t &has_pending_restore)
 {
     actor_transfer_cleanup_snapshot_t snapshot;
-    snapshot.expired_admissions = take_unclaimed_admissions_on_lane (now);
+    snapshot.expired_admissions = take_unclaimed_admissions_on_lane (now, has_pending_restore);
     for (auto found = _completed_admissions.begin (); found != _completed_admissions.end ();) {
         if (found->second.deadline <= now)
             found = _completed_admissions.erase (found);

@@ -95,7 +95,7 @@ void LocalLifecycleIgnoresStaleStoreResult ()
             assert (std::all_of (snapshot.channels.begin (), snapshot.channels.end (),
                                  [] (const auto &channel) { return !channel.is_ready; }));
         };
-        assert_draining (runtime.snapshot ("vertical-mesh"));
+        assert_draining (*runtime.snapshot ("vertical-mesh"));
         {
             std::unique_lock lock (event_mutex);
             assert (event_ready.wait_for (lock, 2s, [&] {
@@ -110,7 +110,7 @@ void LocalLifecycleIgnoresStaleStoreResult ()
         starter.join ();
         std::fprintf (stderr, "LocalLifecycleIgnoresStaleStoreResult old=%d stale result applied\n",
                       static_cast<int> (stale_state));
-        assert_draining (runtime.snapshot ("vertical-mesh"));
+        assert_draining (*runtime.snapshot ("vertical-mesh"));
         {
             std::lock_guard lock (event_mutex);
             assert_draining (received.back ().status);
@@ -144,15 +144,15 @@ void verify_local_host_lifecycle_uses_runtime_owner ()
     fw::runtime::route_mesh_runtime_service_t runtime ({node}, nullptr, nullptr, nullptr,
                                                        [&] { return host_state.load (); });
     runtime.start ();
-    assert (runtime.snapshot ("vertical-mesh").placement.is_available);
+    assert (runtime.snapshot ("vertical-mesh")->placement.is_available);
 
     // The host admission seal precedes native Draining publication (host relocation §14).
     host_state.store (fw::framework_runtime_state_t::draining);
     const auto snapshot = runtime.snapshot ("vertical-mesh");
-    assert (snapshot.state == fw::topology_state_t::stopping);
-    assert (!snapshot.is_ready);
-    assert (!snapshot.placement.is_available);
-    assert (snapshot.placement.unavailable_reason == fw::topology_reason_t::draining);
+    assert (snapshot->state == fw::topology_state_t::stopping);
+    assert (!snapshot->is_ready);
+    assert (!snapshot->placement.is_available);
+    assert (snapshot->placement.unavailable_reason == fw::topology_reason_t::draining);
     assert (node->native_node ().transport ().topology ().local_descriptor ().state
             == fw::runtime::mesh::service_node_state_t::serving);
     runtime.stop ();

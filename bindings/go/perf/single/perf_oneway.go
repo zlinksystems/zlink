@@ -1,302 +1,154 @@
 package main
 
 import (
+	"context"
 	"fmt"
-	"os"
-	"runtime"
 	"time"
 
 	zlink "zlink.systems/zlink"
 	"zlink.systems/zlink/perf/internal/perfcommon"
 )
 
-type recvSocket interface {
-	zlink.SocketTarget
+type directSocket interface {
+	singleSocket
+	Send() zlink.SendOp
 	Recv(*zlink.Received, zlink.RecvFlags) (bool, error)
 }
 
-func runSingleOneWay(
-	cfg benchmarkConfig,
-	receiver recvSocket,
-	sender zlink.SocketTarget,
-	sendActive func(*zlink.Message) (zlink.SendSubmission, error),
-	sendStop func(*zlink.Message) (zlink.SendSubmission, error),
-) perfcommon.Result {
-	return runSingleOneWayWithTransient(cfg, receiver, sender, sendActive, sendStop, perfcommon.IsTransient)
+func runDirect[S directSocket](cfg benchmarkConfig, socket func() (S, error)) perfcommon.Result {
+	receiver, err := socket()
+	perfcommon.Must(err)
+	defer receiver.Close()
+	sender, err := socket()
+	perfcommon.Must(err)
+	defer sender.Close()
+	connectSockets(cfg, receiver, sender, "receiver")
+	return runSocketOneWay(cfg, sender.Send, receiver)
 }
 
-func runSingleOneWayWithTransient(
+func runSocketOneWay(
 	cfg benchmarkConfig,
-	receiver recvSocket,
-	sender zlink.SocketTarget,
-	sendActive func(*zlink.Message) (zlink.SendSubmission, error),
-	sendStop func(*zlink.Message) (zlink.SendSubmission, error),
-	isTransient func(error) bool,
+	send func() zlink.SendOp,
+	receiver interface {
+		CommonOptions() *zlink.CommonSocketOptions
+		Recv(*zlink.Received, zlink.RecvFlags) (bool, error)
+	},
 ) perfcommon.Result {
-	if isTransient == nil {
-		isTransient = perfcommon.IsTransient
-	}
-	if sendStop == nil {
-		sendStop = sendActive
-	}
-	window := perfcommon.NewBenchmarkWindow(cfg.duration)
-	stats := perfcommon.NewStats()
 	var received zlink.Received
 	defer received.Close()
-
-	// perf_single_one_way.hpp run_active_phase starts the receiver thread
-	// before the sender and uses POLLIN readiness followed by a DONTWAIT
-	// receive drain. The role remains pinned to this dedicated OS thread.
-	receiverDone := make(chan error, 1)
-	go func() {
-		runtime.LockOSThread()
-		defer runtime.UnlockOSThread()
-		poller := perfcommon.NewSocketPoller(receiver, perfcommon.ZLinkPollIn)
-		defer poller.Close()
-		events := make([]zlink.PollEvent, 1)
-		for {
-			event, waitErr := perfcommon.WaitPollerOne(poller, events, -1)
-			if waitErr != nil {
-				if perfcommon.IsTransient(waitErr) {
-					continue
-				}
-				receiverDone <- waitErr
-				return
-			}
-			if event == nil || event.Revents&perfcommon.ZLinkPollIn == 0 {
-				continue
-			}
-			stop, drainErr := drainSingleOneWayUntilStop(receiver, &received, stats, cfg.msgSize, window.ActiveAtNs, window.StopAtNs)
-			if drainErr != nil {
-				receiverDone <- drainErr
-				return
-			}
-			if stop {
-				receiverDone <- nil
-				return
-			}
-		}
-	}()
-	completionPoller := perfcommon.NewSocketPoller(sender, zlink.PollCompletion)
-	defer completionPoller.Close()
-	completionEvents := make([]zlink.PollEvent, 1)
-
-	payload := perfcommon.PrepareMeasurementPayload(cfg.msgSize)
-	sequence := perfcommon.NextMetricSequence()
-	for time.Now().Before(window.StopAt) {
-		message := perfcommon.NewActiveMessageFromBuffer(payload, sequence)
-		submission, err := sendActive(message)
-		if err == nil {
-			err = perfcommon.AdmitSubmission(completionPoller, completionEvents, submission)
-		}
-		if err != nil {
-			_ = message.Close()
-			if isTransient(err) {
-				perfcommon.PollIdle(time.Millisecond)
-				continue
-			}
-			if perfDebugEnabled {
-				fmt.Fprintf(os.Stderr, "single active send error: %v\n", err)
-			}
-			perfcommon.Must(err)
-		}
-		sequence = perfcommon.NextMetricSequence()
-	}
-	// PERF_SINGLE_TEST_POLICY § 1.4: signal phase end via wire-level
-	// stop token. Managed send handles WRITABLE retry internally; the outer
-	// bound still prevents terminal-phase connection failures from hanging.
-	if !sendStopTokenSingle(func(message *zlink.Message) error {
-		submission, err := sendStop(message)
-		if err != nil {
-			return err
-		}
-		return perfcommon.AdmitSubmission(completionPoller, completionEvents, submission)
-	}, isTransient) {
-		perfcommon.Must(fmt.Errorf("single stop token send failed"))
-	}
-	if err := <-receiverDone; err != nil {
-		perfcommon.Must(err)
-	}
-
-	return stats.Snapshot(cfg.duration, cfg.msgSize)
+	return runOneWay(cfg, receiver.CommonOptions(), func(payload []byte) {
+		requireSubmitted(perfcommon.MeasurementParts(send(), payload).Submit(context.Background()))
+	}, func(flags zlink.RecvFlags) (bool, error) {
+		return receiver.Recv(&received, flags)
+	}, received.Parts)
 }
 
-func recvSingleOneWayUntilStop(
-	receiver recvSocket,
-	received *zlink.Received,
-	stats *perfcommon.Stats,
-	msgSize int,
-	activeAtNs int64,
-	stopAtNs int64,
-) (bool, error) {
-	return drainSingleOneWayUntilStop(receiver, received, stats, msgSize, activeAtNs, stopAtNs)
+func runOneWay(
+	cfg benchmarkConfig,
+	options *zlink.CommonSocketOptions,
+	send func([]byte),
+	receive func(zlink.RecvFlags) (bool, error),
+	parts func() []*zlink.Message,
+) perfcommon.Result {
+	return runBatches(cfg, send, func(window batchWindow) {
+		window.receiveBatch(cfg.batch, options, cfg.receiveTimeout, receive, parts)
+	})
 }
 
-// drainSingleOneWayUntilStop drains the receiver until either a transient
-// EAGAIN-style condition or the wire-level stop token arrives. It returns
-// stop=true when the stop token has been observed.
-func drainSingleOneWayUntilStop(
-	receiver recvSocket,
-	received *zlink.Received,
-	stats *perfcommon.Stats,
-	msgSize int,
-	activeAtNs int64,
-	stopAtNs int64,
-) (bool, error) {
-	for {
-		stop, processed, err := recvSingleOneWayOnce(receiver, received, stats, msgSize, activeAtNs, stopAtNs, zlink.RecvFlagsDontWait)
-		if err != nil || stop {
-			return stop, err
-		}
-		if !processed {
-			return false, nil
-		}
-	}
+type batchWindow struct {
+	start   int64
+	end     int64
+	msgSize int
+	stats   *perfcommon.SingleStats
 }
 
-func recvSingleOneWayOnce(
-	receiver recvSocket,
-	received *zlink.Received,
-	stats *perfcommon.Stats,
-	msgSize int,
-	activeAtNs int64,
-	stopAtNs int64,
-	flags zlink.RecvFlags,
-) (bool, bool, error) {
-	ok, err := receiver.Recv(received, flags)
-	if err != nil {
-		if perfcommon.IsTransient(err) {
-			return false, false, nil
-		}
-		return false, false, err
+// A receive started in warmup or active may wait indefinitely. After
+// active, all blocking waits share the budget ending at deadline + RCVTIMEO.
+func (w batchWindow) receiveWait(now int64, timeout time.Duration) time.Duration {
+	if w.stats == nil || now < w.end {
+		return -1
 	}
-	if !ok {
-		return false, false, nil
+	remaining := timeout - time.Duration(now-w.end)
+	if remaining <= 0 {
+		return 0
 	}
-	parts := received.Parts()
-	if len(parts) == 1 && perfcommon.IsStopTokenMessage(parts[0]) {
-		return true, true, nil
-	}
-	part, partErr := perfcommon.MeasurementPayload(parts)
-	if partErr != nil {
-		return false, true, fmt.Errorf("unexpected multipart receive: %w", partErr)
-	}
-	if stats != nil {
-		perfcommon.RecordMessageLatency(stats, activeAtNs, stopAtNs, msgSize, part)
-	}
-	return false, true, nil
+	// The socket and poller truncate to whole milliseconds, so a budget
+	// shorter than a millisecond permits an immediate attempt only.
+	return remaining
 }
 
-// drainSingleOneWayProbe drains the receiver of pending messages once
-// during ready-probe / phase-end barrier handshakes. It is not used by
-// the active measurement loop (which goes through
-// drainSingleOneWayUntilStop) but is kept for ready helpers that just
-// need to know "did anything arrive."
-func drainSingleOneWayProbe(receiver recvSocket) bool {
-	processed := false
-	var received zlink.Received
-	for {
-		ok, err := receiver.Recv(&received, zlink.RecvFlagsDontWait)
-		if err != nil {
-			if perfcommon.IsTransient(err) {
-				return processed
-			}
-			perfcommon.Must(err)
-		}
-		if !ok {
-			return processed
-		}
-		processed = true
-		_ = received.Close()
-	}
-}
-
-// sendStopTokenSingle attempts to push the wire-level stop token onto the
-// connection. Managed WRITABLE retry occurs inside Submit. This outer loop is
-// capped by StopTokenSendAttempts for other transient terminal-phase failures;
-// a non-transient error is fatal.
-func sendStopTokenSingle(send func(*zlink.Message) error, isTransient func(error) bool) bool {
-	if isTransient == nil {
-		isTransient = perfcommon.IsTransient
-	}
-	for attempt := 0; attempt < perfcommon.StopTokenSendAttempts; attempt++ {
-		message := perfcommon.NewMessage(perfcommon.StopToken)
-		err := send(message)
-		if err == nil {
-			return true
-		}
-		_ = message.Close()
-		if !isTransient(err) {
-			if perfDebugEnabled {
-				fmt.Fprintf(os.Stderr, "single stop token send error: %v\n", err)
-			}
-			return false
-		}
-		perfcommon.PollIdle(perfcommon.StopTokenSendBackoff)
-	}
-	if perfDebugEnabled {
-		fmt.Fprintln(os.Stderr, "single stop token send: attempts exhausted")
-	}
-	return false
-}
-
-func waitSingleRouteReady(
-	name string,
-	send func([]byte) error,
-	receiver recvSocket,
+func (w batchWindow) receiveBatch(
+	count int,
+	options *zlink.CommonSocketOptions,
+	timeout time.Duration,
+	receive func(zlink.RecvFlags) (bool, error),
+	parts func() []*zlink.Message,
 ) {
-	payload := perfcommon.PreparePayload(64)
-	if perfDebugEnabled {
-		fmt.Fprintf(os.Stderr, "%s ready probe poller create\n", name)
-	}
-	poller := perfcommon.NewSocketPoller(receiver, perfcommon.ZLinkPollIn)
-	defer poller.Close()
-	events := make([]zlink.PollEvent, 1)
-	perfcommon.StampProbePayload(payload)
-	if perfDebugEnabled {
-		fmt.Fprintf(os.Stderr, "%s ready probe send\n", name)
-	}
-	if err := send(payload); err != nil {
-		perfcommon.Must(fmt.Errorf("%s ready probe send: %w", name, err))
-	}
-	if perfDebugEnabled {
-		fmt.Fprintf(os.Stderr, "%s ready probe sent\n", name)
-	}
-	deadline := time.Now().Add(perfcommon.SingleReadyTimeout())
-	for time.Now().Before(deadline) {
-		timeout := time.Until(deadline)
-		if timeout <= 0 {
-			break
-		}
-		event, err := perfcommon.WaitPollerOne(poller, events, timeout)
-		if err != nil {
-			if perfDebugEnabled {
-				fmt.Fprintf(os.Stderr, "%s ready probe poller wait error: %v\n", name, err)
-			}
+	now := perfcommon.MonotonicNowNs()
+	for i := range count {
+		wait := w.receiveWait(now, timeout)
+		var received bool
+		if i > 0 || wait >= 0 {
+			ok, err := receive(zlink.RecvFlagsDontWait)
 			perfcommon.Must(err)
-		}
-		if event == nil || event.Revents&perfcommon.ZLinkPollIn == 0 {
-			if perfDebugEnabled {
-				fmt.Fprintf(os.Stderr, "%s ready probe poller wait timeout\n", name)
+			received = ok
+			if !received {
+				// Refresh the budget after the nonblocking attempt.
+				wait = w.receiveWait(perfcommon.MonotonicNowNs(), timeout)
 			}
-			continue
 		}
-		if perfDebugEnabled {
-			fmt.Fprintf(os.Stderr, "%s ready probe poller readable\n", name)
-		}
-		if drainSingleOneWayProbe(receiver) {
-			if perfDebugEnabled {
-				fmt.Fprintf(os.Stderr, "%s ready probe drained\n", name)
+		if !received {
+			if wait == 0 {
+				perfcommon.Must(fmt.Errorf("single batch receive timed out"))
 			}
-			return
+			if wait > 0 {
+				perfcommon.Must(options.SetReceiveTimeout(wait))
+			}
+			requireReceived(receive(zlink.RecvFlagsNone))
+		}
+		now = perfcommon.MonotonicNowNs()
+		if parts != nil && w.stats != nil && now < w.end {
+			w.record(parts(), now, 0)
 		}
 	}
-	perfcommon.Must(fmt.Errorf("%s did not become ready", name))
 }
 
-func perfPayloadPart(received *zlink.Received) (*zlink.Message, error) {
-	if received == nil {
-		return nil, nil
+func (w batchWindow) record(parts []*zlink.Message, receivedAt, requestStart int64) {
+	if receivedAt >= w.end {
+		return
 	}
-	return perfcommon.MeasurementPayload(received.Parts())
+	part, err := perfcommon.MeasurementPayload(parts)
+	if err != nil {
+		return
+	}
+	sentAt, valid := perfcommon.SentTimestampNsFromMessagePhase(part, w.msgSize, perfcommon.PhaseActive)
+	if !valid || (requestStart != 0 && (sentAt < requestStart || sentAt >= w.end)) {
+		return
+	}
+	var latency int64
+	if sentAt > 0 && sentAt <= receivedAt {
+		latency = receivedAt - sentAt
+	}
+	w.stats.AddLatencyNs(float64(latency))
+}
+
+func runBatches(cfg benchmarkConfig, send func([]byte), receive func(batchWindow)) perfcommon.Result {
+	payload := perfcommon.PrepareMeasurementPayload(cfg.MsgSize)
+	var seq uint64
+	run := func(duration time.Duration, phase uint8, stats *perfcommon.SingleStats) {
+		start := perfcommon.MonotonicNowNs()
+		window := batchWindow{start: start, end: start + duration.Nanoseconds(), msgSize: cfg.MsgSize, stats: stats}
+		for perfcommon.MonotonicNowNs() < window.end {
+			for range cfg.batch {
+				seq++
+				perfcommon.StampPayloadPhaseAtSequence(payload, phase, perfcommon.MonotonicNowNs(), seq)
+				send(payload)
+			}
+			receive(window)
+		}
+	}
+	stats := perfcommon.NewSingleStats()
+	run(singleWarmupMS*time.Millisecond, perfcommon.PhaseWarmup, nil)
+	run(cfg.Duration, perfcommon.PhaseActive, stats)
+	return stats.Snapshot(cfg.Duration, cfg.MsgSize)
 }

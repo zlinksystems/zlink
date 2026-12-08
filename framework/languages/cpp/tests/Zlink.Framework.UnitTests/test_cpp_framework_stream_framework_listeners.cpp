@@ -144,6 +144,7 @@ class transport_error_session_t final : public zlink::framework::packet_stream_s
             const std::lock_guard lock (_mutex);
             ++_errors;
             _last_error = error.error ();
+            _last_disconnect_reason = error.disconnect_reason ();
         }
         _changed.notify_all ();
         co_return;
@@ -211,6 +212,12 @@ class transport_error_session_t final : public zlink::framework::packet_stream_s
         return _last_error;
     }
 
+    std::optional<zlink::framework::disconnect_reason_t> last_disconnect_reason () const
+    {
+        const std::lock_guard lock (_mutex);
+        return _last_disconnect_reason;
+    }
+
   private:
     void record (int &counter)
     {
@@ -238,6 +245,7 @@ class transport_error_session_t final : public zlink::framework::packet_stream_s
     std::string _last_remote;
     zlink::framework::stream_session_error_t _last_error =
       zlink::framework::stream_session_error_t::internal;
+    std::optional<zlink::framework::disconnect_reason_t> _last_disconnect_reason;
 };
 
 class permit_wait_session_t final : public zlink::framework::packet_stream_session_t
@@ -580,7 +588,13 @@ int stream_listener_cases (metric_test::provider_t &metric_provider)
         return 29;
     }
     close_native_client (graceful_client, true);
-    if (!transport_session.wait_disconnected (1) || transport_session.errors () != 0) {
+    // 01-stream-session.en.md:268-275: every DISCONNECTED runs the error callback once with TransportError,
+    // and the disconnectReason field is present (UNKNOWN counts as present).
+    if (!transport_session.wait_disconnected (1) || !transport_session.wait_errors (1)
+        || transport_session.errors () != 1
+        || transport_session.last_error ()
+             != zlink::framework::stream_session_error_t::transport_error
+        || !transport_session.last_disconnect_reason ()) {
         transport_host.stop ();
         return 30;
     }
@@ -593,7 +607,7 @@ int stream_listener_cases (metric_test::provider_t &metric_provider)
     boost::system::error_code ignored;
     failed_client->socket.set_option (boost::asio::socket_base::linger (true, 0), ignored);
     close_native_client (failed_client);
-    const bool transport_failure_reported = transport_session.wait_errors (1);
+    const bool transport_failure_reported = transport_session.wait_errors (2);
     const bool transport_disconnect_reported = transport_session.wait_disconnected (2);
     if (!transport_failure_reported || !transport_disconnect_reported
         || transport_session.last_error ()
