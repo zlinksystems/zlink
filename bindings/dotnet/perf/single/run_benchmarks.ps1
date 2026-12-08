@@ -7,7 +7,7 @@ $NativeBashCandidates = @(
 $NativeBash = $NativeBashCandidates |
     Where-Object { Test-Path -LiteralPath $_ } |
     Select-Object -First 1
-$BashRunner = "/$($ShellRunner.Substring(0, 1).ToLowerInvariant())$($ShellRunner.Substring(2).Replace('\\', '/'))"
+$BashRunner = "/$($ShellRunner.Substring(0, 1).ToLowerInvariant())$($ShellRunner.Substring(2).Replace('\', '/'))"
 
 if ($NativeBash) {
     & $NativeBash $BashRunner @Args

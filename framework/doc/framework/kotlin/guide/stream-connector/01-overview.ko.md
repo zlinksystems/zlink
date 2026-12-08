@@ -100,9 +100,9 @@ connector가 다루는 packet에는 **종류**가 있다. 종류는 그 packet�
 응답은 request와 같은 sequence로 맞춰진다. 그래서 여러 request를 동시에 보내도 응답이 도착하는
 순서와 무관하게 각각 완료된다. 응답에는 packet 이름이 실리지 않는다.
 
-payload를 bytes로 바꾸는 codec은 connector를 만들 때 하나를 정하고, 기본값은 JSON이다. 송신·수신
-payload 한도는 각각 64KB이며 option으로 조절한다. metadata는 trace id나 locale처럼 작은 값을 위한
-자리이고 전체 1024 bytes를 넘을 수 없다.
+payload를 bytes로 바꾸는 codec은 connector를 만들 때 하나를 정하고, 기본값은 JSON이다. connector에는
+메시지 크기 한도가 없다. metadata는 trace id나 locale처럼 작은 값을 위한 자리이고 전체 1024 bytes를
+넘을 수 없다.
 
 ## 6. 배포 산출물
 

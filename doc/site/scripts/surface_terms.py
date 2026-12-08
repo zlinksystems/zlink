@@ -51,7 +51,6 @@ OVERRIDES: dict[str, dict[str, str]] = {
     "RequestTimeout": {"Node/TypeScript": "RequestTimeout"},
     "ConnectTimeout": {"Node/TypeScript": "ConnectTimeout"},
     "FrameDecodeFailed": {"Node/TypeScript": "FrameDecodeFailed"},
-    "FrameTooLarge": {"Node/TypeScript": "FrameTooLarge"},
     "SendFailed": {"Node/TypeScript": "SendFailed"},
     "CompressionFailed": {"Node/TypeScript": "CompressionFailed"},
     "DecompressionFailed": {"Node/TypeScript": "DecompressionFailed"},

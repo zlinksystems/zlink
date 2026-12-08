@@ -50,7 +50,7 @@ class route_mesh_runtime_service_t final : public route_mesh_runtime_t
       std::function<framework_runtime_state_t ()> host_state = {});
     ~route_mesh_runtime_service_t ();
 
-    mesh_node_snapshot_t snapshot (std::string mesh_name) const override;
+    std::shared_ptr<const mesh_node_snapshot_t> snapshot (std::string mesh_name) const override;
     std::unique_ptr<mesh_runtime_observation_t> observe (
       std::string mesh_name,
       std::size_t capacity,
@@ -77,8 +77,9 @@ class route_mesh_runtime_service_t final : public route_mesh_runtime_t
 
     // A status query in two steps: the projection of the node, then its publication.
     route_mesh_snapshot_projection_t query_projection (const std::string &mesh_name) const;
-    mesh_node_snapshot_t complete_query (const std::string &mesh_name,
-                                        route_mesh_snapshot_projection_t projection) const;
+    std::shared_ptr<const mesh_node_snapshot_t>
+    complete_query (const std::string &mesh_name,
+                    route_mesh_snapshot_projection_t projection) const;
 
     std::shared_ptr<state_t> _state;
 };

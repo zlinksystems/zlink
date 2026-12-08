@@ -102,6 +102,7 @@ import {
 } from './protocol';
 import { createSessionDispatchContext, DefaultZLinkSessionContext } from './session-context';
 import { sessionSerialTurn, ZLinkSessionSerialExecutor } from './session-serial-executor';
+import { ZLinkStreamMessageTooLargeError } from './stream-frame-factory';
 import { ownedMessage } from './stream-message-utils';
 import { normalizeStreamLiveness } from '../../contracts/Configuration/RegistrationNormalizers';
 
@@ -814,7 +815,11 @@ export class ZLinkStreamSessionRuntime {
     try {
       const session = await this.session;
       if (session === undefined || this.stream.isShutdownForced()) return;
-      dispatchPayload = this.context.payloadForHeader(decodedHeader, payload);
+      dispatchPayload = this.context.payloadForHeader(
+        decodedHeader,
+        payload,
+        this.options.socket.maxMessageSize
+      );
       const dispatchActor = this.context.actorForSlot(decodedHeader.actorSlot);
       if (decodedHeader.actorSlot !== undefined && dispatchActor === undefined) {
         const staleFlowEnabled = this.options.dispatchErrors?.flow.flowCreationEnabled() ?? true;
@@ -963,6 +968,10 @@ export class ZLinkStreamSessionRuntime {
     } catch (error) {
       completeAdmission?.();
       if (this.stream.isShutdownForced()) return;
+      if (error instanceof ZLinkStreamMessageTooLargeError) {
+        this.closeForMessageSize(error);
+        return;
+      }
       this.options.dispatchErrors?.report({
         surface: ZLinkDispatchErrorSurface.StreamSession,
         messageKind:
@@ -1063,6 +1072,17 @@ export class ZLinkStreamSessionRuntime {
     }
     this.scheduleLivenessCheck();
     return submission;
+  }
+
+  /**
+   * A compressed message decompressed past the node's MaxMessageSize. Same handling as the
+   * transport's check of an uncompressed message: the connection is dropped, nothing is delivered
+   * and no reply is sent.
+   */
+  private closeForMessageSize(error: ZLinkStreamMessageTooLargeError): void {
+    if (this.disconnected || this.stream.shutdownTransportClosed) return;
+    this.options.onError?.(error);
+    void this.close().catch((closeError) => this.options.onError?.(closeError));
   }
 
   private async closeForLiveness(

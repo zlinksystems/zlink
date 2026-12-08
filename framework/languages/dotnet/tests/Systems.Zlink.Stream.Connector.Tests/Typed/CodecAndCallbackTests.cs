@@ -129,18 +129,6 @@ public sealed partial class StreamConnectorTests
     }
 
     [Fact]
-    public void Lz4CodecUsesWirePayloadLimitInsteadOfDecodedSize()
-    {
-        var source = Encoding.UTF8.GetBytes(new string('A', 1024));
-        var compressed = new ZlinkStreamLz4CompressionCodec().Compress(source);
-        var codec = new ZlinkStreamLz4CompressionCodec();
-
-        var decoded = codec.Decompress(compressed, int.MaxValue);
-
-        Assert.Equal(source, decoded.ToArray());
-    }
-
-    [Fact]
     public async Task ConnectorUsesCustomCompressionCodecForOutboundFrame()
     {
         var headerCodec = new ZlinkStreamHeaderCodec();
@@ -156,7 +144,7 @@ public sealed partial class StreamConnectorTests
             var header = headerCodec.Decode(packet.Header);
             Assert.True(header.Flags.HasFlag(ZlinkStreamHeaderFlags.PayloadCompressed));
             Assert.Equal(PrefixCompressionCodec.Marker, packet.Payload[0]);
-            var restored = compressionCodec.Decompress(packet.Payload, 64 * 1024);
+            var restored = compressionCodec.Decompress(packet.Payload);
             var decoded = JsonSerializer.Deserialize<Ping>(
                 restored.Span,
                 new JsonSerializerOptions(JsonSerializerDefaults.Web)
@@ -348,59 +336,6 @@ public sealed partial class StreamConnectorTests
         Assert.Equal(ZlinkStreamErrorCode.ConfigurationError, exception.Error.Code);
     }
 
-    [Fact]
-    public async Task ConnectorAppliesRuntimeReceiveLimitAfterCustomDecompression()
-    {
-        var headerCodec = new ZlinkStreamHeaderCodec();
-        var compressionCodec = new OversizedCompressionCodec();
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var endpoint = (IPEndPoint)listener.LocalEndpoint;
-        var error = new TaskCompletionSource<ZlinkStreamError>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var server = Task.Run(async () =>
-        {
-            using var tcp = await listener.AcceptTcpClientAsync();
-            await using var stream = tcp.GetStream();
-            var header = new ZlinkStreamHeader(
-                ZlinkStreamMessageKind.Send,
-                ZlinkStreamCodec.Json,
-                ZlinkStreamHeaderFlags.PayloadCompressed,
-                null,
-                "oversized",
-                ZlinkStreamMetadata.Empty
-            );
-            await WritePacketAsync(stream, headerCodec.Encode(header).ToArray(), [1]);
-            await error.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        });
-
-        await using var connector = ZlinkStreamConnectorFactory.Create(
-            new ZlinkStreamConnectorOptions
-            {
-                Endpoint = new Uri($"tcp://127.0.0.1:{endpoint.Port}"),
-                Heartbeat = DisabledHeartbeat(),
-                CompressionCodec = compressionCodec,
-                MaxReceivePayloadSize = 8,
-                DispatchMode = ZlinkStreamDispatchMode.Immediate,
-            }
-        );
-        _ = connector.OnErrorReceived(
-            (receivedError, _) =>
-            {
-                error.TrySetResult(receivedError);
-                return ValueTask.CompletedTask;
-            }
-        );
-
-        await connector.Connect.Async();
-
-        var receivedError = await error.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        // Spec §4.7: a decompressed result over the receive limit is FrameTooLarge.
-        Assert.Equal(ZlinkStreamErrorCode.FrameTooLarge, receivedError.Code);
-        await server;
-    }
-
     private sealed class PrefixCompressionCodec : IZlinkStreamCompressionCodec
     {
         public const byte Marker = 0x7A;
@@ -416,35 +351,12 @@ public sealed partial class StreamConnectorTests
             return compressed;
         }
 
-        public ReadOnlyMemory<byte> Decompress(
-            ReadOnlyMemory<byte> payload,
-            int maxDecompressedPayloadSize
-        )
+        public ReadOnlyMemory<byte> Decompress(ReadOnlyMemory<byte> payload)
         {
             if (payload.Length == 0 || payload.Span[0] != Marker)
                 throw new InvalidOperationException("Unexpected custom compression marker.");
 
-            var restored = payload[1..].ToArray();
-            if (restored.Length > maxDecompressedPayloadSize)
-                throw new InvalidOperationException("Custom decoded payload exceeds limit.");
-
-            return restored;
-        }
-    }
-
-    private sealed class OversizedCompressionCodec : IZlinkStreamCompressionCodec
-    {
-        public ReadOnlyMemory<byte> Compress(ReadOnlyMemory<byte> payload)
-        {
-            return payload;
-        }
-
-        public ReadOnlyMemory<byte> Decompress(
-            ReadOnlyMemory<byte> payload,
-            int maxDecompressedPayloadSize
-        )
-        {
-            return new byte[maxDecompressedPayloadSize + 1];
+            return payload[1..].ToArray();
         }
     }
 }

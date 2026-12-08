@@ -588,7 +588,7 @@ final class ZLinkRelocatedTimerRebindTest {
             if (unit != TimeUnit.NANOSECONDS) {
                 return super.schedule(command, delay, unit);
             }
-            var task = new ManualFuture(command);
+            var task = new ManualFuture(command, delay);
             due.add(task);
             return task;
         }
@@ -596,18 +596,21 @@ final class ZLinkRelocatedTimerRebindTest {
 
     private static final class ManualFuture extends FutureTask<Void>
             implements ScheduledFuture<Void> {
-        ManualFuture(Runnable command) {
+        private final long delayNanos;
+
+        ManualFuture(Runnable command, long delayNanos) {
             super(command, null);
+            this.delayNanos = delayNanos;
         }
 
         @Override
         public long getDelay(TimeUnit unit) {
-            return 0;
+            return unit.convert(delayNanos, TimeUnit.NANOSECONDS);
         }
 
         @Override
         public int compareTo(Delayed other) {
-            return 0;
+            return Long.compare(delayNanos, other.getDelay(TimeUnit.NANOSECONDS));
         }
     }
 }

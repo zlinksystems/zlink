@@ -217,8 +217,12 @@ bool service_mailbox_t::try_enqueue (service_mailbox_record_t &&record,
     if (_state->closed) {
         return false;
     }
-    if (!record.received_at)
-        record.received_at = _utc_clock ();
+    if (std::holds_alternative<std::monostate> (record.received_at)) {
+        if (record.domain == service_mailbox_domain_t::infrastructure)
+            record.received_at = std::chrono::steady_clock::now ();
+        else
+            record.received_at = _utc_clock ();
+    }
     const auto owner = record.owner;
     auto &queue = target.owners
                     .try_emplace (owner, record.domain == service_mailbox_domain_t::application
@@ -653,6 +657,19 @@ void service_mailbox_t::close ()
 {
     std::lock_guard lock (_state->mutex);
     _state->closed = true;
+}
+
+bool service_mailbox_t::any_pending_infrastructure (
+  const std::function<bool (const service_mailbox_record_t &)> &matches) const
+{
+    std::lock_guard lock (_state->mutex);
+    for (const auto &entry : _state->infrastructure.owners) {
+        for (const auto &record : entry.second.records) {
+            if (has_original (record) && matches (record))
+                return true;
+        }
+    }
+    return false;
 }
 
 std::size_t service_mailbox_t::pending_messages (service_mailbox_domain_t domain_value) const

@@ -292,6 +292,10 @@ Status는 runtime instance 안에서 단조 증가하는 `Sequence`와 관찰 �
 status를 사용하므로 관찰자 유무에 따라 `Sequence`가 달라지지 않는다. 서로 다른 source의 값은
 비교하지 않는다. Process가 다시 시작되면 `Sequence`는 1부터 다시 시작할 수 있다.
 
+현재 status 조회는 하나의 완전한 게시 status를 읽기 전용으로 제공한다. 반환된 status의 field
+값은 이후 게시와 runtime 종료 뒤에도 바뀌지 않는다. 값, 참조, 공유 소유 중 어떤 형태로
+반환하는지는 언어별 interface가 정한다.
+
 **변화 stream의 각 항목은 일부 field만 담은 event가 아니라 완전한 status다.** Nullable
 field를 조합하는 범용 event DTO는 제공하지 않는다. 관찰자가 `Sequence` gap을
 발견하면 현재 status를 다시 조회하여 모든 field를 복원한다.

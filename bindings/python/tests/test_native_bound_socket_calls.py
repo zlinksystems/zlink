@@ -8,6 +8,7 @@ directly: no Python wrapper frame, ``int(flags)``, argument tuple or
 import pytest
 
 import zlink
+from zlink._runtime.handles import native_support
 from zlink._runtime.handles.native_support import _native_extension
 
 native_only = pytest.mark.skipif(
@@ -63,3 +64,56 @@ def test_recv_into_keeps_argument_contract(pair):
         receiver.recv_into()
     with pytest.raises(TypeError):
         receiver.recv_into(received, received=received)
+
+
+@native_only
+@pytest.mark.parametrize("custom_setattr", [False, True])
+def test_recv_into_honors_storage_attribute_hooks(pair, custom_setattr):
+    sender, receiver, received = pair
+
+    class WithDescriptor(type(received)):
+        @property
+        def routing_id(self):
+            return self.projected_routing_id
+
+        @routing_id.setter
+        def routing_id(self, value):
+            self.projected_routing_id = value
+
+    class WithSetAttr(WithDescriptor):
+        def __setattr__(self, name, value):
+            if name == "parts":
+                super().__setattr__("assigned_parts", value)
+            super().__setattr__(name, value)
+
+    storage_type = WithSetAttr if custom_setattr else WithDescriptor
+    with storage_type() as storage:
+        storage.routing_id = object()
+        payload = bytearray(b"payload")
+        sender.send().message(payload).submit_sync()
+        payload[:] = b"changed"
+        assert receiver.recv_into(storage, flags=int(zlink.RecvFlags.DONT_WAIT))
+        assert storage.to_bytes_list() == [b"payload"]
+        assert storage.projected_routing_id is None
+        if custom_setattr:
+            assert storage.assigned_parts is storage.parts
+
+
+@native_only
+@pytest.mark.parametrize("size", [0, 64, 1024])
+def test_message_size_matches_ctypes_fallback(monkeypatch, size):
+    with zlink.Message.from_(b"x" * size) as message:
+        assert message.size() == size
+        assert message.is_empty() is (size == 0)
+        with monkeypatch.context() as fallback:
+            fallback.setattr(native_support, "_native_extension", None)
+            assert message.size() == size
+            assert message.is_empty() is (size == 0)
+    assert message.size() == 0
+    assert message.is_empty()
+
+
+@native_only
+def test_native_message_size_rejects_invalid_storage():
+    with pytest.raises(ValueError, match="invalid native message storage"):
+        _native_extension.msg_size(b"")

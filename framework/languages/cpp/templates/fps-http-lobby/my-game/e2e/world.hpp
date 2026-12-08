@@ -23,6 +23,7 @@ class World
         std::unique_ptr<Process> process;
         bool stopped = false;
         std::string name;
+        std::string container;
     };
     std::filesystem::path root_, bin_, logs_;
     std::string project_, redis_;
@@ -90,14 +91,17 @@ class World
             const auto runner = environment ("MY_GAME_RUNNER_CONTAINER");
             require (!image.empty () && !runner.empty (), "Missing Docker runner settings");
             run_command ({"docker", "create", "-i", "--name", container, "--label",
-                          "my-game.e2e=" + docker_project_, "--network", "container:" + runner,
+                          "my-game.e2e=" + docker_project_, "--env", "ZLINK_CPP_HOST_STOP_TRACE=1",
+                          "--network", "container:" + runner,
                           image, "/app/bin/my-game-" + role, container_config});
             containers_.push_back (container);
+            node->container = container;
             run_command ({"docker", "cp", config_path.string (), container + ":" + container_config});
             arguments = {"docker", "start", "-a", "-i", container};
         }
         node->process = std::make_unique<Process> (arguments, logs_ / (suffix + ".out.log"),
                                                    logs_ / (suffix + ".err.log"), suffix);
+        node->process->trace ("node.started", node->container);
         auto *result = node.get ();
         nodes_.push_back (std::move (node));
         const auto line = result->process->wait_line (Control::ready);
@@ -115,14 +119,40 @@ class World
         std::osyncstream (std::cout) << "[" << result->name << "] Ready" << std::endl;
         return {result, ready};
     }
-    static void stop_node (Node &node)
+    void inspect_failed_stop (const Node &node)
+    {
+        if (node.container.empty ())
+            return;
+        const auto path = logs_ / (node.name + ".docker-inspect");
+        try {
+            Process process ({"docker", "inspect", node.container},
+                             path.string () + ".json", path.string () + ".err.log");
+            node.process->trace ("docker.inspect.exit",
+                                 std::to_string (process.wait_exit (std::chrono::seconds (3))));
+        }
+        catch (const std::exception &error) {
+            node.process->trace ("docker.inspect.failed", error.what ());
+        }
+    }
+
+    void stop_node (Node &node)
     {
         if (node.stopped)
             return;
         std::osyncstream (std::cout) << "[" << node.name << "] Stopping" << std::endl;
-        node.process->command (Control::shutdown);
-        node.process->wait_line (Control::stopped, Limits::shutdown);
-        require (node.process->wait_exit () == 0, "Node shutdown exit failed");
+        node.process->trace ("stop_node.begin");
+        try {
+            node.process->command (Control::shutdown);
+            node.process->trace ("stop_node.command_written");
+            node.process->wait_line (Control::stopped, Limits::shutdown);
+            require (node.process->wait_exit () == 0, "Node shutdown exit failed");
+        }
+        catch (const std::exception &error) {
+            node.process->trace ("stop_node.failed", error.what ());
+            inspect_failed_stop (node);
+            throw;
+        }
+        node.process->trace ("stop_node.done");
         node.stopped = true;
         std::osyncstream (std::cout) << "[" << node.name << "] Stopped" << std::endl;
     }

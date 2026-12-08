@@ -4,6 +4,7 @@ package systems.zlink.contracts.sockets;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.SendOperation;
 import systems.zlink.contracts.messaging.StreamPacket;
 
@@ -19,5 +20,20 @@ public interface StreamSocket extends Socket {
     SendOperation send(RoutingId rid);
     boolean recv(Received result, RecvFlags flags);
     boolean recvPacket(StreamPacket result, RecvFlags flags);
+    /** Sets the PACKET-mode UDP options before binding. */
+    void configureUdp(byte[] key, byte[] previousKey, long protocolId, String publicAddress);
+
+    /**
+     * Submits an unreliable STREAM packet. Returns false for a non-UDP transport.
+     * The binding copies the bytes before returning.
+     */
+    boolean sendUnreliable(
+        RoutingId rid, int channel, int bindingGeneration, byte[] header, byte[] payload);
+
+    /** Reads UDP receive metadata from a header returned by recvPacket. */
+    UdpMessageInfo udpMessageInfo(Message header);
+
+    record UdpMessageInfo(long sequence, int bindingGeneration, int channel, boolean unreliable) {}
+
     @Override StreamSocketOptions options();
 }

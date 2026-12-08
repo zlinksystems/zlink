@@ -373,8 +373,9 @@ RouteMesh·ClientServer·Fanout 각각의 운영 상태를 확인한다. 세 run
 한 번 조회, `observe`로 스트리밍 관찰)을 제공한다.
 
 ```cpp
-zlink::framework::mesh_node_snapshot_t status = route_mesh_runtime.snapshot("play");
-bool can_place_new_objects = status.is_ready && status.placement.is_available;
+std::shared_ptr<const zlink::framework::mesh_node_snapshot_t> status =
+  route_mesh_runtime.snapshot("play");
+bool can_place_new_objects = status->is_ready && status->placement.is_available;
 
 auto observation = route_mesh_runtime.observe(
   "play",
@@ -388,11 +389,12 @@ auto observation = route_mesh_runtime.observe(
 
 | Runtime | 대상 | 반환 snapshot |
 | --- | --- | --- |
-| `route_mesh_runtime_t` | MeshName | `mesh_node_snapshot_t`(channels, peers, placement 포함) |
+| `route_mesh_runtime_t` | MeshName | `std::shared_ptr<const mesh_node_snapshot_t>`(channels, peers, placement 포함) |
 | `client_server_runtime_t` | ChannelName | `client_server_channel_snapshot_t`(servers 포함) |
 | `fanout_runtime_t` | ChannelName | `fanout_channel_snapshot_t`(publishers 포함) |
 
-**완료 결과.** `snapshot(...)`은 즉시 값을 반환하는 동기 호출이다. `observe(...)`는
+**완료 결과.** `snapshot(...)`은 즉시 반환하는 동기 호출이다. RouteMesh는 게시 status를 비어 있지 않은
+공유 포인터로 반환하며, 그 값은 이후 게시 뒤에도 바뀌지 않는다. ClientServer와 Fanout은 값을 반환한다. `observe(...)`는
 `observed_status_t<TStatus>`를 콜백으로 전달하며, `loss` field(`coalesced_count`/
 `discarded_terminal_count`)로 관찰 유실 여부를 판단한다. 반환한 observation handle의 `close()`
 (또는 `unique_ptr` 파괴)로 관찰을 끝낸다. Manual ChannelName만 등록한 fanout을

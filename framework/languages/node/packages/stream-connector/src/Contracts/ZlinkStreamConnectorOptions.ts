@@ -4,7 +4,6 @@ import type {
   ZlinkStreamTransport
 } from './ZlinkStreamEnums';
 import type { ZlinkStreamEncodedPayload } from './ZlinkStreamModels';
-export const ZLINK_STREAM_DEFAULT_PAYLOAD_BYTES = 64 * 1024;
 
 export interface ZlinkStreamConnectorOptions {
   readonly endpoint: string;
@@ -17,8 +16,6 @@ export interface ZlinkStreamConnectorOptions {
   readonly waitTimeoutMs?: number;
   readonly heartbeat?: ZlinkStreamHeartbeatOptions;
   readonly reconnect?: ZlinkStreamReconnectOptions;
-  readonly maxSendPayloadSize?: number;
-  readonly maxReceivePayloadSize?: number;
   readonly dispatchMode?: ZlinkStreamDispatchMode;
   readonly compression?: ZlinkStreamCompression;
   readonly compressionCodec?: ZlinkStreamCompressionCodec;
@@ -54,7 +51,7 @@ export interface ZlinkStreamPayloadCodec {
 
 export interface ZlinkStreamCompressionCodec {
   compress(payload: Uint8Array): Uint8Array;
-  decompress(payload: Uint8Array, maxDecompressedSize: number): Uint8Array;
+  decompress(payload: Uint8Array): Uint8Array;
 }
 
 export interface ZlinkStreamTransportFactory {
@@ -79,8 +76,6 @@ export interface RequiredZlinkStreamConnectorOptions {
   readonly waitTimeoutMs: number;
   readonly heartbeat: Required<ZlinkStreamHeartbeatOptions>;
   readonly reconnect: Required<ZlinkStreamReconnectOptions>;
-  readonly maxSendPayloadSize: number;
-  readonly maxReceivePayloadSize: number;
   readonly dispatchMode: ZlinkStreamDispatchMode;
   readonly compression: ZlinkStreamCompression;
   readonly compressionCodec?: ZlinkStreamCompressionCodec;

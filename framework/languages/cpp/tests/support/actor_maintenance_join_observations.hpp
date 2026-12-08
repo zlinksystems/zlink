@@ -72,6 +72,7 @@ struct ordinary_spot_observation_t
 };
 struct actor_relocation_gate_t
 {
+    std::atomic<int> calls{0};
     fw::task_completion_source_t<void> entered;
     fw::task_completion_source_t<void> release;
 };

@@ -7,6 +7,10 @@ package native
 #include <stdlib.h>
 #include <string.h>
 #include "zlink.h"
+
+// Core writes the count and a borrowed routing ID during this call.
+#cgo noescape zlink_recv
+#cgo nocallback zlink_recv
 */
 import "C"
 
@@ -24,9 +28,10 @@ func (s *directSocket) Recv(out *Received, flags RecvFlags) (bool, error) {
 	}
 	reuse := out.beginReceive()
 	var sourceRID *C.zlink_routing_id_t
-	parts, err := recvMultipart(&out.nativeParts, reuse, flags, func(native *C.zlink_msg_t, capacity C.size_t, count *C.size_t, recvFlags C.zlink_recv_flags_t) (C.zlink_recv_result_t, error) {
-		result, cerr := C.zlink_recv(handle, &sourceRID, native, capacity, count, recvFlags)
-		return result, cerr
+	parts, err := recvMultipart(&out.nativeParts, reuse, flags, func(native *C.zlink_msg_t, capacity C.size_t, recvFlags C.zlink_recv_flags_t) (C.size_t, C.zlink_recv_result_t, error) {
+		var count C.size_t
+		result, cerr := C.zlink_recv(handle, &sourceRID, native, capacity, &count, recvFlags)
+		return count, result, cerr
 	})
 	if err != nil {
 		if isNoData(err) {

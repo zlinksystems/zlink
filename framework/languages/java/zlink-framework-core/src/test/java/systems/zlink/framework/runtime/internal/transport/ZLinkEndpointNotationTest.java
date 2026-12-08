@@ -88,6 +88,7 @@ final class ZLinkEndpointNotationTest {
     void uppercaseSchemeIsAccepted() {
         assertEquals("tcp://host:80", ZLinkEndpointNotation.normalize("TCP://host:80"));
         assertEquals("wss://host:443", ZLinkEndpointNotation.normalize("WSS://host:443"));
+        assertEquals("udp://host:7000", ZLinkEndpointNotation.normalize("UDP://HOST:7000"));
     }
 
     @Test

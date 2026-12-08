@@ -97,6 +97,24 @@ zlink_recv_result_t zlink_stream_recv_packet (
     return ZLINK_RECV_OK;
 }
 
+zlink_config_result_t zlink_stream_get_udp_message_info (
+  const zlink_msg_t *header_, zlink_stream_udp_message_info_t *info_)
+{
+    const auto *message = reinterpret_cast<const zlink::msg_t *> (header_);
+    if (!message || !message->check () || !info_ || info_->size < sizeof (*info_)) {
+        errno = EINVAL;
+        return ZLINK_CONFIG_INVALID_ARGUMENT;
+    }
+#ifdef ZLINK_HAVE_UDP
+    auto info = message->stream_udp_message_info ();
+#else
+    zlink_stream_udp_message_info_t info = {};
+#endif
+    info.size = info_->size;
+    *info_ = info;
+    return ZLINK_CONFIG_OK;
+}
+
 zlink_recv_result_t zlink_completion_recv (
   void *s_, zlink_completion_t *completion_out_, zlink_recv_flags_t flags_)
 {

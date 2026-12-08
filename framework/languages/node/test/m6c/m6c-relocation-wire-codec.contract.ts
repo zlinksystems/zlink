@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { crc32c } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
+import {
+  computeBoundaryChecksum,
+  crc32c
+} from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
 import {
   decodeAuthorityRelocationState,
   encodeAuthorityRelocationState
@@ -89,6 +92,16 @@ test('canonical wire regressions preserve target version and checksum input', ()
   assert.equal(crc32c(frozen), boundary.expected.boundaryChecksumCrc32c);
   assert.notEqual(crc32c(Buffer.from(boundary.rejected.reorderedChecksumInputHex, 'hex')), crc32c(frozen));
   assert.notEqual(crc32c(Buffer.from(boundary.rejected.framedChecksumInputHex, 'hex')), crc32c(frozen));
+});
+
+test('boundary checksum matches golden H frozen records in relay order', () => {
+  const boundary = wireRegressions.H;
+  const records = boundary.frozenRecordHex.map((hex: string) => ({
+    frozenRecord: { canonicalBytes: Buffer.from(hex, 'hex') }
+  }));
+
+  assert.equal(records.length, boundary.expected.boundaryRecordCount);
+  assert.equal(computeBoundaryChecksum(records), boundary.expected.boundaryChecksumCrc32c);
 });
 
 interface GoldenEntry {

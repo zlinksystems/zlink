@@ -1066,7 +1066,20 @@ raw_client_server_client_t::pump_status_task () const
         const auto request_visit = _port ? _port->next_request_deadline () : std::nullopt;
         if (request_visit && (!next || *request_visit < *next))
             next = request_visit;
-        return pump_status_t{_ready, next, !_closed && static_cast<bool> (_dealer)};
+        return pump_status_t{_ready, next};
+    });
+}
+
+task_t<raw_client_server_client_t::snapshot_status_t>
+raw_client_server_client_t::snapshot_status_task () const
+{
+    return _lane.run_task ([this] {
+        snapshot_status_t status{_ready, !_closed && static_cast<bool> (_dealer), std::nullopt};
+        // A manual connection learns its Server RID on the first accepted admission.
+        const auto &rid = _options.expected_server.server_routing_id;
+        if (!rid.empty ())
+            status.server_rid = zlink::routing_id_t::from (rid);
+        return status;
     });
 }
 
