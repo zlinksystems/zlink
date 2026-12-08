@@ -485,7 +485,7 @@ class channel_host_service_t::server_loop_t
               _channel_name, std::move (parts), *_services, *_serializers, *_handlers,
               std::move (record.before_application_handler), std::move (scope),
               _handler_executor.get (), std::move (finish),
-              record.received_at.value_or (std::chrono::system_clock::now ()));
+              record.application_received_at ());
         }
         catch (...) {
             report_dispatch_failure (_runtime, _channel_name, parts, std::current_exception ());

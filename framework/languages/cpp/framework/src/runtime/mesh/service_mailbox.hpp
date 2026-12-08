@@ -199,6 +199,14 @@ struct service_mailbox_record_t
     std::variant<std::monostate, std::chrono::system_clock::time_point,
                  std::chrono::steady_clock::time_point> received_at;
 
+    // UTC receive time for application handlers; now() when the record has none.
+    [[nodiscard]] std::chrono::system_clock::time_point application_received_at () const
+    {
+        if (const auto *at = std::get_if<std::chrono::system_clock::time_point> (&received_at))
+            return *at;
+        return std::chrono::system_clock::now ();
+    }
+
     static service_mailbox_record_t
     from_parts (std::string owner,
                 service_mailbox_domain_t domain,
