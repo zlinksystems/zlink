@@ -25,11 +25,11 @@ import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.*;
 import systems.zlink.framework.streams.*;
 import systems.zlink.framework.streams.ZLinkStreamError;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 import systems.zlink.stream.connector.*;
 
 import java.net.URI;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -42,29 +42,23 @@ final class SameNodeDuplicateBindIntegrationTest {
     private static Player player;
 
     static Stream<Arguments> cases() throws Exception {
-        Path directory = Path.of("").toAbsolutePath();
-        while (directory != null) {
-            Path fixture =
-                    directory.resolve("runtime/conformance/bound-session-relocation-v1.json");
-            if (Files.exists(fixture)) {
-                var cases =
-                        new ObjectMapper()
-                                .readTree(Files.readString(fixture))
-                                .get("sameNodeDuplicateBind");
-                var result = Stream.<Arguments>builder();
-                for (var scenario : cases) {
-                    result.add(
-                            Arguments.of(
-                                    scenario.get("rejectionMessage").asText(),
-                                    scenario.get("accepted").asBoolean(),
-                                    scenario.get("callbackCount").asInt(),
-                                    scenario.get("replacementCount").asInt()));
-                }
-                return result.build();
-            }
-            directory = directory.getParent();
+        var cases =
+                new ObjectMapper()
+                        .readTree(
+                                Files.readString(
+                                        ZLinkWireFiles.conformance(
+                                                "bound-session-relocation-v1.json")))
+                        .get("sameNodeDuplicateBind");
+        var result = Stream.<Arguments>builder();
+        for (var scenario : cases) {
+            result.add(
+                    Arguments.of(
+                            scenario.get("rejectionMessage").asText(),
+                            scenario.get("accepted").asBoolean(),
+                            scenario.get("callbackCount").asInt(),
+                            scenario.get("replacementCount").asInt()));
         }
-        throw new IllegalStateException("Shared binding fixture was not found");
+        return result.build();
     }
 
     @ParameterizedTest

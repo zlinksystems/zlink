@@ -51,7 +51,7 @@ does not add a kind or a retry boolean.
 ### 2.1 Wire Failure Codes and `ErrorKind`
 
 Each failure code of a Framework failure a remote node sends (a non-`none` value of `framework-error-code` in the
-[service wire schema](../../../../../../runtime/protocol/service-wire-v1.schema.json)) maps to one `ErrorKind`. Whether the code comes with a terminal
+[service wire schema](https://github.com/zlink-systems/zlink-wire/blob/v0.1.0/schema/service-wire-v1.schema.json)) maps to one `ErrorKind`. Whether the code comes with a terminal
 result (`typedFrameworkFailure`) or alone, as in a relocation failure (command 53), the receiver classifies it
 with the table below, regardless of the command or path it arrived on. To send an `ErrorKind` on the
 wire, use the failure code in that kind's row that names the cause; if there is none, use the

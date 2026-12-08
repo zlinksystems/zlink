@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
+const { goldenPath } = require('../../scripts/wire-paths');
 const path = require('node:path');
 const test = require('node:test');
 const { testRedisUrl, connectTestRedis } = require('./helpers/test-redis');
@@ -1211,10 +1212,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
   const fixture = await redisFixture(t);
   if (fixture === undefined) return;
   const golden = JSON.parse(fs.readFileSync(
-    path.join(
-      __dirname, '..', '..', '..', '..',
-      'runtime', 'protocol', 'golden', 'store-record-v1.json'
-    ),
+    goldenPath('store-record-v1.json'),
     'utf8'
   ));
   const vector = golden.valueVectors.genericOpaqueRecord.find(
@@ -1657,9 +1655,7 @@ for (const liveMember of [false, true]) {
 test('redis-backed production repository writes the golden canonical descriptor bodies', async (t) => {
   const fixture = await redisFixture(t);
   if (fixture === undefined) return;
-  const golden = JSON.parse(fs.readFileSync(path.join(
-    __dirname, '..', '..', '..', '..', 'runtime', 'protocol', 'golden', 'store-record-v1.json'
-  ), 'utf8'));
+  const golden = JSON.parse(fs.readFileSync(goldenPath('store-record-v1.json'), 'utf8'));
   const prefix = testPrefix('golden-descriptor-conformance');
   const store = new redisLocations.ZLinkRedisLocationStore({ url: fixture.url, keyPrefix: prefix });
   const repository = testLocationRepository(store);

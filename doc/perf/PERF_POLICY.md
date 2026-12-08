@@ -1091,7 +1091,11 @@ bindings/java/perf/run_benchmarks_multi.sh --pattern ALL
   벗어나면 측정하지 않는다. 확인 전에 `taskset -pc $$`가 모든 CPU(예: 0-15)인지 본다. 셸이 일부 CPU로
   제한되어 있으면(측정 guard의 CPU 분리가 풀리지 않은 경우 등) busy loop이 일부 CPU에서만 돌아
   나머지 CPU가 유휴 주파수(400 MHz)로 읽혀 고정이 실패한 것처럼 보인다.
-- 시작 직전 1분 load가 1.0 미만이 되도록 기다린다. 기록에 시작 load와 측정 중 평균 주파수·load·CPU 상위 프로세스를 남긴다.
+- 시작 직전 다른 프로세스가 쓰는 CPU가 1코어 미만이 되도록 기다린다. 직전 측정 실행이 끝난 직후 3초 `/proc/stat`
+  표본으로 busy 코어 수를 재고, 다른 측정 프로세스(`run_benchmarks`·`perf_*`·`pyzmq_bench`)와
+  빌드 프로세스(`cc1plus`·`rustc`·`ninja`·`javac` 등)가 0개일 때만 시작한다(`bindings/tools/baseline_campaign.py`의 `gated_run`).
+  이전 정의였던 '1분 load 평균'은 직전 자기 실행이 만든 load가 가라앉을 때까지 기다려 측정이 대기에 시간을 많이 썼으므로 쓰지 않는다(근거 로그는 PR #6617 본문).
+  기록에 시작 busy 코어 수와 load, 측정 중 평균 주파수·load·CPU 상위 프로세스를 남긴다.
 - 끝나면 governor와 min/max를 원래 값으로 복구한다.
 - 기록에 머신(CPU 모델·코어·RAM·OS·커널), 측정 commit, Core 버전, 고정 주파수를 적는다.
 
@@ -1103,6 +1107,26 @@ bindings/java/perf/run_benchmarks_multi.sh --pattern ALL
   CPU 배치를 계속 제한한다. 측정 전에 `dotnet build-server shutdown`을 하고, 측정 wrapper는
   `DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false MSBUILDDISABLENODEREUSE=1`을 설정한다.
 - 빌드·시험이 필요하면 측정이 없는 시간이나 다른 머신에서 한다.
+
+**2.1 병렬 측정 줄 (같은 머신, 두 줄까지)**
+
+같은 머신에서 측정 줄(A/B 한 벌)을 동시에 둘까지 돌릴 수 있다. 위 '측정 중 금지'는 측정 줄 밖의 빌드·시험·
+다른 작업에 그대로 적용되고, 아래 조건을 모두 지킨 두 측정 줄 사이에만 예외다.
+
+- 두 줄의 cpuset은 물리 코어와 L3 캐시가 겹치지 않게 잡고(`thread_siblings_list`·`cache/index3/shared_cpu_list`로
+  확인), 각 줄은 `taskset -c`로 고정해 자식 프로세스가 같은 집합을 상속하게 한다. 각 코어의 SMT 짝 스레드는 비워 둔다.
+  줄 하나가 한 L3 안에 들어가게 한다. ws1(Ryzen 9 8945HX, 32스레드)의 예: 줄 A `0-7`(L3 #0, 짝 16-23 비움), 줄 B `8-15`(L3 #1, 짝 24-31 비움).
+- 게이트는 줄마다 `BASELINE_GATE_IGNORE_CPUS`에 다른 줄의 cpuset과 그 SMT 짝을 적어
+  다른 줄을 무시하되, 그 밖의 측정·빌드 프로세스와 줄 밖 코어의 busy는 그대로 확인한다. 세 줄 이상은 새 검증 전에는 하지 않는다.
+- 판정은 6회 이상 교대 측정의 중앙값으로 한다. 개별 회차 값으로 판정하지 않는다.
+- 근거(ws1, 2026-12-06): 같은 A/B(Go PUBSUB 64B tcp, base/new 12회 교대, 줄 A=`0-7`)를 단독으로 돌릴 때와 줄 B(`8-15`,
+  Python Multi DEALER_ROUTER_REQREP 1024B)가 같은 시간에 도는 동시일 때 new/base 중앙값이 105.45%와 104.10%(차 −1.35%p, ±3% 이내),
+  base/C 중앙값 38.10 대 38.25, new/C 중앙값 40.25 대 40.25였다. 같은 칸을 6회씩 돌린 첫 대조는 106.45%와 104.15%(차 −2.3%p)였다.
+  동시일 때 개별 회차의 폭은 3.9%p(103.7~107.6)에서 7.0%p(102.0~109.0)로 커졌다. 그래서 병렬 줄의 값은 중앙값으로만 판정한다.
+- 검증 범위는 ws1 한 머신에서 Go PUBSUB 64B(줄 A)와 Python Multi DEALER_ROUTER_REQREP 1024B(줄 B) 한 쌍뿐이다. 다른 머신이나
+  두 줄 모두 큰 payload·네트워크 집약인 조합은 먼저 같은 A/B를 단독과 동시로 6회 이상 돌려 중앙값 차가 ±3% 이내인 것을 확인한
+  뒤에 병렬로 쓴다.
+- 병렬 줄에서 얻은 PR 근거에는 '병렬 줄', 이 정책의 PR 번호, 줄의 cpuset을 적는다. 이 정책이 바뀌면 그 값은 재판정 대상이다.
 
 **3. 작업 폴더 표준 경로**
 

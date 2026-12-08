@@ -297,6 +297,15 @@ class measurement_t
         std::lock_guard lock (_gate);
         _setup_evidence = std::move (evidence);
     }
+    void record_first_send_probe (const std::string &correlation_id)
+    {
+        if (_send_probe_recorded.load (std::memory_order_relaxed)
+            || _send_probe_recorded.exchange (true, std::memory_order_relaxed))
+            return;
+        set_setup_evidence (json::array ({{{"kind", "typedProbeSend"},
+                                          {"source", "channel_send_handler_t (echo_request_t)"},
+                                          {"observedValue", correlation_id}}}));
+    }
     json setup_evidence () const
     {
         std::lock_guard lock (_gate);
@@ -928,6 +937,7 @@ class measurement_t
     std::string _phase = "setup", _reset_seq = "0";
     bool _sealed = false, _phase_complete = true;
     std::atomic<bool> _final{false};
+    std::atomic<bool> _send_probe_recorded{false};
     std::optional<json> _reset_ack;
     std::unordered_map<std::string, trigger_reply_t> _starts;
     std::thread _phase_thread;

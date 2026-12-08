@@ -17,6 +17,11 @@
 #include <string_view>
 #include <vector>
 
+namespace zlink::framework::runtime
+{
+class offload_executor_t;
+}
+
 namespace zlink::framework::detail
 {
 class stream_allocation_test_access_t;
@@ -281,6 +286,7 @@ class stream_runtime_t
 };
 
 void configure_stream_dispatch_executor ();
+std::shared_ptr<runtime::offload_executor_t> stream_dispatch_executor_for_batch ();
 void shutdown_stream_dispatch_executor () noexcept;
 
 } // namespace zlink::framework::detail

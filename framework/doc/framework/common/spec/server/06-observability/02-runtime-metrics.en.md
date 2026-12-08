@@ -296,6 +296,7 @@ using its ID is called an
 | `zlink.stream.connections.active` | updown | `{connection}` | `transport` | Provides the current STREAM session count. |
 | `zlink.stream.connections.opened` | counter | `{connection}` | `transport` | Accumulates the count of STREAM sessions opened. |
 | `zlink.stream.connections.closed` | counter | `{connection}` | `transport`, `close_reason` | Accumulates the count of STREAM sessions closed. |
+| `zlink.stream.connect_token.validations` | counter | `{validation}` | `result` | Accumulates connect token verification results. `result` is `accepted`, `invalid_or_expired`, `wrong_client`, `wrong_server`, or `spent`. |
 
 | Label | Value and limit |
 |---|---|

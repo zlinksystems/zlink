@@ -3,7 +3,7 @@
 
 `wire-v1.json` is the single definition of the packet names and payload fields. Every packet is an existing STREAM typed application one-way message encoded with the default `framework-json-v1` profile. In the fixtures, `packet` is the STREAM packet name and `payload` is the exact JSON payload text. Metadata outside the fixture entry is not part of the wire.
 
-Every defined field is required. `?` allows an explicit `null`; omitting the field is not allowed. Unknown fields are ignored, and duplicate fields are rejected in every object. Strings are case sensitive. `json` is a JSON payload owned by the game; its structure and nullability are defined by the game DTO. Byte sequences use the padded base64 string of the default profile.
+Every defined field is required. `?` allows an explicit `null`; omitting the field is not allowed. Fields listed under `optional` in `wire-v1.json` may be omitted; when present they follow their type (an optional field is not nullable unless its type ends with `?`). When one is omitted the receiver uses the default stated for that field. A reader that does not know an optional field ignores it, so adding one does not change the wire version. Unknown fields are ignored, and duplicate fields are rejected in every object. Strings are case sensitive. `json` is a JSON payload owned by the game; its structure and nullability are defined by the game DTO. Byte sequences use the padded base64 string of the default profile.
 
 | Definition type | Representation and range |
 |---|---|
@@ -23,3 +23,5 @@ Every defined field is required. `?` allows an explicit `null`; omitting the fie
 The server maps each input acceptance reason to one `InputDisposition` (`ToWire` in `plugins/network-sync/server/Simulation/InputFeedback.cs`): `Accepted` → `Accepted`, `Late` → `Late`, `DuplicateTick` and `DuplicateAction` → `Duplicate`, and `WrongMatch`, `WrongEpoch`, `UnknownActor`, `InvalidSize`, `RateLimited`, `InvalidTick` and `TooFarAhead` → `Rejected`. `action_id` must increase per Actor within an epoch; an equal or lower ID is `Duplicate`. An Actor that leaves and rejoins, or a new epoch, starts a new sequence.
 
 Validation: `python3 plugins/network-sync/protocol/validate.py`. It checks only the definition and the fixtures; it does not replace serializer conformance tests in each language.
+
+`snapshot_us` (optional in `Anchor`, `u64`) is the interval in microseconds at which the server sends snapshots, `ceil(1,000,000 / snapshots per second)`; when it is omitted the client uses 50000 (50 milliseconds). See [Timeline anchor §1](../../../framework/doc/framework/common/spec/network-sync/03-timeline-anchor.en.md#1-anchor). A `Snapshot` carries either `state`, or `base_tick` with `delta` (the delta against the state of the snapshot at `base_tick` that the client acknowledged with `last_snapshot_tick`), never both. A client that cannot apply a delta needs a full-state request, whose packet is not defined yet.

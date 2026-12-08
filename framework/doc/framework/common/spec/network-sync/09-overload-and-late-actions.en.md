@@ -12,7 +12,7 @@ title: "Overload and late actions"
 
 When the server accumulates more backlog ticks than the allowed lag in [Tick loop §2](04-tick-loop.en.md#2-what-happens-on-each-wake-up), it applies the overload policy.
 
-- The overload policy has one value, resynchronization (`Resync`). It is the default. The game chooses it with `OverloadPolicy` of the builder, but for now there is only one choice.
+- The overload policy has one value, resynchronization (`Resync`). It is the default. Because there is only one choice, it is an internal value the game cannot choose (proposal, [Public interface §3](11-public-interface.en.md#3-server-match-options); today `OverloadPolicy` of the builder).
 - Resynchronization skips the backlog ticks without executing them. The server does the following.
   - It realigns the time axis. It raises the epoch by 1, sets the tick number to 0, and makes the current time the new origin.
   - It clears the input buffer. It deletes the pending inputs, the last input and last applied tick, and the last `action_id` record of every Actor.
@@ -24,7 +24,7 @@ When the server accumulates more backlog ticks than the allowed lag in [Tick loo
 
 ## 2. Late one-shot actions
 
-When the target tick of an input has already started or equals the current time, that input is `Late`. The held input value of the input is dropped under any policy. One-shot actions are processed according to the policy. The game chooses it with `LateActionPolicy` of the builder.
+When the target tick of an input has already started or equals the current time, that input is `Late`. The held input value of the input is dropped under any policy. One-shot actions are processed according to the policy. The game chooses it with the option `LateAction` ([Public interface §3](11-public-interface.en.md#3-server-match-options)) (proposal; today `LateActionPolicy` of the builder).
 
 - `Drop` (default): The action is dropped. The server counts the number of dropped actions. The counted value includes only actions whose `action_id` is greater than the last number this Actor accepted.
 - `NextTick`: If the action passes the `action_id` check, the server merges only the action into the pending input of the server's last executed tick + 1. If no held input was received for that tick, the substitute input of [Input and snapshot §3](05-input-and-snapshot.en.md#3-deciding-the-input-used-for-a-tick) is used. If the `action_id` is a duplicate, the action is not merged and the result of the input is `Duplicate`.
@@ -44,7 +44,7 @@ The server plugin exports the following one metric.
 
 ## 5. Verification requirements
 
-This section is verified with only the builder of the server plugin and wire v1 snapshots.
+This section is verified with only the options (`NetworkSyncOptions`) of the server plugin and wire v1 snapshots.
 
 **Overload**
 - The overload policy of a match with no settings is `Resync`.
@@ -56,4 +56,4 @@ This section is verified with only the builder of the server plugin and wire v1 
 - In a match with no settings, the actions of a late-arriving input are not executed. The input result is `Late`.
 - When `NextTick` is chosen, a late-arriving action executes at the tick after the server's last executed tick.
 - Under `Drop`, an action at or below an already accepted number is not counted in the metric.
-- Setting the same policy option twice is rejected by the builder.
+- The policy is fixed by reading `Options` once in the configuration phase. There is no rule of setting each option only once (proposal).

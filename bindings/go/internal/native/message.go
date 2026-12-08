@@ -65,8 +65,9 @@ func routingIDFromCPtr(raw *C.zlink_routing_id_t) RoutingID {
 }
 
 type Message struct {
-	msg    C.zlink_msg_t
-	closed bool
+	msg        C.zlink_msg_t
+	closed     bool
+	cachedData []byte
 }
 
 func NewMessage(data []byte) (*Message, error) {
@@ -127,6 +128,7 @@ func (m *Message) Close() error {
 		return err
 	}
 	m.closed = true
+	m.cachedData = nil
 	return nil
 }
 
@@ -138,6 +140,9 @@ func (m *Message) Close() error {
 func (m *Message) Data() []byte {
 	if m == nil || m.closed {
 		return nil
+	}
+	if m.cachedData != nil {
+		return m.cachedData
 	}
 	view := C.go_msg_view(&m.msg)
 	return unsafe.Slice((*byte)(view.data), int(view.size))
@@ -198,4 +203,5 @@ func (m *Message) RefCount() int {
 
 func (m *Message) moved() {
 	m.closed = true
+	m.cachedData = nil
 }

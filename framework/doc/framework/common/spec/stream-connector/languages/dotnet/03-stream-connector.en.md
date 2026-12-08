@@ -535,3 +535,42 @@ clean consumer all have the same public contract.
 <!-- framework-adapter-nav:bottom:end -->
 
 Admission waiting and its default deadline are defined by [common spec §5.8](../../32-stream-connector.en.md#58-admission-wait-and-automatic-retry).
+
+## 14. Payload Limits And Additional Contract Surfaces
+
+`MaxSendPayloadSize` is the maximum outbound payload size, applied after compression when sending a compressed payload. `MaxReceivePayloadSize` is the maximum inbound payload size. Both default to 64 KiB and values at or below zero are rejected with `ValidationFailed` when the connector factory creates the connector. Exceeding the limit is reported as `ValidationFailed` on send and `FrameTooLarge` on receive. Receive size is also checked after decompression.
+
+```csharp
+public int MaxSendPayloadSize { get; init; } = 64 * 1024;
+public int MaxReceivePayloadSize { get; init; } = 64 * 1024;
+```
+
+`ZlinkStreamAssert` provides assertions independent of connector state. `Ensure` throws `ArgumentException` when its message is blank and throws `InvalidOperationException` with that message when the condition is false. `ExpectFailureAsync` throws `InvalidOperationException` if the action succeeds and `ArgumentNullException` if `action` is null. It compares a supplied `errorKind` with the error code name using ordinal comparison; a mismatch throws `InvalidOperationException` with the original exception as its inner exception. An exception other than `ZlinkStreamException` is rethrown unchanged. `ExpectTimeoutAsync` throws `ArgumentNullException` if `action` is null and `InvalidOperationException` if it succeeds. It accepts only `RequestTimeout` or `ConnectTimeout` as success and propagates other exceptions.
+
+```csharp
+public static void Ensure(bool condition, string message);
+public static ValueTask<ZlinkStreamError> ExpectFailureAsync(
+    Func<CancellationToken, ValueTask> action,
+    string? errorKind = null);
+public static ValueTask ExpectTimeoutAsync(Func<CancellationToken, ValueTask> action);
+```
+
+`ZlinkStreamJsonExtensions` converts encoded payloads to and from JSON. `FromJson<T>` throws `InvalidOperationException` when the payload codec is not JSON and validates the document with `ZLinkFrameworkJsonDocument.ValidateDocument` before deserialization. `ToJson<T>` serializes with the configurable `ZlinkStreamJsonCodec` settings, which default to the framework JSON settings. Typed `Send<TPayload>` is an extension on a connector or Actor; it uses the configured `PayloadCodec` when present and JSON otherwise. The returned `ZlinkStreamTypedSendBuilder` can set the packet name, metadata, or `Compress()` before completing the one-way send with `Async`.
+
+```csharp
+T FromJson<T>(this ZlinkStreamEncodedPayload payload);
+ZlinkStreamEncodedPayload ToJson<T>(this T value);
+ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamConnector connector, TPayload payload);
+ZlinkStreamTypedSendBuilder Send<TPayload>(this IZlinkStreamActor actor, TPayload payload);
+ZlinkStreamTypedSendBuilder Metadata(ZlinkStreamMetadata metadata);
+ZlinkStreamTypedSendBuilder Compress();
+```
+
+```csharp
+await connector.Send("ready")
+    .PacketName("notice")
+    .Metadata("source", "worker")
+    .Async(cancellationToken);
+```
+
+If the packet name is omitted, the configured `NameResolver` derives it when the encoded payload has a `MessageType`. Otherwise, `PacketName` must be specified.

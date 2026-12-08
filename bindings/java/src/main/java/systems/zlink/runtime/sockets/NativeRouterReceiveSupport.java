@@ -141,20 +141,21 @@ final class NativeRouterReceiveSupport implements AutoCloseable {
     }
 
     private NativeRecord receive(RecvFlags flags, boolean nullOnNoData) {
+        MemorySegment handle = InternalAccess.socketHandle(socket);
         socket.runtime().socketCore().reserveNativeCall();
         try {
             RecvOutScratch scratch = RECV_OUT_SCRATCH.get();
             int rc = flags == RecvFlags.DONT_WAIT
                 ? Native.routerRecvNoWaitCritical(
-                    InternalAccess.socketHandle(socket),
+                    handle,
                     scratch.sourceNodeRidOut, scratch.replyTokenValueOut,
                     scratch.partsOut, scratch.partCountOut, flags.value())
-                : Native.routerRecv(InternalAccess.socketHandle(socket),
+                : Native.routerRecv(handle,
                     scratch.sourceNodeRidOut, scratch.replyTokenValueOut,
                     scratch.partsOut, scratch.partCountOut, flags.value());
             if (rc == RecvResult.OK.value()) {
                 long routeGeneration = Native.routerRecvRouteGeneration(
-                    InternalAccess.socketHandle(socket));
+                    handle);
                 Message[] parts =
                     InternalAccess.messageFromOwnedMessageVector(
                         scratch.partsOut.get(ValueLayout.ADDRESS, 0),

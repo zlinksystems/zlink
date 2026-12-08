@@ -48,6 +48,9 @@ int zlink::socket_base_t::begin_close_handoff ()
     // edge to both progress-owner forms: the async owner sleeps on the
     // progress CV, while a zero-I/O-thread caller owns the mailbox directly.
     notify_submit_progress ();
+    // A parked receive holds no admission either; its next attempt observes
+    // the accepted close and reports ESHUTDOWN.
+    receive_runtime ().publish_receive_progress ();
     // A zero-I/O-thread waiter can publish itself after the progress epoch
     // advances but before it starts the mailbox wait. Signal unconditionally
     // on this one-shot cold edge so that handoff cannot be lost in that gap.

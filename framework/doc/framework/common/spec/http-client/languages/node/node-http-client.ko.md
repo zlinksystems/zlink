@@ -64,6 +64,11 @@ undici의 낮은 수준 설정을 흡수한다. typed JSON 경로(`body(dto)`/`s
   mTLS→`connect.cert/key`.
 - **proxy**: `ProxyAgent` — 인증은 헤더가 아니라 `token`으로 전달되어 CONNECT
   tunnel에서 target에 노출되지 않는다.
+- **브라우저 빌드**: `package.json`의 `browser` 조건이 선택하는 `dist/browser/index.mjs`는 `fetch`로 전송한다.
+  브라우저가 인증서 파일과 proxy를 제어하지 못하므로 `build()`가 `ZLinkFrameworkException`(`ProtocolError`,
+  메시지 `Browser HTTP clients cannot configure certificate files or a transport proxy.`)을 던진다. 거부하는
+  옵션은 `trustCertificateFile`, `clientCertificateFile`(mTLS), `proxy`다
+  (`runtime/browser-runtime.ts:23,138`). `proxyBasicAuth`는 검사하지 않으며 브라우저 전송이 읽지 않는다.
 - **압축 해제**: `node:zlib`.
 - typed JSON 디코드에 prototype-pollution 방어(`__proto__`/`constructor`/
   `prototype` 제거) — Node 고유 보안 규칙.

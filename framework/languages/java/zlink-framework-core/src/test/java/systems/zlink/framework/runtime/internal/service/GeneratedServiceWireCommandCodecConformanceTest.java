@@ -16,7 +16,6 @@ import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -31,6 +30,44 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final ServiceWireCodec.DecoderContext CONTEXT =
             new ServiceWireCodec.DecoderContext(null, null, null, 0xffff_ffffL, 4_294_966_774L);
+
+    @Test
+    void canonicalWireRegressionsPreserveVersionPhasesAndBoundaryChecksum() throws Exception {
+        var golden = fixture("canonical-wire-regressions-v1.json");
+        var target = golden.path("A");
+        byte[] bytes = HexFormat.of().parseHex(target.path("hex").asText());
+        var decoded = (ServiceWireCodec.RelocationPrepareCommand)
+                ServiceWireCodec.decodeCommand(List.of(bytes), CONTEXT);
+        assertEquals(8L, decoded.applicationVersion().value());
+        assertArrayEquals(bytes, ServiceWireCodec.encodeCommand(decoded, CONTEXT));
+
+        var records = golden.path("B").path("records");
+        assertEquals(2, records.size());
+        for (int index = 0; index < records.size(); index++) {
+            byte[] payload = HexFormat.of().parseHex(records.get(index).path("payloadHex").asText());
+            var state = (ServiceWireCodec.AuthorityRelocationStateTrue)
+                    ServiceWireCodec.decodeAuthorityRelocationState(payload, CONTEXT);
+            assertEquals(
+                    index == 0 ? ServiceWireCodec.RelocationPhase.PREPARING
+                            : ServiceWireCodec.RelocationPhase.CAPTURED,
+                    state.phase());
+            assertEquals(golden.path("B").path("expected").path("relocationChecksumCrc32c").asLong(),
+                    Integer.toUnsignedLong(state.relocationChecksumCrc32c().value()));
+            assertArrayEquals(payload, ServiceWireCodec.encodeAuthorityRelocationState(state, CONTEXT));
+        }
+
+        var boundary = golden.path("H");
+        var input = new ByteArrayOutputStream();
+        for (var record : boundary.path("frozenRecordHex"))
+            input.writeBytes(HexFormat.of().parseHex(record.asText()));
+        byte[] frozen = input.toByteArray();
+        assertEquals(boundary.path("checksumInputHex").asText(), HexFormat.of().formatHex(frozen));
+        assertEquals(boundary.path("expected").path("boundaryRecordCount").asInt(),
+                boundary.path("frozenRecordHex").size());
+        var crc = new java.util.zip.CRC32C();
+        crc.update(frozen);
+        assertEquals(boundary.path("expected").path("boundaryChecksumCrc32c").asLong(), crc.getValue());
+    }
 
     @Test
     void statefulMessagesUseSharedSchemaBytes() throws Exception {

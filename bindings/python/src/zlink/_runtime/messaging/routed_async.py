@@ -84,6 +84,7 @@ class _CompletionEntry:
         "future",
         "admitted",
         "condition",
+        "_settled_event",
         "context",
         "_published",
         "_captured",
@@ -112,7 +113,8 @@ class _CompletionEntry:
             if kind == ZLINK_COMPLETION_SEND
             else loop.create_future() if loop is not None else None
         )
-        self.condition = threading.Condition() if condition is None else condition
+        self.condition = threading.RLock() if condition is None else condition
+        self._settled_event = threading.Event() if loop is None else None
         self._published = False
         self._captured = False
         self._settled = False
@@ -162,7 +164,8 @@ class _CompletionEntry:
             self._captured = True
             self._settled = True
             self._native_wait = False
-            self.condition.notify_all()
+            if self.loop is None:
+                self._settled_event.set()
             if self.future is not None and not self.future.done():
                 self.future.cancel()
             if self.admitted is not None and not self.admitted.done():
@@ -326,7 +329,8 @@ class _CompletionEntry:
         if not self._published or not self._captured or self._settled:
             return None
         self._settled = True
-        self.condition.notify_all()
+        if self.loop is None:
+            self._settled_event.set()
         return self._value, self._error, self._detached
 
     def _deliver(self, deliver):
@@ -400,9 +404,8 @@ class _CompletionEntry:
             raise
 
     def wait_request(self):
+        self._settled_event.wait()
         with self.condition:
-            while not self._settled:
-                self.condition.wait()
             if self._error is not None:
                 raise self._error
             value = self._value
@@ -433,7 +436,8 @@ class _CompletionEntry:
             self._captured = True
             self._detached = True
             self._settled = True
-            self.condition.notify_all()
+            if self.loop is None:
+                self._settled_event.set()
         for future in (self.admitted, self.future):
             if future is not None and not future.done():
                 future.cancel()
@@ -508,8 +512,8 @@ class _RequestEntry(_CompletionEntry):
 
     __slots__ = ("target", "payload", "timeout_ms")
 
-    def __init__(self, loop, timeout_ms, target=None, payload=None):
-        super().__init__(ZLINK_COMPLETION_REQUEST, loop)
+    def __init__(self, loop, timeout_ms, target=None, payload=None, *, condition=None):
+        super().__init__(ZLINK_COMPLETION_REQUEST, loop, condition=condition)
         self.target = None if target is None else bytes(target)
         self.timeout_ms = int(timeout_ms)
         self.payload = None if payload is None else _materialize_native_parts(payload)
@@ -563,7 +567,6 @@ class CompletionOwner:
     def __init__(self, socket):
         self._socket = socket
         self._lock = threading.RLock()
-        self._state_changed = threading.Condition(self._lock)
         self._drain_lock = threading.Lock()
         self._inline_drain_lock = threading.Lock()
         self._entries = {}
@@ -591,7 +594,6 @@ class CompletionOwner:
             completion_id = int(entry.completion_id)
             if self._entries_by_id.get(completion_id) is entry:
                 self._entries_by_id.pop(completion_id, None)
-            self._state_changed.notify_all()
 
     def _track_native_wait_locked(self, entry):
         completion_id = int(entry.completion_id)
@@ -631,8 +633,6 @@ class CompletionOwner:
                 )
             if entry.releasable:
                 self._unregister(entry)
-        with self._lock:
-            self._state_changed.notify_all()
 
     def transfer_to_public(self, poller_owner):
         with self._inline_drain_lock:
@@ -650,14 +650,12 @@ class CompletionOwner:
                 if self._public_owner is poller_owner:
                     return
                 self._public_owner = poller_owner
-                self._state_changed.notify_all()
 
     def release_public(self, poller_owner):
         with self._lock:
             if self._public_owner is not poller_owner:
                 return
             self._public_owner = None
-            self._state_changed.notify_all()
 
     def _require_public_owner_locked(self):
         if self._public_owner is None:
@@ -747,6 +745,10 @@ class CompletionOwner:
         if entry.releasable:
             self._unregister(entry)
 
+    def _discard_failed_request(self, entry):
+        entry.detach()
+        self._abandon(entry)
+
     def _dispatch_retry(self, entry):
         if entry.settled:
             return
@@ -802,8 +804,6 @@ class CompletionOwner:
             entry.capture(completion)
             if entry.releasable:
                 self._unregister(entry)
-        with self._lock:
-            self._state_changed.notify_all()
 
     def _drain(self, caller=None):
         processed = 0
@@ -836,12 +836,16 @@ class CompletionOwner:
 
     def _submit_parts(self, target, native_parts, flags, entry=None, timeout_ms=None):
         if _native_extension is not None:
-            if isinstance(target, RoutingId):
-                target = target.to_bytes()
-            return _native_extension.submit_storage(
-                self._socket._handle, target, native_parts, flags,
-                0 if entry is None else entry.context, timeout_ms,
-            )
+            try:
+                if isinstance(target, RoutingId):
+                    target = target.to_bytes()
+                return _native_extension.submit_storage(
+                    self._socket._handle, target, native_parts, flags,
+                    0 if entry is None else entry.context, timeout_ms,
+                )
+            finally:
+                # A submission error can retain this frame through its traceback.
+                del native_parts
         try:
             native_rid = None if target is None else _copy_routing_id(target)
         except BaseException:
@@ -1030,7 +1034,7 @@ class CompletionOwner:
                 loop,
                 target,
                 native_parts,
-                condition=self._state_changed,
+                condition=self._lock,
             )
             with self._lock:
                 if self._shutdown:
@@ -1077,14 +1081,26 @@ class CompletionOwner:
                     getattr(errno, "ESHUTDOWN", errno.ECANCELED),
                 )
             self._require_public_owner_locked()
-        entry = _RequestEntry(loop, timeout_ms, target, payload)
+        entry = _RequestEntry(
+            loop, timeout_ms, target, payload, condition=self._lock
+        )
         try:
             self._register(entry)
         except BaseException:
             entry._release_payload()
             raise
-        outcome = self._attempt_request(entry)
-        result = self._finish_initial_submit(entry, payload, outcome)
+        try:
+            outcome = self._attempt_request(entry)
+        except BaseException:
+            self._discard_failed_request(entry)
+            raise
+        try:
+            result = self._finish_initial_submit(entry, payload, outcome)
+        except SubmitError:
+            raise
+        except BaseException:
+            self._discard_failed_request(entry)
+            raise
         return result, entry.admitted, entry.future
 
     def submit_request_sync(self, target, payload, timeout_ms):
@@ -1150,11 +1166,9 @@ class CompletionOwner:
             self._closing_entries = entries
             self._entries.clear()
             self._entries_by_id.clear()
-            self._state_changed.notify_all()
+            self._early_writable.clear()
         for entry in entries:
             entry.shutdown()
-        with self._lock:
-            self._state_changed.notify_all()
 
     def finish_shutdown(self):
         """Release native user-context roots after the socket is discarded."""

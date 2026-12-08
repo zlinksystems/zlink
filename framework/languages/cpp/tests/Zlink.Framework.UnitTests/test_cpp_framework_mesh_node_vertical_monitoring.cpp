@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/mesh_node_vertical_cases.hpp"
+#include "../support/allocation_counter.hpp"
 #include <zlink.hpp>
 #include <atomic>
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -40,6 +41,9 @@
 #include "../support/mesh_node_vertical_location_store_fixture.hpp"
 #include "../support/mesh_node_vertical_transport_fixture.hpp"
 
+#include "../support/host_lifecycle_remote_create_spot.hpp"
+#include "../support/host_lifecycle_wait.hpp"
+
 using namespace framework_mesh_node_vertical_fixture;
 
 namespace zlink::framework::runtime
@@ -47,25 +51,70 @@ namespace zlink::framework::runtime
 // Reaches the two steps of one status query so a test can order two queries between them.
 struct route_mesh_runtime_service_test_access_t
 {
-    static mesh_node_snapshot_t query_projection (const route_mesh_runtime_service_t &runtime,
+    static route_mesh_snapshot_projection_t query_projection (const route_mesh_runtime_service_t &runtime,
                                                   const std::string &mesh_name)
     {
         return runtime.query_projection (mesh_name);
     }
 
+    template <typename Inspect>
+    static void inspect_projection (const route_mesh_runtime_service_t &runtime,
+                                    const std::string &mesh_name,
+                                    Inspect inspect)
+    {
+        inspect (runtime.query_projection (mesh_name).value ());
+    }
+
     static mesh_node_snapshot_t complete_query (const route_mesh_runtime_service_t &runtime,
                                                 const std::string &mesh_name,
-                                                mesh_node_snapshot_t projection)
+                                                route_mesh_snapshot_projection_t projection)
     {
         return runtime.complete_query (mesh_name, std::move (projection));
     }
 };
 } // namespace zlink::framework::runtime
 
+namespace zlink::framework::detail
+{
+struct spot_node_runtime_test_access_t
+{
+    static void filter (const spot_node_builder_state_t &state,
+                        std::vector<runtime::stateful::object_inventory_t> &inventory)
+    {
+        spot_node_runtime_t::filter_local_actor_inventory_on_lane (state, inventory);
+    }
+};
+} // namespace zlink::framework::detail
+
 using namespace std::chrono_literals;
 
 namespace
 {
+using monitoring_actor_t = zlink::framework::test::host_lifecycle::configuration_actor_t;
+
+class monitoring_spot_t final : public zlink::framework::spot_t<monitoring_actor_t>
+{
+  public:
+    explicit monitoring_spot_t (zlink::framework::spot_context_t context) :
+        _context (std::move (context))
+    {
+    }
+
+    zlink::framework::spot_context_t &context () noexcept override { return _context; }
+    const zlink::framework::spot_context_t &context () const noexcept override { return _context; }
+    void configure () override {}
+    zlink::framework::task_t<zlink::framework::spot_actor_join_result_t>
+    on_actor_join (std::string_view, const zlink::framework::message_t &) override
+    {
+        co_return zlink::framework::spot_actor_join_result_t::accept ();
+    }
+    zlink::framework::task_t<void> on_actor_joined (monitoring_actor_t &) override { co_return; }
+    zlink::framework::task_t<void> on_leave_actor (monitoring_actor_t &) override { co_return; }
+
+  private:
+    zlink::framework::spot_context_t _context;
+};
+
 template <typename T>
 concept exposes_descriptor_revision = requires (const T &value) { value.descriptor_revision; };
 
@@ -135,6 +184,399 @@ void verify_observation_starts_with_weight_changed_before_subscription ()
     observation->close ();
     runtime.stop ();
     node->stop ();
+}
+
+void verify_unchanged_snapshot_allocations ()
+{
+    namespace fw = zlink::framework;
+    namespace mesh = fw::runtime::mesh;
+    using access = fw::runtime::route_mesh_runtime_service_test_access_t;
+    using fw::tests::measure_allocations;
+    constexpr std::size_t queries = 32;
+    // The unchanged projection uses 144 B per query in the common cases. Leave
+    // room for channel scratch storage and allocator metadata at 64 channels.
+    constexpr std::size_t allocation_limit = 1024;
+    // Peer and location count changes should not add per-peer allocations.
+    // 128 B accommodates fixed measurement and allocator metadata variance.
+    constexpr std::size_t growth_limit = 128;
+    const std::string mesh_name = "vertical-mesh";
+
+    const auto measure = [&] (int peer_count, int channel_count,
+                              std::optional<int> location_only_count = std::nullopt) {
+        auto registration = make_node ("tcp://127.0.0.1:0", "allocation-local");
+        registration->channels.clear ();
+        for (int i = 0; i < channel_count; ++i)
+            registration->channels.emplace (
+              "allocation-channel-" + std::to_string (i),
+              fw::detail::mesh_channel_registration_t{100, {}, true, true});
+        auto node = std::make_shared<fw::detail::mesh_node_runtime_t> (registration);
+        node->start ().result ().value ();
+        monitoring_mesh_store_t store;
+        fw::runtime::route_mesh_runtime_service_t runtime (
+          {node}, nullptr, location_only_count ? &store : nullptr);
+        auto &topology = node->native_node ().transport ().topology ();
+        auto peer = topology.local_descriptor ();
+        std::vector<fw::mesh_node_descriptor_t> locations;
+        for (int i = 0; i < peer_count; ++i) {
+            peer.node_routing_id = zlink::routing_id_t::from (
+              "allocation-peer-" + std::to_string (i)).to_bytes ();
+            peer.advertised_endpoint = "tcp://127.0.0.1:" + std::to_string (10000 + i);
+            assert (topology.admit (peer, peer.node_routing_id)
+                    == mesh::peer_admission_result_t::admitted);
+            if (location_only_count) {
+                fw::mesh_node_descriptor_t location;
+                location.mesh_name = mesh_name;
+                location.rid = zlink::routing_id_t::from (peer.node_routing_id);
+                location.lifecycle_generation = peer.lifecycle_generation;
+                location.state = fw::framework_runtime_state_t::serving;
+                location.object_role = fw::object_role_t::server;
+                for (const auto &channel : peer.channels)
+                    location.channel_weights.emplace (channel.name, channel.weight);
+                if (!location.channel_weights.empty ())
+                    location.channel_weights.begin ()->second = 0;
+                locations.push_back (std::move (location));
+            }
+        }
+        if (location_only_count) {
+            for (int i = 0; i < *location_only_count; ++i) {
+                auto location = locations.front ();
+                location.rid = zlink::routing_id_t::from ("location-only-" + std::to_string (i));
+                locations.push_back (std::move (location));
+            }
+            store.set_remotes (std::move (locations));
+            runtime.start ();
+        }
+        const auto query = [&] {
+            access::inspect_projection (runtime, mesh_name, [&] (const auto &value) {
+                assert (value.peers.size ()
+                        == static_cast<std::size_t> (peer_count + location_only_count.value_or (0)));
+                assert (value.ready_peer_count == static_cast<std::uint32_t> (peer_count));
+                assert (value.channels.size () == static_cast<std::size_t> (channel_count));
+                if (location_only_count) {
+                    for (std::size_t i = 0; i < value.channels.size (); ++i) {
+                        assert (value.channels[i].ready_target_count
+                                == static_cast<unsigned> (i == 0 ? 1 : peer_count + 1));
+                    }
+                }
+            });
+        };
+        const auto cold = location_only_count ? 0 : measure_allocations (query).bytes;
+        const auto published = runtime.snapshot (mesh_name);
+        query ();
+        const auto projection = measure_allocations ([&] {
+            for (std::size_t i = 0; i < queries; ++i)
+                query ();
+        }).bytes / queries;
+        // The query boundary also reads the existing local activation inventory.
+        // Measure that owner separately so the absolute cap covers mesh projection,
+        // while the growth assertions below still use the full query boundary.
+        const auto activation_inventory = measure_allocations ([&] {
+            for (std::size_t i = 0; i < queries; ++i) {
+                assert (node->active_actor_count () == 0);
+                assert (node->active_spot_count () == 0);
+            }
+        }).bytes / queries;
+        const auto public_query = measure_allocations ([&] {
+            for (std::size_t i = 0; i < queries; ++i) {
+                const auto value = runtime.snapshot (mesh_name);
+                assert (value.sequence == published.sequence);
+                assert (value.observed_at == published.observed_at);
+            }
+        }).bytes / queries;
+        assert (projection >= activation_inventory);
+        const auto projection_bytes = projection - activation_inventory;
+        if (location_only_count)
+            std::fprintf (stderr, "%d location-only peers, %d location descriptors\n",
+                          *location_only_count, peer_count + *location_only_count);
+        std::fprintf (stderr,
+                      "%d peers, %d channels: query_projection=%zu activation_inventory=%zu "
+                      "projection=%zu public=%zu B/call\n",
+                      peer_count, channel_count, projection, activation_inventory,
+                      projection_bytes, public_query);
+        if (!location_only_count)
+            std::fprintf (stderr, "First projection before publication=%zu B/call\n", cold);
+        runtime.stop ();
+        node->stop ();
+        return std::pair{projection, projection_bytes};
+    };
+
+    const auto [small, small_projection] = measure (4, 0);
+    const auto [small_with_channels, small_channels_projection] = measure (4, 4);
+    const auto [large, large_projection] = measure (64, 0);
+    const auto [large_with_channels, large_channels_projection] = measure (64, 4);
+    const auto [seventeen_channels, seventeen_channels_projection] = measure (4, 17);
+    const auto [sixty_four_channels, sixty_four_channels_projection] = measure (4, 64);
+    assert (large <= small + growth_limit);
+    assert (large_with_channels <= small_with_channels + growth_limit);
+    assert (large_with_channels <= large + growth_limit);
+    assert (std::max ({small_projection, small_channels_projection, large_projection,
+                      large_channels_projection, seventeen_channels_projection,
+                      sixty_four_channels_projection}) <= allocation_limit);
+
+    const auto [small_with_locations, small_location_projection] = measure (4, 4, 64);
+    const auto [large_with_locations, large_location_projection] = measure (64, 4, 64);
+    assert (large_with_locations <= small_with_locations + growth_limit);
+    assert (large_location_projection <= small_location_projection + growth_limit);
+    assert (std::max (small_location_projection, large_location_projection) <= allocation_limit);
+}
+
+void verify_snapshot_location_order ()
+{
+    namespace fw = zlink::framework;
+    namespace mesh = fw::runtime::mesh;
+    using state = fw::framework_runtime_state_t;
+    using peer_state = fw::peer_state_t;
+    using reason = fw::topology_reason_t;
+    constexpr auto mesh_name = "vertical-mesh";
+    auto registration = make_node ("tcp://127.0.0.1:0", "location-local");
+    registration->object_role = fw::object_role_t::client;
+    registration->channels.clear ();
+    auto node = std::make_shared<fw::detail::mesh_node_runtime_t> (registration);
+    node->start ().result ().value ();
+    auto &topology = node->native_node ().transport ().topology ();
+    auto peer = topology.local_descriptor ();
+    peer.node_routing_id = zlink::routing_id_t::from ("location-admitted").to_bytes ();
+    peer.advertised_endpoint = "tcp://127.0.0.1:12345";
+    peer.object_role = mesh::service_object_role_t::server;
+    assert (topology.admit (peer, peer.node_routing_id) == mesh::peer_admission_result_t::admitted);
+
+    const auto location = [&] (const char *rid, state lifecycle,
+                               fw::object_role_t role = fw::object_role_t::server) {
+        fw::mesh_node_descriptor_t entry;
+        entry.mesh_name = mesh_name;
+        entry.rid = zlink::routing_id_t::from (rid);
+        entry.lifecycle_generation = peer.lifecycle_generation;
+        entry.state = lifecycle;
+        entry.object_role = role;
+        return entry;
+    };
+    auto draining = location ("m-draining-first", state::draining);
+    const auto disconnected = location ("a-serving-first", state::serving);
+    const auto stopped_first = location ("z-stopped-first", state::stopped);
+    const auto serving_after_stopped = location ("z-stopped-first", state::serving);
+    const auto optional = location ("b-optional", state::serving, fw::object_role_t::client);
+    const auto admitted = location ("location-admitted", state::serving);
+    const auto local = location ("location-local", state::serving, fw::object_role_t::client);
+    const auto local_duplicate = location ("location-local", state::draining);
+    const auto local_relocated = location ("location-local", state::relocated);
+
+    monitoring_mesh_store_t store;
+    const auto publish_locations = [&] {
+        store.set_remotes ({
+          stopped_first, draining, disconnected, serving_after_stopped, local, optional,
+          location ("m-draining-first", state::serving),
+          location ("a-serving-first", state::draining),
+          location ("b-optional", state::serving), admitted,
+          location ("location-admitted", state::stopped), location ("hidden", state::relocated),
+          local_duplicate, local_relocated,
+        });
+    };
+    publish_locations ();
+    fw::runtime::route_mesh_runtime_service_t runtime ({node}, nullptr, &store);
+    runtime.start ();
+
+    const auto check = [&] (const fw::mesh_node_snapshot_t &snapshot, bool first_is_draining) {
+        assert (std::ranges::none_of (snapshot.peers, [&] (const auto &peer) {
+            return peer.node_rid == local.rid;
+        }));
+        assert (snapshot.state == fw::topology_state_t::degraded);
+        assert (snapshot.ready_peer_count == 1 && snapshot.channels.empty ());
+        const std::vector<fw::mesh_peer_snapshot_t> expected{
+          {admitted.rid, peer_state::ready, std::nullopt},
+          {draining.rid, first_is_draining ? peer_state::draining : peer_state::not_connected,
+           first_is_draining ? reason::draining : reason::no_ready_peer},
+          {disconnected.rid, peer_state::not_connected, reason::no_ready_peer},
+          {serving_after_stopped.rid, peer_state::not_connected, reason::no_ready_peer},
+          {optional.rid, peer_state::not_required, std::nullopt},
+        };
+        assert (snapshot.peers.size () == expected.size ());
+        for (std::size_t i = 0; i < expected.size (); ++i) {
+            assert (snapshot.peers[i].node_rid == expected[i].node_rid);
+            assert (snapshot.peers[i].state == expected[i].state);
+            assert (snapshot.peers[i].unavailable_reason == expected[i].unavailable_reason);
+        }
+    };
+    const auto first = runtime.snapshot (mesh_name);
+    check (first, true);
+    assert (first.sequence == 1);
+    const auto unchanged = runtime.snapshot (mesh_name);
+    assert (unchanged.sequence == first.sequence && unchanged.observed_at == first.observed_at);
+
+    draining.state = state::serving;
+    publish_locations ();
+    fw::mesh_node_snapshot_t changed;
+    assert (fw::test::host_lifecycle::wait_until (
+      [&] {
+          changed = runtime.snapshot (mesh_name);
+          return changed.sequence != first.sequence;
+      }, 2s));
+    check (changed, false);
+    assert (changed.sequence == first.sequence + 1);
+    const auto repeated = runtime.snapshot (mesh_name);
+    assert (repeated.sequence == changed.sequence && repeated.observed_at == changed.observed_at);
+    std::fprintf (stderr,
+                  "Location snapshot order, first visible duplicate, and local RID exclusion passed "
+                  "(Sequence %llu -> %llu)\n",
+                  static_cast<unsigned long long> (first.sequence),
+                  static_cast<unsigned long long> (changed.sequence));
+    runtime.stop ();
+    node->stop ();
+}
+
+void verify_snapshot_peer_changes ()
+{
+    namespace fw = zlink::framework;
+    namespace mesh = fw::runtime::mesh;
+    constexpr auto mesh_name = "vertical-mesh";
+    auto registration = make_node ("tcp://127.0.0.1:0", "projection-local");
+    registration->channels.at ("work").weight = 0;
+    auto node = std::make_shared<fw::detail::mesh_node_runtime_t> (registration);
+    node->start ().result ().value ();
+    auto host_state = fw::framework_runtime_state_t::serving;
+    // Drive publication with queries so both edits in the replacement are read together.
+    fw::runtime::route_mesh_runtime_service_t runtime (
+      {node}, nullptr, nullptr, nullptr, [&] { return host_state; });
+    auto &topology = node->native_node ().transport ().topology ();
+    auto peer = topology.local_descriptor ();
+    peer.node_routing_id = zlink::routing_id_t::from ("projection-original").to_bytes ();
+    peer.advertised_endpoint = "tcp://127.0.0.1:12345";
+    peer.channels.front ().weight = 100;
+    const std::vector<std::uint8_t> connection{1};
+    assert (topology.admit (peer, connection) == mesh::peer_admission_result_t::admitted);
+    const auto first = runtime.snapshot (mesh_name);
+    assert (first.peers.size () == 1 && first.ready_peer_count == 1);
+    assert (first.peers.front ().node_rid == zlink::routing_id_t::from (peer.node_routing_id));
+    assert (first.channels.size () == 1 && first.channels.front ().is_ready);
+    assert (first.channels.front ().ready_target_count == 1);
+
+    assert (topology.disconnect (peer.node_routing_id, connection));
+    const auto replacement_rid = zlink::routing_id_t::from ("projection-replacement");
+    peer.node_routing_id = replacement_rid.to_bytes ();
+    assert (topology.admit (peer, connection) == mesh::peer_admission_result_t::admitted);
+    const auto replacement = runtime.snapshot (mesh_name);
+    assert (replacement.sequence == first.sequence + 1);
+    assert (replacement.peers.size () == 1 && replacement.ready_peer_count == 1);
+    assert (replacement.peers.front ().node_rid == replacement_rid);
+    assert (replacement.peers.front ().state == first.peers.front ().state);
+    assert (replacement.channels.front ().ready_target_count == 1);
+    std::fprintf (stderr, "Same-count peer RID replacement passed\n");
+
+    const auto set_weight = [&] (int weight) {
+        ++peer.descriptor_revision;
+        peer.channels.front ().weight = weight;
+        assert (topology.admit (peer, connection, std::chrono::steady_clock::now (),
+                                fw::runtime::protocol::command::update)
+                == mesh::peer_admission_result_t::admitted);
+        return runtime.snapshot (mesh_name);
+    };
+    const auto zero = set_weight (0);
+    assert (zero.sequence == replacement.sequence + 1);
+    assert (zero.peers.front ().node_rid == replacement_rid && zero.ready_peer_count == 1);
+    assert (!zero.channels.front ().is_ready && zero.channels.front ().ready_target_count == 0);
+    const auto positive = set_weight (1);
+    assert (positive.sequence == zero.sequence + 1);
+    assert (positive.peers.front ().node_rid == replacement_rid && positive.ready_peer_count == 1);
+    assert (positive.channels.front ().is_ready && positive.channels.front ().ready_target_count == 1);
+    const auto same = set_weight (2);
+    assert (same.sequence == positive.sequence && same.observed_at == positive.observed_at);
+    std::fprintf (stderr, "Remote channel weight boundaries and equivalent positive weight passed\n");
+
+    host_state = fw::framework_runtime_state_t::stopped;
+    const auto terminal = runtime.snapshot (mesh_name);
+    assert (terminal.state == fw::topology_state_t::stopped);
+    assert (terminal.sequence == positive.sequence + 1);
+    host_state = fw::framework_runtime_state_t::serving;
+    assert (topology.disconnect (peer.node_routing_id, connection));
+    const auto after_terminal = runtime.snapshot (mesh_name);
+    assert (after_terminal.state == terminal.state && after_terminal.sequence == terminal.sequence);
+    assert (after_terminal.observed_at == terminal.observed_at);
+    assert (after_terminal.peers.size () == 1
+            && after_terminal.peers.front ().node_rid == replacement_rid);
+    std::fprintf (stderr, "Terminal publication remains fixed after host and membership changes\n");
+    runtime.stop ();
+    node->stop ();
+}
+
+void verify_snapshot_activation_counts ()
+{
+    namespace fw = zlink::framework;
+    using namespace fw::test::host_lifecycle;
+    const std::string mesh_name = "projection-activation";
+    auto app = fw::app_t::create ();
+    app.add_zlink_framework ([&] (fw::zlink_framework_options_t &options) {
+        // Match the in-memory host fixtures' lease and publication cadence.
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().polling_interval = 10ms;
+        options.configure_locations ().owner_lease_fencing_margin = 1ms;
+        options.add_location_store (std::make_shared<fw::runtime::in_memory_location_store_t> ());
+        options.add_relocation_store (
+          std::make_shared<fw::runtime::in_memory_relocation_store_t> ());
+        auto mesh = options.add_route_mesh (mesh_name);
+        mesh.set_object_role (fw::object_role_t::server)
+          .set_routing_id (zlink::routing_id_t::from ("projection-activation-local"))
+          .listen ("tcp://127.0.0.1:0")
+          .add_entry_spot<remote_create_entry_spot_t> ([] (fw::entry_spot_context_t context) {
+              return std::make_shared<remote_create_entry_spot_t> (std::move (context));
+          })
+          .add_actor_factory<configuration_actor_t, configuration_actor_factory_t> (
+            "projection-actor", std::make_shared<configuration_actor_factory_t> (),
+            [] (auto &factory) { factory.disable_relocation (); })
+          .add_spot_factory<monitoring_spot_t> (
+            "projection-room",
+            [] (fw::spot_context_t context) {
+                return std::make_shared<monitoring_spot_t> (std::move (context));
+            },
+            [] (auto &factory) { factory.disable_relocation (); });
+        mesh.channel ("work").server ();
+    });
+    auto running = std::async (std::launch::async, [&] { return app.run (0, nullptr); });
+    const bool ready = wait_until ([&] { return app.is_ready (); }, 5s);
+    if (!ready) {
+        auto provider = app.advanced ().services ().build_provider ();
+        auto &query = provider.get_required<fw::location_runtime_query_t> ();
+        const auto status = query.get_status ().result ().value ();
+        std::cerr << "Activation fixture host state " << static_cast<int> (app.runtime_state ())
+                  << ", Store health " << status.store_healthy << ", error "
+                  << status.last_error.value_or ("") << '\n';
+    }
+    assert (ready);
+    auto services = app.advanced ().services ().build_provider ();
+    auto &runtime = services.get_required<fw::route_mesh_runtime_t> ();
+    const auto initial = runtime.snapshot (mesh_name);
+    assert (initial.peers.empty () && initial.channels.size () == 1);
+    assert (initial.channels.front ().is_ready && initial.channels.front ().ready_target_count == 1);
+    assert (initial.placement.active_actor_count == 0 && initial.placement.active_spot_count == 0);
+
+    const auto actor = services.get_required<fw::actor_manager_t> ()
+                         .get_or_create (fw::actor_id_t ("projection-actor-id"), "projection-actor")
+                         .async ()
+                         .result ()
+                         .value ();
+    assert (std::holds_alternative<fw::actor_create_created_t> (actor));
+    const auto with_actor = runtime.snapshot (mesh_name);
+    assert (with_actor.sequence > initial.sequence);
+    assert (with_actor.placement.active_actor_count == 1);
+    assert (with_actor.placement.active_spot_count == 0);
+
+    const auto spot = services.get_required<fw::spot_manager_t> ()
+                        .get_or_create (fw::spot_id_t ("projection-spot-id"), "projection-room")
+                        .async ()
+                        .result ()
+                        .value ();
+    assert (spot.state == fw::spot_create_state_t::created);
+    const auto with_spot = runtime.snapshot (mesh_name);
+    assert (with_spot.sequence > with_actor.sequence);
+    assert (with_spot.placement.active_actor_count == 1);
+    assert (with_spot.placement.active_spot_count == 1);
+    for (const auto *value : {&with_actor, &with_spot}) {
+        assert (value->peers.empty () && value->channels.size () == 1);
+        assert (value->channels.front ().channel_name == initial.channels.front ().channel_name);
+        assert (value->channels.front ().is_ready && value->channels.front ().ready_target_count == 1);
+    }
+
+    app.stop ();
+    assert (running.get () == 0);
+    std::fprintf (stderr, "Active Actor and Spot counts published with unchanged topology\n");
 }
 
 void verify_public_runtime_surface ()
@@ -224,9 +666,10 @@ void verify_public_runtime_surface ()
         const auto base = runtime->snapshot ("vertical-mesh");
         auto older = access::query_projection (*runtime, "vertical-mesh");
         auto newer = access::query_projection (*runtime, "vertical-mesh");
-        assert (older.sequence == base.sequence);
-        assert (newer.sequence == base.sequence);
-        older.ready_peer_count = base.ready_peer_count + 1;
+        assert (older.value ().sequence == base.sequence);
+        assert (newer.value ().sequence == base.sequence);
+        older.changed = older.value ();
+        older.changed->ready_peer_count = base.ready_peer_count + 1;
         const auto older_published =
           access::complete_query (*runtime, "vertical-mesh", std::move (older));
         assert (older_published.ready_peer_count == base.ready_peer_count + 1);
@@ -608,3 +1051,56 @@ void verify_slow_observer_does_not_block_stop ()
     node->stop ();
 }
 } // namespace framework_mesh_node_vertical_tests
+
+namespace framework_mesh_node_vertical_tests
+{
+void verify_active_actor_inventory_filter ()
+{
+    namespace fw = zlink::framework;
+    namespace stateful = fw::runtime::stateful;
+    auto registration = make_node ("tcp://127.0.0.1:0", "active-actor-filter");
+    auto node = std::make_shared<fw::detail::mesh_node_runtime_t> (registration);
+    node->start ().result ().value ();
+    auto state = registration->spot_state;
+    state->lane.run ([state] {
+        const auto local_rid = fw::detail::effective_spot_node_rid (state->snapshot);
+        const auto actor = [&] (std::string id, std::string node_id,
+                                stateful::object_state_t status) {
+            return stateful::object_inventory_t{
+              .owner = {.kind = stateful::object_kind_t::actor,
+                        .key = std::move (id),
+                        .node_id = std::move (node_id)},
+              .stable_type = "vertical.actor", .state = status};
+        };
+        state->actor_instances.emplace ("vertical.actor:ready", std::make_shared<int> (1));
+        state->actor_instances.emplace ("vertical.actor:moving", std::make_shared<int> (1));
+        state->actor_instances.emplace ("vertical.actor:other-node", std::make_shared<int> (1));
+        state->actor_instances.emplace ("vertical.actor:creating", std::make_shared<int> (1));
+        state->actor_instances.emplace ("vertical.actor:recovering", std::make_shared<int> (1));
+        state->actor_instances.emplace ("vertical.actor:null-instance", std::shared_ptr<void>{});
+        std::vector<stateful::object_inventory_t> inventory;
+        inventory.push_back (actor ("ready", local_rid, stateful::object_state_t::ready));
+        inventory.push_back (actor ("moving", local_rid, stateful::object_state_t::moving));
+        inventory.push_back (actor ("other-node", "different-rid", stateful::object_state_t::ready));
+        inventory.push_back (actor ("creating", local_rid, stateful::object_state_t::creating));
+        inventory.push_back (actor ("recovering", local_rid, stateful::object_state_t::recovering));
+        inventory.push_back (actor ("missing", local_rid, stateful::object_state_t::ready));
+        inventory.push_back (actor ("null-instance", local_rid, stateful::object_state_t::ready));
+        fw::detail::spot_node_runtime_test_access_t::filter (*state, inventory);
+        assert (inventory.size () == 2);
+        assert (inventory[0].owner.key == "ready");
+        assert (inventory[1].owner.key == "moving");
+    }).get ();
+    assert (node->active_actor_count () == 0);
+    const auto created =
+      node->create_application_actor ("vertical.actor", "transition", std::nullopt, 5s);
+    assert (created);
+    state->lane.run ([state] {
+        state->actor_instances.emplace ("vertical.actor:transition", std::make_shared<int> (1));
+    }).get ();
+    assert (node->active_actor_count () == 1);
+    state->lane.run ([state] { state->actor_instances.erase ("vertical.actor:transition"); }).get ();
+    assert (node->active_actor_count () == 0);
+    node->stop ();
+}
+}

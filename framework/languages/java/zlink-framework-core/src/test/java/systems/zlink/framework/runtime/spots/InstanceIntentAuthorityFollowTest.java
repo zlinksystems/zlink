@@ -23,6 +23,7 @@ import systems.zlink.framework.runtime.internal.spots.SpotTerminalProbe;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.messaging.*;
 import systems.zlink.framework.spots.*;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.*;
 import java.nio.file.*;
@@ -33,14 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 final class InstanceIntentAuthorityFollowTest {
     static JsonNode fixture() throws Exception {
-        Path root = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (root != null) {
-            Path candidate = root.resolve("framework/runtime/conformance/spot-close-v1.json");
-            if (Files.isRegularFile(candidate))
-                return new ObjectMapper().readTree(Files.readString(candidate));
-            root = root.getParent();
-        }
-        throw new IllegalStateException("spot-close-v1.json");
+        return new ObjectMapper()
+                .readTree(Files.readString(ZLinkWireFiles.conformance("spot-close-v1.json")));
     }
 
     @TestFactory
