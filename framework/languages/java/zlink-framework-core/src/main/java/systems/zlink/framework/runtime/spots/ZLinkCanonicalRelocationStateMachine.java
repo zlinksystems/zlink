@@ -72,6 +72,7 @@ import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import java.util.zip.CRC32C;
 
 /** Owns the exact prepare/ready/state/data/cutover relocation attempt state. */
 final class ZLinkCanonicalRelocationStateMachine
@@ -3008,6 +3009,10 @@ final class ZLinkCanonicalRelocationStateMachine
         }
     }
 
+    static void appendBoundaryFrozenRecord(CRC32C checksum, byte[] frozenRecord) {
+        checksum.update(frozenRecord, 0, frozenRecord.length);
+    }
+
     /**
      * Source-side pre-boundary relay batch: the retransmission copy plus the running record count
      * and CRC-32C the cutover carries (spec 28 §4.4).
@@ -3015,7 +3020,7 @@ final class ZLinkCanonicalRelocationStateMachine
     private static final class RelayBatch {
         private final ZLinkStateLane stateLane = new ZLinkStateLane();
         private final List<byte[]> encodedFrames = new ArrayList<>();
-        private final java.util.zip.CRC32C checksum = new java.util.zip.CRC32C();
+        private final CRC32C checksum = new CRC32C();
         private long recordCount;
         private OptionalLong submittedRoute = OptionalLong.empty();
 
@@ -3054,7 +3059,7 @@ final class ZLinkCanonicalRelocationStateMachine
             inStateLane(
                     () -> {
                         captureFirstRoute(route);
-                        checksum.update(frozenRecord, 0, frozenRecord.length);
+                        appendBoundaryFrozenRecord(checksum, frozenRecord);
                         recordCount++;
                         encodedFrames.add(encodedFrame.clone());
                         return null;
@@ -3102,9 +3107,9 @@ final class ZLinkCanonicalRelocationStateMachine
                                 List.copyOf(
                                         records.subList(
                                                 records.size() - (int) count, records.size()));
-                        java.util.zip.CRC32C checksum = new java.util.zip.CRC32C();
+                        CRC32C checksum = new CRC32C();
                         for (byte[] record : batch) {
-                            checksum.update(record, 0, record.length);
+                            appendBoundaryFrozenRecord(checksum, record);
                         }
                         return checksum.getValue() == checksumCrc32c
                                 ? Optional.of(batch)
