@@ -104,16 +104,40 @@ void check_batch_receive_timeout ()
         return receiver.recv (received, flags);
     };
 
-    sender.send ().message (zlink::message_t::from ("first")).submit ();
-    receive_batch_message (message, receive, true, poller, 0ms);
-    require (message.parts ().size () == 1 && message.parts ().front ().to_string () == "first",
-             "missing first batch part");
-    message.close ();
+    constexpr auto finish_timeout = 20ms;
+    bool received_first = false;
+    auto active_started = std::chrono::steady_clock::time_point{};
+    measurement_t measurement (64);
     try {
-        receive_batch_message (message, receive, false, poller, 0ms);
+        measurement.run ("PAIR", "inproc", "current", [&] {
+            auto payload = measurement.make_payload ();
+            metric::header_t header{};
+            require (metric::decode_header (payload.data (), payload.size (), &header),
+                     "failed to decode test payload");
+            if (header.phase != metric::phase_active) {
+                std::this_thread::sleep_for (1ms);
+                return;
+            }
+
+            active_started = std::chrono::steady_clock::now ();
+            sender.send ().message (zlink::message_t::from ("first")).submit ();
+            receive_batch_message (message, receive, measurement, poller, finish_timeout);
+            require (message.parts ().size () == 1
+                       && message.parts ().front ().to_string () == "first",
+                     "missing first batch part");
+            received_first = true;
+            message.close ();
+            receive_batch_message (message, receive, measurement, poller, finish_timeout);
+        });
     }
     catch (const zlink::recv_error_t &error) {
         require (error.result () == zlink::recv_result_t::no_data, "unexpected receive error");
+        require (received_first, "first receive failed before the missing remainder");
+        const auto elapsed = std::chrono::steady_clock::now () - active_started;
+        require (elapsed >= 950ms + finish_timeout, "RCVTIMEO expired before batch finish");
+        std::cout << "active receive with missing remainder failed after "
+                  << std::chrono::duration_cast<std::chrono::milliseconds> (elapsed).count ()
+                  << " ms\n";
         return;
     }
     throw std::runtime_error ("expected batch receive timeout");

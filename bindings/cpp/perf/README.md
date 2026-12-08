@@ -55,14 +55,17 @@ backpressure fails the case immediately.
 - `--batch N` / `PERF_SINGLE_BATCH` overrides the batch size. See
   [the single test policy §1.1.3](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창)
   for warmup, batch defaults, and supported REQREP payload sizes.
-- `PERF_SINGLE_RCVTIMEO_MS` bounds waits for remaining receives in a batch.
+- `PERF_SINGLE_RCVTIMEO_MS` bounds the batch finish after the active deadline,
+  including pending REQREP receives and completions.
   PUBSUB may override it with `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`.
   The runner bounds each case with `PERF_SINGLE_TIMEOUT_SECONDS`.
+  Requests use the Core default timeout of 5,000 ms.
   Transport cooldown follows [the single test policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout).
 - `--hwm` defaults to 0. `--hwm`, `--send-hwm`, `--recv-hwm`, `--buf`,
   `--sndbuf` and `--rcvbuf` are debug options gated by
-  `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1`. The report records applied
-  HWM values and the batch size for each socket.
+  `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1`. The shared report records
+  applied HWM values and the batch size for each socket. Use `--output PATH`
+  to save a second copy.
 - The measurement uses two application parts (payload with a 29-byte metric
   header and an empty tail). `--part-count 1` selects the single-part diagnostic.
 - The default `PERF_IO_THREADS` is 1. An explicit value or `--io-threads` is a

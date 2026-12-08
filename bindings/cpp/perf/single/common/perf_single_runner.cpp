@@ -1,7 +1,4 @@
-#include "perf_single_runner.hpp"
-#include "perf_single_metric_header.hpp"
-
-#include <zlink.hpp>
+#include "perf_single_common.hpp"
 
 #include <charconv>
 #include <iostream>
@@ -13,6 +10,10 @@ namespace perf::single
 
 int run_standard_bench_main (int argc, char **argv, const char *pattern, run_fn_t run)
 {
+    if (argc == 2 && std::string_view (argv[1]) == "--warmup-ms") {
+        std::cout << SINGLE_WARMUP_MS.count () << '\n';
+        return 0;
+    }
     if (argc != 4) {
         std::cerr << "usage: <lib_name> <transport> <size>\n";
         return 1;

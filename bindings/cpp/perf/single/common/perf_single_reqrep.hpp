@@ -20,6 +20,7 @@ bool run_reqrep (measurement_t &measurement, const char *pattern, const std::str
     std::vector<reply_result_t> replies;
     replies.reserve (measurement.batch_size);
     zlink::received_t request;
+    const auto timeout = batch_receive_timeout ();
     auto receive = [&replier] (zlink::received_t &message, zlink::recv_flags_t flags) {
         return replier.recv (message, flags);
     };
@@ -37,7 +38,7 @@ bool run_reqrep (measurement_t &measurement, const char *pattern, const std::str
         }
 
         for (size_t i = 0; i < measurement.batch_size; ++i) {
-            receive_batch_message (request, receive, i == 0, incoming, -1ms);
+            receive_batch_message (request, receive, measurement, incoming, timeout);
             require (request.reply_token ().has_value (), "REQREP message has no reply token");
 
             auto &parts = request.parts ();
@@ -54,8 +55,8 @@ bool run_reqrep (measurement_t &measurement, const char *pattern, const std::str
         for (auto &result : replies) {
             auto reply = std::move (result).operator co_await ();
             while (!reply.await_ready ()) {
-                zlink::poll_event_t event;
-                (void) completions.wait (&event, 1, -1ms);
+                if (!measurement.wait_for_batch_input (completions, timeout))
+                    throw std::runtime_error ("reply completion timed out during batch finish");
             }
             auto parts = reply.await_resume ();
             measurement.record (parts, metric::now_ns ());

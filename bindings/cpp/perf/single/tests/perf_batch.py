@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 
-def check_case(binary, pattern, size, batch, override, roles):
+def check_case(binary, pattern, size, batch, override):
     env = {
         key: value
         for key, value in os.environ.items()
@@ -39,17 +39,15 @@ def check_case(binary, pattern, size, batch, override, roles):
     assert metrics["throughput"] > 0
     assert abs(metrics["bandwidth"] - metrics["throughput"] * size / 1_000_000) <= 0.0005
     assert set(run.stderr.splitlines()) == {
-        f"SOCKET_OPTIONS,{role},0,0,{batch}" for role in roles
+        f"SOCKET_OPTIONS,{role},0,0,{batch}" for role in ("sender", "receiver")
     }
 
 
-one_way_roles = ("sender", "receiver")
-check_case(sys.argv[1], "PAIR", 65536, 64, False, one_way_roles)
-check_case(sys.argv[1], "PAIR", 64, 1025, True, one_way_roles)
-reqrep_roles = ("requester", "replier")
+check_case(sys.argv[1], "PAIR", 65536, 64, False)
+check_case(sys.argv[1], "PAIR", 64, 1025, True)
 for size, batch in ((4096, 466), (16384, 7), (65536, 1)):
-    check_case(sys.argv[2], "DEALER_ROUTER_REQREP", size, batch, False, reqrep_roles)
-check_case(sys.argv[2], "DEALER_ROUTER_REQREP", 64, 3, True, reqrep_roles)
+    check_case(sys.argv[2], "DEALER_ROUTER_REQREP", size, batch, False)
+check_case(sys.argv[2], "DEALER_ROUTER_REQREP", 64, 3, True)
 
 env = {key: value for key, value in os.environ.items() if not key.startswith("PERF_SINGLE_")}
 env["PERF_SINGLE_BATCH"] = "1"

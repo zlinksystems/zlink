@@ -18,8 +18,8 @@ bool run (const std::string &transport, size_t size, const std::string &lib)
     setup_connected_pair (replier, requester, transport, pattern, true, true);
     check_router_route (requester, replier, target);
 
-    measurement.report_socket ("requester", requester);
-    measurement.report_socket ("replier", replier);
+    measurement.report_socket ("sender", requester);
+    measurement.report_socket ("receiver", replier);
     return run_reqrep (measurement, pattern, transport, lib, requester, replier,
                        [&requester, &target] { return requester.request (target); });
 }

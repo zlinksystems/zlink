@@ -133,7 +133,7 @@ Options:
   --build-dir PATH            Official build directory (must be bindings/cpp/build).
   --reuse-build               Reuse configuration and incrementally rebuild selected targets.
   --clean-build               Remove build directory and do a clean build.
-  --output PATH               Tee console logs to a file.
+  --output PATH               Save a second copy of the report.
   --results-dir PATH          Override result root directory.
   --results-tag NAME          Optional tag in saved result filename.
   --runs N                    Iterations per pattern/transport/size (default: 1).
@@ -645,6 +645,9 @@ if [[ -n "${RESULTS_TAG}" ]]; then
   RUN_CMD+=("--results-tag" "${RESULTS_TAG}")
 fi
 RUN_CMD+=("--result-file" "${RESULT_FILE}")
+if [[ -n "${OUTPUT_FILE}" ]]; then
+  RUN_CMD+=("--output" "${OUTPUT_FILE}")
+fi
 
 RUN_ENV=()
 RUN_ENV+=(PYTHONUNBUFFERED=1)
@@ -756,9 +759,4 @@ done
 echo
 
 SHOW_TOTAL_TIME=1
-if [[ -n "${OUTPUT_FILE}" ]]; then
-  mkdir -p "$(dirname "${OUTPUT_FILE}")"
-  env "${RUN_ENV[@]}" "${RUN_CMD[@]}" | tee "${OUTPUT_FILE}"
-else
-  env "${RUN_ENV[@]}" "${RUN_CMD[@]}"
-fi
+env "${RUN_ENV[@]}" "${RUN_CMD[@]}"

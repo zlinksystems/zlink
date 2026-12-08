@@ -236,8 +236,9 @@ zlink::message_t measurement_t::make_payload ()
 {
     zlink::message_t payload (message_size);
     require (payload.valid (), "payload allocation failed");
-    std::memset (payload.data (), 'a', message_size);
-    metric::stamp_payload (payload.data (), message_size, run_id, current_phase, message_size,
+    auto *data = payload.data ();
+    std::memset (data, 'a', message_size);
+    metric::stamp_payload (data, message_size, run_id, current_phase, message_size,
                            ++sequence, metric::now_ns ());
     return payload;
 }
@@ -253,6 +254,24 @@ void measurement_t::record (const std::vector<zlink::message_t> &parts, int64_t 
         || !metric::is_expected (header, run_id, metric::phase_active, message_size))
         return;
     latency.add (metric::elapsed_latency_ns (received_at, header.sent_ts_ns));
+}
+
+bool measurement_t::wait_for_batch_input (zlink::poller_t &poller,
+                                         std::chrono::milliseconds timeout) const
+{
+    zlink::poll_event_t event;
+    if (current_phase != metric::phase_active || timeout < 0ms)
+        return poller.wait (&event, 1, -1ms) != 0;
+
+    // Reaching the active deadline switches an outstanding wait to batch finish.
+    const auto remaining = std::chrono::nanoseconds (deadline - metric::now_ns ());
+    if (remaining > 0ns
+        && poller.wait (&event, 1, std::chrono::ceil<std::chrono::milliseconds> (remaining)))
+        return true;
+
+    const auto finish_remaining = std::chrono::ceil<std::chrono::milliseconds> (
+      timeout + std::chrono::nanoseconds (deadline - metric::now_ns ()));
+    return poller.wait (&event, 1, std::max (0ms, finish_remaining)) != 0;
 }
 
 void measurement_t::report_socket (const char *role, zlink::socket_t &socket) const

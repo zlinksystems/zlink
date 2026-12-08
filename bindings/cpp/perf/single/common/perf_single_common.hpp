@@ -45,6 +45,7 @@ class measurement_t
 
     zlink::message_t make_payload ();
     void record (const std::vector<zlink::message_t> &parts, int64_t received_at);
+    bool wait_for_batch_input (zlink::poller_t &poller, std::chrono::milliseconds timeout) const;
     void report_socket (const char *role, zlink::socket_t &socket) const;
 
     const size_t batch_size;
@@ -96,16 +97,15 @@ inline void check_receive (int rc)
 }
 
 template <typename Envelope, typename Receive>
-void receive_batch_message (Envelope &message, Receive &receive, bool first,
-                            zlink::poller_t &poller, std::chrono::milliseconds timeout)
+void receive_batch_message (Envelope &message, Receive &receive,
+                            const measurement_t &measurement, zlink::poller_t &poller,
+                            std::chrono::milliseconds timeout)
 {
     using flags = zlink::recv_flags_t;
-    int rc = receive (message, first ? flags::none : flags::dontwait);
-    if (!first && rc == static_cast<int> (zlink::recv_result_t::no_data)) {
-        zlink::poll_event_t event;
-        if (poller.wait (&event, 1, timeout))
-            rc = receive (message, flags::dontwait);
-    }
+    int rc = receive (message, flags::dontwait);
+    if (rc == static_cast<int> (zlink::recv_result_t::no_data)
+        && measurement.wait_for_batch_input (poller, timeout))
+        rc = receive (message, flags::dontwait);
     check_receive (rc);
 }
 
@@ -122,7 +122,7 @@ bool run_one_way (measurement_t &measurement, const char *pattern,
         for (size_t i = 0; i < measurement.batch_size; ++i)
             send (measurement.make_payload (), measurement.multipart);
         for (size_t i = 0; i < measurement.batch_size; ++i) {
-            receive_batch_message (message, receive, i == 0, poller, timeout);
+            receive_batch_message (message, receive, measurement, poller, timeout);
             measurement.record (message.parts (), metric::now_ns ());
             message.close ();
         }
