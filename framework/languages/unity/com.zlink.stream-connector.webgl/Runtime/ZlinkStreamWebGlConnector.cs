@@ -1203,8 +1203,6 @@ namespace Systems.Zlink.Stream.Connector.Runtime
                     return ZlinkStreamErrorCode.ConnectTimeout;
                 case "frameDecodeFailed":
                     return ZlinkStreamErrorCode.FrameDecodeFailed;
-                case "frameTooLarge":
-                    return ZlinkStreamErrorCode.FrameTooLarge;
                 case "compressionFailed":
                     return ZlinkStreamErrorCode.CompressionFailed;
                 case "decompressionFailed":

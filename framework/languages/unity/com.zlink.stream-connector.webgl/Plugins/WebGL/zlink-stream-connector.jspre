@@ -724,7 +724,6 @@ var ZlinkStreamConnectorBundle = (() => {
     ZlinkStreamErrorCode2["RequestTimeout"] = "requestTimeout";
     ZlinkStreamErrorCode2["ConnectTimeout"] = "connectTimeout";
     ZlinkStreamErrorCode2["FrameDecodeFailed"] = "frameDecodeFailed";
-    ZlinkStreamErrorCode2["FrameTooLarge"] = "frameTooLarge";
     ZlinkStreamErrorCode2["SendFailed"] = "sendFailed";
     ZlinkStreamErrorCode2["CompressionFailed"] = "compressionFailed";
     ZlinkStreamErrorCode2["DecompressionFailed"] = "decompressionFailed";
@@ -1721,7 +1720,7 @@ var ZlinkStreamConnectorBundle = (() => {
       try {
         return encodeStreamWireFrame(header, payload);
       } catch (cause) {
-        throw connectorError("frameTooLarge" /* FrameTooLarge */, "Frame is too large.", cause);
+        throw connectorError("validationFailed" /* ValidationFailed */, "Frame cannot be encoded.", cause);
       }
     }
     static decode(frame) {
