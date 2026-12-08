@@ -693,6 +693,9 @@ export class ZLinkRouteMeshRuntimeCoordinator implements ZLinkRouteMeshRuntime {
       channels: Object.freeze(current.channels),
       placement: Object.freeze(current.placement),
       sequence: (published?.sequence ?? 0n) + 1n,
+      // Runtime monitoring 6: a returned status stays read-only. Object.freeze does not stop
+      // Date setters (setTime and the rest), so the published time is kept as a number and
+      // every read gets its own Date; a caller changing that copy cannot change the status.
       get observedAt() { return new Date(observedAt); }
     });
     state.lastSnapshot = next;
