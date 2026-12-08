@@ -579,19 +579,26 @@ void test_unreliable_packet_overflow_is_deferred ()
     send_reliable (fixture, ready.routing_id, reliable);
 
     std::array<bool, channels> received{};
+    auto expected_snapshot = make_frame (snapshot.size () - 1, 0);
+    const size_t header_offset = expected_snapshot.size () - snapshot.size ();
     size_t snapshots = 0;
     bool reliable_received = false;
     fixture.while_until (client.get (), [&] {
-        zlink_udp_event event;
-        while (zlink_udp_client_poll (client.get (), &event, 1)) {
-            if (event.type == ZLINK_UDP_MESSAGE && event.channel == 1) {
-                TEST_ASSERT_EQUAL_UINT (snapshot.size (), event.len);
-                const uint8_t channel = event.data[0];
+        zlink_udp_packet_event packet;
+        while (zlink_udp_client_poll_packet (client.get (), &packet, 1)) {
+            auto &event = packet.event;
+            if (event.type == ZLINK_UDP_MESSAGE && packet.info.unreliable) {
+                TEST_ASSERT_EQUAL_INT (1, event.channel);
+                const uint8_t channel = packet.info.channel;
                 TEST_ASSERT_LESS_THAN_UINT (channels, channel);
                 TEST_ASSERT_FALSE (received[channel]);
+                expected_snapshot[header_offset] = channel;
+                TEST_ASSERT_EQUAL_UINT (expected_snapshot.size (), event.len);
+                TEST_ASSERT_EQUAL_MEMORY (expected_snapshot.data (), event.data, event.len);
                 received[channel] = true;
                 ++snapshots;
             } else if (event.type == ZLINK_UDP_MESSAGE) {
+                TEST_ASSERT_EQUAL_INT (0, event.channel);
                 TEST_ASSERT_EQUAL_UINT (reliable.size (), event.len);
                 TEST_ASSERT_EQUAL_MEMORY (reliable.data (), event.data, event.len);
                 reliable_received = true;
@@ -670,21 +677,32 @@ void test_unreliable_channels ()
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_stream_send_unreliable (
       fixture.stream, &ready.routing_id, 8, 0, 1, independent, sizeof independent));
 
+    const auto first_packet = make_frame (1, first[1]);
+    const auto latest_packet = make_frame (1, latest[1]);
+    const auto independent_packet = make_frame (1, independent[1]);
     bool latest_received = false;
     bool independent_received = false;
     fixture.while_until (client.get (), [&] {
-        zlink_udp_event event;
-        while (zlink_udp_client_poll (client.get (), &event, 1)) {
+        zlink_udp_packet_event packet;
+        while (zlink_udp_client_poll_packet (client.get (), &packet, 1)) {
+            auto &event = packet.event;
             if (event.type == ZLINK_UDP_MESSAGE) {
                 TEST_ASSERT_EQUAL_INT (1, event.channel);
-                TEST_ASSERT_EQUAL_UINT (sizeof latest, event.len);
-                TEST_ASSERT_EQUAL_UINT ('H', event.data[0]);
-                if (event.data[1] == latest[1])
-                    latest_received = true;
-                if (event.data[1] == independent[1])
+                TEST_ASSERT_EQUAL_UINT (1, packet.info.unreliable);
+                TEST_ASSERT_EQUAL_UINT (latest_packet.size (), event.len);
+                if (packet.info.channel == 8) {
+                    TEST_ASSERT_EQUAL_MEMORY (independent_packet.data (), event.data, event.len);
                     independent_received = true;
-                if (event.data[1] == first[1]) {
-                    TEST_ASSERT_FALSE (latest_received);
+                } else {
+                    TEST_ASSERT_EQUAL_UINT (7, packet.info.channel);
+                    if (packet.info.sequence == 0) {
+                        TEST_ASSERT_FALSE (latest_received);
+                        TEST_ASSERT_EQUAL_MEMORY (first_packet.data (), event.data, event.len);
+                    } else {
+                        TEST_ASSERT_EQUAL_UINT32 (1, packet.info.sequence);
+                        TEST_ASSERT_EQUAL_MEMORY (latest_packet.data (), event.data, event.len);
+                        latest_received = true;
+                    }
                 }
             }
             zlink_udp_event_release (&event);
@@ -692,21 +710,24 @@ void test_unreliable_channels ()
         return latest_received && independent_received;
     });
 
-    TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_send (client.get (), 1, latest, sizeof latest));
+    TEST_ASSERT_EQUAL_INT (ZLINK_UDP_SUBMIT_OK, zlink_udp_client_send_unreliable (
+      client.get (), 9, 17, 1, latest, sizeof latest));
     zlink_msg_t header, body;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init (&header));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init (&body));
     fixture.while_until (client.get (), [&] {
         return fixture.receive (&header, &body) == ZLINK_RECV_OK;
     });
-    TEST_ASSERT_EQUAL_UINT (0, zlink_msg_size (&header));
-    TEST_ASSERT_EQUAL_UINT (sizeof latest, zlink_msg_size (&body));
-    TEST_ASSERT_EQUAL_MEMORY (latest, zlink_msg_data (&body), sizeof latest);
+    TEST_ASSERT_EQUAL_UINT (1, zlink_msg_size (&header));
+    TEST_ASSERT_EQUAL_MEMORY (latest, zlink_msg_data (&header), 1);
+    TEST_ASSERT_EQUAL_UINT (sizeof latest - 1, zlink_msg_size (&body));
+    TEST_ASSERT_EQUAL_MEMORY (latest + 1, zlink_msg_data (&body), sizeof latest - 1);
     zlink_stream_udp_message_info_t info = {};
     info.size = sizeof info;
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_stream_get_udp_message_info (&header, &info));
     TEST_ASSERT_EQUAL_UINT (1, info.unreliable);
-    TEST_ASSERT_EQUAL_UINT (0, info.channel);
+    TEST_ASSERT_EQUAL_UINT (9, info.channel);
+    TEST_ASSERT_EQUAL_UINT (17, info.binding_generation);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&header));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&body));
 }

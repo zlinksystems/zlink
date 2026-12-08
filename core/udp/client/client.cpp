@@ -19,8 +19,6 @@
 
 using boost::asio::ip::udp;
 namespace {
-std::mutex yojimbo_mutex;
-size_t yojimbo_clients = 0;
 constexpr size_t PacketPrefixBytes = sizeof(uint16_t) + sizeof(uint32_t);
 constexpr size_t MaxUnreliableBody = zlink_udp::InlinePayloadBytes - zlink_udp::ChannelLayer::PrefixBytes;
 #ifdef ZLINK_UDP_TEST_HOOKS
