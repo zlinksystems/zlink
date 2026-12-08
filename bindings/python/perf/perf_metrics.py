@@ -283,10 +283,6 @@ class LatencySampler:
         )
         self._rng = 0xA341316C
 
-    @property
-    def _seen(self):
-        return self.count
-
     def add(self, latency_ns):
         sample = float(latency_ns)
         if not sample > 0.0:  # Preserve max(0.0, sample) for NaN and signed zero.

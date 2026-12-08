@@ -74,7 +74,7 @@ def test_latency_sampler_state_matches_reference(hotpath, cap):
     for value in [0, -0.0, 1, -2, float("nan"), 100, *range(8, 40)]:
         actual.add(value)
         expected.add(value)
-        assert actual.count == actual._seen == expected.count == expected._seen
+        assert actual.count == expected.count == expected._seen
         assert (actual.sum_ns, actual.samples, actual._rng) == (
             expected.sum_ns, expected.samples, expected._rng
         )
