@@ -45,27 +45,17 @@ class EnvPatch:
 
 
 class RunComparisonPolicyTests(unittest.TestCase):
-    def test_single_required_result_metrics_are_tier1_only(self):
-        self.assertEqual(
-            RC.REQUIRED_RESULT_METRICS,
-            (
-                "throughput",
-                "bandwidth",
-                "latency",
-                RC.LATENCY_P95_METRIC,
-                RC.LATENCY_P99_METRIC,
-            ),
-        )
-        self.assertEqual(RC.REQUIRED_RESULT_METRIC_COUNT, 5)
-
     def test_single_passes_csv_inputs_to_shared_renderer(self):
+        metrics = (
+            ("throughput", "1.000000"),
+            ("bandwidth", "2"),
+            ("latency", "3"),
+            ("latency_p95", "4"),
+            ("latency_p99", "5"),
+        )
         success = RC.RunOutcome(
             status="success",
-            throughput=1.0,
-            bandwidth=2.0,
-            latency=3.0,
-            latency_p95=4.0,
-            latency_p99=5.0,
+            results=tuple(("PAIR", "tcp", "64", metric, value) for metric, value in metrics),
             socket_options=(("sender", "0", "0", "1024"), ("receiver", "0", "0", "1024")),
         )
         failed = RC.RunOutcome(
@@ -112,16 +102,11 @@ class RunComparisonPolicyTests(unittest.TestCase):
                     with open(command[command.index(option) + 1], newline="", encoding="utf-8") as stream:
                         return list(csv.reader(stream))
 
-                metrics = read_rows("--metrics")
-                self.assertEqual(len(metrics), 10)
-                self.assertEqual(
-                    [(row[:4], row[4], float(row[5])) for row in metrics],
-                    [
-                        (["PAIR", "tcp", "64", run], metric, value)
-                        for run in ("1", "2")
-                        for metric, value in zip(RC.REQUIRED_RESULT_METRICS, (1, 2, 3, 4, 5))
-                    ],
-                )
+                self.assertEqual(read_rows("--metrics"), [
+                    ["PAIR", "tcp", "64", run, metric, value]
+                    for run in ("1", "2")
+                    for metric, value in metrics
+                ])
                 self.assertEqual(read_rows("--cases"), [
                     ["PAIR", "tcp", "64", "success", ""],
                     ["PAIR", "tls", "64", "fail", "timeout, stalled receiver"],
@@ -152,7 +137,7 @@ class RunComparisonPolicyTests(unittest.TestCase):
                     "PERF_SINGLE_PUBSUB_RCVTIMEO_MS": "91",
                     "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES": "1",
                 }, remove=["PERF_SINGLE_DURATION_SECONDS", "PERF_SINGLE_BATCH",
-                           "PERF_SINGLE_TIMEOUT_SECONDS", "PERF_CORE_RUNTIME"]),
+                           "PERF_SINGLE_TIMEOUT_SECONDS"]),
                 patch.object(sys, "argv", ["run_comparison.py", "PAIR", "--runs", "2",
                                            "--duration", "4", "--batch", "1024",
                                            "--build-dir", directory,
@@ -171,19 +156,51 @@ class RunComparisonPolicyTests(unittest.TestCase):
             self.assertEqual([call.args[7] for call in run.call_args_list], [39] * 5)
         self.assertEqual({call.args[1] for call in run.call_args_list}, {str(runtime.parent.resolve())})
 
-    def test_core_runtime_prefers_linked_file_over_launcher_hint(self):
+    def test_core_runtime_uses_linked_file(self):
         with tempfile.TemporaryDirectory() as directory:
             build = pathlib.Path(directory)
             runtime = build / "linked" / "zlink.dll"
             runtime.parent.mkdir()
             runtime.touch()
-            hint = build / "zlink.dll"
-            hint.touch()
             (build / "CMakeCache.txt").write_text(
                 f"_core_lib:FILEPATH={runtime}\n", encoding="utf-8"
             )
-            with EnvPatch({"PERF_CORE_RUNTIME": str(hint)}):
-                self.assertEqual(RC.resolve_core_runtime(directory), str(runtime.resolve()))
+            self.assertEqual(RC.resolve_core_runtime(directory), str(runtime.resolve()))
+
+    def test_single_forwards_unvalidated_results_to_renderer(self):
+        socket_options = (
+            "SOCKET_OPTIONS,sender,0,0,1024\n"
+            "SOCKET_OPTIONS,receiver,0,0,1024\n"
+        )
+        base = [
+            f"RESULT,current,PAIR,tcp,64,{metric},1"
+            for metric in ("throughput", "bandwidth", "latency", "latency_p95", "latency_p99")
+        ]
+        for rows, expected_rc, failure in (
+            ([base[0][:-1] + "abc", *base[1:]], 1, "invalid throughput value 'abc'"),
+            ([*base, base[0]], 2, ""),
+            ([*base, "RESULT,current,PAIR,tcp,64,speed,1"], 2, ""),
+            (["RESULT,current,PAIR,tcp,256,throughput,1", *base[1:]], 2, ""),
+        ):
+            with (
+                self.subTest(rows=rows),
+                tempfile.TemporaryDirectory() as directory,
+                EnvPatch({"PERF_MSG_SIZES": "64", "PERF_TRANSPORTS": "tcp"}),
+                patch.object(RC, "collect_missing_patterns", return_value=[]),
+                patch.object(RC, "run_command_with_metrics", return_value={
+                    "stdout": "\n".join(rows), "stderr": socket_options, "returncode": 0,
+                }),
+            ):
+                report = pathlib.Path(directory) / "report.txt"
+                with patch.object(sys, "argv", [
+                    "run_comparison.py", "PAIR", "--duration", "1", "--build-dir", directory,
+                    "--result-file", str(report),
+                ]):
+                    self.assertEqual(RC.main(), expected_rc)
+                if failure:
+                    self.assertIn(failure, report.read_text(encoding="utf-8"))
+                else:
+                    self.assertFalse(report.exists())
 
     def test_duration_env_lower_bound_and_cli_precedence(self):
         for invalid in ("0", "-1"):
@@ -313,9 +330,7 @@ class RunComparisonPolicyTests(unittest.TestCase):
             "SOCKET_OPTIONS,sender,1,0,1024",
             "SOCKET_OPTIONS,receiver,0,2,1024",
         )
-        stdout = "\n".join(
-            f"RESULT,current,PAIR,tcp,64,{metric},1" for metric in RC.REQUIRED_RESULT_METRICS
-        )
+        stdout = "RESULT,current,PAIR,tcp,64,throughput,1"
         with patch.object(RC, "run_command_with_metrics", return_value={
             "stdout": stdout, "stderr": "\n".join(rows), "returncode": 0,
         }):

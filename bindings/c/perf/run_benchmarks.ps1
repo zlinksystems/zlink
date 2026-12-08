@@ -462,7 +462,6 @@ if ($OpenSslRoot) {
     Write-Host "Perf OpenSSL root: $OpenSslRoot"
 }
 Prepare-CoreRuntime -CoreRoot $CoreBuildDir | Out-Null
-$CoreRuntime = Resolve-CoreRuntime -CoreRoot $CoreBuildDir
 
 if ($BuildMode -eq "clean" -and (Test-Path $BuildDir)) {
     Write-Host "Cleaning build directory: $BuildDir"
@@ -588,9 +587,7 @@ if ($OutputFile) {
     $RunArgs += @("--output", $OutputFile)
 }
 
-$RunEnv = @{
-    PERF_CORE_RUNTIME = $CoreRuntime
-}
+$RunEnv = @{}
 if (-not $IoThreads) { $IoThreads = $env:PERF_IO_THREADS }
 if (-not $MsgSizes) { $MsgSizes = $env:PERF_MSG_SIZES }
 if (-not $Transports) { $Transports = $env:PERF_TRANSPORTS }

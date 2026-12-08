@@ -1,7 +1,6 @@
 import importlib.util
 import contextlib
 import io
-import math
 import os
 import pathlib
 import sys
@@ -16,14 +15,6 @@ RC = importlib.util.module_from_spec(SPEC)
 assert SPEC and SPEC.loader
 sys.modules[SPEC.name] = RC
 SPEC.loader.exec_module(RC)
-
-SINGLE_SPEC = importlib.util.spec_from_file_location(
-    "single_run_comparison", MODULE_PATH.parent / "single" / "run_comparison.py"
-)
-SINGLE_RC = importlib.util.module_from_spec(SINGLE_SPEC)
-assert SINGLE_SPEC and SINGLE_SPEC.loader
-sys.modules[SINGLE_SPEC.name] = SINGLE_RC
-SINGLE_SPEC.loader.exec_module(SINGLE_RC)
 
 CPP_MODULE_PATH = MODULE_PATH.parents[2] / "cpp" / "perf" / "run_comparison.py"
 CPP_SPEC = importlib.util.spec_from_file_location(
@@ -141,19 +132,6 @@ class MultiRunComparisonPolicyTests(unittest.TestCase):
             RC.emit_benchmark_diag_line("REFERENCE,current,PUBSUB,tcp,256,sender_late,9")
         self.assertIn("latency_ref_p50,1.250000", output.getvalue())
         self.assertIn("sender_late,9", output.getvalue())
-
-    def test_multi_and_single_parsers_accept_invalid_values_consistently(self):
-        line = "RESULT,current,PUBSUB,tcp,256,throughput,invalid:engine_reason"
-        multi, multi_warning = RC.parse_result_line(line, "tcp", {256})
-        single, single_warning = SINGLE_RC.parse_metric_from_result_line(
-            line, "current", "PUBSUB", "tcp", 256
-        )
-        self.assertIsNotNone(multi)
-        self.assertIsNotNone(single)
-        self.assertTrue(math.isnan(multi[3]))
-        self.assertTrue(math.isnan(single[1]))
-        self.assertEqual(multi_warning, "invalid RESULT metric 'throughput': engine_reason")
-        self.assertEqual(single_warning, None)
 
     def test_one_invalid_run_makes_median_invalid_at_any_position(self):
         for values in (

@@ -73,27 +73,13 @@ DEFAULT_RESULTS_DIR = os.path.join(PERF_DIR, "results")
 DEFAULT_MAX_RESULT_FILES = 100
 RESULT_LANG = "c"
 RESULT_SUITE = "single"
-LATENCY_P95_METRIC = "latency_p95"
-LATENCY_P99_METRIC = "latency_p99"
-REQUIRED_RESULT_METRICS = (
-    "throughput",
-    "bandwidth",
-    "latency",
-    LATENCY_P95_METRIC,
-    LATENCY_P99_METRIC,
-)
-REQUIRED_RESULT_METRIC_COUNT = len(REQUIRED_RESULT_METRICS)
+
 
 @dataclass
 class RunOutcome:
     status: str  # success | unsupported | skip | fail
-    throughput: float = 0.0
-    bandwidth: float = 0.0
-    latency: float = 0.0
-    latency_p95: float = 0.0
-    latency_p99: float = 0.0
     reason: str = ""
-    warnings: Optional[List[str]] = None
+    results: Tuple[Tuple[str, ...], ...] = ()
     stderr: str = ""
     socket_options: Tuple[Tuple[str, ...], ...] = ()
 
@@ -435,9 +421,8 @@ def run_cmake_build(cmake_build_dir: str, targets: List[str]) -> int:
 def resolve_core_runtime(build_dir: str) -> str:
     cmake_dir = derive_cmake_build_dir(build_dir)
     linked_runtime = read_cmake_cache_value(cmake_dir, "_core_lib") if cmake_dir else ""
-    for path in (linked_runtime, env_get("PERF_CORE_RUNTIME")):
-        if os.path.isfile(path):
-            return os.path.realpath(path)
+    if os.path.isfile(linked_runtime):
+        return os.path.realpath(linked_runtime)
 
     lib_dir = derive_current_lib_dir(build_dir)
     for name in ("zlink.dll", "libzlink.so", "libzlink.dylib"):
@@ -481,41 +466,6 @@ def get_env_for_lib(current_lib_dir: str) -> Dict[str, str]:
     else:
         env["LD_LIBRARY_PATH"] = f"{current_lib_dir}:{env.get('LD_LIBRARY_PATH', '')}"
     return env
-
-
-def parse_metric_from_result_line(
-    line: str,
-    expected_lib: str,
-    expected_pattern: str,
-    expected_transport: str,
-    expected_size: int,
-) -> Tuple[Optional[Tuple[str, float]], Optional[str]]:
-    if not line.startswith("RESULT,"):
-        return None, None
-    parts = line.split(",")
-    if len(parts) != 7:
-        return None, f"ignored malformed RESULT line (field_count={len(parts)}): {line}"
-    try:
-        lib = parts[1].strip()
-        pattern = parts[2].strip().upper()
-        transport = parts[3].strip()
-        size = int(parts[4].strip())
-        metric = parts[5].strip().lower()
-        value_text = parts[6].strip()
-        value = (
-            float("nan")
-            if value_text.startswith("invalid:")
-            else float(value_text)
-        )
-    except ValueError:
-        return None, f"ignored malformed RESULT numeric field: {line}"
-    if lib != expected_lib or pattern != expected_pattern.upper():
-        return None, None
-    if transport != expected_transport or size != expected_size:
-        return None, None
-    if metric not in REQUIRED_RESULT_METRICS:
-        return None, f"ignored unknown RESULT metric '{metric}': {line}"
-    return (metric, value), None
 
 
 def detect_special_status(
@@ -594,84 +544,41 @@ def run_single_test(
     stdout = str(sampled.get("stdout") or "")
     stderr = str(sampled.get("stderr") or "")
 
-    metrics: Dict[str, float] = {}
-    warnings: List[str] = []
     socket_options = parse_socket_options(stderr)
     stderr = "\n".join(
         line for line in stderr.splitlines() if line.split(",", 1)[0] != "SOCKET_OPTIONS"
     )
-    for line in stdout.splitlines():
-        parsed, warning = parse_metric_from_result_line(
-            line, lib_name, pattern, transport, size
-        )
-        if warning:
-            warnings.append(warning)
-        if not parsed:
-            continue
-        metric, value = parsed
-        if metric in metrics:
-            warnings.append(
-                "duplicate RESULT metric detected; keeping last value: "
-                f"{pattern} {transport} {size}B {metric}"
-            )
-        metrics[metric] = value
-
     if sampled.get("timed_out"):
         return RunOutcome(
             status="fail",
             reason="timeout; " + process_failure_reason(
                 sampled.get("returncode"), stderr
             ),
-            warnings=warnings or None,
             stderr=stderr,
             socket_options=socket_options,
         )
 
-    special = detect_special_status(stdout, lib_name, pattern, transport)
     return_code = int(sampled.get("returncode") or 0)
     if return_code != 0:
         return RunOutcome(
             status="fail",
             reason=process_failure_reason(return_code, stderr),
-            warnings=warnings or None,
             stderr=stderr,
             socket_options=socket_options,
         )
 
-    if len(metrics) == REQUIRED_RESULT_METRIC_COUNT:
-        return RunOutcome(
-            status="success",
-            throughput=metrics["throughput"],
-            bandwidth=metrics["bandwidth"],
-            latency=metrics["latency"],
-            latency_p95=metrics[LATENCY_P95_METRIC],
-            latency_p99=metrics[LATENCY_P99_METRIC],
-            warnings=warnings or None,
-            stderr=stderr,
-            socket_options=socket_options,
-        )
-
-    if special == "unsupported" and not metrics:
-        return RunOutcome(
-            status="unsupported",
-            reason="unsupported",
-            warnings=warnings or None,
-            stderr=stderr,
-            socket_options=socket_options,
-        )
-    if special == "skip" and not metrics:
-        return RunOutcome(
-            status="skip",
-            reason="skip",
-            warnings=warnings or None,
-            stderr=stderr,
-            socket_options=socket_options,
-        )
-
+    # RESULT,current,pattern,transport,size,metric,value. Keep the emitted fields
+    # intact so the renderer can validate the case, metric and value.
+    results = tuple(
+        tuple(line.split(",")[2:])
+        for line in stdout.splitlines()
+        if line.startswith("RESULT,")
+    )
+    special = detect_special_status(stdout, lib_name, pattern, transport) if not results else None
     return RunOutcome(
-        status="fail",
-        reason="no_data",
-        warnings=warnings or None,
+        status=special or "success",
+        reason=special or "",
+        results=results,
         stderr=stderr,
         socket_options=socket_options,
     )
@@ -1006,8 +913,6 @@ def main() -> int:
                         for row in outcome.socket_options
                     )
                     label = f"{pattern} {transport} {size}B run#{run_no}"
-                    for warning in outcome.warnings or ():
-                        print(f"{label}: {warning}", file=sys.stderr)
 
                     if outcome.status == "success":
                         samples[size].append(outcome)
@@ -1037,8 +942,7 @@ def main() -> int:
                     cases[key] = ("success", "")
                     for run_no, outcome in enumerate(samples[size], start=1):
                         metric_rows.extend(
-                            (*key, run_no, metric, getattr(outcome, metric))
-                            for metric in REQUIRED_RESULT_METRICS
+                            (*row[:3], run_no, *row[3:]) for row in outcome.results
                         )
 
             if abort:

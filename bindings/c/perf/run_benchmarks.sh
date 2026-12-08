@@ -845,8 +845,6 @@ if ! prepare_core_runtime "${BUILD_DIR}"; then
   exit 1
 fi
 
-CORE_RUNTIME_PATH="$(resolve_core_runtime_library "${CORE_BUILD_DIR}")"
-CORE_RUNTIME_PATH="$(realpath -m "${CORE_RUNTIME_PATH}")"
 echo "Perf Core source/version: ${ZLINK_CORE_SOURCE}/${ZLINK_CORE_VERSION}"
 if [[ "${BUILD_MODE}" != "reuse" ]]; then
   if [[ "${IS_WINDOWS}" -eq 1 ]]; then
@@ -948,7 +946,6 @@ RUN_ENV=()
 RUN_ENV+=(PYTHONUNBUFFERED=1)
 RUN_ENV+=(PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}")
 RUN_ENV+=(PERF_CORE_VERSION="${ZLINK_CORE_VERSION}")
-RUN_ENV+=(PERF_CORE_RUNTIME="${CORE_RUNTIME_PATH}")
 if [[ -n "${PERF_IO_THREADS}" ]]; then
   RUN_ENV+=(PERF_IO_THREADS="${PERF_IO_THREADS}")
 fi
