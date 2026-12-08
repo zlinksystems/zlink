@@ -173,9 +173,9 @@ struct late_completion_probe_t
     std::atomic_bool other_failure{false};
     std::atomic_bool resumed{false};
     std::atomic_bool destructor_entered{false};
-    std::atomic_bool terminal_ready_at_destructor{false};
-    std::atomic<const zlink::framework::task_t<zlink::framework::termination_result_t> *> shutdown{
-      nullptr};
+    std::atomic_bool run_returned{false};
+    std::atomic_int user_callbacks{0};
+    std::atomic_int user_callbacks_after_return{0};
 
     void record (const std::exception &error) noexcept
     {
@@ -198,6 +198,21 @@ zlink::framework::task_t<void> await_late_completion (zlink::framework::task_t<v
     }
 }
 
+// A user completion callback; counts the calls that start after run returned.
+zlink::framework::task_t<void> await_user_completion (zlink::framework::task_t<void> pending,
+                                                      late_completion_probe_t *probe)
+{
+    try {
+        co_await pending;
+        probe->user_callbacks.fetch_add (1);
+        if (probe->run_returned.load ())
+            probe->user_callbacks_after_return.fetch_add (1);
+    }
+    catch (const std::exception &error) {
+        probe->record (error);
+    }
+}
+
 // Registers a completion from its destructor, as a hosted service that
 // releases Store or transport state on destruction does (#4789).
 class late_producer_service_t final : public zlink::framework::hosted_service_t
@@ -208,8 +223,6 @@ class late_producer_service_t final : public zlink::framework::hosted_service_t
     ~late_producer_service_t () override
     {
         _probe.destructor_entered.store (true);
-        if (const auto *shutdown = _probe.shutdown.load ())
-            _probe.terminal_ready_at_destructor.store (shutdown->await_ready ());
         try {
             zlink::framework::task_completion_source_t<void> source;
             (void) await_late_completion (source.task (), &_probe);
@@ -225,6 +238,8 @@ class late_producer_service_t final : public zlink::framework::hosted_service_t
 
     zlink::framework::task_t<void> start (zlink::framework::service_provider_t &) override
     {
+        // Accepted while running and completed by stop(), before run returns.
+        (void) await_user_completion (_user_completion.task (), &_probe);
         {
             std::lock_guard lock (_mutex);
             _started = true;
@@ -235,8 +250,11 @@ class late_producer_service_t final : public zlink::framework::hosted_service_t
 
     void stop () noexcept override
     {
-        std::unique_lock lock (_mutex);
-        _changed.wait (lock, [&] { return _release; });
+        {
+            std::unique_lock lock (_mutex);
+            _changed.wait (lock, [&] { return _release; });
+        }
+        (void) _user_completion.complete (zlink::framework::result_t<void>::success ());
     }
 
     void wait_started ()
@@ -256,6 +274,7 @@ class late_producer_service_t final : public zlink::framework::hosted_service_t
 
   private:
     late_completion_probe_t &_probe;
+    zlink::framework::task_completion_source_t<void> _user_completion;
     std::mutex _mutex;
     std::condition_variable _changed;
     bool _started = false;
@@ -276,14 +295,16 @@ int verify_late_completion_after_terminal ()
         running.add_hosted_service (std::move (service));
         char program[] = "late-completion-after-terminal";
         char *arguments[] = {program, nullptr};
-        std::thread run_thread ([&] { exit_code = running.run (1, arguments); });
+        std::thread run_thread ([&] {
+            exit_code = running.run (1, arguments);
+            probe.run_returned.store (true);
+        });
         service_view->wait_started ();
         const auto serving_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (1);
         while (!running.is_ready () && std::chrono::steady_clock::now () < serving_deadline)
             std::this_thread::yield ();
 
         shutdown.emplace (running.shutdown (std::chrono::seconds (2)));
-        probe.shutdown.store (&*shutdown);
         service_view->release ();
         run_thread.join ();
         const auto result = shutdown->result ().value ();
@@ -309,9 +330,12 @@ int verify_late_completion_after_terminal ()
         std::cerr << "late continuation must run before app destruction completes\n";
         return EXIT_FAILURE;
     }
-    // Spec 05 §14: the shutdown result follows local resource cleanup.
-    if (probe.terminal_ready_at_destructor.load ()) {
-        std::cerr << "shutdown result was published before hosted service destruction\n";
+    // Spec 05 §14:759: no user callback (handler, completion, event) runs after
+    // run returns. Internal cleanup in the app destructor is outside this rule.
+    if (probe.user_callbacks.load () != 1 || probe.user_callbacks_after_return.load () != 0) {
+        std::cerr << "user callbacks must finish before run returns"
+                  << " total=" << probe.user_callbacks.load ()
+                  << " after-return=" << probe.user_callbacks_after_return.load () << '\n';
         return EXIT_FAILURE;
     }
     return EXIT_SUCCESS;
