@@ -457,32 +457,36 @@ static PyObject *received_part_copy (native_parts_owner_t *owner, Py_ssize_t ind
                                      PyObject *buffer, Py_ssize_t offset)
 {
     Py_buffer view;
-    Py_ssize_t size, count;
-    const char *data;
-    if (PyObject_GetBuffer (buffer, &view, PyBUF_WRITABLE) != 0) {
+    const int is_bytearray = PyByteArray_CheckExact (buffer);
+    if (!is_bytearray && PyObject_GetBuffer (buffer, &view, PyBUF_WRITABLE) != 0) {
         if (PyErr_ExceptionMatches (PyExc_BufferError)) {
             PyErr_Clear ();
             PyErr_SetString (PyExc_TypeError, "read_into requires a writable buffer");
         }
         return NULL;
     }
-    /* A buffer exporter can run Python code that closes the received part. */
-    if (native_parts_owner_check_index (owner, index) != 0) {
-        PyBuffer_Release (&view);
-        return NULL;
+
+    /* A custom exporter can close the part during PyObject_GetBuffer. Exact
+     * bytearrays need no export while the GIL is held and no Python runs. */
+    Py_ssize_t count = -1;
+    if (native_parts_owner_check_index (owner, index) == 0) {
+        zlink_msg_t *part = &owner->parts[index];
+        Py_ssize_t size = (Py_ssize_t) zlink_msg_size (part);
+        if (offset < 0 || offset > size) {
+            PyErr_SetString (PyExc_ValueError, "offset is outside the message");
+        } else {
+            Py_ssize_t capacity = is_bytearray ? PyByteArray_GET_SIZE (buffer) : view.len;
+            count = capacity < size - offset ? capacity : size - offset;
+            if (count > 0) {
+                char *target = is_bytearray ? PyByteArray_AS_STRING (buffer) : view.buf;
+                const char *data = zlink_msg_data (part);
+                memcpy (target, data + offset, (size_t) count);
+            }
+        }
     }
-    data = zlink_msg_data (&owner->parts[index]);
-    size = (Py_ssize_t) zlink_msg_size (&owner->parts[index]);
-    if (offset < 0 || offset > size) {
+    if (!is_bytearray)
         PyBuffer_Release (&view);
-        PyErr_SetString (PyExc_ValueError, "offset is outside the message");
-        return NULL;
-    }
-    count = view.len < size - offset ? view.len : size - offset;
-    if (count > 0)
-        memcpy (view.buf, data + offset, (size_t) count);
-    PyBuffer_Release (&view);
-    return PyLong_FromSsize_t (count);
+    return count < 0 ? NULL : PyLong_FromSsize_t (count);
 }
 
 static PyObject *received_part_read_into (PyObject *object, PyObject *args,
@@ -1240,13 +1244,10 @@ static int recv_owner (unsigned long long handle_value, int flags,
     int err = 0;
     zlink_routing_id_t routing_copy;
     int has_routing = 0;
-    received_parts_t received = {0};
-
-    memset (&routing_copy, 0, sizeof (routing_copy));
-    if (ensure_received_capacity (&received, RECEIVED_INLINE_PARTS) != 0) {
-        PyErr_NoMemory ();
-        return -1;
-    }
+    received_parts_t received;
+    received.parts = received.inline_parts;
+    received.count = 0;
+    received.capacity = RECEIVED_INLINE_PARTS;
 
     void *handle = (void *) (uintptr_t) handle_value;
     const int release_gil = (flags & ZLINK_DONTWAIT) == 0;
@@ -1641,10 +1642,27 @@ static PyObject *py_msg_bytes (PyObject *self, PyObject *arg)
     return result;
 }
 
+static PyObject *py_msg_size (PyObject *self, PyObject *arg)
+{
+    Py_buffer source;
+    (void) self;
+    if (PyObject_GetBuffer (arg, &source, PyBUF_SIMPLE) != 0)
+        return NULL;
+    if (source.len != sizeof (zlink_msg_t)) {
+        PyBuffer_Release (&source);
+        PyErr_SetString (PyExc_ValueError, "invalid native message storage");
+        return NULL;
+    }
+    size_t size = zlink_msg_size ((zlink_msg_t *) source.buf);
+    PyBuffer_Release (&source);
+    return PyLong_FromSize_t (size);
+}
+
 #include "hotpath.h"
 
 static PyMethodDef zlink_native_methods[] = {
   {"message_data", py_message_data, METH_VARARGS, "Build the writable ctypes-backed Message view."},
+  {"msg_size", py_msg_size, METH_O, "Read the size of one native message."},
   {"msg_close", py_msg_close, METH_O, "Close one native message."},
   {"start_send", py_start_send, METH_VARARGS, "Materialize, submit and register one managed send."},
   {"start_request", py_start_request, METH_VARARGS, "Materialize, register and submit one managed request."},

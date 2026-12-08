@@ -35,8 +35,9 @@ def _exchange(
         msg_size = measurement.args.msg_size
         sample = measurement.sampler.add
     stamp = stamp_single_payload
-    block = zlink.RecvFlags.NONE
-    drain = zlink.RecvFlags.DONT_WAIT
+    block = int(zlink.RecvFlags.NONE)
+    drain = int(zlink.RecvFlags.DONT_WAIT)
+    submit_ok = zlink.SubmitResult.OK
     now_ns = time.monotonic_ns
     unpack_header = _HEADER_UNPACK_FROM
     part_count = len(outgoing)
@@ -47,7 +48,7 @@ def _exchange(
                 stamp(payload, phase, run_id, sequence, msg_size)
             submission = request().messages(*outgoing).submit()
             pending.append(submission.reply)
-            if submission.result != zlink.SubmitResult.OK:
+            if submission.result != submit_ok:
                 raise RuntimeError(f"request submission failed: {submission.result.name}")
 
         for index in range(len(pending)):
