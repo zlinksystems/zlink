@@ -131,4 +131,31 @@ public sealed class MatchTicksTests
         Assert.Equal(4, result.ExecutedTicks);
         Assert.Equal(0, result.SkippedTicks);
     }
+
+    [Fact]
+    public void OneTickPerSecondAllowsOneBacklogTick()
+    {
+        var clock = new FakeClock();
+        var game = new FakeSimulation(clock);
+        var match = new NetworkSyncMatch<int, int>("match", clock, game, new() { TickRate = 1 });
+        var epoch = match.LatestTick.Epoch;
+        clock.Advance(1_000_000);
+
+        var due = match.Wakeup();
+
+        Assert.Equal(1, due.BacklogTicks);
+        Assert.Equal(1, due.ExecutedTicks);
+        Assert.Equal(0, due.SkippedTicks);
+        Assert.Equal(epoch, due.LatestTick.Epoch);
+        Assert.Equal(1, Assert.Single(game.Ticks).Tick);
+
+        clock.Advance(2_000_000);
+
+        var overloaded = match.Wakeup();
+
+        Assert.Equal(2, overloaded.BacklogTicks);
+        Assert.Equal(0, overloaded.ExecutedTicks);
+        Assert.Equal(2, overloaded.SkippedTicks);
+        Assert.Equal(epoch + 1, overloaded.LatestTick.Epoch);
+    }
 }
