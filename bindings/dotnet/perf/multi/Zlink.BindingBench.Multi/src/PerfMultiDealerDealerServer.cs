@@ -332,7 +332,7 @@ internal static class PerfMultiDealerDealerServer
         private int _sampleCount;
         private ulong _samplesSeen;
         private double _sum;
-        private ulong _rng = 0xA341316Cu;
+        private uint _rng = LatencyReservoirSeed;
         internal ulong PacedSampleStartNs;
 
         internal LatencySampleBuffer(int sampleCap)
@@ -356,8 +356,7 @@ internal static class PerfMultiDealerDealerServer
                 _samples[_sampleCount++] = sample;
                 return;
             }
-            _rng = _rng * 1664525u + 1013904223u;
-            ulong slot = _rng % _samplesSeen;
+            ulong slot = NextLatencyReservoirSlot(ref _rng, _samplesSeen);
             if (slot < (ulong)_sampleCount)
                 _samples[(int)slot] = sample;
         }
