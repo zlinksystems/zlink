@@ -221,32 +221,32 @@ std::string failure_text (const result_t<void> &terminal)
 
 //  The client must learn the Actor slot (`$zlink.actor.bound`) and its generation
 //  (`$zlink.actor.generation`) before the binding is usable. When either write fails the binding
-//  ends through the one unbind path; the trace carries the notification failure, and a failed
-//  cleanup write adds its own text to a second event so neither is lost.
+//  ends through the one disconnect path a closed Session uses: the owner's disconnect dispatch
+//  runs once, then the binding is unbound and `$zlink.actor.unbound` is sent. Ending it with the
+//  unbind alone would mark the Actor disconnected and the later Session close would find nothing
+//  to dispatch.
 void observe_binding_notification (const std::shared_ptr<detail::actor_gateway_state_t> &state,
                                    std::string actor_id,
-                                   std::string session_id,
-                                   std::uint64_t binding_token,
+                                   std::function<task_t<void> ()> disconnect,
                                    task_t<void> task)
 {
     auto running = std::make_shared<task_t<void>> (std::move (task));
     detail::observe_task_terminal (
-      *running, [running, state, actor_id = std::move (actor_id), session_id = std::move (session_id),
-                 binding_token] (const result_t<void> &terminal) {
+      *running, [running, state, actor_id = std::move (actor_id),
+                 disconnect = std::move (disconnect)] (const result_t<void> &terminal) {
           if (terminal)
               return;
-          const auto notification = "binding_notification_failed=" + failure_text (terminal);
-          trace_detached_bound_session_send_failure (state, actor_id, notification,
-                                                     message_flow_reason_t::target_closed, nullptr,
-                                                     nullptr);
-          detail::actor_gateway_runtime_t (state).unbind_session_stream (
-            actor_id, session_id, binding_token,
-            [state, actor_id, notification] (const result_t<void> &cleanup) {
-                if (!cleanup)
-                    trace_detached_bound_session_send_failure (
-                      state, actor_id, notification + " cleanup_failed=" + failure_text (cleanup),
-                      message_flow_reason_t::target_closed, nullptr, nullptr);
-            });
+          trace_detached_bound_session_send_failure (
+            state, actor_id, "binding_notification_failed=" + failure_text (terminal),
+            message_flow_reason_t::target_closed, nullptr, nullptr);
+          auto disconnecting = std::make_shared<task_t<void>> (disconnect ());
+          detail::observe_task_terminal (*disconnecting, [disconnecting, state, actor_id] (
+                                                           const result_t<void> &disconnected) {
+              if (!disconnected)
+                  trace_detached_bound_session_send_failure (
+                    state, actor_id, "binding_notification_disconnect_failed=" + failure_text (disconnected),
+                    message_flow_reason_t::target_closed, nullptr, nullptr);
+          });
       });
 }
 
@@ -2285,11 +2285,14 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
               native_binder (actor_ref, token, actor_slot, std::move (publish_stream)));
         else
             state->sync (publish_stream);
+        const auto disconnect_binding = [state, actor_ref, token, binding_context] {
+            return session_actor_t (state, actor_ref, token, binding_context).notify_disconnected ();
+        };
         if (publication->submitted)
-            observe_binding_notification (state, actor_id, session_id, token,
+            observe_binding_notification (state, actor_id, disconnect_binding,
                                           std::move (*publication->submitted));
         if (publication->generation_submitted)
-            observe_binding_notification (state, actor_id, session_id, token,
+            observe_binding_notification (state, actor_id, disconnect_binding,
                                           std::move (*publication->generation_submitted));
         const auto registrar = state->sync ([&] { return state->bound_session_registrar; });
         if (registrar)
@@ -3689,8 +3692,7 @@ bool actor_gateway_runtime_t::prepare_session_relocation_target_route (
 void actor_gateway_runtime_t::unbind_session_stream (
   std::string actor_id,
   std::string session_id,
-  std::uint64_t binding_token,
-  std::function<void (const result_t<void> &)> cleanup_observer)
+  std::uint64_t binding_token)
 {
     std::optional<stream_t> stream;
     std::uint16_t actor_slot = 0;
@@ -3727,16 +3729,8 @@ void actor_gateway_runtime_t::unbind_session_stream (
                                  .async ());
         }
     });
-    if (!submitted)
-        return;
-    if (!cleanup_observer) {
+    if (submitted)
         observe_bound_session_write (_state, actor_id, std::move (*submitted));
-        return;
-    }
-    auto running = std::make_shared<task_t<void>> (std::move (*submitted));
-    detail::observe_task_terminal (
-      *running, [running, cleanup_observer = std::move (cleanup_observer)] (
-                  const result_t<void> &terminal) { cleanup_observer (terminal); });
 }
 
 void restore_session_stream_on_lane (const std::shared_ptr<actor_gateway_state_t> &state,

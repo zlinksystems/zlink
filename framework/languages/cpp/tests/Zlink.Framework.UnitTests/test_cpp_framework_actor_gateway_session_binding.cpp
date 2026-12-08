@@ -174,6 +174,13 @@ int failed_binding_notification_ends_the_binding ()
         auto state = std::make_shared<actor_gateway_state_t> ();
         actor_gateway_runtime_t gateway (state);
         auto manager = gateway.manager ();
+        std::atomic_int disconnect_dispatches{0};
+        gateway.on_disconnect (
+          [&disconnect_dispatches] (const actor_ref_t &,
+                                    const std::optional<runtime::stateful::stream_binding_t> &) {
+              ++disconnect_dispatches;
+              return task_t<void> (result_t<void>::success ());
+          });
         zlink_builder_t builder = zlink::framework::test::runtime_failure_builder ();
         builder.stream ("notification-failure").bind ("tcp://127.0.0.1:0");
         auto runtime = stream_runtime_t::from (builder);
@@ -204,6 +211,13 @@ int failed_binding_notification_ends_the_binding ()
         if (gateway.actor_bound ("notification-failure-actor") || unbound_controls.load () != 1) {
             std::cerr << "failed " << failing << " write must unbind the actor and send unbound\n";
             return 1;
+        }
+        // The bound Actor's owner learns of the ended binding exactly once, through the same
+        // disconnect dispatch a closed Session uses.
+        if (disconnect_dispatches.load () != 1) {
+            std::cerr << "failed " << failing << " write must dispatch the Actor disconnect once, got "
+                      << disconnect_dispatches.load () << "\n";
+            return 2;
         }
     }
     return 0;
