@@ -2,7 +2,7 @@ package systems.zlink.framework.runtime.internal.backend;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo;
+import systems.zlink.contracts.sockets.StreamSocket;
 
 import java.util.Objects;
 import java.util.Optional;
@@ -13,7 +13,7 @@ public final class ZLinkBackendStreamReceived implements AutoCloseable {
     private final Message header;
     private final Message body;
     private final Runnable closeAction;
-    private final UdpMessageInfo udpMessageInfo;
+    private final StreamSocket.UdpMessageInfo udpMessageInfo;
     private boolean closed;
 
     public ZLinkBackendStreamReceived(
@@ -23,7 +23,7 @@ public final class ZLinkBackendStreamReceived implements AutoCloseable {
 
     public ZLinkBackendStreamReceived(
             Optional<RoutingId> routingId, Message header, Message body, Runnable closeAction,
-            UdpMessageInfo udpMessageInfo) {
+            StreamSocket.UdpMessageInfo udpMessageInfo) {
         this.udpMessageInfo = udpMessageInfo;
         this.routingId = routingId == null ? Optional.empty() : routingId;
         this.header = Objects.requireNonNull(header, "header");
@@ -43,7 +43,7 @@ public final class ZLinkBackendStreamReceived implements AutoCloseable {
         return body;
     }
 
-    public UdpMessageInfo udpMessageInfo() {
+    public StreamSocket.UdpMessageInfo udpMessageInfo() {
         return udpMessageInfo;
     }
 
