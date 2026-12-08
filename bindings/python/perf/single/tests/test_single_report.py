@@ -497,3 +497,38 @@ def test_release_core_runtime_marks_dirty_package(release_core):
         json.dumps({"source": {"revision": CORE_REVISION, "dirty": True}}), encoding="utf-8"
     )
     assert perf_report.resolve_core_runtime_meta(runtime) == ("Release", f"{CORE_REVISION}-dirty")
+
+
+@pytest.mark.parametrize("bad", ["nan", "abc", "0", "-1.5", "inf"])
+def test_render_single_fails_case_on_invalid_metric_value(single_report_inputs, bad):
+    args, report, _ = single_report_inputs
+    metrics = Path(args[args.index("--metrics") + 1])
+    lines = metrics.read_text(encoding="utf-8").splitlines()
+    lines[0] = ",".join(lines[0].split(",")[:5] + [bad])
+    metrics.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as result:
+        perf_report.main(args + ["--allow-manual-socket-overrides"])
+    assert result.value.code == 1
+    rendered = report.read_text(encoding="utf-8")
+    failures = rendered.split("## Failures", 1)[1].split("## Socket Options", 1)[0]
+    assert f"run 1: invalid throughput value '{bad}'" in failures
+    assert "RESULT,current,PAIR,tcp,64," not in rendered
+
+
+@pytest.mark.parametrize(
+    "extra,error",
+    [
+        ("PAIR,tcp,64,1,throughput,2.0", "duplicate throughput for run 1"),
+        ("PAIR,tcp,64,1,speed,2.0", "unknown metric speed"),
+        ("PAIR,tcp,128,1,throughput,2.0", "PAIR,tcp,128 has no case row"),
+        ("PAIR,tcp,64,3,throughput,2.0", "run 3 outside 1..2"),
+    ],
+)
+def test_render_single_rejects_malformed_metric_rows(single_report_inputs, capsys, extra, error):
+    args, _, _ = single_report_inputs
+    metrics = Path(args[args.index("--metrics") + 1])
+    metrics.write_text(metrics.read_text(encoding="utf-8") + extra + "\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as result:
+        perf_report.main(args)
+    assert result.value.code == 2
+    assert error in capsys.readouterr().err
