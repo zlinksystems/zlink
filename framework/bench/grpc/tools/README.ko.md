@@ -21,10 +21,12 @@ python3 framework/bench/grpc/tools/bench_aggregate.py --lang dotnet \
 한 번의 실행에 넘긴 run이 하나의 비교 집합을 이룬다. run마다 자기가 측정한 구현만 내놓으므로,
 C 기준 run과 대상 언어 run을 함께 넘기면 `zlink-<lang> / zlink-c` 비율이 두 run을 가로지른다.
 
-인접 층 비교는 두 층 결과 디렉터리를 `--quick-measure <previous> <current>`로 넘긴다. §8.4 빠른
-측정은 quick 표시가 있는 1회 결과끼리 비교한다. §8.2 재측정은 각 층에 warmup 30초 결과가
-3회 있어야 하며, 세 처리량 중 가장 낮은 값을 대표값으로 비교한다. 두 층의 측정 종류·warmup·셀은
-일치해야 한다.
+인접 층 비교는 두 층 결과 디렉터리를 `--quick-measure <previous> <current>`로 넘긴다.
+두 층에 같은 패턴·payload 셀이 있어야 하며, 각 셀의 측정 종류·warmup·반복 수가 일치해야 한다.
+한 층에 §8.4 빠른 측정 셀과 §8.2 재측정 셀이 섞여 있어도 비교할 수 있다. 빠른 측정은 quick
+표시가 있는 1회 결과를 쓴다. §8.2 재측정은 각 층에서 30초 warmup으로 잰 3회 결과의 처리량
+중 최솟값을 대표값으로 쓴다. 표와 JSON은 셀별 측정 종류를 표시하고, 두 종류가 섞인 경우
+JSON의 최상위 `measurement_mode`는 `mixed`다.
 
 `--format`으로 구간을 고를 수 있다. `spec4`는 규격 §4 표, `result`는 `RESULT` 라인,
 `judgement`는 판정표, `doc-table`은 `--lang`으로 고른 언어의 문서용 Markdown 표,

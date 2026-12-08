@@ -16,6 +16,7 @@ from .model import (
     G5_SPREAD_LIMIT_PERCENT,
     BINDING_JUDGEMENT,
     FRAMEWORK_JUDGEMENT,
+    FULL_WARMUP_SECONDS,
     PATTERNS,
     SUPPLEMENTARY_LANGUAGES,
     Cell,
@@ -372,15 +373,15 @@ def judge_pair(
         if row is None:
             continue
         recorded = row.warmup_seconds or [None]
-        invalid = [value for value in recorded
-                   if value is None or value != 30.0]
+        invalid = [value for value in recorded if value != FULL_WARMUP_SECONDS]
         if invalid:
             descriptions = sorted({
                 "missing" if value is None else f"{value:g}s"
                 for value in invalid
             })
             warmup_blockers.append(
-                f"{role} {key}: warmup {', '.join(descriptions)}, spec requires 30s"
+                f"{role} {key}: warmup {', '.join(descriptions)}, "
+                f"spec requires {FULL_WARMUP_SECONDS}s"
             )
 
     value = None

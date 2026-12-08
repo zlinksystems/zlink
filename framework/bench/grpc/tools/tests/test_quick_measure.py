@@ -17,7 +17,12 @@ class QuickMeasureTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
 
-    def write_layer(self, layer, warmup=3, size=64, runs=1, throughput=100, marked=True):
+    def write_layer(
+        self, layer, warmup=3, size=64, runs=1, throughput=100, marked=True,
+        recorded_repetitions=None,
+    ):
+        if recorded_repetitions is None and (marked or runs == 3):
+            recorded_repetitions = runs
         for run in range(runs):
             cell_dir = self.root / layer / f"run{run + 1}" / f"request-serial-{size}"
             cell_dir.mkdir(parents=True)
@@ -25,8 +30,9 @@ class QuickMeasureTest(unittest.TestCase):
                 "schema": "with-grpc-cell-v1",
                 "metadata": {
                     "warmupSeconds": warmup,
-                    **({"repetitions": 3} if not marked and runs == 3 else {}),
-                    **({"measurementMode": "quick", "repetitions": runs} if marked else {}),
+                    **({"repetitions": recorded_repetitions}
+                       if recorded_repetitions is not None else {}),
+                    **({"measurementMode": "quick"} if marked else {}),
                 },
                 "cells": [{
                     "implementation": "zlink-framework-cpp",
@@ -67,6 +73,7 @@ class QuickMeasureTest(unittest.TestCase):
         self.assertEqual(data["measurement_mode"], "quick")
         comparison, = data["comparisons"]
         self.assertEqual(comparison["payload_size"], 65536)
+        self.assertEqual(comparison["measurement_mode"], "quick")
         self.assertEqual(comparison["previous"]["repetitions"], 1)
         self.assertEqual(comparison["current"]["warmup_seconds"], 3)
         self.assertAlmostEqual(comparison["loss_percent"], 15)
@@ -81,10 +88,65 @@ class QuickMeasureTest(unittest.TestCase):
                 payload["cells"][0]["throughput_per_second"] = throughput
                 payload["cells"][0]["bandwidth_mb_s"] = throughput * 64 / 1_000_000
                 path.write_text(json.dumps(payload), encoding="utf-8")
-        result = self.compare()
+        output = self.root / "full.json"
+        result = self.compare("--json-out", output)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Full measurement (§8.2)", result.stdout)
         self.assertIn("| request-serial | 64 | 30 | 3 | 90 | 80 | 0.889 | 11.11% |", result.stdout)
+        data = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(data["measurement_mode"], "full")
+        comparison, = data["comparisons"]
+        self.assertEqual(comparison["measurement_mode"], "full")
+
+    def test_mixed_layer_measurements_are_compared_per_cell(self):
+        for layer, quick_throughput, full_throughput in (
+            ("previous", 100, 200), ("current", 75, 180),
+        ):
+            self.write_layer(layer, throughput=quick_throughput)
+            self.write_layer(
+                layer, size=1024, warmup=30, runs=3, throughput=full_throughput, marked=False,
+            )
+        output = self.root / "mixed.json"
+        result = self.compare("--json-out", output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Mixed measurements", result.stdout)
+        self.assertIn("| Measurement mode |", result.stdout)
+        self.assertIn("| request-serial | 64 | 3 | 1 | 100 | 75 | 0.750 | 25.00% | quick |", result.stdout)
+        self.assertIn("| request-serial | 1024 | 30 | 3 | 200 | 180 | 0.900 | 10.00% | full |", result.stdout)
+        data = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(data["measurement_mode"], "mixed")
+        self.assertEqual(
+            {row["payload_size"]: row["measurement_mode"] for row in data["comparisons"]},
+            {64: "quick", 1024: "full"},
+        )
+
+    def test_different_measurement_modes_for_same_cell_are_rejected(self):
+        self.write_layer("previous", warmup=30)
+        self.write_layer("current", warmup=30, runs=3, marked=False)
+        result = self.compare()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("request-serial@64: measurement type does not match between layers", result.stderr)
+
+    def test_three_unmarked_runs_with_short_warmup_are_rejected(self):
+        self.write_layer("previous", warmup=3, runs=3, marked=False)
+        self.write_layer("current", warmup=30, runs=3, marked=False)
+        result = self.compare()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("expected §8.4 quick (1 run) or §8.2 full (3 runs, 30s warmup)", result.stderr)
+
+    def test_inconsistent_recorded_full_repetitions_are_rejected(self):
+        self.write_layer("previous", warmup=30, runs=3, marked=False, recorded_repetitions=2)
+        self.write_layer("current", warmup=30, runs=3, marked=False)
+        result = self.compare()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("recorded repetitions do not match 3 runs", result.stderr)
+
+    def test_two_unmarked_runs_are_rejected(self):
+        self.write_layer("previous", warmup=30, runs=2, marked=False)
+        self.write_layer("current", warmup=30, runs=3, marked=False)
+        result = self.compare()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("expected §8.4 quick (1 run) or §8.2 full (3 runs, 30s warmup)", result.stderr)
 
     def test_unmarked_results_are_rejected(self):
         self.write_layer("previous", marked=False)
