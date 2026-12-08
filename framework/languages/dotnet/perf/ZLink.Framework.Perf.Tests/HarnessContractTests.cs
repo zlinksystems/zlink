@@ -82,17 +82,25 @@ public sealed class HarnessContractTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var issued = 0;
 
-        async Task Operation(int stream)
+        Task Operation(int stream)
         {
             if (!measurement.BeginOperation(out var started))
-                return;
+                return Task.CompletedTask;
             if (Interlocked.Increment(ref issued) <= 2)
             {
                 if (Volatile.Read(ref issued) == 2)
                     twoPending.TrySetResult();
-                await release.Task;
+                _ = CompleteAfterReplyAsync(started);
             }
-            measurement.CompleteOperation(started);
+            else
+                measurement.CompleteOperation(started);
+            return Task.CompletedTask;
+
+            async Task CompleteAfterReplyAsync(long operationStarted)
+            {
+                await release.Task;
+                measurement.CompleteOperation(operationStarted);
+            }
         }
 
         Assert.True(
@@ -109,6 +117,44 @@ public sealed class HarnessContractTests
         await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
 
         Assert.True(issued >= 2);
+    }
+
+    [Fact]
+    public async Task RequestStreamsWaitForAdmissionBeforeStartingNextCall()
+    {
+        var config = Config(.15) with
+        {
+            workload = TestWorkload.Create(.15, .15, drainTimeoutMs: 70, setupTimeoutMs: 90),
+        };
+        using var measurement = new Measurement(config, true);
+        var admission = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var issued = 0;
+
+        Task Operation(int stream)
+        {
+            if (!measurement.BeginOperation(out var started))
+                return Task.CompletedTask;
+            var call = Interlocked.Increment(ref issued);
+            if (call == 1)
+                firstStarted.TrySetResult();
+            measurement.CompleteOperation(started);
+            return call == 1 ? admission.Task : Task.CompletedTask;
+        }
+
+        Assert.True(
+            measurement
+                .Start(
+                    Trigger(measurement, "warmup", "0"),
+                    () => ServerDrivenStreams.RunRequestsAsync(measurement, 1, Operation)
+                )
+                .accepted
+        );
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        await Task.Delay(20);
+        Assert.Equal(1, Volatile.Read(ref issued));
+        admission.TrySetResult();
+        await measurement.PhaseTask.WaitAsync(TimeSpan.FromSeconds(2));
     }
 
     [Fact]

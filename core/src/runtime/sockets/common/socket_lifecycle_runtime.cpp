@@ -74,6 +74,19 @@ void zlink::socket_receive_runtime_t::release_turn ()
     coordinator.unlock_public_api_sync ();
 }
 
+int zlink::socket_receive_runtime_t::acquire_attempt_turn ()
+{
+    if (coordinator.public_api_sync_owned_by_current_thread ())
+        return 0;
+    report_turn_contention ();
+    return coordinator.enter_public_api_and_lock_sync () ? 1 : -1;
+}
+
+void zlink::socket_receive_runtime_t::release_attempt_turn ()
+{
+    coordinator.unlock_public_api_sync_and_leave ();
+}
+
 void zlink::socket_receive_runtime_t::report_turn_contention ()
 {
 #ifdef ZLINK_BUILD_TESTS
@@ -99,10 +112,15 @@ bool zlink::socket_lifecycle_coordinator_t::enter_public_api ()
 
 bool zlink::socket_lifecycle_coordinator_t::enter_public_api_and_lock_sync ()
 {
-    uint64_t expected = 0;
-    if (public_api_state.compare_exchange_strong (expected, 1u | public_api_sync_bit,
-                                                  std::memory_order_acq_rel,
-                                                  std::memory_order_acquire)) {
+    // Admission and the socket turn share one word: when the turn is free,
+    // one step takes the in-flight token and the sync bit together, so the
+    // closing check costs no atomic step beyond the turn itself.
+    uint64_t expected = public_api_state.load (std::memory_order_acquire);
+    if ((expected & (public_api_closing_bit | public_api_sync_bit)) == 0
+        && (expected & public_api_inflight_mask) != public_api_inflight_mask
+        && public_api_state.compare_exchange_strong (
+          expected, (expected + 1) | public_api_sync_bit,
+          std::memory_order_acq_rel, std::memory_order_acquire)) {
         mark_public_api_sync_owned ();
         return true;
     }

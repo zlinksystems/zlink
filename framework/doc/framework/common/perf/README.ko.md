@@ -891,6 +891,32 @@ One-way admission만 재는 Channel send는 이 request baseline과 다른 결�
 별도 executable, CLI scenario, result 또는 두 번째 완료 count를 만들지 않는다.
 질문·roles·언어별 public 호출·완료·Store·null 조건은 모두 §10.7의 같은 셀을 따른다.
 
+### 11.4 `stream-clientserver-comparison` 파일럿
+
+이 셀은 binding STREAM과 Framework ClientServer Channel의 처리량을 같은 조건으로 기록한다.
+현재 공통 runner에서 선택할 수 있는 언어는 C++, .NET, Java, Kotlin, Node.js다. §11.2의 Channel baseline과
+별도 결과를 만들며, 한 실행에서 언어 하나와 mode 하나를 선택한다.
+
+| 항목 | 조건 |
+|---|---|
+| Framework role | Channel source × 1, Channel target × 1; 기존 Channel echo 구현을 사용한다 |
+| 구성 | Manual ClientServer, Store·object role 없음 |
+| 부하 | `--mode request` 또는 `--mode send`, payload 1024/4096 bytes, source logical streams |
+| 시간 | `scenarios.py`의 `STREAM_COMPARISON_WARMUP_SECONDS`와 `STREAM_COMPARISON_DURATION_SECONDS`를 각각 `--warmup-seconds`, `--duration-seconds`에 지정한다 |
+| request 완료 | public request부터 typed echo의 identity와 전체 payload 검증까지 |
+| send 완료 | public send의 admission 완료까지; target의 수신 완료를 뜻하지 않음 |
+| binding 입력 | 동일 언어·mode·payload·concurrency·시간·완료 경계의 STREAM 결과 JSON 한 개 |
+
+`--binding-result` 파일에는 `transport`=`STREAM`, `language`, `mode`, `payloadSize`,
+`concurrency`, `warmupSeconds`, `durationSeconds`, `completionBoundary`(`send-admission` 또는
+`typed-echo`), `unit`=`operations/s`, 양수 `operationsPerSecond`를 기록한다. `provenance`에는
+실행 `command`, 원본 `sourceFile`, `artifactSha256`를 기록한다. Runner는 조건이 다르거나 출처가
+없으면 측정을 시작하지 않는다. 셀의 `result.json`에는 양측 처리량, 단위, 입력 SHA-256, 95% 비율을
+`bindingComparison`으로 기록한다. Binding 원본의 완료 경계와 Framework 완료 경계가 같다는
+근거는 binding 측 측정 절차에서 확인해야 한다.
+
+파일럿 한계: C++ role은 빌드까지만 확인했고 실행 검증은 미완이다(ClientServer 진단이 peer target 준비에서 멈춤, 원인 조사 중).
+
 ## 12. 메시지 계약
 
 - **Framework message는 기본 typed JSON serializer로 전달한다.** 언어별 byte-array 기본

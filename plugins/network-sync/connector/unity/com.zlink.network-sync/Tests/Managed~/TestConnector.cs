@@ -16,6 +16,12 @@ public class TestConnector : DispatchProxy
 
     public List<(string Name, ZlinkStreamEncodedPayload Payload)> Sent { get; } = new();
     public int Subscriptions => _handlers.Count;
+    /// <summary>When set, the next input send throws this exception instead of being recorded.</summary>
+    public Exception? FailNextInputSend { get; set; }
+    public TaskCompletionSource<bool>? BlockNextSendStarted { get; set; }
+    public TaskCompletionSource<bool>? ReleaseBlockedSend { get; set; }
+    /// <summary>Connection state reported to the client; a real connector throws on send unless Connected.</summary>
+    public ZlinkStreamConnectionState State { get; set; } = ZlinkStreamConnectionState.Connected;
     private ZlinkStreamConnectorOptions Options { get; } = new() { Endpoint = new Uri("tcp://localhost:1") };
 
     public static (IZlinkStreamConnector Connector, TestConnector Transport) Create()
@@ -48,6 +54,8 @@ public class TestConnector : DispatchProxy
         {
             case "get_Options":
                 return Options;
+            case "get_State":
+                return State;
             case "Send":
                 return new SendCall(this, (ZlinkStreamEncodedPayload)args![0]!);
             case "On":
@@ -79,11 +87,22 @@ public class TestConnector : DispatchProxy
             return this;
         }
 
-        public ValueTask Async(CancellationToken cancellationToken = default)
+        public async ValueTask Async(CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (transport.BlockNextSendStarted is { } started && transport.ReleaseBlockedSend is { } release)
+            {
+                transport.BlockNextSendStarted = null;
+                started.TrySetResult(true);
+                await release.Task.WaitAsync(cancellationToken);
+            }
+            if (_name == "NetworkSyncInputV1" && transport.FailNextInputSend is { } failure)
+            {
+                transport.FailNextInputSend = null;
+                throw failure;
+            }
             transport.Sent.Add((_name ?? transport.Options.NameResolver.Resolve(payload.MessageType!), payload));
-            return default;
+            return;
         }
 
         public IZlinkStreamSendCall Metadata(string key, string value) => throw new NotSupportedException();

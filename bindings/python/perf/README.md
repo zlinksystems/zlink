@@ -139,6 +139,25 @@ Perf requires the approved Core or wheel runtime to be supplied explicitly.
 The runner prints its resolved path and SHA-256 and does not fall back to the
 repository build directory.
 
+The runners use the source-tree package and its in-place native extension
+(`run_benchmarks*.sh` rejects build options). Prepare the extension once per
+checkout, from the repository root (Linux):
+
+```bash
+# 1. Copy the approved Core runtime into the package payload directory that
+#    setup.py checks (libzlink.so, libzlink.so.<ABI>, libzlink.so.<version>).
+source bindings/tools/local_core_runtime.sh
+mkdir -p bindings/python/src/zlink/native/linux-x86_64
+zlink_sync_linux_native_dir "$PWD/bindings/python/src/zlink/native/linux-x86_64"
+
+# 2. Build the C extension in place against that payload.
+(cd bindings/python && python3 setup.py build_ext --inplace --force)
+```
+
+`local_core_runtime.sh` resolves the Core release for the repository `VERSION`
+(`ZLINK_CORE_PACKAGE_PREFIX` selects an already fetched package). Rebuild the
+extension after changing the checkout or the Core runtime.
+
 ```bash
 ZLINK_LIBRARY_PATH=/absolute/path/to/libzlink.so \
   ./perf/run_benchmarks.sh --smoke --pattern PAIR --msg-sizes 64 \

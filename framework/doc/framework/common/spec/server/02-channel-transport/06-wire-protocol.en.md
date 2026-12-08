@@ -8,7 +8,7 @@ title: "Service Wire Protocol"
 
 > **What this chapter answers** — the byte format and command list exchanged between nodes.
 >
-> **Contract owner** — `framework/runtime/protocol/service-wire-v1.schema.json` is the sole
+> **Contract owner** — `framework/runtime/wire/schema/service-wire-v1.schema.json` is the sole
 > normative authority that fixes command IDs, frame layout, field relationships, and
 > validation order. The byte layout other implementations depend on for interoperability
 > (frame order, field order, size limits, enum values) is **contract description** in this
@@ -49,7 +49,7 @@ title: "Service Wire Protocol"
 
 ### Normative Generation Authority
 
-`framework/runtime/protocol/service-wire-v1.schema.json` is the sole normative
+`framework/runtime/wire/schema/service-wire-v1.schema.json` is the sole normative
 wire authority for the Framework service wire. It fixes command IDs, frame and
 logical-stream layout, enum values, field bounds, durable formats, and semantic
 constraints. Each C++/.NET/JVM/Node.js codec and constant surface MUST be
@@ -66,7 +66,7 @@ cross-language conformance mechanism: every generated codec, and every
 transitional handwritten codec until its swap, must accept and produce the same
 declared bytes and failures.
 
-The channel envelope header's normative source is `framework/runtime/protocol/channel-header-v1.proto`, not
+The channel envelope header's normative source is `framework/runtime/wire/schema/channel-header-v1.proto`, not
 the service-wire schema. Each runtime's header codec is generated from that `.proto` by the official protobuf
 generator, and no handwritten encode/decode path exists. Header value validation and format-change rules are
 owned by [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract).
@@ -126,8 +126,8 @@ extended and the generator is brought up to it.
 Generators and fixture builders run the validator before producing a file.
 
 ```bash
-node framework/runtime/protocol/validate-service-wire-schema.mjs \
-  --self-test framework/runtime/protocol/service-wire-v1.schema.json
+node framework/runtime/wire/gen/validate-service-wire-schema.mjs \
+  --self-test framework/runtime/wire/schema/service-wire-v1.schema.json
 ```
 
 The wire major is `1` and the required capability is `framework-service-v14`.
@@ -779,7 +779,7 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
   reply's `receiveChunkLimitBytes` field, or via host preflight where that reply is
   unavailable. This shape and its bounds are pinned by
   the `actor-join-reply-tail` golden fixture
-  (`framework/runtime/protocol/golden/actor-join-reply-v1.json`), which all four runtimes
+  (`framework/runtime/wire/golden/actor-join-reply-v1.json`), which all four runtimes
   (cpp, dotnet, java, node) decode identically. **All four runtimes** originate a canonical
   `actorJoin`(28) as `[request]` — wiring `receiveChunkLimitBytes` into the command 20
   reply, this request's `[reply]` leg — once the

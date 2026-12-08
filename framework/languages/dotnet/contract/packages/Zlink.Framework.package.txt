@@ -20,7 +20,7 @@ dependency targetFramework=net8.0 exclude=Build,Analyzers id=Google.Protobuf ver
 dependency targetFramework=net8.0 exclude=Build,Analyzers id=K4os.Compression.LZ4 version=1.3.8
 dependency targetFramework=net8.0 exclude=Build,Analyzers id=Microsoft.Extensions.DependencyInjection.Abstractions version=8.0.0
 dependency targetFramework=net8.0 exclude=Build,Analyzers id=Microsoft.Extensions.Logging.Abstractions version=8.0.0
-dependency targetFramework=net8.0 exclude=Build,Analyzers id=Zlink version=1.27.0
+dependency targetFramework=net8.0 exclude=Build,Analyzers id=Zlink version=1.28.0
 dependency targetFramework=net8.0 exclude=Build,Analyzers id=Zlink.Framework.Contracts version=[{VERSION}]
 dependency targetFramework=net8.0 exclude=Build,Analyzers id=Zlink.Framework.Provider.Abstractions version=[{VERSION}]
 dependency targetFramework=net8.0 exclude=Build,Analyzers id=Zlink.Stream.Connector version=[{VERSION}]

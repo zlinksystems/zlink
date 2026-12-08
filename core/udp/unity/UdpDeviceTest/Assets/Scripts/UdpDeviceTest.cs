@@ -6,14 +6,16 @@ using UnityEngine;
 using Zlink.Udp;
 
 /// Device test driver. Config: <persistentDataPath>/config.txt (key=value lines):
-///   protocol=0x7a11  clientbase=5000  quit_after=<sec, 0=never>  reconnect=1  stat_interval=10  unreliable_hz=20
+///   protocol=0x7a11  clientbase=5000  quit_after=<sec, 0=never>  reconnect=1  stat_interval=10  unreliable_hz=<Hz>
 /// Tokens: <persistentDataPath>/tokens.bin = N*2048 bytes, token i uses clientId clientbase+i.
 /// Next token index persists in tokidx.txt, so every connect (also across app restarts) uses a fresh token.
 /// All log lines start with "ZLINK-UDP".
 public class UdpDeviceTest : MonoBehaviour
 {
     ulong protocol = 0x7a11; ulong clientBase = 5000; double quitAfter = 0; bool reconnect = true;
-    double statInterval = 10; int unreliableHz = 20;
+    double statInterval = 10; int unreliableHz;
+    double reliableInterval; int maxUnreliableBurst, unreliableChannel, reliableChannel;
+    int unreliablePayloadBytes, reliablePayloadBytes;
     Client client; bool connected; double nextConnectAt; bool wantConnect = true;
     readonly Stopwatch clock = Stopwatch.StartNew();
     double nextUnrel, nextRel, nextStat; uint seqU, seqR; int tokenUsed = -1;
@@ -27,6 +29,26 @@ public class UdpDeviceTest : MonoBehaviour
 
     void Start()
     {
+        var scenario = Resources.Load<TextAsset>("udp_scenario");
+        if (scenario == null) throw new InvalidOperationException("udp_scenario.txt is missing");
+        foreach (var line in scenario.text.Split('\n'))
+        {
+            var kv = line.Trim().Split('='); if (kv.Length != 2) continue;
+            switch (kv[0])
+            {
+                case "unreliable_hz": unreliableHz = int.Parse(kv[1]); break;
+                case "reliable_interval_seconds": reliableInterval = double.Parse(kv[1]); break;
+                case "max_unreliable_burst": maxUnreliableBurst = int.Parse(kv[1]); break;
+                case "unreliable_channel": unreliableChannel = int.Parse(kv[1]); break;
+                case "reliable_channel": reliableChannel = int.Parse(kv[1]); break;
+                case "unreliable_payload_bytes": unreliablePayloadBytes = int.Parse(kv[1]); break;
+                case "reliable_payload_bytes": reliablePayloadBytes = int.Parse(kv[1]); break;
+            }
+        }
+        if (unreliableHz <= 0 || reliableInterval <= 0 || maxUnreliableBurst <= 0
+            || unreliablePayloadBytes < 4 || unreliablePayloadBytes > 48
+            || reliablePayloadBytes < 4 || reliablePayloadBytes > 48)
+            throw new InvalidOperationException("udp_scenario.txt has an out-of-range value");
         Application.targetFrameRate = 60;
         Screen.sleepTimeout = SleepTimeout.NeverSleep; // keep the screen on, else Android pauses the app at the system screen timeout
         try
@@ -105,9 +127,9 @@ public class UdpDeviceTest : MonoBehaviour
         if (connected && client != null)
         {
             double step = 1.0 / unreliableHz; int guard = 0;
-            while (now >= nextUnrel && guard++ < 10) { nextUnrel += step; if (client.Send(1, MakePayload(seqU++, 32)) == 0) tx1++; }
+            while (now >= nextUnrel && guard++ < maxUnreliableBurst) { nextUnrel += step; if (client.Send(unreliableChannel, MakePayload(seqU++, unreliablePayloadBytes)) == 0) tx1++; }
             if (now >= nextUnrel + 1) nextUnrel = now;
-            if (now >= nextRel) { nextRel += 1.0; if (nextRel < now) nextRel = now + 1.0; if (client.Send(0, MakePayload(seqR++, 48)) == 0) tx0++; }
+            if (now >= nextRel) { nextRel += reliableInterval; if (nextRel < now) nextRel = now + reliableInterval; if (client.Send(reliableChannel, MakePayload(seqR++, reliablePayloadBytes)) == 0) tx0++; }
         }
         if (now >= nextStat)
         {

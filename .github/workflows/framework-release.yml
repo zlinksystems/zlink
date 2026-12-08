@@ -809,10 +809,14 @@ jobs:
         with:
           node-version: 24
 
-      # package-source.py runs generate-service-wire-codecs.mjs --check, which loads
-      # the protocol schema tools (ajv) from this directory.
-      - name: Install protocol schema tools
-        run: npm ci --prefix framework/runtime/protocol --ignore-scripts
+      # package-source.py archives the fetched wire folder and runs its
+      # generate-service-wire-codecs.mjs --check, which loads the schema tools (ajv).
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
+      - name: Install wire schema tools
+        run: npm ci --prefix framework/runtime/wire/gen --ignore-scripts
 
       - name: Create source archive and verify the tag's recipes
         # release-check.sh --write builds the archive with
@@ -865,6 +869,10 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.cpp_release_ref }}
           fetch-depth: 0
+
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
 
       - name: Verify the checkout is the release tag commit
         shell: bash
@@ -954,12 +962,21 @@ jobs:
           echo "core_prefix=${core_prefix}" >>"${GITHUB_OUTPUT}"
           echo "binding_prefix=${binding_prefix}" >>"${GITHUB_OUTPUT}"
 
+      # Core does not ship the UDP issuer (core/udp), so the Framework archive does.
+      - name: Build and install the UDP issuer
+        id: udp-issuer
+        if: matrix.platform == 'linux-x64' || matrix.platform == 'linux-arm64' || matrix.platform == 'macos-arm64' || matrix.platform == 'windows-x64'
+        uses: ./.github/actions/udp-issuer
+        with:
+          platform: ${{ matrix.platform }}
+
       - name: Build and verify the prebuilt archive
         shell: bash
         env:
           ZLINK_PLATFORM: ${{ matrix.platform }}
           ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX: ${{ steps.inputs.outputs.core_prefix }}
           ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX: ${{ steps.inputs.outputs.binding_prefix }}
+          ZLINK_FRAMEWORK_CPP_UDP_ISSUER_PREFIX: ${{ steps.udp-issuer.outputs.issuer_prefix }}
         run: |
           set -euo pipefail
           mkdir -p dist/framework-cpp-prebuilt

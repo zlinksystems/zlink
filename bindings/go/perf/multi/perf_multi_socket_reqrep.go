@@ -82,22 +82,13 @@ func runMultiSocketReqRepServer(cfg multiConfig, hasRoutingID bool) {
 				)
 				autoHWMPrinted = true
 			}
-			payload, payloadErr := perfcommon.MeasurementPayload(received.Parts())
+			_, payloadErr := perfcommon.MeasurementPayload(received.Parts())
 			perfcommon.Must(payloadErr)
 			if _, valid := received.ReplyToken(); !valid || !received.HasRoutingID() {
 				_ = received.Close()
 				perfcommon.Must(fmt.Errorf("multi reqrep request missing routing ID or reply token"))
 			}
-			reply := received.Reply().Message(payload)
-			var tail *zlink.Message
-			if perfcommon.MeasurementPartCount() == 2 {
-				tail = perfcommon.NewMessageWithSize(0)
-				reply = reply.Message(tail)
-			}
-			replyErr := reply.Submit(context.Background())
-			if tail != nil {
-				_ = tail.Close()
-			}
+			replyErr := perfcommon.ReplyMeasurement(&received)
 			_ = received.Close()
 			if replyErr != nil {
 				select {
@@ -273,10 +264,7 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, payloads
 			due = schedule.reserve()
 		}
 		perfcommon.StampPayloadPhase(payload, phase)
-		submit := clients[index].request().Bytes(payload)
-		if perfcommon.MeasurementPartCount() == 2 {
-			submit = submit.Bytes(nil)
-		}
+		submit := perfcommon.MeasurementParts(clients[index].request(), payload)
 		submission, err := submit.Timeout(timeout).Submit(context.Background())
 		if err != nil {
 			countsByClient[index].failures++

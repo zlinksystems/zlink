@@ -1229,14 +1229,13 @@ int main (int argc, char **argv)
         options.raw_command_rid = arg_value (argc, argv, "--ladder-command-rid", options.raw_command_rid.c_str ());
 #endif
         options.pattern = arg_value (argc, argv, "--pattern", "request-serial");
-        options.payload_size = std::stoul (arg_value (argc, argv, "--payload-size", "1024"));
-        if ((options.implementation == "zlink-cpp-json"
-             || options.implementation == "zlink-framework-cpp-json")
-            && options.payload_size != 1024 && options.payload_size != 4096)
-            throw std::runtime_error (options.implementation
-                                      + " supports payload sizes 1024 and 4096 only");
-        if (options.payload_size != 1024 && options.payload_size != 4096)
-            throw std::runtime_error ("payload must be 1024 or 4096");
+        const auto payload_size = std::stoll (arg_value (argc, argv, "--payload-size", "1024"));
+        if (payload_size < static_cast<long long> (k_header_size))
+            throw std::runtime_error ("payload must fit the benchmark header");
+        options.payload_size = static_cast<size_t> (payload_size);
+        if (options.implementation == "zlink-cpp-json"
+            || options.implementation == "zlink-framework-cpp-json")
+            game_item_count (options.payload_size);
         const auto endpoint = arg_value (argc, argv, "--endpoint", "127.0.0.1:5282");
         options.grpc_endpoint = options.raw_request_endpoint = options.framework_endpoint =
           endpoint;

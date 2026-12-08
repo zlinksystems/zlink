@@ -144,6 +144,11 @@ jobs:
       - uses: actions/checkout@v5
         if: ${{ !inputs.skip_tests }}
 
+      - name: Fetch the zlink-wire generated module
+        if: ${{ !inputs.skip_tests }}
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
       - name: Report oversized Framework C++ test sources
         if: ${{ !inputs.skip_tests }}
         run: python3 scripts/ci/framework-cpp-build-report.py test-lines
@@ -231,6 +236,13 @@ jobs:
             -DWITH_DOCS=OFF
           cmake --build "${RUNNER_TEMP}/framework-cpp-core-build" \
             --parallel "${BUILD_PARALLEL}" --target install
+          # Core does not ship the UDP issuer; the Framework finds it as the
+          # zlink::udp_issuer package under the same local package root.
+          cmake -S core/udp -B "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl \
+            -DCMAKE_INSTALL_PREFIX="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-udp-issuer"
+          cmake --build "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" \
+            --parallel "${BUILD_PARALLEL}" --target install
 
       - name: Build the checkout C++ binding package
         if: ${{ !inputs.skip_tests }}
@@ -246,6 +258,23 @@ jobs:
           # share one server that dies when the job that started it ends.
           port="$((4300 + $(printf %s "${RUNNER_NAME}" | cksum | cut -d' ' -f1) % 1000))"
           echo "SCCACHE_SERVER_PORT=${port}" >> "${GITHUB_ENV}"
+
+      # The cache key hashes absolute paths. A version bump moves the checkout packages'
+      # install/<package>/<version> roots, and every translation unit that includes their
+      # headers then misses even when the headers are unchanged (#6699, sccache 0.19:
+      # 20/20 misses after a version-only move, 20/20 hits with these base directories).
+      # The server reads them when it starts, so this runs before the first compile.
+      - name: Strip versioned package roots and the checkout root from sccache keys
+        if: ${{ !inputs.skip_tests }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          roots=("${GITHUB_WORKSPACE}")
+          for root in "${ZLINK_LOCAL_PACKAGE_ROOT}"/install/*/[0-9]*.[0-9]*.[0-9]*/; do
+            roots+=("${root%/}")
+          done
+          (IFS=:; echo "SCCACHE_BASEDIRS=${roots[*]}") | tee -a "${GITHUB_ENV}"
 
       - name: Setup sccache
         if: ${{ !inputs.skip_tests }}
@@ -417,6 +446,10 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
 
       - name: Setup Python
         uses: actions/setup-python@v6

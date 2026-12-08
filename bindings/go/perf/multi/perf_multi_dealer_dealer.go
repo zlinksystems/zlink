@@ -186,16 +186,7 @@ func runMultiDealerDealerSendWindow(clients []dealerDealerClient, cfg multiConfi
 			phase = schedule.phase(time.Now())
 		}
 		perfcommon.StampPayloadPhase(payload, phase)
-		message := perfcommon.NewMessage(payload)
-		op := clients[index].socket.Send()
-		if perfcommon.MeasurementPartCount() == 2 {
-			return perfcommon.SubmitMeasurementSendSubmission(context.Background(), op, message)
-		}
-		defer message.Close()
-		if useMultiDealerDealerMoveMessage(cfg.transport, cfg.msgSize) {
-			return op.MoveMessage(message).Submit(context.Background())
-		}
-		return op.Message(message).Submit(context.Background())
+		return perfcommon.MeasurementParts(clients[index].socket.Send(), payload).Submit(context.Background())
 	}
 	progress := func(wait time.Duration, _ func() error) error {
 		_, err := completionPoller.Wait(completionEvents, wait)
@@ -209,20 +200,6 @@ func runMultiDealerDealerSendWindow(clients []dealerDealerClient, cfg multiConfi
 	return sent
 }
 
-func useMultiDealerDealerMoveMessage(transport string, msgSize int) bool {
-	if msgSize <= 1024 {
-		return true
-	}
-	switch transport {
-	case "wss":
-		return msgSize >= 65536
-	case "tls":
-		return msgSize == 131072
-	default:
-		return false
-	}
-}
-
 // sendMultiDealerStopToken pushes the wire-level stop token through the
 // dealer socket. Its public completion poller drives a WRITABLE retry before
 // the outer bound handles other terminal-phase connection/lifecycle failures.
@@ -233,14 +210,11 @@ func sendMultiDealerStopToken(socket *zlink.DealerSocket) {
 	perfcommon.Must(completionPoller.AddSocket(socket, zlink.PollCompletion, 0))
 	completionEvents := make([]zlink.PollEvent, 1)
 	for attempt := 0; attempt < perfcommon.StopTokenSendAttempts; attempt++ {
-		sent, err := perfcommon.SubmitRoutedPayload(perfcommon.StopToken, func(message *zlink.Message) error {
-			submission, submitErr := socket.Send().MoveMessage(message).Submit(context.Background())
-			if submitErr != nil {
-				return submitErr
-			}
-			return waitMultiSendAdmission(completionPoller, completionEvents, submission)
-		})
-		if err == nil && sent {
+		submission, err := socket.Send().Bytes(perfcommon.StopToken).Submit(context.Background())
+		if err == nil {
+			err = waitMultiSendAdmission(completionPoller, completionEvents, submission)
+		}
+		if err == nil {
 			return
 		}
 		if err != nil && !perfcommon.IsTransient(err) {

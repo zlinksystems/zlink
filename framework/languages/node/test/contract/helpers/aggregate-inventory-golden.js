@@ -1,5 +1,6 @@
+const { schemaPath } = require('../../../scripts/wire-paths');
 const assert = require('node:assert/strict');
-const schema = require('../../../../../runtime/protocol/service-wire-v1.schema.json');
+const schema = require(schemaPath('service-wire-v1.schema.json'));
 const {
   PROVIDER_STORAGE_NAMESPACE_PREFIX
 } = require('../../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');

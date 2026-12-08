@@ -124,6 +124,8 @@ class Cell:
     trigger: dict[str, Any] = field(default_factory=dict)
     #: Warmup duration normalized to seconds; missing is never inferred.
     warmup_seconds: float | None = None
+    #: Present for raw cells explicitly recorded in quick measurement mode.
+    quick_repetitions: int | None = None
     streams: dict[str, Any] = field(default_factory=dict)
     submit_concurrency: int | None = None
     target_stats: dict[str, Any] = field(default_factory=dict)
