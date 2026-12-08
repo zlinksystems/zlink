@@ -291,6 +291,31 @@ test('oversized unreliable Send preserves the Core error for session and bound s
   }
 });
 
+test('real addon submit failure preserves the Core result and errno in the public cause', async (t) => {
+  // The installed addon has no UDP send, so this drives the real addon submit path
+  // (STREAM send with a 1-byte routing id: Core INVALID_ARGUMENT + EINVAL) through the
+  // same adapter and Framework conversion that unreliable sends use.
+  const { wrapSocket } = require('../../packages/framework/dist/runtime/backend/node/node-socket-backend-adapter');
+  const { zlink } = require('../../packages/framework/dist/runtime/backend/node/node-backend-adapter-support');
+  const { ZLinkFrameworkErrorKind, ZLinkFrameworkException } = require('../../packages/framework/dist');
+  const context = zlink.createContext();
+  const socket = wrapSocket(zlink.createStreamSocket(context));
+  t.after(async () => { await socket.dispose(); context.close(); });
+  const frame = ZLinkBufferMessage.from(new Uint8Array(5));
+  await assert.rejects(
+    () => submitStreamRaw(socket, zlink.RoutingId.from(Buffer.from([1])), frame),
+    (error) => {
+      assert.ok(error instanceof ZLinkFrameworkException);
+      assert.equal(error.kind, ZLinkFrameworkErrorKind.InvalidOperation);
+      assert.ok(error.cause instanceof ZLinkBackendResultError);
+      assert.equal(error.cause.result, SubmitResult.InvalidArgument);
+      assert.equal(error.cause.nativeErrno, constants.errno.EINVAL);
+      assert.ok(error.cause.cause instanceof zlink.SubmitError);
+      return true;
+    }
+  );
+});
+
 test('reliable STREAM submission completes without an extra promise turn', async () => {
   const order = [];
   const socket = { submit: () => Promise.resolve() };
