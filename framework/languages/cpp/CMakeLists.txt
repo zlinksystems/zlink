@@ -2539,6 +2539,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-client-server;framework-monitoring"
     TIMEOUT 60)
   zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot_same_channel_client
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-same-channel-client
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 60)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot_other_channel_client
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-other-channel-client
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 60)
+  zlink_framework_cpp_add_test(
     NAME test_cpp_framework_client_server_manual_snapshot_stop
     COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-stop
     LABELS "framework-unit;framework-client-server;framework-monitoring"
