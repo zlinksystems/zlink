@@ -1,6 +1,5 @@
 //! Shared setup, batch progression, and metrics for single socket benchmarks.
 use std::path::Path;
-use std::sync::OnceLock;
 use std::task::{Context as TaskContext, Poll, Waker};
 use std::time::Duration;
 
@@ -25,6 +24,28 @@ const PHASE_WARMUP: u8 = 0;
 const PHASE_ACTIVE: u8 = 1;
 const BENCHMARK_RUN_ID: u32 = 1;
 
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
+const SINGLE_WARMUP_MS: &str = include_str!("../warmup_ms");
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
+const SINGLE_BATCH_BYTE_BUDGET: usize = 4 * 1024 * 1024;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
+const SINGLE_BATCH_MAX: usize = 1024;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (PR #6743)
+const SINGLE_REQREP_BATCH: [(usize, usize); 6] = [
+    (64, SINGLE_BATCH_MAX),
+    (256, SINGLE_BATCH_MAX),
+    (1024, SINGLE_BATCH_MAX),
+    (4096, 466),
+    (16384, 7),
+    (65536, 1),
+];
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2
+const SINGLE_SOCKET_TIMEOUT_MS: u64 = 200;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2
+const SINGLE_PUBSUB_READY_SETTLE_MS: u64 = 1000;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §2 (ready phase)
+const CONNECT_READY_TIMEOUT_MS: u64 = 1000;
+
 fn encode_header(buf: &mut [u8], phase: u8, msg_size: u32, seq: u64, sent_at: u64) {
     buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
     buf[4..8].copy_from_slice(&BENCHMARK_RUN_ID.to_le_bytes());
@@ -34,8 +55,7 @@ fn encode_header(buf: &mut [u8], phase: u8, msg_size: u32, seq: u64, sent_at: u6
     buf[21..29].copy_from_slice(&(sent_at as i64).to_le_bytes());
 }
 
-fn active_timestamp(parts: &[Message], expected_size: usize) -> Option<u64> {
-    let expected_parts = measurement_part_count();
+fn active_timestamp(parts: &[Message], expected_size: usize, expected_parts: usize) -> Option<u64> {
     if parts.len() != expected_parts || (expected_parts == 2 && !parts[1].is_empty()) {
         return None;
     }
@@ -52,23 +72,11 @@ fn active_timestamp(parts: &[Message], expected_size: usize) -> Option<u64> {
     u64::try_from(i64::from_le_bytes(data[21..29].try_into().unwrap())).ok()
 }
 
-pub fn measurement_part_count() -> usize {
-    // Read once because this helper is on every measured-message path.
-    static PART_COUNT: OnceLock<usize> = OnceLock::new();
-    *PART_COUNT.get_or_init(|| {
-        if std::env::var("PERF_PART_COUNT").ok().as_deref() == Some("1") {
-            1
-        } else {
-            2
-        }
-    })
-}
-
 #[macro_export]
 macro_rules! perf_terminal {
-    ($operation:expr, $payload:expr, $terminal:ident) => {{
+    ($operation:expr, $payload:expr, $terminal:ident, $part_count:expr) => {{
         let operation = $operation.message($payload);
-        if $crate::measurement_part_count() == 2 {
+        if $part_count == 2 {
             operation
                 .message(zlink::Message::new().expect("empty measurement tail"))
                 .$terminal()
@@ -245,8 +253,8 @@ pub fn connect_pair(
     let publish = pattern == "PUBSUB";
     let allow_manual =
         std::env::var("PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES").as_deref() == Ok("1");
-    configure_socket(&binder.options(), publish, allow_manual);
-    configure_socket(&connector.options(), publish, allow_manual);
+    configure_socket(&binder.options(), allow_manual);
+    configure_socket(&connector.options(), allow_manual);
     if matches!(config.transport.as_str(), "tls" | "wss") {
         let tls = resolve_perf_tls_paths().expect("TLS certs not found");
         setup_raw_tls_server(binder, &tls).expect("binder TLS");
@@ -266,21 +274,20 @@ pub fn connect_pair(
     connector_monitor.close().expect("close connector monitor");
 
     if publish {
-        let settle = env_or_u64("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", 1000);
+        let settle = env_or_u64(
+            "PERF_SINGLE_PUBSUB_READY_SETTLE_MS",
+            SINGLE_PUBSUB_READY_SETTLE_MS,
+        );
         std::thread::sleep(Duration::from_millis(settle));
     }
-    let report_options = std::env::var_os("PERF_SINGLE_REPORT_SOCKET_OPTIONS").is_some();
-    for (role, options) in [("bind", binder.options()), ("connect", connector.options())] {
-        let (sndhwm, rcvhwm) = read_hwm(&options, role, allow_manual);
-        if report_options {
-            eprintln!(
-                "SOCKET_OPTIONS,{pattern},{},{},{role},{sndhwm},{rcvhwm},{}={}",
-                config.transport,
-                config.size,
-                config.batch_kind.label(),
-                config.batch,
-            );
-        }
+    let (sender, receiver): (&dyn RawSocket, &dyn RawSocket) = if publish {
+        (binder, connector)
+    } else {
+        (connector, binder)
+    };
+    for (role, socket) in [("sender", sender), ("receiver", receiver)] {
+        let (sndhwm, rcvhwm) = read_hwm(&socket.options(), role, allow_manual);
+        eprintln!("SOCKET_OPTIONS,{role},{sndhwm},{rcvhwm},{}", config.batch);
     }
     true
 }
@@ -312,7 +319,7 @@ fn wait_monitor_ready(
             .add_socket(socket, POLLIN, 1)
             .expect("poll routing activity");
     }
-    let timeout = env_or_u64("PERF_CONNECT_READY_TIMEOUT_MS", 1000);
+    let timeout = env_or_u64("PERF_CONNECT_READY_TIMEOUT_MS", CONNECT_READY_TIMEOUT_MS);
     let deadline = std::time::Instant::now() + Duration::from_millis(timeout);
     let mut events = [PollEvent::default(); 2];
     loop {
@@ -354,7 +361,7 @@ pub fn perf_context() -> Context {
     ctx
 }
 
-fn configure_socket(options: &zlink::CommonSocketOptions<'_>, publish: bool, allow_manual: bool) {
+fn configure_socket(options: &zlink::CommonSocketOptions<'_>, allow_manual: bool) {
     let (sndhwm, rcvhwm) = if allow_manual {
         let hwm = env_or_u64("PERF_SINGLE_HWM", 0);
         (
@@ -376,21 +383,12 @@ fn configure_socket(options: &zlink::CommonSocketOptions<'_>, publish: bool, all
     options
         .set_send_timeout(Some(Duration::from_millis(env_or_u64(
             "PERF_SINGLE_SNDTIMEO_MS",
-            200,
+            SINGLE_SOCKET_TIMEOUT_MS,
         ))))
         .expect("set send timeout");
-    let receive_timeout = receive_timeout();
-    let receive_timeout = if publish {
-        Duration::from_millis(env_or_u64(
-            "PERF_SINGLE_PUBSUB_RCVTIMEO_MS",
-            receive_timeout.as_millis() as u64,
-        ))
-    } else {
-        receive_timeout
-    };
     options
-        .set_receive_timeout(Some(receive_timeout))
-        .expect("set receive timeout");
+        .set_receive_timeout(None)
+        .expect("set blocking receive timeout");
 }
 
 fn read_hwm(
@@ -407,19 +405,15 @@ fn read_hwm(
 }
 
 #[test]
-#[should_panic(expected = "bind SNDHWM/RCVHWM readback")]
+#[should_panic(expected = "sender SNDHWM/RCVHWM readback")]
 fn nonzero_hwm_requires_manual_override() {
     let ctx = Context::new().expect("context");
     let socket = ctx.create_pair_socket().expect("socket");
     let options = socket.options();
     options.set_send_high_water_mark(7).expect("set SNDHWM");
     options.set_receive_high_water_mark(0).expect("set RCVHWM");
-    assert_eq!(read_hwm(&options, "bind", true), (7, 0));
-    read_hwm(&options, "bind", false);
-}
-
-pub fn receive_timeout() -> Duration {
-    Duration::from_millis(env_or_u64("PERF_SINGLE_RCVTIMEO_MS", 200))
+    assert_eq!(read_hwm(&options, "sender", true), (7, 0));
+    read_hwm(&options, "sender", false);
 }
 
 pub fn pubsub_no_drop() -> bool {
@@ -448,18 +442,108 @@ pub fn check_route(
     assert_eq!(message.parts()[0].as_bytes(), b"PONG");
 }
 
-pub fn receive_in_batch(
-    first: bool,
-    mut receive: impl FnMut(RecvFlags) -> Result<bool, zlink::RecvError>,
-) {
-    if !first && receive(RecvFlags::DONT_WAIT).expect("drain batch") {
-        return;
+pub struct BatchReceiver {
+    poller: Poller,
+    events: [PollEvent; 1],
+    timeout_ms: i64,
+}
+
+impl BatchReceiver {
+    pub fn new(socket: &dyn zlink::Pollable, publish: bool) -> Self {
+        let timeout_ms = env_or_u64("PERF_SINGLE_RCVTIMEO_MS", SINGLE_SOCKET_TIMEOUT_MS);
+        let timeout_ms = if publish {
+            env_or_u64("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", timeout_ms)
+        } else {
+            timeout_ms
+        };
+        let poller = Poller::new().expect("batch receive poller");
+        poller
+            .add_socket(socket, POLLIN, 0)
+            .expect("poll batch receives");
+        Self {
+            poller,
+            events: [PollEvent::default()],
+            timeout_ms: timeout_ms
+                .try_into()
+                .expect("receive timeout in milliseconds"),
+        }
     }
-    // A transport can deliver a batch in several readable bursts.
-    assert!(
-        receive(RecvFlags::NONE).expect("receive batch"),
-        "batch receive timed out"
-    );
+
+    pub fn receive(
+        &mut self,
+        first: bool,
+        active_deadline: Option<u64>,
+        mut receive: impl FnMut(RecvFlags) -> Result<bool, zlink::RecvError>,
+    ) {
+        if !first && receive(RecvFlags::DONT_WAIT).expect("drain batch") {
+            return;
+        }
+        if batch_finishing(active_deadline) {
+            if first && receive(RecvFlags::DONT_WAIT).expect("drain first message") {
+                return;
+            }
+            wait_for_batch(&self.poller, &mut self.events, self.timeout_ms);
+            assert!(receive(RecvFlags::DONT_WAIT).expect("receive after batch readiness"));
+        } else {
+            assert!(receive(RecvFlags::NONE).expect("blocking batch receive"));
+        }
+    }
+}
+
+fn batch_finishing(active_deadline: Option<u64>) -> bool {
+    // §2 batch finish: apply RCVTIMEO only when waiting after the active deadline.
+    active_deadline.is_some_and(|deadline| now_ns() >= deadline)
+}
+
+fn wait_for_batch(poller: &Poller, events: &mut [PollEvent], timeout_ms: i64) {
+    let ready = poller.wait(events, timeout_ms).expect("wait for batch");
+    assert!(ready > 0, "batch finish receive timed out");
+}
+
+#[test]
+fn active_first_and_remaining_receives_wait_past_rcvtimeo_for_data() {
+    let ctx = Context::new().expect("context");
+    let socket = ctx.create_pair_socket().expect("receiver");
+    let sender = ctx.create_pair_socket().expect("sender");
+    let endpoint = "inproc://single-active-receive-test";
+    socket.bind(endpoint).expect("bind");
+    sender.connect(endpoint).expect("connect");
+    let mut receiver = BatchReceiver::new(&socket, false);
+    receiver.timeout_ms = 1;
+    let mut received = Received::empty();
+
+    std::thread::scope(|scope| {
+        let (request_send, send_requests) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            for () in send_requests.iter().take(2) {
+                std::thread::sleep(Duration::from_millis(20));
+                sender
+                    .send()
+                    .message(Message::try_from(b"active").expect("payload"))
+                    .submit_sync()
+                    .expect("send");
+            }
+        });
+
+        for first in [true, false] {
+            request_send.send(()).expect("schedule send");
+            receiver.receive(first, Some(u64::MAX), |flags| {
+                socket.recv(&mut received, flags)
+            });
+            assert_eq!(received.parts()[0].as_bytes(), b"active");
+        }
+    });
+}
+
+#[test]
+#[should_panic(expected = "batch finish receive timed out")]
+fn batch_finish_times_out_after_deadline_if_no_data_is_ready() {
+    let ctx = Context::new().expect("context");
+    let socket = ctx.create_pair_socket().expect("socket");
+    let mut receiver = BatchReceiver::new(&socket, false);
+    receiver.timeout_ms = 1;
+    let mut received = Received::empty();
+    receiver.receive(false, Some(0), |flags| socket.recv(&mut received, flags));
 }
 
 pub fn run_one_way(
@@ -483,7 +567,7 @@ pub fn run_reqrep(
     replier: &RouterSocket,
     mut submit: impl FnMut(Message) -> Result<RequestSubmission, ZlinkError>,
 ) -> StatsResult {
-    let timeout = receive_timeout();
+    let mut receiver = BatchReceiver::new(replier, false);
     let poller = Poller::new().expect("request completion poller");
     poller
         .add_socket(requester, POLLCOMPLETION, 0)
@@ -504,17 +588,22 @@ pub fn run_reqrep(
             );
             requests.push(submission.reply);
         }
+        let active_deadline = batch.active_deadline();
         for index in 0..config.batch {
-            receive_in_batch(index == 0, |flags| replier.recv(&mut request, flags));
-            let reply = request.reply();
-            let mut parts = std::mem::take(&mut request).into_parts().into_iter();
-            // Keep completion progression for malformed requests, including an empty envelope.
+            receiver.receive(index == 0, active_deadline, |flags| {
+                replier.recv(&mut request, flags)
+            });
+            // The reply builder takes owned parts. Retain the receive envelope and its
+            // scratch buffers by sharing each part's native storage with the reply.
+            let mut parts = request.parts().iter();
             let first = parts
                 .next()
-                .unwrap_or_else(|| Message::new().expect("empty reply"));
-            let mut reply = reply.message(first);
+                .expect("received request has at least one part");
+            let mut reply = request
+                .reply()
+                .message(first.try_clone().expect("share reply part"));
             for part in parts {
-                reply = reply.message(part);
+                reply = reply.message(part.try_clone().expect("share reply part"));
             }
             reply.submit().expect("submit reply");
         }
@@ -523,10 +612,12 @@ pub fn run_reqrep(
                 match reply.as_mut().poll(&mut task_context) {
                     Poll::Ready(outcome) => break outcome.expect("request completion"),
                     Poll::Pending => {
-                        let ready = poller
-                            .wait(&mut events, timeout.as_millis() as i64)
-                            .expect("wait for request completion");
-                        assert!(ready > 0, "request completion poll timed out");
+                        let timeout_ms = if batch_finishing(active_deadline) {
+                            receiver.timeout_ms
+                        } else {
+                            -1
+                        };
+                        wait_for_batch(&poller, &mut events, timeout_ms);
                     }
                 }
             };
@@ -537,8 +628,9 @@ pub fn run_reqrep(
 
 pub struct BatchMetrics<'a> {
     size: usize,
+    part_count: usize,
     phase: u8,
-    start: u64,
+    earliest_sent_at: u64,
     deadline: u64,
     stats: &'a mut LatencyStats,
     sequence: &'a mut u64,
@@ -546,6 +638,10 @@ pub struct BatchMetrics<'a> {
 }
 
 impl BatchMetrics<'_> {
+    pub fn active_deadline(&self) -> Option<u64> {
+        (self.phase == PHASE_ACTIVE).then_some(self.deadline)
+    }
+
     fn message(&mut self) -> Message {
         encode_header(
             self.payload,
@@ -559,15 +655,17 @@ impl BatchMetrics<'_> {
     }
 
     pub fn record(&mut self, parts: &[Message]) {
-        self.record_at(parts, now_ns());
+        if self.phase == PHASE_ACTIVE {
+            self.record_at(parts, now_ns());
+        }
     }
 
     fn record_at(&mut self, parts: &[Message], completed_at: u64) {
         if self.phase != PHASE_ACTIVE || completed_at >= self.deadline {
             return;
         }
-        if let Some(sent_at) = active_timestamp(parts, self.size) {
-            if (self.start..=completed_at).contains(&sent_at) {
+        if let Some(sent_at) = active_timestamp(parts, self.size, self.part_count) {
+            if (self.earliest_sent_at..=completed_at).contains(&sent_at) {
                 self.stats.record_ns(completed_at - sent_at);
             }
         }
@@ -581,16 +679,24 @@ fn run_batches(
     let mut stats = LatencyStats::new();
     let mut sequence = 1;
     let mut payload = vec![0; config.size];
+    let warmup_ms = SINGLE_WARMUP_MS
+        .trim()
+        .parse()
+        .expect("single warmup milliseconds");
     for (phase, duration) in [
-        (PHASE_WARMUP, Duration::from_millis(1000)),
+        (PHASE_WARMUP, Duration::from_millis(warmup_ms)),
         (PHASE_ACTIVE, Duration::from_secs(config.duration_seconds)),
     ] {
         let start = now_ns();
         let deadline = start.saturating_add(duration.as_nanos().min(u64::MAX as u128) as u64);
         let mut batch = BatchMetrics {
             size: config.size,
+            part_count: config.part_count,
             phase,
-            start,
+            earliest_sent_at: match config.batch_kind {
+                BatchKind::OneWay => 0,
+                BatchKind::RequestReply => start,
+            },
             deadline,
             stats: &mut stats,
             sequence: &mut sequence,
@@ -615,6 +721,7 @@ fn one_way_fails_without_valid_active_measurements() {
         size: 64,
         duration_seconds: 1,
         batch: 1,
+        part_count: 2,
         batch_kind: BatchKind::OneWay,
     };
     run_one_way(&config, drop, |_, metrics| metrics.record(&[]));
@@ -640,8 +747,9 @@ fn reqrep_completion_counts_only_before_active_deadline() {
     let mut sequence = 1;
     let mut batch = BatchMetrics {
         size: 64,
+        part_count: 2,
         phase: PHASE_ACTIVE,
-        start: 100,
+        earliest_sent_at: 100,
         deadline: 200,
         stats: &mut stats,
         sequence: &mut sequence,
@@ -649,18 +757,14 @@ fn reqrep_completion_counts_only_before_active_deadline() {
     };
     encode_header(batch.payload, PHASE_ACTIVE, 64, 1, 100);
     let mut parts = vec![Message::try_from(&*batch.payload).expect("measurement message")];
-    if measurement_part_count() == 2 {
-        parts.push(Message::new().expect("empty measurement tail"));
-    }
+    parts.push(Message::new().expect("empty measurement tail"));
     batch.phase = PHASE_WARMUP;
     batch.record_at(&parts, 150);
     batch.phase = PHASE_ACTIVE;
     batch.record_at(&[], 150);
-    if measurement_part_count() == 2 {
-        parts[1] = Message::try_from(&b"x"[..]).expect("non-empty tail");
-        batch.record_at(&parts, 150);
-        parts[1] = Message::new().expect("empty measurement tail");
-    }
+    parts[1] = Message::try_from(&b"x"[..]).expect("non-empty tail");
+    batch.record_at(&parts, 150);
+    parts[1] = Message::new().expect("empty measurement tail");
     parts.push(Message::new().expect("extra part"));
     batch.record_at(&parts, 150);
     parts.pop();
@@ -684,6 +788,30 @@ fn reqrep_completion_counts_only_before_active_deadline() {
     let result = stats.finish();
     assert_eq!(result.count, 1);
     assert_eq!(result.mean_ns, 99.0);
+}
+
+#[test]
+fn one_way_active_window_uses_receive_time() {
+    let mut stats = LatencyStats::with_sample_cap(0);
+    let mut sequence = 1;
+    let mut payload = [0; 64];
+    encode_header(&mut payload, PHASE_ACTIVE, 64, 27, 99);
+    let mut batch = BatchMetrics {
+        size: payload.len(),
+        part_count: 1,
+        phase: PHASE_ACTIVE,
+        earliest_sent_at: 0,
+        deadline: 200,
+        stats: &mut stats,
+        sequence: &mut sequence,
+        payload: &mut payload,
+    };
+    let parts = [Message::try_from(&*batch.payload).expect("measurement message")];
+    batch.record_at(&parts, 100);
+    batch.record_at(&parts, 200);
+    let result = stats.finish();
+    assert_eq!(result.count, 1);
+    assert_eq!(result.mean_ns, 1.0);
 }
 
 // -- Latency statistics ------------------------------------------------------
@@ -829,24 +957,13 @@ pub enum BatchKind {
 }
 
 impl BatchKind {
-    fn label(self) -> &'static str {
-        match self {
-            Self::OneWay => "N",
-            Self::RequestReply => "N_rr",
-        }
-    }
-
     fn size(self, msg_size: usize, override_batch: Option<&str>) -> usize {
         let default = match self {
-            Self::OneWay => (4 * 1024 * 1024 / msg_size).clamp(1, 1024),
-            // PERF_SINGLE_TEST_POLICY.md §1.1.3 request-reply table (PR #6743).
-            Self::RequestReply => match msg_size {
-                64 | 256 | 1024 => 1024,
-                4096 => 466,
-                16384 => 7,
-                65536 => 1,
-                _ => panic!("no REQREP batch size (N_rr) for {msg_size} B"),
-            },
+            Self::OneWay => (SINGLE_BATCH_BYTE_BUDGET / msg_size).clamp(1, SINGLE_BATCH_MAX),
+            Self::RequestReply => SINGLE_REQREP_BATCH
+                .iter()
+                .find_map(|&(size, batch)| (size == msg_size).then_some(batch))
+                .unwrap_or_else(|| panic!("no REQREP batch size (N_rr) for {msg_size} B")),
         };
         let batch = override_batch.map_or(default, |value| {
             value.parse::<usize>().expect("positive batch size")
@@ -861,6 +978,7 @@ pub struct PerfConfig {
     size: usize,
     duration_seconds: u64,
     batch: usize,
+    pub part_count: usize,
     batch_kind: BatchKind,
 }
 
@@ -923,6 +1041,11 @@ impl PerfConfig {
         Self {
             batch: batch_kind.size(size, batch.as_deref()),
             batch_kind,
+            part_count: if std::env::var("PERF_PART_COUNT").as_deref() == Ok("1") {
+                1
+            } else {
+                2
+            },
             transport,
             size,
             duration_seconds: duration,
@@ -941,7 +1064,7 @@ fn request_reply_uses_policy_batch_sizes() {
         (65536, 1),
     ] {
         assert_eq!(BatchKind::RequestReply.size(size, None), expected);
-        assert_eq!(BatchKind::RequestReply.size(size, Some("3")), 3);
+        assert_eq!(BatchKind::RequestReply.size(size, Some("1025")), 1025);
     }
     assert_eq!(BatchKind::OneWay.size(4096, None), 1024);
     assert_eq!(BatchKind::OneWay.size(16384, None), 256);
@@ -951,7 +1074,7 @@ fn request_reply_uses_policy_batch_sizes() {
 #[test]
 #[should_panic(expected = "no REQREP batch size (N_rr) for 2048 B")]
 fn request_reply_rejects_sizes_outside_policy_table() {
-    BatchKind::RequestReply.size(2048, None);
+    BatchKind::RequestReply.size(2048, Some("3"));
 }
 
 fn env_or_u64(name: &str, default: u64) -> u64 {

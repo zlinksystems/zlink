@@ -47,13 +47,22 @@ fn main() {
     );
 
     let mut received = zlink::Received::empty();
+    let mut batch_receiver = common::BatchReceiver::new(&receiver, false);
     let stats = common::run_one_way(
         &config,
         |message| {
-            perf_terminal!(sender.send(&target), message, submit_sync).expect("submit measurement")
+            perf_terminal!(
+                sender.send(&target),
+                message,
+                submit_sync,
+                config.part_count
+            )
+            .expect("submit measurement")
         },
         |first, metrics| {
-            common::receive_in_batch(first, |flags| receiver.recv(&mut received, flags));
+            batch_receiver.receive(first, metrics.active_deadline(), |flags| {
+                receiver.recv(&mut received, flags)
+            });
             metrics.record(received.parts());
         },
     );

@@ -55,7 +55,7 @@ else
 fi
 CORE_LIB_DIR="${CORE_BUILD_DIR}/lib"
 CORE_LIB="${CORE_LIB_DIR}/libzlink.so"
-PERF_REPORT_PY="${SCRIPT_DIR}/single/report.py"
+PERF_REPORT_PY="${REPO_DIR}/bindings/python/perf/perf_report.py"
 START_SECONDS="$(date +%s)"
 TOTAL_TIME_ENABLED=0
 
@@ -70,6 +70,14 @@ print_total_time() {
 }
 source "$HOME/.cargo/env" 2>/dev/null || true
 export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-Awarnings"
+
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1 (PR #6755)
+readonly SINGLE_WS_TO_INPROC_COOLDOWN_MS=30000
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2
+readonly SINGLE_SOCKET_TIMEOUT_MS=200
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3
+IFS= read -r SINGLE_WARMUP_MS < "${SCRIPT_DIR}/single/warmup_ms"
+readonly SINGLE_WARMUP_MS
 
 # -- Defaults (matching core/perf) -------------------------------------------
 PATTERN="ALL"
@@ -88,13 +96,14 @@ PIN_CPU="${PERF_TASKSET:-0}"
 BUILD_DIR=""
 IO_THREADS="${PERF_IO_THREADS:-}"
 BATCH="${PERF_SINGLE_BATCH:-}"
+MANUAL_SOCKET_OPTIONS=0
 HWM="${PERF_SINGLE_HWM:-0}"
 SEND_HWM="${PERF_SINGLE_SNDHWM:-}"
 RECV_HWM="${PERF_SINGLE_RCVHWM:-}"
 SNDBUF="${PERF_SINGLE_SNDBUF:--1}"
 RCVBUF="${PERF_SINGLE_RCVBUF:--1}"
-SNDTIMEO_MS="${PERF_SINGLE_SNDTIMEO_MS:-200}"
-RCVTIMEO_MS="${PERF_SINGLE_RCVTIMEO_MS:-200}"
+SNDTIMEO_MS="${PERF_SINGLE_SNDTIMEO_MS:-${SINGLE_SOCKET_TIMEOUT_MS}}"
+RCVTIMEO_MS="${PERF_SINGLE_RCVTIMEO_MS:-${SINGLE_SOCKET_TIMEOUT_MS}}"
 
 print_help() {
     cat <<'EOF'
@@ -115,15 +124,15 @@ Options:
   --pin-cpu
   --io-threads N
   --batch N               Override N or N_rr (takes precedence over PERF_SINGLE_BATCH).
-                          One-way N defaults to min(1024, max(1, floor(4 MiB / size))).
-                          REQREP N_rr defaults to 1024 at 64/256/1024 B, 466 at
-                          4096 B, 7 at 16384 B, and 1 at 65536 B.
-                          REQREP rejects other sizes. The report shows each effective batch size.
-  --hwm N                 Diagnostic HWM fallback (default: 0, requires manual override).
+                          See doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 for batch
+                          defaults and supported REQREP sizes.
+  --hwm N                 Diagnostic HWM fallback (default: 0).
   --send-hwm N            Diagnostic SNDHWM override.
   --recv-hwm N            Diagnostic RCVHWM override.
   --buf SIZE, --sndbuf SIZE, --rcvbuf SIZE
                           Rust supports the OS buffer default (-1).
+                          HWM and buffer flags require
+                          PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1.
   --sndtimeo N
   --rcvtimeo N
   --send-timeout-ms N
@@ -132,6 +141,9 @@ Options:
   --results-tag NAME
   --output PATH
   --core-version VERSION  Download and use the specified released Core version.
+
+Transport cooldown follows PERF_TRANSPORT_TRANSITION_MS in
+doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
 
 By default the current workspace Core (core/build) is used; pass --core-version
 to fetch and use a released Core runtime instead.
@@ -155,12 +167,12 @@ while [[ $# -gt 0 ]]; do
         --build-dir) BUILD_DIR="$2"; shift 2 ;;
         --io-threads) IO_THREADS="$2"; shift 2 ;;
         --batch) BATCH="$2"; shift 2 ;;
-        --hwm) HWM="$2"; shift 2 ;;
-        --send-hwm) SEND_HWM="$2"; shift 2 ;;
-        --recv-hwm) RECV_HWM="$2"; shift 2 ;;
-        --buf) SNDBUF="$2"; RCVBUF="$2"; shift 2 ;;
-        --sndbuf) SNDBUF="$2"; shift 2 ;;
-        --rcvbuf) RCVBUF="$2"; shift 2 ;;
+        --hwm) MANUAL_SOCKET_OPTIONS=1; HWM="$2"; shift 2 ;;
+        --send-hwm) MANUAL_SOCKET_OPTIONS=1; SEND_HWM="$2"; shift 2 ;;
+        --recv-hwm) MANUAL_SOCKET_OPTIONS=1; RECV_HWM="$2"; shift 2 ;;
+        --buf) MANUAL_SOCKET_OPTIONS=1; SNDBUF="$2"; RCVBUF="$2"; shift 2 ;;
+        --sndbuf) MANUAL_SOCKET_OPTIONS=1; SNDBUF="$2"; shift 2 ;;
+        --rcvbuf) MANUAL_SOCKET_OPTIONS=1; RCVBUF="$2"; shift 2 ;;
         --sndtimeo|--send-timeout-ms) SNDTIMEO_MS="$2"; shift 2 ;;
         --rcvtimeo|--recv-timeout-ms) RCVTIMEO_MS="$2"; shift 2 ;;
         --results-dir) RESULTS_ROOT="$2"; shift 2 ;;
@@ -188,7 +200,9 @@ for value in "${DURATION}" "${RUNS}" ${BATCH:+"${BATCH}"}; do
     fi
 done
 
+REPORT_SOCKET_OVERRIDE_ARGS=()
 if [[ "${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}" == "1" ]]; then
+    REPORT_SOCKET_OVERRIDE_ARGS=(--allow-manual-socket-overrides)
     for value in "${HWM}" "${SEND_HWM:-0}" "${RECV_HWM:-0}"; do
         if [[ ! "${value}" =~ ^[0-9]+$ ]]; then
             echo "diagnostic HWM values must be unsigned integers" >&2
@@ -199,6 +213,15 @@ if [[ "${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}" == "1" ]]; then
         echo "Rust has no public SNDBUF/RCVBUF override" >&2
         exit 1
     fi
+elif [[ "${MANUAL_SOCKET_OPTIONS}" == "1" ]]; then
+    echo "HWM and buffer flags require PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1" >&2
+    exit 1
+else
+    HWM=0
+    SEND_HWM=""
+    RECV_HWM=""
+    SNDBUF=-1
+    RCVBUF=-1
 fi
 
 if [[ "${REUSE_BUILD}" -eq 1 && "${CLEAN_BUILD}" -eq 1 ]]; then
@@ -221,6 +244,8 @@ default_transports_for_pattern() {
         printf '%s' "tcp,tls,ws,wss,inproc,ipc"
     fi
 }
+
+TRANSPORTS="${TRANSPORTS:-$(default_transports_for_pattern)}"
 
 is_supported_transport_for_pattern() {
     local transport="$2"
@@ -269,10 +294,10 @@ prune_reports() {
 
 sleep_millis() {
     local millis="${1:-0}"
-    if [[ ! "${millis}" =~ ^[0-9]+$ || "${millis}" -eq 0 ]]; then
+    if [[ ! "${millis}" =~ ^[0-9]+$ ]] || ((10#${millis} == 0)); then
         return
     fi
-    sleep "$((millis / 1000)).$(printf '%03d' "$((millis % 1000))")"
+    sleep "$((10#${millis} / 1000)).$(printf '%03d' "$((10#${millis} % 1000))")"
 }
 
 # -- Build -------------------------------------------------------------------
@@ -297,7 +322,6 @@ export PERF_SINGLE_SNDHWM="${SEND_HWM}"
 export PERF_SINGLE_RCVHWM="${RECV_HWM}"
 export PERF_SINGLE_SNDTIMEO_MS="${SNDTIMEO_MS}"
 export PERF_SINGLE_RCVTIMEO_MS="${RCVTIMEO_MS}"
-export PERF_SINGLE_REPORT_SOCKET_OPTIONS=1
 BATCH_ARGS=()
 if [[ -n "${BATCH}" ]]; then
     BATCH_ARGS=(--batch "${BATCH}")
@@ -364,8 +388,7 @@ for pat in "${PATTERNS[@]}"; do
         ROUTER_ROUTER_REQREP) BIN="${SINGLE_DIR}/perf_router_router_reqrep" ;;
         *)               continue ;;
     esac
-    current_transports="${TRANSPORTS:-$(default_transports_for_pattern "${pat}")}"
-    IFS=',' read -ra TRANSPORT_LIST <<< "${current_transports}"
+    IFS=',' read -ra TRANSPORT_LIST <<< "${TRANSPORTS}"
     declare -A SEEN_PATTERN_TRANSPORTS=()
     for transport in "${TRANSPORT_LIST[@]}"; do
         if [[ "${stop_early}" -eq 1 ]]; then
@@ -376,7 +399,14 @@ for pat in "${PATTERNS[@]}"; do
         fi
         SEEN_PATTERN_TRANSPORTS["${transport}"]=1
         if [[ -n "${previous_transport}" && "${previous_transport}" != "${transport}" ]]; then
-            sleep_millis "${PERF_TRANSPORT_TRANSITION_MS:-3000}"
+            transition_ms="${PERF_TRANSPORT_TRANSITION_MS:-3000}"
+            if [[ "${transport}" == "inproc" && "${previous_transport}" =~ ^wss?$ ]]; then
+                if [[ ! "${transition_ms}" =~ ^[0-9]+$ ]] ||
+                    ((10#${transition_ms} < SINGLE_WS_TO_INPROC_COOLDOWN_MS)); then
+                    transition_ms="${SINGLE_WS_TO_INPROC_COOLDOWN_MS}"
+                fi
+            fi
+            sleep_millis "${transition_ms}"
         fi
         previous_transport="${transport}"
         for size in "${SIZE_LIST[@]}"; do
@@ -385,6 +415,7 @@ for pat in "${PATTERNS[@]}"; do
             fi
             case_status="success"
             case_reason=""
+            case_metrics=()
             for run in $(seq 1 "${RUNS}"); do
                 if OUTPUT="$(timeout "${BIN_TIMEOUT_SECONDS}s" "${RUN_PREFIX[@]}" "${BIN}" \
                     --pattern "${pat}" \
@@ -395,9 +426,15 @@ for pat in "${PATTERNS[@]}"; do
                 else
                     rc=$?
                     case_status="fail"
-                    case_reason="binary_exit=${rc}"
+                    if [[ "${rc}" -eq 124 ]]; then
+                        case_reason="timeout"
+                    else
+                        case_reason="binary_exit=${rc}"
+                    fi
                 fi
-                awk '/^SOCKET_OPTIONS,/' "${TMP_STDERR}" >> "${TMP_SOCKET_OPTIONS}"
+                awk -v prefix="${pat},${transport},${size},${run}," \
+                    '/^SOCKET_OPTIONS,/ { print prefix $0 }' "${TMP_STDERR}" \
+                    >> "${TMP_SOCKET_OPTIONS}"
                 if [[ "${rc}" -ne 0 ]]; then
                     printf '%s %s %sB run %s failed (rc=%s)\n' "${pat}" "${transport}" "${size}" "${run}" "${rc}" >&2
                     sed '/^SOCKET_OPTIONS,/d' "${TMP_STDERR}" >&2
@@ -421,12 +458,14 @@ for pat in "${PATTERNS[@]}"; do
                     [[ "${line}" == RESULT,* ]] || continue
                     IFS=',' read -r tag lib result_pattern result_transport result_size metric value <<< "${line}"
                     [[ "${metric}" =~ ${METRICS_REGEX} ]] || continue
-                    printf '%s,%s,%s,%s,%s,%s\n' \
-                        "${pat}" "${transport}" "${size}" "${run}" "${metric}" "${value}" >> "${TMP_METRICS}"
+                    case_metrics+=("${pat},${transport},${size},${run},${metric},${value}")
                 done <<< "${OUTPUT}"
             done
-            case_reason="${case_reason//,/;}"
-            printf '%s,%s,%s,%s,%s\n' "${pat}" "${transport}" "${size}" "${case_status}" "${case_reason}" >> "${TMP_CASES}"
+            if [[ "${case_status}" == "success" ]]; then
+                printf '%s\n' "${case_metrics[@]}" >> "${TMP_METRICS}"
+            fi
+            case_reason="${case_reason//\"/\"\"}"
+            printf '%s,%s,%s,%s,"%s"\n' "${pat}" "${transport}" "${size}" "${case_status}" "${case_reason}" >> "${TMP_CASES}"
             if [[ "${PERF_FAIL_FAST:-0}" == "1" && "${case_status}" == "fail" ]]; then
                 stop_early=1
                 break
@@ -447,7 +486,7 @@ if [[ "${SMOKE}" -eq 1 ]]; then
 fi
 
 report_rc=0
-PYTHONDONTWRITEBYTECODE=1 python3 "${PERF_REPORT_PY}" \
+PYTHONDONTWRITEBYTECODE=1 python3 "${PERF_REPORT_PY}" render-single \
   --metrics "${TMP_METRICS}" \
   --cases "${TMP_CASES}" \
   --report "${RESULTS_FILE}" \
@@ -461,11 +500,15 @@ PYTHONDONTWRITEBYTECODE=1 python3 "${PERF_REPORT_PY}" \
   --pin-cpu "${PIN_CPU}" \
   --io-threads "${IO_THREADS}" \
   --batch "${BATCH}" \
-  --part-count "${PART_COUNT}" \
-  --timeout "${BIN_TIMEOUT_SECONDS}" \
+  --hwm "${HWM}" \
+  --send-hwm "${SEND_HWM}" \
+  --recv-hwm "${RECV_HWM}" \
+  --sndbuf "${SNDBUF}" \
+  --rcvbuf "${RCVBUF}" \
   --socket-options "${TMP_SOCKET_OPTIONS}" \
   --sndtimeo-ms "${SNDTIMEO_MS}" \
   --rcvtimeo-ms "${RCVTIMEO_MS}" \
+  --warmup-ms "${SINGLE_WARMUP_MS}" "${REPORT_SOCKET_OVERRIDE_ARGS[@]}" \
   --elapsed-seconds "${SECONDS}" \
   --lang rust \
   --fail-fast "${PERF_FAIL_FAST:-0}" || report_rc=$?

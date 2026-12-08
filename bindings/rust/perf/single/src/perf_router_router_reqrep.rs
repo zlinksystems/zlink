@@ -30,11 +30,6 @@ fn main() {
         .set_connect_routing_id(&target)
         .expect("connect routing ID");
 
-    sender
-        .router_options()
-        .set_request_timeout(common::receive_timeout())
-        .expect("request timeout");
-
     if !common::connect_pair(pattern, &config, &receiver, &sender, true) {
         return;
     }
@@ -52,7 +47,7 @@ fn main() {
     );
 
     let stats = common::run_reqrep(&config, &sender, &receiver, |message| {
-        perf_terminal!(sender.request(&target), message, submit)
+        perf_terminal!(sender.request(&target), message, submit, config.part_count)
     });
     common::print_result(pattern, &config, stats);
 }

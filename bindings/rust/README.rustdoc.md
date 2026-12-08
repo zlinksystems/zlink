@@ -120,28 +120,26 @@ deadline. Official payloads have two parts, the metric payload and an empty
 tail. The runner excludes malformed messages from the metrics and fails the
 case if the active window yields zero valid measurements.
 
-`--batch N` overrides `PERF_SINGLE_BATCH` for both pattern types. The one-way
-default N is `min(1024, max(1, floor(4 MiB / msg_size)))`. The two REQREP
-patterns accept the following message sizes.
-
-| Message size (B) | Default N_rr |
-| ---: | ---: |
-| 64, 256, 1024 | 1024 |
-| 4096 | 466 |
-| 16384 | 7 |
-| 65536 | 1 |
+`--batch N` overrides `PERF_SINGLE_BATCH` for both pattern types.
+See [single perf policy §1.1.3](../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창)
+for batch defaults and supported REQREP sizes.
+See [§7.1](../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout) for
+`PERF_TRANSPORT_TRANSITION_MS` and the WebSocket-to-inproc cooldown.
 
 `--duration` overrides `PERF_SINGLE_DURATION_SECONDS`. The
 `SOCKET_OPTIONS` line and the saved report record the HWM readback and the
 effective N or N_rr for each case. Use `--part-count 1` for a direct-send
 diagnostic.
 
-Diagnostic HWM overrides require
+Diagnostic HWM and buffer flags require
 `PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1`. `--hwm` defaults to 0 and
 provides the fallback for `--send-hwm` and `--recv-hwm`. Their environment
 equivalents are `PERF_SINGLE_HWM`, `PERF_SINGLE_SNDHWM`, and
 `PERF_SINGLE_RCVHWM`. Rust supports the OS buffer default (`-1`) for
 `--buf`, `--sndbuf`, and `--rcvbuf`. `PERF_SINGLE_SNDTIMEO_MS` and
-`PERF_SINGLE_RCVTIMEO_MS` default to 200 ms. PUBSUB defaults to a 1,000 ms
-settle (`PERF_SINGLE_PUBSUB_READY_SETTLE_MS`) and inherits the receive
-timeout unless `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` is set.
+`PERF_SINGLE_RCVTIMEO_MS` default to 200 ms. The receive timeout applies when
+waiting for an in-flight batch after the active deadline. Receives during warmup
+and the active window wait indefinitely, subject to the runner's case timeout.
+Request/reply retains Core's 5,000 ms request timeout. PUBSUB defaults to a
+1,000 ms settle (`PERF_SINGLE_PUBSUB_READY_SETTLE_MS`) and can override the
+batch finish receive timeout with `PERF_SINGLE_PUBSUB_RCVTIMEO_MS`.
