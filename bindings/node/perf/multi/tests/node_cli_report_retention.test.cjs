@@ -132,3 +132,60 @@ test('single CLI returns the shared renderer failure for explicitly requested Wi
   assert.match(result.stdout, /\| 64B \| SKIP \|/);
   assert.doesNotMatch(result.stdout, /^RESULT,/m);
 });
+
+test('single CLI forwards raw RESULT metrics and returns the renderer status', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'node-single-renderer-metrics-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const preload = path.join(root, 'benchmark.cjs');
+  fs.writeFileSync(preload, `
+    if (require('node:path').basename(process.argv[1] || '') === 'perf_pair.js') {
+      console.error('SOCKET_OPTIONS,sender,0,0,2');
+      console.error('SOCKET_OPTIONS,receiver,0,0,2');
+      const rows = JSON.parse(process.env.TEST_SINGLE_METRIC_ROWS);
+      for (const row of rows) console.log(row);
+      process.exit(0);
+    }
+  `);
+  const cli = path.join(nodeRoot, 'dist-tools', 'perf', 'single', 'run_benchmarks.js');
+  const resultPrefix = 'RESULT,current,PAIR,inproc,64,';
+  const validRows = ['throughput', 'bandwidth', 'latency', 'latency_p95', 'latency_p99']
+    .map((metric) => `${resultPrefix}${metric},1`);
+
+  const cases = [
+    ['invalid value', [resultPrefix + 'throughput,abc', ...validRows.slice(1)], 1,
+      /invalid throughput value 'abc'/],
+    ['duplicate metric', [...validRows, validRows[0]], 2, /duplicate throughput for run 1/],
+    ['unplanned case', [...validRows.slice(0, -1), 'RESULT,current,PAIR,tcp,64,latency_p99,1'],
+      2, /PAIR,tcp,64 has no case row/],
+  ];
+  for (const [name, rows, status, diagnostic] of cases) {
+    await t.test(name, () => {
+      const output = path.join(root, `${name}.txt`);
+      const result = spawnSync(process.execPath, [
+        '--require', preload, cli, '--pattern', 'PAIR', '--transports', 'inproc',
+        '--msg-sizes', '64', '--output', output,
+      ], {
+        cwd: root,
+        encoding: 'utf8',
+        timeout: 35_000,
+        env: {
+          ...process.env,
+          NODE_OPTIONS: `--require=${JSON.stringify(preload)}`,
+          PERF_TASKSET: '0',
+          TEST_SINGLE_METRIC_ROWS: JSON.stringify(rows),
+        },
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, status, `${result.stdout}\n${result.stderr}`);
+      if (status === 1) {
+        const report = fs.readFileSync(output, 'utf8');
+        assert.match(report, diagnostic);
+        assert.match(report, /^- status: partial$/m);
+      } else {
+        assert.match(result.stderr, diagnostic);
+        assert.equal(fs.existsSync(output), false);
+      }
+    });
+  }
+});

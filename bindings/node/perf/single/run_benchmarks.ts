@@ -13,10 +13,8 @@ const {
   MIN_MSG_SIZE,
   SINGLE_WARMUP_MS,
   integerEnv,
-  hasPrimaryMetricsFromResultLines,
   parseCommonArgs,
   parseSingleBatch,
-  primaryMetricsFromResultLines,
   resolveSinglePatternNames,
   singleSocketTimeoutMs,
   sleepMillis
@@ -36,14 +34,6 @@ const PATTERNS = {
   ROUTER_ROUTER: { script: 'perf_router_router.js' },
   ROUTER_ROUTER_REQREP: { script: 'perf_router_router_reqrep.js' }
 };
-
-interface PerfMetrics {
-  throughput: number;
-  bandwidth: number;
-  latency: number;
-  latency_p95: number;
-  latency_p99: number;
-}
 
 function usage() {
   console.log(`Usage: bindings/node/perf/run_benchmarks.sh [options]
@@ -243,11 +233,7 @@ async function main() {
   const recvTimeout = singleSocketTimeoutMs('PERF_SINGLE_RCVTIMEO_MS');
   const pubsubRecvTimeout = singleSocketTimeoutMs('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout);
   const env = buildBinaryEnv(options);
-  const runtimePath = env.ZLINK_LIBRARY_PATH;
-  if (!runtimePath?.trim() || runtimePath.trim().toLowerCase() === 'unknown') {
-    throw new Error('ZLINK_LIBRARY_PATH must name the Core runtime selected for the benchmark');
-  }
-  const coreRuntime = fs.realpathSync(runtimePath);
+  const coreRuntime = fs.realpathSync(env.ZLINK_LIBRARY_PATH);
   const repoRoot = path.resolve(__dirname, '../../../../..');
   const renderer = path.join(repoRoot, 'bindings/python/perf/perf_report.py');
   fs.accessSync(renderer, fs.constants.R_OK);
@@ -294,7 +280,7 @@ async function main() {
       }
       previousTransport = transport;
 
-      const samples = new Map<number, PerfMetrics[]>(sizes.map((size) => [size, []]));
+      const samples = new Map<number, string[][]>(sizes.map((size) => [size, []]));
       const failures = new Map<number, string>();
       let transportUnsupported = false;
 
@@ -306,21 +292,16 @@ async function main() {
               socketRows.push(`${name},${transport},${size},${run},${socketOption}`);
             }
             if (failure) throw new Error(failure);
-            if (isUnsupportedLines(lines) && !hasPrimaryMetricsFromResultLines(name, size, lines)) {
+            const resultLines = lines.filter((line) => line.startsWith('RESULT,'));
+            if (!resultLines.length && isUnsupportedLines(lines)) {
               transportUnsupported = true;
               break runs;
             }
-            const resultPrefix = `RESULT,current,${name},${transport},${size},`;
-            const resultLines = lines.filter((line) => line.startsWith('RESULT,'));
-            if (resultLines.length !== 5 || resultLines.some((line) =>
-              !line.startsWith(resultPrefix) || !line.slice(line.lastIndexOf(',') + 1).trim())) {
-              throw new Error('missing or malformed RESULT lines');
-            }
-            const metrics: PerfMetrics = primaryMetricsFromResultLines(name, size, resultLines);
-            if (!Object.values(metrics).every(Number.isFinite)) {
-              throw new Error('non-finite RESULT metric');
-            }
-            samples.get(size).push(metrics);
+            samples.get(size).push(resultLines.map((line) => {
+              const [, , pattern, resultTransport, resultSize, ...metricFields] = line.split(',');
+              return [pattern, resultTransport, resultSize, run, ...metricFields]
+                .map((field) => `"${String(field ?? '').replace(/"/g, '""')}"`).join(',');
+            }));
           } catch (error) {
             failures.set(size, errorText(error));
             if (failFast) {
@@ -344,10 +325,8 @@ async function main() {
           continue;
         }
         caseRows.push(`${key},success,`);
-        for (const [runIndex, metrics] of sizeSamples.entries()) {
-          for (const [metric, value] of Object.entries(metrics)) {
-            metricRows.push(`${key},${runIndex + 1},${metric},${value}`);
-          }
+        for (const rows of sizeSamples) {
+          metricRows.push(...rows);
         }
       }
     }
