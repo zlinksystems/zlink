@@ -77,7 +77,7 @@ def release_core(tmp_path):
     manifest = prefix / "share" / "zlink" / "core-package-provenance.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text(
-        json.dumps({"source": {"revision": CORE_REVISION, "dirty": True}}),
+        json.dumps({"source": {"revision": CORE_REVISION, "dirty": False}}),
         encoding="utf-8",
     )
     return runtime, exports, manifest
@@ -387,7 +387,7 @@ def test_report_rejects_malformed_socket_options(single_report_inputs, capsys, r
     assert not report.exists()
 
 
-@pytest.mark.parametrize("status,exit_code", [("UNSUPPORTED", 0), ("fail", 1)])
+@pytest.mark.parametrize("status,exit_code", [("UNSUPPORTED", 1), ("fail", 1)])
 def test_unsuccessful_cases_may_have_no_socket_rows(single_report_inputs, status, exit_code):
     args, report, socket_options = single_report_inputs
     Path(args[args.index("--cases") + 1]).write_text(
@@ -453,3 +453,47 @@ def test_render_single_report_keeps_hwm_and_missing_metric_reasons(single_report
     joined = " ".join(reqrep)
     assert "nonzero HWM (SNDHWM=12, RCVHWM=24)" in joined
     assert "missing_result_lines" in joined
+
+
+@pytest.mark.parametrize("value", ["", "unknown"])
+def test_render_single_rejects_missing_core_runtime(single_report_inputs, capsys, value):
+    args, _, _ = single_report_inputs
+    index = args.index("--core-runtime")
+    args = args[: index + 1] + [value] + args[index + 2 :]
+    with pytest.raises(SystemExit) as result:
+        perf_report.main(args)
+    assert result.value.code == 2
+    assert "--core-runtime" in capsys.readouterr().err
+
+
+def test_render_single_fails_when_no_case_was_measured(single_report_inputs, tmp_path):
+    args, report, _ = single_report_inputs
+    cases = tmp_path / "cases_all_skip.csv"
+    cases.write_text(
+        "PAIR,tcp,64,skip,windows ipc\nDEALER_ROUTER_REQREP,inproc,4096,unsupported,not in matrix\n",
+        encoding="utf-8",
+    )
+    index = args.index("--cases")
+    args = args[: index + 1] + [str(cases)] + args[index + 2 :]
+    with pytest.raises(SystemExit) as result:
+        perf_report.main(args + ["--allow-manual-socket-overrides"])
+    assert result.value.code == 1
+    rendered = report.read_text(encoding="utf-8")
+    assert "- status: partial" in rendered.splitlines()
+    assert "- reason: no measured case" in rendered.splitlines()
+
+
+def test_render_single_reports_core_runtime_argument(single_report_inputs):
+    args, report, _ = single_report_inputs
+    runtime = args[args.index("--core-runtime") + 1]
+    with pytest.raises(SystemExit):
+        perf_report.main(args + ["--allow-manual-socket-overrides"])
+    assert f"META,core_runtime,{runtime}" in report.read_text(encoding="utf-8").splitlines()
+
+
+def test_release_core_runtime_marks_dirty_package(release_core):
+    runtime, _, manifest = release_core
+    manifest.write_text(
+        json.dumps({"source": {"revision": CORE_REVISION, "dirty": True}}), encoding="utf-8"
+    )
+    assert perf_report.resolve_core_runtime_meta(runtime) == ("Release", f"{CORE_REVISION}-dirty")

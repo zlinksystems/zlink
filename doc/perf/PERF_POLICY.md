@@ -1000,6 +1000,8 @@ PERF_TRANSPORTS=tcp,wss \
   함께 `unsupported`로 제외할 수 있다.
 - smoke 통과 기준: 공식 pattern/transport 조합이 `fail` 없이 완료
   (`status=complete`)되고 유효 RESULT를 출력한다.
+- single 보고서는 측정된 case가 1개 이상이어야 `complete`다(전부 `skip`·`unsupported`이면 실패).
+  이 판정과 종료 코드는 공유 렌더러 `bindings/python/perf/perf_report.py` 한 곳이 낸다. 언어 runner는 따로 검사하지 않는다.
 - smoke는 측정(격리 필요)과 달리 **crash/fail 확인**이 목적이라 부하 격리가 필수는 아니나, 진짜 실패와 일시적 포트 충돌을 구분한다.
 - 리팩토링 단계마다 single/multi smoke를 실행하여 기본 경로를 검증한다.
 - 모든 리팩토링이 마무리된 뒤 최종 성능 검증 단계에서 full perf를 실행한다.
