@@ -578,6 +578,20 @@
       }
     },
     {
+      "name": "zlink.stream.unreliable.dropped",
+      "kind": "counter",
+      "unit": "{packet}",
+      "labels": [
+        "reason"
+      ],
+      "labelValues": {
+        "reason": [
+          "stale_binding",
+          "invalid_kind"
+        ]
+      }
+    },
+    {
       "name": "zlink.stream.connect_token.validations",
       "kind": "counter",
       "unit": "{validation}",

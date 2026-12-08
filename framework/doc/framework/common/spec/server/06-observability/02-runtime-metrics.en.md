@@ -296,6 +296,7 @@ using its ID is called an
 | `zlink.stream.connections.active` | updown | `{connection}` | `transport` | Provides the current STREAM session count. |
 | `zlink.stream.connections.opened` | counter | `{connection}` | `transport` | Accumulates the count of STREAM sessions opened. |
 | `zlink.stream.connections.closed` | counter | `{connection}` | `transport`, `close_reason` | Accumulates the count of STREAM sessions closed. |
+| `zlink.stream.unreliable.dropped` | counter | `{packet}` | `reason` | Accumulates unreliable packets received over UDP and dropped before a handler. `reason` is `stale_binding` (the Actor slot generation differs from the current one or the slot is missing) or `invalid_kind` (not a Send, or a reserved name such as authentication or admission). Packets replaced or expired before sending are not counted. |
 | `zlink.stream.connect_token.validations` | counter | `{validation}` | `result` | Accumulates connect token verification results. `result` is `accepted`, `invalid_or_expired`, `wrong_client`, `wrong_server`, or `spent`. |
 
 | Label | Value and limit |
