@@ -49,19 +49,13 @@ def without_msg_unit(lines):
         )
 
 
-shared_single_auto_hwm_detail_lines = REPORT.single_auto_hwm_detail_lines
 shared_multi_auto_hwm_lines = REPORT.multi_auto_hwm_lines
-
-
-def single_auto_hwm_detail_lines(*args, **kwargs):
-    return without_msg_unit(shared_single_auto_hwm_detail_lines(*args, **kwargs))
 
 
 def multi_auto_hwm_lines(*args, **kwargs):
     return without_msg_unit(shared_multi_auto_hwm_lines(*args, **kwargs))
 
 
-REPORT.single_auto_hwm_detail_lines = single_auto_hwm_detail_lines
 REPORT.multi_auto_hwm_lines = multi_auto_hwm_lines
 
 
