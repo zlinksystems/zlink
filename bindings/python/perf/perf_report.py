@@ -481,7 +481,7 @@ def render_single_report(args):
                     ]
                     if missing:
                         failure_reasons.append("missing SOCKET_OPTIONS for " + "; ".join(missing))
-                elif reason or not failure_reasons:
+                else:
                     failure_reasons.append(reason or "missing_result_lines")
                 complete_case = not failure_reasons
                 if complete_case:
@@ -690,7 +690,7 @@ def render_multi_report(args):
                             )
                             continue
                         if status == "skip":
-                            lines.append(f"        | {size}B | SKIP | SKIP | SKIP | SKIP | SKIP |")
+                            lines.append(f"        | {size}B | FAIL | FAIL | FAIL | FAIL | FAIL |")
                             continue
                         metric_values = {
                             metric: _metric_value_for_run(rows, key, metric, run_index)
@@ -714,7 +714,7 @@ def render_multi_report(args):
                     )
                     continue
                 if status == "skip":
-                    lines.append(f"      | {size}B | SKIP | SKIP | SKIP | SKIP | SKIP |")
+                    lines.append(f"      | {size}B | FAIL | FAIL | FAIL | FAIL | FAIL |")
                     skips.append(f"{pattern} {transport} {size}B: {reason or 'skip'}")
                     continue
                 expected += len(REQUIRED_METRICS)

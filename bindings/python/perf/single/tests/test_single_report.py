@@ -330,3 +330,23 @@ def test_render_single_report_marks_skip_cases(single_report_inputs, tmp_path):
     rendered = report.read_text(encoding="utf-8")
     assert "| 4096B | SKIP | SKIP | SKIP | SKIP | SKIP |" in rendered
     assert "DEALER_ROUTER_REQREP current inproc 4096B" not in rendered.split("## Failures", 1)[-1].split("## Socket Options", 1)[0]
+
+
+def test_render_single_report_keeps_hwm_and_missing_metric_reasons(single_report_inputs, tmp_path):
+    args, report, _ = single_report_inputs
+    cases = tmp_path / "cases_both.csv"
+    cases.write_text(
+        "PAIR,tcp,64,success,\nDEALER_ROUTER_REQREP,inproc,4096,success,\n",
+        encoding="utf-8",
+    )
+    index = args.index("--cases")
+    args = args[: index + 1] + [str(cases)] + args[index + 2 :]
+    with pytest.raises(SystemExit) as result:
+        perf_report.main(args)
+    assert result.value.code == 1
+    failures = report.read_text(encoding="utf-8").split("## Failures", 1)[1].split("## Socket Options", 1)[0]
+    reqrep = [line for line in failures.splitlines() if "DEALER_ROUTER_REQREP" in line]
+    assert reqrep, failures
+    joined = " ".join(reqrep)
+    assert "nonzero HWM (SNDHWM=12, RCVHWM=24)" in joined
+    assert "missing_result_lines" in joined
