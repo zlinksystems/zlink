@@ -15,7 +15,7 @@ The client sends input as two packets (UDP channel assignment is in §6).
 - Held input (`input` of `NetworkSyncInputV1`): The player's input state to apply at the target tick (`target_tick`). On a tick with no input, the previous value can be held.
 - One-shot actions (`actions` of `NetworkSyncActionsV1`): A list of actions that must execute only once, such as firing. The previous value is not held. Each action has an `action_id`. Each action keeps the view at the moment it occurred and sends it, and a resend uses the first view ([Lag compensation §1](07-lag-compensation.en.md#1-display-time)).
 
-The action packet contains `match_id`, `epoch`, `target_tick`, and a non-empty action array. The client sends the `actions` of the held input packet as an empty array. The server also accepts actions carried in a held input packet under the same rules.
+The action packet contains `match_id`, `epoch`, `target_tick`, and a non-empty action array. The `actions` of a held input packet is always an empty array. If it is not empty, the server treats the packet as a decode error and drops it. The action packet is the only path for actions (0.36.0, no compatibility).
 
 The input packet also contains the current `match_id` and `epoch`, the time `t1_us` the client sent it, and the tick number `last_snapshot_tick` of the last snapshot received (which can be absent). A full resynchronization request sets this field to `null` ([Delta snapshot §5](12-delta-snapshot.ko.md#5-client-적용과-복구)).
 
@@ -35,7 +35,7 @@ When the server receives an input packet, it checks in the following order. If a
 10. An action whose `action_id` was already accepted is skipped by itself. New `action_id` actions and the input in the same packet continue to be processed. If an `action_id` in the packet is not greater than that of the preceding action, the result is `DuplicateAction` and the whole input is not accepted. (decided: owner 09:06 · PM 09:08)
 11. If the input passes all of the above, the result is `Accepted`. The server puts the input and actions that were not skipped in the pending list of that tick (decided: owner 09:06 · PM 09:08).
 
-An action packet is checked in the same order, with three differences. Check 6 counts action packets separately from held input (120 each in the last 1 second). Check 9 does not apply, so held input and actions for the same target tick are accepted in either arrival order and merged on that tick. If no action remains after check 10 skips accepted ones, the result is `DuplicateAction`. For check 7 (`Late`), actions follow the late action policy ([Overload and late actions](09-overload-and-late-actions.en.md)).
+A held input packet carries no actions, so check 10 is skipped for it. An action packet is checked in the same order, with three differences. Check 6 counts action packets separately from held input (120 each in the last 1 second). Check 9 does not apply, so held input and actions for the same target tick are accepted in either arrival order and merged on that tick. If no action remains after check 10 skips accepted ones, the result is `DuplicateAction`. For check 7 (`Late`), actions follow the late action policy ([Overload and late actions](09-overload-and-late-actions.en.md)).
 
 The server remembers only the largest `action_id` it has accepted. The actions in one input packet must be in increasing number order.
 
