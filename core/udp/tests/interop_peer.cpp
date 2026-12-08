@@ -56,6 +56,7 @@ constexpr int LinkDelayMs = 40;
 constexpr int DefaultLossPermille = 50;
 int BandwidthLossPermille = 10;
 uint32_t ThroughputSeed = 1;
+bool fixed_loss_positions = false;
 std::chrono::steady_clock::time_point transfer_started;
 std::vector<double> unreliable_ages_ms;
 
@@ -63,7 +64,7 @@ std::vector<double> unreliable_ages_ms;
 // serializer, matching NetworkSimulator's impairment-before-adapter-send path.
 class PacketLink {
 public:
-    explicit PacketLink(bool server) {
+    explicit PacketLink(bool server) : loss_stream_base_(server ? 0 : 2) {
         fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
         sockaddr_in local{}; local.sin_family=AF_INET; local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
         local.sin_port=htons(server ? uint16_t(port) : 0);
@@ -103,8 +104,9 @@ public:
         constexpr int NetcodePayloadPacket = 5;
         const int remainder = static_cast<int>(MaxFrameSize % zlink_udp::BlockFragmentBytes);
         const int minimum_fragment_datagram = std::max(remainder, 256);
-        if (test_throughput && bytes >= minimum_fragment_datagram &&
-            (data[0] & 0x0f) == NetcodePayloadPacket) ++block_datagrams_;
+        const bool block_datagram = (test_throughput || fixed_loss_positions) &&
+            bytes >= minimum_fragment_datagram && (data[0] & 0x0f) == NetcodePayloadPacket;
+        if (test_throughput && block_datagram) ++block_datagrams_;
         const auto now = Clock::now();
         const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - transfer_started).count();
         if (outage_ms && elapsed_ms >= 2000 && elapsed_ms < 2000 + outage_ms) {
@@ -112,7 +114,10 @@ public:
             return;
         }
         const int loss_per_mille = bandwidth_bps ? BandwidthLossPermille : DefaultLossPermille;
-        if (std::uniform_int_distribution<int>(0, 999)(rng_) < loss_per_mille) {
+        const int loss_sample = fixed_loss_positions
+            ? FixedLossSample(block_datagram)
+            : std::uniform_int_distribution<int>(0, 999)(rng_);
+        if (loss_sample < loss_per_mille) {
             ++loss_;
             return;
         }
@@ -186,12 +191,25 @@ public:
         return true;
     }
 private:
+    int FixedLossSample(bool block_datagram) {
+        // Sequence block-sized datagrams separately so changes in control traffic
+        // do not shift their loss positions.
+        const uint64_t stream = loss_stream_base_ + block_datagram;
+        const uint64_t sequence = loss_sequence_[block_datagram]++;
+        uint64_t key = (uint64_t(ThroughputSeed) << 32) + 4 * sequence + stream;
+        key = (key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        key = (key ^ (key >> 27)) * 0x94d049bb133111ebULL;
+        return static_cast<int>((key ^ (key >> 31)) % 1000);
+    }
+
     using Clock=std::chrono::steady_clock;
     struct Packet { Address to; std::array<uint8_t,MaxAdapterPacketBytes> data{}; int size=0; Clock::time_point due{},enqueued{}; };
     sockaddr_in Native(const Address &a) const { sockaddr_in x{}; x.sin_family=AF_INET; std::memcpy(&x.sin_addr.s_addr,a.GetAddress4(),4); x.sin_port=htons(a.GetPort()); return x; }
     void Drain() { auto now=Clock::now(); while(!queue_.empty() && queue_.front().due<=now) { auto &p=queue_.front(); Forward(p.to,p.data.data(),p.size); delays_.push_back(std::max(0.0,std::chrono::duration<double,std::milli>(now-p.enqueued).count()-LinkDelayMs)); queued_bytes_-=p.size; queue_.pop_front(); } }
     int fd_=-1; std::deque<Packet> queue_; size_t queued_bytes_=0;
     Clock::time_point next_send_{}; uint64_t drops_=0,loss_=0,outage_drops_=0; std::vector<double> delays_; std::mt19937 rng_{std::random_device{}()};
+    const uint64_t loss_stream_base_;
+    std::array<uint64_t, 2> loss_sequence_{};
     uint64_t block_datagrams_ = 0;
     static constexpr double BurstCredit = 3 * MaxAdapterPacketBytes;
     double credit_ = BurstCredit;
@@ -862,6 +880,7 @@ int main(int argc, char **argv) {
             if (seed > 0xffffffffUL) return 64;
             ThroughputSeed=static_cast<uint32_t>(seed);
         }
+        else if (!std::strcmp(argv[i], "--fixed-loss-positions")) fixed_loss_positions=true;
         else if (!std::strcmp(argv[i], "--receipt-only")) receipt_only=true;
         else if (!std::strcmp(argv[i], "--tick-ms") && i+1<argc) tick_ms=std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--server-product-order")) server_product_order=true;
