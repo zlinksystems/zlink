@@ -8368,7 +8368,23 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 deadline.Cancel();
             else
                 deadline.CancelAfter(remaining);
-            await assembler.Completed.WaitAsync(deadline.Token).ConfigureAwait(false);
+            try
+            {
+                await assembler.Completed.WaitAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException exception)
+                when (
+                    releasePreparation is not null
+                    && exception.CancellationToken == deadline.Token
+                    && !stop.IsCancellationRequested
+                )
+            {
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.DeadlineExceeded,
+                    "The relocation source operation deadline elapsed during payload assembly.",
+                    innerException: exception
+                );
+            }
             var envelope = assembler.VerifyAndDecode();
             TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Received, "chunks_assembled");
             TraceRelocationStage(
