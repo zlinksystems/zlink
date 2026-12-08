@@ -53,12 +53,11 @@ class observing_compression_codec_t final : public zlink::stream_connector::comp
         return zlink::stream_connector::lz4_compression_codec ()->compress (payload);
     }
 
-    std::vector<std::uint8_t> decompress (const std::vector<std::uint8_t> &payload,
-                                          std::size_t max_decompressed_size) const override
+    std::vector<std::uint8_t> decompress (const std::vector<std::uint8_t> &payload) const override
     {
         observe (payload);
         return zlink::stream_connector::lz4_compression_codec ()->decompress (
-          payload, max_decompressed_size);
+          payload);
     }
 };
 } // namespace
