@@ -4677,6 +4677,20 @@ internal sealed class RelocationBehaviorHost : IAsyncDisposable
                 );
         });
         if (locationTimeProvider is not null)
+        {
+            // The framework registrar builds the health tracker and the owner-lease tracker on
+            // the controllable clock. Keep them on the same clock as the location runtime so the
+            // store lease timing is not driven by the test clock.
+            var health = new ZLinkLocationStoreHealth(locationTimeProvider);
+            services.AddSingleton(health);
+            services.AddSingleton(provider => new ZLinkOwnerLeaseTracker(
+                provider.GetRequiredService<IZLinkLocationRepository>(),
+                provider.GetRequiredService<ZLinkLocationOptions>(),
+                locationTimeProvider,
+                health
+            ));
+        }
+        if (locationTimeProvider is not null)
             services.AddSingleton(provider =>
             {
                 var registration = provider.GetRequiredService<ZLinkFrameworkRegistration>();
