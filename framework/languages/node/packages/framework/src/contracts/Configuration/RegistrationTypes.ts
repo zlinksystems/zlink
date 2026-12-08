@@ -243,6 +243,7 @@ export interface ZLinkConnectTokenVerificationOptions {
 }
 
 export interface ZLinkStreamNodeOptions {
+  readonly fallbackEndpoint?: string;
   readonly connectTokenVerification?: ZLinkConnectTokenVerificationOptions;
   readonly authenticationPacketName?: string;
   readonly maxConcurrentAuthentications?: number;

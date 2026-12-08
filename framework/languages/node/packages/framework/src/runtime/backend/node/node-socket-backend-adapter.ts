@@ -313,6 +313,19 @@ export function wrapSocket<T extends { close(): void }>(
       }
       return received;
     },
+    configureUdp(key: Uint8Array, previous: Uint8Array | undefined, protocol: bigint, address: string): void {
+      const stream = nativeInstance as T & {
+        configureUdp?: (key: Uint8Array, previous: Uint8Array | undefined, protocol: bigint, address: string) => void;
+      };
+      if (stream.configureUdp === undefined) throw new Error('The installed ZLink binding does not support STREAM UDP.');
+      stream.configureUdp(key, previous, protocol, address);
+    },
+    sendUnreliable(rid: unknown, channel: number, generation: number, headerLength: number, body: Uint8Array): boolean {
+      const stream = nativeInstance as T & {
+        sendUnreliable?: (rid: unknown, channel: number, generation: number, headerLength: number, body: Uint8Array) => boolean;
+      };
+      return stream.sendUnreliable?.(toNativeRoutingId(rid), channel, generation, headerLength, body) ?? false;
+    },
     recvPacket(packet: unknown, flags?: number): boolean {
       if (!hasStream) throw new TypeError('Packet receive requires a STREAM socket.');
       try {

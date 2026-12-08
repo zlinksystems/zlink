@@ -45,7 +45,7 @@
 
 const SCHEME_PATTERN = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(.*)$/s;
 
-const AUTHORITY_SCHEMES = new Set(['tcp', 'tls', 'ws', 'wss']);
+const AUTHORITY_SCHEMES = new Set(['tcp', 'tls', 'ws', 'wss', 'udp']);
 
 function isAuthorityScheme(schemeLower: string): boolean {
   return AUTHORITY_SCHEMES.has(schemeLower);

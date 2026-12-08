@@ -51,6 +51,8 @@ napi_value socket_try_subscribe_message (napi_env env, napi_callback_info info);
 napi_value socket_subscription_event (napi_env env, napi_callback_info info);
 napi_value socket_try_subscription_event (napi_env env, napi_callback_info info);
 napi_value subscription_at (napi_env env, napi_callback_info info);
+napi_value socket_stream_configure_udp (napi_env env, napi_callback_info info);
+napi_value socket_stream_send_unreliable (napi_env env, napi_callback_info info);
 napi_value socket_stream_recv_packet (napi_env env, napi_callback_info info);
 napi_value socket_setopt (napi_env env, napi_callback_info info);
 napi_value socket_getopt (napi_env env, napi_callback_info info);

@@ -222,6 +222,25 @@ export function toStreamNodeMap(
       const normalized = normalizeListener(streamNode, network);
       const admission = normalizeStreamAuthenticationAdmission(streamNode);
       const connectTokenVerification = normalizeConnectTokenVerification(streamNode);
+      const fallbackEndpoint = streamNode.fallbackEndpoint === undefined
+        ? undefined
+        : normalizeEndpoint(streamNode.fallbackEndpoint);
+      if (normalized.bind.startsWith('udp://')) {
+        const bind = /^udp:\/\/(\[[^\]]+\]|[^:/@?#\s]+):(\d+)$/.exec(normalized.bind);
+        if (bind === null || Number(bind[2]) > 65535) {
+          throw new ZLinkConfigurationException('STREAM UDP bind requires a host and port.');
+        }
+        const fallback = /^(?:tls|wss):\/\/(\[[^\]]+\]|[^:/@?#\s]+):(\d+)(?:\/[^?#\s]*)?$/
+          .exec(fallbackEndpoint ?? '');
+        if (fallback === null || Number(fallback[2]) < 1 || Number(fallback[2]) > 65535) {
+          throw new ZLinkConfigurationException('STREAM UDP bind requires a TLS or WSS fallback endpoint.');
+        }
+        if (connectTokenVerification === undefined) {
+          throw new ZLinkConfigurationException('STREAM UDP bind requires connect token verification.');
+        }
+      } else if (fallbackEndpoint !== undefined) {
+        throw new ZLinkConfigurationException('STREAM fallback endpoint requires a UDP bind.');
+      }
       if (admission.admissionQueueEnabled && (name.length === 0 || Buffer.byteLength(name) > 255)) {
         throw new ZLinkConfigurationException(
           'STREAM registration name must be 1 to 255 UTF-8 bytes when admission queue is enabled.'
@@ -248,6 +267,7 @@ export function toStreamNodeMap(
           ...normalized,
           ...normalizeStreamLiveness(streamNode),
           ...admission,
+          fallbackEndpoint,
           ...(connectTokenVerification === undefined ? {} : { connectTokenVerification }),
           maxMessageSize: streamNode.maxMessageSize ?? DEFAULT_STREAM_NODE_MAX_MESSAGE_SIZE
         }

@@ -13,7 +13,7 @@ import { RecvFlags, SocketType as NativeSocketType } from '../../contracts/socke
 import { messageFromNativeBuffer } from '../buffers/message_conversion';
 import type { RuntimeContext as Context } from '../core/context';
 import { normalizeRoutingId } from '../core/routing_id';
-import { configCall, recvNativeError } from '../errors/native_errors';
+import { configCall, recvNativeError, submitNativeError } from '../errors/native_errors';
 import { getNativeHandle } from '../handles/native_handle';
 import { completionOwnerOf } from '../messaging/completion_owner';
 import {
@@ -80,12 +80,36 @@ export class StreamSocket extends SocketBase {
       state._routingId = RoutingId.from(raw.routingId);
       state._header = messageFromNativeBuffer(raw.header);
       state._body = messageFromNativeBuffer(raw.body);
+      state._unreliable = raw.unreliable;
       return true;
     } catch (error) {
       result.close();
       throw recvNativeError(error, 'stream packet recv failed');
     } finally {
       state._receiving = false;
+    }
+  }
+
+  configureUdp(
+    key: Uint8Array, previousKey: Uint8Array | undefined, protocolId: bigint, publicAddress: string
+  ): void {
+    const view = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    configCall('STREAM UDP configuration failed', () =>
+      native.socketStreamConfigureUdp(getNativeHandle(this), view(key),
+        previousKey === undefined ? undefined : view(previousKey), protocolId, publicAddress));
+  }
+
+  /** Returns false when Core reports that the connection does not support UDP. */
+  sendUnreliable(
+    routingId: RoutingId, channel: number, bindingGeneration: number,
+    headerLength: number, body: Uint8Array
+  ): boolean {
+    try {
+      return native.socketStreamSendUnreliable(
+        getNativeHandle(this), Buffer.from(normalizeRoutingId(routingId)), channel,
+        bindingGeneration, headerLength, Buffer.from(body.buffer, body.byteOffset, body.byteLength));
+    } catch (error) {
+      throw submitNativeError(error, 'STREAM unreliable send failed');
     }
   }
 

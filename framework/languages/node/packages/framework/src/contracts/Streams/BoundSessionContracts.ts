@@ -5,5 +5,6 @@ export interface ZLinkBoundSession {
 
 export interface ZLinkBoundSessionSendCall {
   metadata(key: string, value: string): this;
+  unreliable(channel: number): this;
   submit(): Promise<void>;
 }

@@ -16,6 +16,8 @@ export interface ZLinkSessionDispatchContext {
   readonly packetName: string;
   readonly metadata: ReadonlyMap<string, string>;
   readonly canReply: boolean;
+  /** Present only for packets delivered over the unreliable path. */
+  readonly unreliable?: { readonly channel: number; readonly sequence: number };
   readonly actor?: ZLinkSessionActor;
 }
 
@@ -53,6 +55,7 @@ export interface ZLinkSessionClient {
 
 export interface ZLinkSessionSendCall {
   metadata(key: string, value: string): this;
+  unreliable(channel: number): this;
   compress(enabled?: boolean): this;
   submit(): Promise<void>;
 }

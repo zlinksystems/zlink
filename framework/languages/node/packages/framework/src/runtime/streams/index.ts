@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
@@ -315,7 +316,7 @@ export class ZLinkStreamRuntimeManager {
       if (tokenOptions?.enabled === true) {
         const recordKey = [
           tokenOptions.spotAddress!,
-          Buffer.from(tokenOptions.key!).toString('hex'),
+          createHash('sha256').update(tokenOptions.key!).digest('hex'),
           tokenOptions.protocolId!.toString()
         ].join('/');
         let record = connectTokenRecords.get(recordKey);
@@ -354,16 +355,25 @@ export class ZLinkStreamRuntimeManager {
           tlsServer.requireClientCertificate ?? false
         );
       }
+      if (streamNode.fallbackEndpoint !== undefined) {
+        socket.configureUdp!(
+          tokenOptions!.key!,
+          tokenOptions!.previousKey,
+          tokenOptions!.protocolId!,
+          tokenOptions!.spotAddress!
+        );
+      }
       socket.bind(streamNode.bind!);
       const boundEndpoint = socket.lastEndpoint ?? streamNode.bind!;
       const advertisedEndpoint = buildAdvertisedEndpoint(
         boundEndpoint,
         streamNode.advertiseHost,
-        'tcp'
+        streamNode.fallbackEndpoint === undefined ? 'tcp' : 'udp'
       );
+      if (streamNode.fallbackEndpoint !== undefined) socket.bind(streamNode.fallbackEndpoint);
       if (advertisedEndpoint === undefined) {
         throw new ZLinkConfigurationException(
-          `STREAM node '${nodeName}' advertised host requires a TCP endpoint, received '${boundEndpoint}'.`
+          `STREAM node '${nodeName}' advertised host is incompatible with the bind endpoint, received '${boundEndpoint}'.`
         );
       }
       const nativeSessionRoutes = new Map<
@@ -420,6 +430,7 @@ export class ZLinkStreamRuntimeManager {
         heartbeatTimeoutMs: streamNode.heartbeatTimeoutMs,
         idleTimeoutMs: streamNode.idleTimeoutMs,
         socket,
+        udpEnabled: streamNode.fallbackEndpoint !== undefined,
         createPacket: () => streamAdapter.createStreamPacket(),
         readablePoller,
         applicationJobQueue: this.applicationJobQueue,
@@ -783,14 +794,16 @@ export class ZLinkStreamBindingRuntime {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     return await this.boundSessions.sendBoundSession(
       actorId,
       message,
       packetName,
       metadata,
-      signal
+      signal,
+      unreliableChannel
     );
   }
 
@@ -799,14 +812,16 @@ export class ZLinkStreamBindingRuntime {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     return await this.boundSessions.submitLocalBoundSession(
       actorId,
       message,
       packetName,
       metadata,
-      signal
+      signal,
+      unreliableChannel
     );
   }
 

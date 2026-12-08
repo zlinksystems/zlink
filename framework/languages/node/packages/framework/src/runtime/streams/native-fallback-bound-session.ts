@@ -1,3 +1,4 @@
+import { requireUnreliableChannel } from './session-calls';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import {
   createInternalFrameworkException,
@@ -71,6 +72,7 @@ export class ZLinkNativeFallbackBoundSession implements ZLinkBoundSession {
 
 class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCall {
   private selectedPacketName: string | undefined;
+  private unreliableChannel?: number;
   private readonly selectedMetadata = new Map<string, string>();
   private executed = false;
 
@@ -81,6 +83,11 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
 
   metadata(key: string, value: string): this {
     this.selectedMetadata.set(key, value);
+    return this;
+  }
+
+  unreliable(channel: number): this {
+    this.unreliableChannel = requireUnreliableChannel(channel);
     return this;
   }
 
@@ -126,14 +133,19 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
         (remoteTarget.sessionNodeRid !== undefined &&
           actorRef?.nodeRid !== undefined &&
           routingIdsEqual(remoteTarget.sessionNodeRid, actorRef.nodeRid)));
-    if (!sameNodeBinding && (localActor || remoteTarget === undefined)) {
+    const shouldSubmitLocally = sameNodeBinding
+      ? this.unreliableChannel !== undefined
+      : localActor || remoteTarget === undefined;
+    if (shouldSubmitLocally) {
       const localResult = await this.options.runtime.submitLocalBoundSession(
         this.options.actorId,
         this.message,
         packetName,
-        this.selectedMetadata
+        this.selectedMetadata,
+        undefined,
+        remoteTarget === undefined || sameNodeBinding ? this.unreliableChannel : undefined
       );
-      if (localResult.status !== ZLinkSubmitStatus.TargetNotFound) {
+      if (sameNodeBinding || localResult.status !== ZLinkSubmitStatus.TargetNotFound) {
         this.traceSubmitted(localResult, packetName);
         return localResult;
       }

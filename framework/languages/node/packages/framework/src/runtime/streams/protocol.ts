@@ -127,6 +127,15 @@ export function encodeActorBoundFrame(actorSlot: number, actorId: string): Uint8
   );
 }
 
+export function encodeActorGenerationFrame(actorSlot: number, generation: number): Uint8Array {
+  const payload = new Uint8Array(5);
+  const view = new DataView(payload.buffer);
+  view.setUint8(0, 1);
+  view.setUint16(1, actorSlot);
+  view.setUint16(3, generation);
+  return encodeStreamFrame(controlHeader('$zlink.actor.generation'), payload);
+}
+
 export function encodeActorUnboundFrame(actorSlot: number): Uint8Array {
   return encodeStreamFrame(
     controlHeader(ZlinkStreamControlPacket.ActorUnbound),

@@ -78,9 +78,13 @@ export class ZLinkBoundSessionService {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     throwIfAborted(signal);
+    if (unreliableChannel !== undefined) {
+      return this.submitLocalBoundSession(actorId, message, packetName, metadata, signal, unreliableChannel);
+    }
     const route = await this.routes.requireRoute(actorId);
     const frame = this.frameMessages.createJsonFrameMessage(
       ZLinkStreamMessageKind.Send,
@@ -111,7 +115,8 @@ export class ZLinkBoundSessionService {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     const route = await this.routes.route(actorId);
     if (route === undefined) {
@@ -131,7 +136,10 @@ export class ZLinkBoundSessionService {
       return (
         (await this.routes.submitCurrent(actorId, route.bindingToken, (current) => {
           throwIfAborted(signal);
-          return captureBoundSessionSubmission(current.context, actorId)(frame);
+          const generation = unreliableChannel === undefined
+            ? undefined
+            : current.context.udpBindingGenerationForSlot(current.actorSlot);
+          return captureBoundSessionSubmission(current.context, actorId, unreliableChannel, generation)(frame);
         })) ?? { status: ZLinkSubmitStatus.TargetNotFound }
       );
     } finally {

@@ -18,6 +18,18 @@ export interface StreamSocket extends Socket {
    * and admission stage for the routing id captured by this builder.
    */
   send(routingId: RoutingId): SendOperation;
+  /** Configure UDP token verification before binding a packet-mode STREAM socket. */
+  configureUdp(
+    key: Uint8Array, previousKey: Uint8Array | undefined, protocolId: bigint, publicAddress: string
+  ): void;
+  /**
+   * Submit a UDP message as header bytes followed by payload bytes.
+   * Returns false for a connection that does not support UDP.
+   */
+  sendUnreliable(
+    routingId: RoutingId, channel: number, bindingGeneration: number,
+    headerLength: number, body: Uint8Array
+  ): boolean;
   /** Receive a message into `result`; false when `RecvFlags.DontWait` is set and none is available. */
   recv(result: Received, flags?: RecvFlags): boolean;
   /** Receive one packet into reusable storage; false for non-blocking no-data. */

@@ -704,6 +704,12 @@ class DefaultClientServerChannelServerBuilder implements ZLinkClientServerChanne
 }
 
 class DefaultStreamNodeBuilder implements ZLinkStreamNodeBuilder {
+  setFallbackEndpoint(endpoint: string): this {
+    requireRegistrationName(endpoint, 'STREAM fallback endpoint');
+    this.streamNode.fallbackEndpoint = endpoint;
+    return this;
+  }
+
   setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this {
     this.streamNode.connectTokenVerification = options;
     return this;
@@ -1661,6 +1667,7 @@ interface MutablePublisherCapabilityOptions {
 }
 
 interface MutableStreamNodeOptions {
+  fallbackEndpoint?: string;
   connectTokenVerification?: ZLinkConnectTokenVerificationOptions;
   authenticationPacketName?: string;
   maxConcurrentAuthentications?: number;

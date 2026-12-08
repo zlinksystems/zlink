@@ -157,3 +157,43 @@ test('STREAM packet target can be captured for managed send', async () => {
     packet.close(); client?.destroy(); stream.close(); ctx.close();
   }
 });
+
+test('STREAM UDP options and TCP reliable fallback use the same packet socket', async () => {
+  const ctx = zlink.createContext();
+  const stream = zlink.createStreamSocket(ctx);
+  const packet = new zlink.StreamPacket();
+  let client: import('node:net').Socket | undefined;
+  try {
+    const tcpPort = await reserveTcpPort();
+    stream.options.recvMode = zlink.StreamRecvMode.Packet;
+    assert.throws(
+      () => stream.configureUdp(Buffer.alloc(31), undefined, 23n, '127.0.0.1:40100'),
+      (error: Error) => /configuration/i.test(error.message)
+    );
+    stream.configureUdp(Buffer.alloc(32, 5), undefined, 23n, '127.0.0.1:40100');
+    stream.bind('udp://127.0.0.1:0');
+    stream.bind(`tcp://127.0.0.1:${tcpPort}`);
+
+    client = net.createConnection({ host: '127.0.0.1', port: tcpPort });
+    await once(client, 'connect');
+    client.write(packetFrame(Buffer.from('header'), Buffer.from('body')));
+    await receivePacket(stream, packet);
+    assert.equal(packet.unreliable, undefined);
+    assert.equal(
+      stream.sendUnreliable(packet.routingId, 0, 0, 6, Buffer.from('headerbody')),
+      false
+    );
+    const disconnected = once(client, 'close');
+    stream.disconnectRid(packet.routingId);
+    await disconnected;
+    assert.throws(
+      () => stream.sendUnreliable(packet.routingId, 0, 0, 6, Buffer.from('headerbody')),
+      (error: { result?: number }) => error.result === zlink.SubmitResult.NotConnected
+    );
+  } finally {
+    packet.close();
+    client?.destroy();
+    stream.close();
+    ctx.close();
+  }
+});
