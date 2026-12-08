@@ -54,7 +54,6 @@ else
     CORE_BUILD_DIR="${REPO_DIR}/core/build"
 fi
 CORE_LIB_DIR="${CORE_BUILD_DIR}/lib"
-CORE_LIB="${CORE_LIB_DIR}/libzlink.so"
 PERF_REPORT_PY="${REPO_DIR}/bindings/python/perf/perf_report.py"
 START_SECONDS="$(date +%s)"
 TOTAL_TIME_ENABLED=0
@@ -380,7 +379,6 @@ cleanup() {
     print_total_time "${status}"
 }
 trap cleanup EXIT
-METRICS_REGEX='^(throughput|bandwidth|latency|latency_p95|latency_p99)$'
 previous_transport=""
 
 stop_early=0
@@ -467,18 +465,24 @@ for pat in "${PATTERNS[@]}"; do
                 if [[ "${case_status}" == "fail" ]]; then
                     break
                 fi
-                REQUIRED_COUNT="$(printf '%s\n' "${OUTPUT}" | awk -F',' '/^RESULT,/ && ($6=="throughput" || $6=="bandwidth" || $6=="latency" || $6=="latency_p95" || $6=="latency_p99") {count++} END {print count+0}')"
-                if [[ "${REQUIRED_COUNT}" -ne 5 ]]; then
+                if ! run_metrics="$(awk -F, -v pattern="${pat}" -v transport="${transport}" \
+                    -v size="${size}" -v run="${run}" '
+                    $1 == "RESULT" && $6 ~ /^(throughput|bandwidth|latency|latency_p95|latency_p99)$/ {
+                        if (NF != 7 || $2 != "current" || $3 != pattern || $4 != transport ||
+                            $5 != size || $7 !~ /^[0-9]+([.][0-9]+)?$/ || seen[$6]++) {
+                            invalid = 1
+                        } else {
+                            print pattern "," transport "," size "," run "," $6 "," $7
+                            count++
+                        }
+                    }
+                    END { if (invalid || count != 5) exit 1 }
+                    ' <<< "${OUTPUT}")"; then
                     case_status="fail"
-                    case_reason="missing_required_result_lines run=${run}"
+                    case_reason="missing_or_invalid_result_lines run=${run}"
                     break
                 fi
-                while IFS= read -r line; do
-                    [[ "${line}" == RESULT,* ]] || continue
-                    IFS=',' read -r tag lib result_pattern result_transport result_size metric value <<< "${line}"
-                    [[ "${metric}" =~ ${METRICS_REGEX} ]] || continue
-                    case_metrics+=("${pat},${transport},${size},${run},${metric},${value}")
-                done <<< "${OUTPUT}"
+                case_metrics+=("${run_metrics}")
             done
             if [[ "${case_status}" == "success" ]]; then
                 printf '%s\n' "${case_metrics[@]}" >> "${TMP_METRICS}"
@@ -494,50 +498,18 @@ for pat in "${PATTERNS[@]}"; do
 done
 
 if [[ "${SMOKE}" -eq 1 ]]; then
-    SMOKE_CASES="$(awk -F',' '$4 != "skip" { count++ } END { print count + 0 }' "${TMP_CASES}")"
+    SMOKE_CASES="$(awk -F',' '$4 == "success" { count++ } END { print count + 0 }' "${TMP_CASES}")"
     SMOKE_NON_SUCCESS="$(awk -F',' '$4 != "success" && $4 != "skip" { count++ } END { print count + 0 }' "${TMP_CASES}")"
-    if [[ ! -s "${TMP_CASES}" || "${SMOKE_NON_SUCCESS}" -ne 0 ]]; then
+    if [[ "${SMOKE_NON_SUCCESS}" -ne 0 ]]; then
         echo "SMOKE FAIL cases=${SMOKE_CASES} non_success=${SMOKE_NON_SUCCESS}" >&2
+        exit 1
+    fi
+    if [[ "${SMOKE_CASES}" -eq 0 ]]; then
+        echo "SMOKE FAIL no measured cases; select a runnable pattern and transport" >&2
         exit 1
     fi
     echo "SMOKE PASS cases=${SMOKE_CASES} pattern=${PATTERN} transports=${TRANSPORTS:-default}"
     exit 0
-fi
-
-core_revision=""
-core_build_type=""
-if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
-    core_prefix="$(dirname "$(dirname "${PERF_CORE_RUNTIME}")")"
-    core_manifest="${core_prefix}/share/zlink/core-package-provenance.json"
-    if [[ -f "${core_manifest}" ]]; then
-        core_revision="$(python3 -c 'import json, sys
-with open(sys.argv[1], encoding="utf-8") as manifest:
-    package = json.load(manifest)
-if package.get("runtime", {}).get("path") == sys.argv[2]:
-    print(package.get("source", {}).get("revision") or "")
-' "${core_manifest}" "${PERF_CORE_RUNTIME#"${core_prefix}/"}")"
-    fi
-    # Use the CMake configuration for the imported library matching this runtime.
-    core_build_type="$(awk -v library="/lib/${PERF_CORE_RUNTIME##*/}\"" '
-        $1 ~ /^IMPORTED_LOCATION_/ && substr($2, length($2)-length(library)+1) == library {
-            sub(/^IMPORTED_LOCATION_/, "", $1); print $1
-        }
-    ' "${core_prefix}"/lib/cmake/zlink/zlinkTargets-*.cmake 2>/dev/null | sort -u)" || core_build_type=""
-    case "${core_build_type}" in
-        RELEASE) core_build_type=Release ;;
-        DEBUG) core_build_type=Debug ;;
-        RELWITHDEBINFO) core_build_type=RelWithDebInfo ;;
-        MINSIZEREL) core_build_type=MinSizeRel ;;
-        *$'\n'*) core_build_type="" ;;
-    esac
-else
-    core_revision="$(git -C "${PERF_CORE_SOURCE_DIR}" rev-parse HEAD 2>/dev/null)" || core_revision=""
-    if [[ -n "${core_revision}" && -n "$(git -C "${PERF_CORE_SOURCE_DIR}" status --porcelain)" ]]; then
-        core_revision+="-dirty"
-    fi
-    if [[ -f "${PERF_CORE_CMAKE_CACHE}" ]]; then
-        core_build_type="$(sed -n 's/^CMAKE_BUILD_TYPE:STRING=//p' "${PERF_CORE_CMAKE_CACHE}")"
-    fi
 fi
 
 report_rc=0
@@ -551,8 +523,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 "${PERF_REPORT_PY}" render-single \
   --runs "${RUNS}" \
   --duration "${DURATION}" \
   --timeout-seconds "${BIN_TIMEOUT_SECONDS}" \
-  --build-type "${core_build_type:-unknown}" \
-  --core-revision "${core_revision:-unknown}" \
+  --core-runtime "${PERF_CORE_RUNTIME}" \
   --results-tag "${RESULTS_TAG}" \
   --output "${OUTPUT_FILE}" \
   --pin-cpu "${PIN_CPU}" \

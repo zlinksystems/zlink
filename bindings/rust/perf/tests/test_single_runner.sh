@@ -5,7 +5,12 @@ PERF_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 RUNNER="$PERF_DIR/run_benchmarks.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-mkdir -p "$WORK/build/release" "$WORK/bin"
+repo_dir="$(cd "$PERF_DIR/../../.." && pwd)"
+mkdir -p "$WORK/build/release" "$WORK/bin" "$WORK/core-build/lib"
+: > "$WORK/core-build/lib/libzlink.so"
+printf 'CMAKE_HOME_DIRECTORY:INTERNAL=%s/core\nCMAKE_BUILD_TYPE:STRING=Debug\n' "$repo_dir" \
+    > "$WORK/core-build/CMakeCache.txt"
+export ZLINK_CORE_SOURCE=local ZLINK_RUST_NATIVE_DIR="$WORK/core-build/lib"
 
 cat > "$WORK/build/release/perf_pair" <<'FIXTURE'
 #!/usr/bin/env bash
@@ -22,7 +27,11 @@ case "$transport" in
     tcp) if [[ "${TEST_STALL_RECEIVE:-0}" == 1 ]]; then exec /bin/sleep 5; fi ;;
 esac
 for metric in throughput bandwidth latency latency_p95 latency_p99; do
-    echo "RESULT,current,$pattern,$transport,$size,$metric,1"
+    value=1
+    if [[ "${TEST_INVALID_RESULT:-0}" == 1 && "$metric" == throughput ]]; then
+        value=NaN
+    fi
+    echo "RESULT,current,$pattern,$transport,$size,$metric,$value"
 done
 FIXTURE
 
@@ -105,24 +114,12 @@ for role in sender receiver; do
     grep -Fxq "| PAIR | tcp | 64 | 1 | $role | 0 | 0 | 1024 |" "$WORK/timeout.txt"
 done
 
-repo_dir="$(cd "$PERF_DIR/../../.." && pwd)"
-mkdir -p "$WORK/core-build/lib"
-: > "$WORK/core-build/lib/libzlink.so"
-printf 'CMAKE_HOME_DIRECTORY:INTERNAL=%s/core\nCMAKE_BUILD_TYPE:STRING=Debug\n' "$repo_dir" \
-    > "$WORK/core-build/CMakeCache.txt"
-workspace_revision="$(git -C "$repo_dir" rev-parse HEAD)"
-if [[ -n "$(git -C "$repo_dir" status --porcelain)" ]]; then
-    workspace_revision+="-dirty"
-fi
-ZLINK_CORE_SOURCE=local ZLINK_RUST_NATIVE_DIR="$WORK/core-build/lib" \
-    bash "$RUNNER" "${common[@]}" --transports tcp --rcvtimeo 19 --output "$WORK/workspace.txt" \
+bash "$RUNNER" "${common[@]}" --transports tcp --rcvtimeo 19 --output "$WORK/workspace.txt" \
     > "$WORK/runner.log" 2>&1
-grep -Fxq "META,core_revision,$workspace_revision" "$WORK/workspace.txt"
+grep -Fxq "META,core_runtime,$WORK/core-build/lib/libzlink.so" "$WORK/workspace.txt"
 grep -Fxq 'META,build,Debug' "$WORK/workspace.txt"
 [[ "$(grep -Fxc -- '- pubsub_rcvtimeo_ms: 19' "$WORK/workspace.txt")" == 2 ]]
 
-# Keep the IPC fixture independent of release platform detection.
-export ZLINK_CORE_SOURCE=local ZLINK_RUST_NATIVE_DIR="$WORK/core-build/lib"
 mv "$WORK/core-build/CMakeCache.txt" "$WORK/core-build/CMakeCache.saved"
 cat > "$WORK/bin/uname" <<'FIXTURE'
 #!/usr/bin/env bash
@@ -139,5 +136,14 @@ grep -Fxq -- '- status: complete' "$WORK/windows.txt"
 grep -Fxq 'META,build,unknown' "$WORK/windows.txt"
 grep -Fxq -- '- expected_result_lines: 0' "$WORK/windows.txt"
 ! grep -Fq '| PAIR | ipc |' "$WORK/windows.txt"
+rc=0
+bash "$RUNNER" "${common[@]}" --transports ipc --smoke > "$WORK/runner.log" 2>&1 || rc=$?
+[[ "$rc" == 1 ]]
+grep -Fxq 'SMOKE FAIL no measured cases; select a runnable pattern and transport' "$WORK/runner.log"
+rc=0
+TEST_INVALID_RESULT=1 bash "$RUNNER" "${common[@]}" --transports tcp --smoke \
+    > "$WORK/runner.log" 2>&1 || rc=$?
+[[ "$rc" == 1 ]]
+grep -Fxq 'SMOKE FAIL cases=0 non_success=1' "$WORK/runner.log"
 bash "$RUNNER" "${common[@]}" --transports ipc,tcp --smoke > "$WORK/runner.log" 2>&1
 grep -Fq 'SMOKE PASS cases=1' "$WORK/runner.log"

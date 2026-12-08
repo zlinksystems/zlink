@@ -475,19 +475,20 @@ impl BatchReceiver {
         active_deadline: Option<u64>,
         mut receive: impl FnMut(RecvFlags) -> Result<bool, zlink::RecvError>,
     ) {
-        let mut wait_ms = batch_wait_ms(active_deadline, self.timeout_ms);
-        if !first || wait_ms >= 0 {
-            if receive(RecvFlags::DONT_WAIT).expect("drain batch") {
-                return;
-            }
-            // A nonblocking drain can cross the active deadline.
-            wait_ms = batch_wait_ms(active_deadline, self.timeout_ms);
+        if first && batch_wait_ms(active_deadline, self.timeout_ms) < 0 {
+            assert!(receive(RecvFlags::NONE).expect("blocking first receive"));
+            return;
         }
+        // Queued messages can finish the batch even after its wait budget expires.
+        if receive(RecvFlags::DONT_WAIT).expect("drain batch") {
+            return;
+        }
+        let wait_ms = batch_wait_ms(active_deadline, self.timeout_ms);
         if wait_ms < 0 {
             assert!(receive(RecvFlags::NONE).expect("blocking batch receive"));
         } else {
+            assert!(wait_ms != 0, "batch finish receive timed out");
             wait_for_batch(&self.poller, &mut self.events, wait_ms);
-            batch_wait_ms(active_deadline, self.timeout_ms);
             assert!(receive(RecvFlags::DONT_WAIT).expect("receive after batch readiness"));
         }
     }
@@ -504,13 +505,33 @@ fn batch_wait_ms(active_deadline: Option<u64>, timeout_ms: i64) -> i64 {
     }
     let budget_ns = (timeout_ms as u64).saturating_mul(1_000_000);
     let remaining_ns = budget_ns.saturating_sub(now - deadline);
-    assert!(remaining_ns > 0, "batch finish receive timed out");
     remaining_ns.div_ceil(1_000_000) as i64
 }
 
 fn wait_for_batch(poller: &Poller, events: &mut [PollEvent], timeout_ms: i64) {
     let ready = poller.wait(events, timeout_ms).expect("wait for batch");
     assert!(ready > 0, "batch finish receive timed out");
+}
+
+fn finish_request(
+    poller: &Poller,
+    events: &mut [PollEvent],
+    active_deadline: Option<u64>,
+    timeout_ms: i64,
+    mut poll_reply: impl FnMut() -> Poll<Result<Vec<Message>, ZlinkError>>,
+) -> Vec<Message> {
+    let mut last_wait_ms = -1;
+    loop {
+        match poll_reply() {
+            Poll::Ready(outcome) => return outcome.expect("request completion"),
+            Poll::Pending => {
+                assert!(last_wait_ms != 0, "batch finish receive timed out");
+                last_wait_ms = batch_wait_ms(active_deadline, timeout_ms);
+                // A zero-time poll drains Core completions into the request futures.
+                wait_for_batch(poller, events, last_wait_ms);
+            }
+        }
+    }
 }
 
 #[test]
@@ -588,16 +609,91 @@ fn batch_finish_budget_is_not_renewed_after_a_receive() {
         Ok(true)
     });
     std::thread::sleep(Duration::from_millis(100));
+    let mut attempts = 0;
     let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        receiver.receive(false, Some(active_deadline), |_| {
-            panic!("receive called after the batch finish budget expired")
+        receiver.receive(false, Some(active_deadline), |flags| {
+            assert_eq!(flags, RecvFlags::DONT_WAIT);
+            attempts += 1;
+            Ok(false)
         });
     }))
     .expect_err("expired receive should fail");
+    assert_eq!(attempts, 1);
     assert_eq!(
         failure.downcast_ref::<&str>(),
         Some(&"batch finish receive timed out")
     );
+}
+
+#[test]
+fn expired_batch_budget_still_drains_queued_first_and_remaining_messages() {
+    let ctx = Context::new().expect("context");
+    let socket = ctx.create_pair_socket().expect("receiver");
+    let sender = ctx.create_pair_socket().expect("sender");
+    let endpoint = "inproc://single-expired-receive-test";
+    socket.bind(endpoint).expect("bind");
+    sender.connect(endpoint).expect("connect");
+    let mut receiver = BatchReceiver::new(&socket, false);
+    receiver.timeout_ms = 1;
+    let active_deadline = now_ns();
+    for _ in 0..2 {
+        sender
+            .send()
+            .message(Message::try_from(b"queued").expect("payload"))
+            .submit_sync()
+            .expect("send");
+    }
+    std::thread::sleep(Duration::from_millis(2));
+    let mut received = Received::empty();
+    for first in [true, false] {
+        receiver.receive(first, Some(active_deadline), |flags| {
+            assert_eq!(flags, RecvFlags::DONT_WAIT);
+            socket.recv(&mut received, flags)
+        });
+        assert_eq!(received.parts()[0].as_bytes(), b"queued");
+    }
+}
+
+#[test]
+fn expired_batch_budget_still_drains_queued_core_completion() {
+    let ctx = Context::new().expect("context");
+    let replier = ctx.create_router_socket().expect("replier");
+    let requester = ctx.create_dealer_socket().expect("requester");
+    let endpoint = "inproc://single-expired-completion-test";
+    replier.bind(endpoint).expect("bind");
+    requester.connect(endpoint).expect("connect");
+    let poller = Poller::new().expect("poller");
+    poller
+        .add_socket(&requester, POLLCOMPLETION, 0)
+        .expect("poll request completions");
+    let mut events = [PollEvent::default()];
+    let mut task_context = TaskContext::from_waker(Waker::noop());
+
+    let submission = requester
+        .request()
+        .message(Message::try_from(b"request").expect("payload"))
+        .submit()
+        .expect("submit request");
+    assert_eq!(submission.result, SubmitResult::Ok);
+    let mut reply = submission.reply;
+    let mut request = Received::empty();
+    assert!(
+        replier
+            .recv(&mut request, RecvFlags::NONE)
+            .expect("receive")
+    );
+    request
+        .reply()
+        .message(Message::try_from(b"queued").expect("payload"))
+        .submit()
+        .expect("submit reply");
+    assert!(reply.as_mut().poll(&mut task_context).is_pending());
+
+    let expired_deadline = now_ns().saturating_sub(1_000_000_000);
+    let parts = finish_request(&poller, &mut events, Some(expired_deadline), 1, || {
+        reply.as_mut().poll(&mut task_context)
+    });
+    assert_eq!(parts[0].as_bytes(), b"queued");
 }
 
 pub fn run_one_way(
@@ -662,16 +758,13 @@ pub fn run_reqrep(
             reply.submit().expect("submit reply");
         }
         for mut reply in requests.drain(..) {
-            let parts = loop {
-                batch_wait_ms(active_deadline, receiver.timeout_ms);
-                match reply.as_mut().poll(&mut task_context) {
-                    Poll::Ready(outcome) => break outcome.expect("request completion"),
-                    Poll::Pending => {
-                        let timeout_ms = batch_wait_ms(active_deadline, receiver.timeout_ms);
-                        wait_for_batch(&poller, &mut events, timeout_ms);
-                    }
-                }
-            };
+            let parts = finish_request(
+                &poller,
+                &mut events,
+                active_deadline,
+                receiver.timeout_ms,
+                || reply.as_mut().poll(&mut task_context),
+            );
             batch.record(&parts);
         }
     })

@@ -28,8 +28,6 @@ prepare_core_runtime() {
             fi
             source_dir="${build_source}"
         fi
-        PERF_CORE_SOURCE_DIR="${source_dir}"
-        PERF_CORE_CMAKE_CACHE="${cache}"
         local newer_source
         newer_source="$(find "${source_dir}/src" "${source_dir}/include" \
             -type f -newer "${resolved_lib}" -print -quit)" || return 1
