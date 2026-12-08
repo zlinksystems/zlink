@@ -77,7 +77,9 @@ print_total_time() {
   echo "Total benchmark time: ${elapsed}s (${elapsed}s, exit=${status})"
 }
 PATTERN="ALL"
-DURATION="5"
+DURATION="${PERF_SINGLE_DURATION_SECONDS:-5}"
+BATCH="${PERF_SINGLE_BATCH:-}"
+TRANSPORT_TRANSITION_MS="${PERF_TRANSPORT_TRANSITION_MS:-3000}"
 PART_COUNT="${PERF_PART_COUNT:-2}"
 MSG_SIZES="${PERF_MSG_SIZES:-64,256,1024,4096,16384,65536}"
 TRANSPORTS="${PERF_TRANSPORTS:-}"
@@ -98,7 +100,6 @@ SNDBUF=""
 RCVBUF=""
 SNDTIMEO_MS=""
 RCVTIMEO_MS=""
-AUTO_HWM_PROFILE=""
 MONITOR_HWM_BYTES=""
 
 cleanup_report_dir() {
@@ -168,7 +169,12 @@ Usage: bindings/go/perf/run_benchmarks.sh [options]
 
 Options:
   --pattern NAME
-  --duration N
+  --duration N            Active seconds (default: 5).
+  --batch N               Messages per batch. Overrides PERF_SINGLE_BATCH.
+                          One-way default: min(1024, max(1, floor(4 MiB / size))).
+                          REQREP defaults (bytes -> batch):
+                          64/256/1024 -> 1024, 4096 -> 466, 16384 -> 7, 65536 -> 1.
+                          Actual batches appear in the report's Socket Options.
   --part-count N          Application frame count per measured message (1 or 2; default: 2).
   --msg-sizes LIST
   --transports LIST
@@ -182,23 +188,27 @@ Options:
   --clean-build
   --pin-cpu
   --io-threads N
-  --hwm N
-  --send-hwm N
-  --recv-hwm N
-  --buf SIZE
+  --hwm N                 Debug send/receive HWM fallback (default: 0).
+  --send-hwm N            Debug send HWM (defaults to --hwm).
+  --recv-hwm N            Debug receive HWM (defaults to --hwm).
+  --buf SIZE              Debug OS buffer fallback (-1; Go has no public override).
   --sndbuf SIZE
   --rcvbuf SIZE
   --sndtimeo N
   --rcvtimeo N
   --send-timeout-ms N
   --recv-timeout-ms N
-  --auto-hwm-profile NAME
   --monitor-hwm-bytes N
   --core-version VERSION      Download and use the specified released Core version.
   -h, --help
 
 Notes:
   - Supported single patterns: PAIR,PUBSUB,DEALER_DEALER,DEALER_ROUTER,ROUTER_ROUTER,DEALER_ROUTER_REQREP,ROUTER_ROUTER_REQREP
+  - Each case runs on one application thread with HWM 0 by default.
+    After ready (and PUBSUB settle), the same batches warm up for 1 second.
+    Only valid receives or reply completions within the active window count.
+    The last batch finishes before exit.
+  - Debug socket overrides require PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1.
   - If GOMAXPROCS is unset, PERF_GO_GOMAXPROCS is an explicit positive-integer override.
     Otherwise --io-threads/PERF_IO_THREADS derives Go scheduler parallelism
     with a minimum of 4.
@@ -212,6 +222,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help) usage; exit 0 ;;
     --pattern) PATTERN="$2"; shift 2 ;;
     --duration) DURATION="$2"; shift 2 ;;
+    --batch) BATCH="$2"; shift 2 ;;
     --part-count) PART_COUNT="$2"; shift 2 ;;
     --msg-sizes) MSG_SIZES="$2"; shift 2 ;;
     --transports) TRANSPORTS="$2"; shift 2 ;;
@@ -251,9 +262,6 @@ while [[ $# -gt 0 ]]; do
     --rcvtimeo|--recv-timeout-ms)
       RCVTIMEO_MS="$2"
       shift 2 ;;
-    --auto-hwm-profile)
-      AUTO_HWM_PROFILE="$2"
-      shift 2 ;;
     --monitor-hwm-bytes)
       MONITOR_HWM_BYTES="$2"
       shift 2 ;;
@@ -275,6 +283,27 @@ while [[ $# -gt 0 ]]; do
       exit 1 ;;
   esac
 done
+
+if ! is_positive_uint "${DURATION}"; then
+  echo "Error: active duration must be a positive integer." >&2
+  exit 1
+fi
+DURATION="$((10#${DURATION}))"
+DEFAULT_TIMEOUT_SECONDS="$((DURATION * 6 + 15))"
+if (( DEFAULT_TIMEOUT_SECONDS < 30 )); then
+  DEFAULT_TIMEOUT_SECONDS=30
+fi
+TIMEOUT_SECONDS="${PERF_SINGLE_TIMEOUT_SECONDS:-${DEFAULT_TIMEOUT_SECONDS}}"
+if ! is_positive_uint "${TIMEOUT_SECONDS}"; then
+  echo "Error: PERF_SINGLE_TIMEOUT_SECONDS must be a positive integer." >&2
+  exit 1
+fi
+if ! is_uint "${TRANSPORT_TRANSITION_MS}"; then
+  echo "Error: PERF_TRANSPORT_TRANSITION_MS must be a non-negative integer." >&2
+  exit 1
+fi
+TRANSPORT_TRANSITION_MS="$((10#${TRANSPORT_TRANSITION_MS}))"
+export PERF_SINGLE_BATCH="${BATCH}"
 
 if [[ "${PART_COUNT}" != "1" && "${PART_COUNT}" != "2" ]]; then
   echo "Error: --part-count must be 1 or 2." >&2
@@ -319,29 +348,21 @@ fi
 if [[ -n "${RCVTIMEO_MS}" ]]; then
   export PERF_SINGLE_RCVTIMEO_MS="${RCVTIMEO_MS}"
 fi
-if [[ -n "${AUTO_HWM_PROFILE}" ]]; then
-  export PERF_CTX_AUTO_HWM_PROFILE="${AUTO_HWM_PROFILE}"
-fi
 if [[ -n "${MONITOR_HWM_BYTES}" ]]; then
   export PERF_MONITOR_HWM_BYTES="${MONITOR_HWM_BYTES}"
 fi
-GO_GOMAXPROCS_SOURCE="env:GOMAXPROCS"
 if [[ -n "${GOMAXPROCS:-}" ]]; then
   validate_go_gomaxprocs "GOMAXPROCS" "${GOMAXPROCS}"
 else
   if [[ -n "${PERF_GO_GOMAXPROCS:-}" ]]; then
     validate_go_gomaxprocs "PERF_GO_GOMAXPROCS" "${PERF_GO_GOMAXPROCS}"
     export GOMAXPROCS="${PERF_GO_GOMAXPROCS}"
-    GO_GOMAXPROCS_SOURCE="PERF_GO_GOMAXPROCS"
   elif is_positive_uint "${IO_THREADS}"; then
     export GOMAXPROCS="$(go_gomaxprocs_floor4 "${IO_THREADS}")"
-    GO_GOMAXPROCS_SOURCE="--io-threads"
   elif is_positive_uint "${PERF_IO_THREADS:-}"; then
     export GOMAXPROCS="$(go_gomaxprocs_floor4 "${PERF_IO_THREADS}")"
-    GO_GOMAXPROCS_SOURCE="PERF_IO_THREADS"
   else
     export GOMAXPROCS="4"
-    GO_GOMAXPROCS_SOURCE="default"
   fi
 fi
 
@@ -371,24 +392,27 @@ build_go_perf_binary() {
 }
 
 run_go_perf() {
-  if [[ "${PIN_CPU}" != "on" ]]; then
-    "${GO_SINGLE_BIN}" "$@"
-    return
-  fi
-
-  case "$(uname -s)" in
-    Linux*)
-      if ! command -v taskset >/dev/null 2>&1; then
-        echo "Error: --pin-cpu requires taskset on Linux" >&2
-        return 1
-      fi
-      taskset -c 0 "${GO_SINGLE_BIN}" "$@"
-      ;;
-    *)
-      echo "Error: --pin-cpu is not supported by this runner on $(uname -s)" >&2
+  local command=("${GO_SINGLE_BIN}" "$@")
+  if [[ "${PIN_CPU}" == "on" ]]; then
+    if [[ "$(uname -s)" != Linux* ]] || ! command -v taskset >/dev/null 2>&1; then
+      echo "Error: --pin-cpu requires taskset on Linux" >&2
       return 1
-      ;;
-  esac
+    fi
+    command=(taskset -c 0 "${command[@]}")
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "${TIMEOUT_SECONDS}s" "${command[@]}"
+  else
+    python3 -c '
+import subprocess
+import sys
+
+try:
+    sys.exit(subprocess.run(sys.argv[2:], timeout=int(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+' "${TIMEOUT_SECONDS}" "${command[@]}"
+  fi
 }
 
 prepare_core_runtime() {
@@ -426,6 +450,7 @@ prepare_core_runtime() {
   echo "Go package runtime sha256: ${runtime_sha}"
   PERF_CORE_RUNTIME_PATH="$(readlink -f "${runtime}" 2>/dev/null || printf '%s' "${runtime}")"
   export PERF_CORE_RUNTIME_PATH
+  export LIBRARY_PATH="${native_dir}${LIBRARY_PATH:+:${LIBRARY_PATH}}"
   export LD_LIBRARY_PATH="${native_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 }
 
@@ -446,6 +471,7 @@ START_SECONDS="$(date +%s)"
 TOTAL_TIME_ENABLED=1
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/zlink-go-single.XXXXXX")"
 RAW_RESULTS_FILE="${TMP_DIR}/result_data.log"
+: > "${RAW_RESULTS_FILE}"
 if [[ "${SMOKE}" -eq 1 ]]; then
   RESULTS_FILE="${TMP_DIR}/smoke-report.txt"
 fi
@@ -544,16 +570,6 @@ resolve_single_effective_transports() {
 
 EFFECTIVE_PATTERNS_CSV="$(join_by "," "${PATTERNS[@]}")"
 EFFECTIVE_TRANSPORTS_CSV="$(resolve_single_effective_transports)"
-effective_or_auto() {
-  local value="$1"
-  local fallback="${2:-auto-hwm}"
-  if [[ -n "${value}" ]]; then
-    printf '%s\n' "${value}"
-  else
-    printf '%s\n' "${fallback}"
-  fi
-}
-
 emit_effective_options_single() {
   local section="$1"
   echo "## Effective Options (${section})"
@@ -561,17 +577,16 @@ emit_effective_options_single() {
   echo "- suite: single"
   echo "- runs: ${RUNS}"
   echo "- duration_seconds: ${DURATION}"
-  echo "- timeout_seconds: ${PERF_SINGLE_TIMEOUT_SECONDS:-30}"
+  echo "- timeout_seconds: ${TIMEOUT_SECONDS}"
+  echo "- transport_transition_ms: ${TRANSPORT_TRANSITION_MS}"
+  echo "- warmup_ms: 1000"
+  echo "- batch: ${BATCH:-pattern and size dependent (see Socket Options)}"
+  echo "- pin_cpu: ${PIN_CPU}"
   echo "- io_threads: ${IO_THREADS:-${PERF_IO_THREADS:-1}}"
-  echo "- hwm: $(effective_or_auto "${HWM}")"
-  echo "- sndhwm: $(effective_or_auto "${SEND_HWM:-${HWM}}")"
-  echo "- rcvhwm: $(effective_or_auto "${RECV_HWM:-${HWM}}")"
-  echo "- sndbuf: $(effective_or_auto "${SNDBUF}" "-1")"
-  echo "- rcvbuf: $(effective_or_auto "${RCVBUF}" "-1")"
+  echo "- allow_manual_socket_overrides: ${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}"
+  echo "- part_count: ${PART_COUNT}"
   echo "- sndtimeo_ms: ${SNDTIMEO_MS:-${PERF_SINGLE_SNDTIMEO_MS:-200}}"
   echo "- rcvtimeo_ms: ${RCVTIMEO_MS:-${PERF_SINGLE_RCVTIMEO_MS:-200}}"
-  echo "- ctx_auto_hwm_enable: ${PERF_CTX_AUTO_HWM_ENABLE:-core-default}"
-  echo "- ctx_auto_hwm_profile: ${AUTO_HWM_PROFILE:-${PERF_SINGLE_CTX_AUTO_HWM_PROFILE:-${PERF_CTX_AUTO_HWM_PROFILE:-balanced}}}"
   echo "- patterns: ${EFFECTIVE_PATTERNS_CSV}"
   echo "- transports: ${EFFECTIVE_TRANSPORTS_CSV}"
   echo "- msg_sizes: ${MSG_SIZES}"
@@ -638,14 +653,6 @@ count_result_lines() {
   ' "${case_log}"
 }
 
-resolve_case_gomaxprocs() {
-  local pattern="$1"
-  local transport="$2"
-  local size="$3"
-
-  echo "${GOMAXPROCS}"
-}
-
 render_tables() {
   python3 "${PERF_REPORT_PY}" render-log-tables --suite single --tmp-dir "$TMP_DIR" \
     --runs "${RUNS}"
@@ -668,6 +675,7 @@ fail=0
 expected_cases=0
 stop_early=0
 FAILURES=()
+previous_transport=""
 
 for run in $(seq 1 "${RUNS}"); do
   if [[ "${stop_early}" -eq 1 ]]; then
@@ -686,6 +694,10 @@ for run in $(seq 1 "${RUNS}"); do
       if ! transport_enabled "${transport}"; then
         continue
       fi
+      if [[ -n "${previous_transport}" && "${previous_transport}" != "${transport}" ]]; then
+        sleep_millis "${TRANSPORT_TRANSITION_MS}"
+      fi
+      previous_transport="${transport}"
       echo "    Testing ${transport}:"
       if [[ "${RUNS}" -gt 1 ]]; then
         echo "      run ${run}/${RUNS}:"
@@ -694,18 +706,15 @@ for run in $(seq 1 "${RUNS}"); do
       for size in "${SIZES[@]}"; do
         expected_cases=$((expected_cases + 1))
         case_log="${TMP_DIR}/${pattern}_${transport}_${size}_run${run}.log"
-        case_ok=0
-        case_gomaxprocs="$(resolve_case_gomaxprocs "${pattern}" "${transport}" "${size}")"
-        if GOMAXPROCS="${case_gomaxprocs}" run_go_perf \
+        case_rc=0
+        run_go_perf \
           --pattern "${pattern}" \
           --transport "${transport}" \
           --msg-size "${size}" \
           --duration "${DURATION}" \
-          > "${case_log}" 2>&1; then
-          case_ok=1
-        fi
-        if [[ "${case_ok}" -eq 1 ]]; then
-          append_case_output "${case_log}"
+          > "${case_log}" 2>&1 || case_rc=$?
+        append_case_output "${case_log}"
+        if [[ "${case_rc}" -eq 0 ]]; then
           case_result_lines="$(count_result_lines "${pattern}" "${transport}" "${size}" "${case_log}")"
           if grep -Eq '^UNSUPPORTED,' "${case_log}"; then
             unsupported_cases=$((unsupported_cases + 1))
@@ -729,7 +738,6 @@ for run in $(seq 1 "${RUNS}"); do
             result_lines=$((result_lines + case_result_lines))
           fi
         else
-          append_case_output "${case_log}"
           if grep -Eq '^UNSUPPORTED,' "${case_log}"; then
             unsupported_cases=$((unsupported_cases + 1))
             expected_cases=$((expected_cases - 1))
@@ -737,9 +745,13 @@ for run in $(seq 1 "${RUNS}"); do
             progress_case_row "${pattern}" "${size}" "${case_log}"
             continue
           fi
-          echo "FAIL,current,${pattern},${transport},${size},exit_nonzero" >> "${RAW_RESULTS_FILE}"
+          reason="exit ${case_rc}"
+          if [[ "${case_rc}" -eq 124 ]]; then
+            reason="timeout"
+          fi
+          echo "FAIL,current,${pattern},${transport},${size},${reason}" >> "${RAW_RESULTS_FILE}"
           fail=$((fail + 1))
-          FAILURES+=("${pattern} current ${transport} ${size}B: exit_nonzero")
+          FAILURES+=("${pattern} current ${transport} ${size}B: ${reason}")
         fi
         progress_table_header
         progress_case_row "${pattern}" "${size}" "${case_log}"
@@ -770,10 +782,12 @@ fi
 
 {
   echo
-  python3 "${PERF_REPORT_PY}" single-auto-hwm \
-    --patterns "${EFFECTIVE_PATTERNS_CSV}" \
-    --msg-sizes "${MSG_SIZES}" \
-    --raw-results "${RAW_RESULTS_FILE}"
+  echo "## Socket Options"
+  echo "| Pattern | Transport | Size | Socket | SNDHWM | RCVHWM | Batch |"
+  echo "|---------|-----------|------|--------|--------|--------|-------|"
+  awk -F, '$1 == "SOCKET_OPTIONS" && !seen[$0]++ {
+    printf "| %s | %s | %s | %s | %s | %s | %s |\n", $2, $3, $4, $5, $6, $7, $8
+  }' "${RAW_RESULTS_FILE}"
 } >> "${RESULTS_FILE}"
 
 expected_result_lines=$((expected_cases * 5))

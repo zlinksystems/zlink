@@ -1,0 +1,222 @@
+package main
+
+import (
+	"encoding/binary"
+	"runtime"
+	"testing"
+	"time"
+
+	zlink "zlink.systems/zlink"
+	"zlink.systems/zlink/perf/internal/perfcommon"
+)
+
+func TestResolveBatch(t *testing.T) {
+	for _, tc := range []struct {
+		size, oneWay, reqRep int
+	}{
+		{64, 1024, 1024},
+		{256, 1024, 1024},
+		{1024, 1024, 1024},
+		{4096, 1024, 466},
+		{16384, 256, 7},
+		{65536, 64, 1},
+	} {
+		for pattern, want := range map[string]int{
+			"PAIR": tc.oneWay, "DEALER_ROUTER_REQREP": tc.reqRep, "ROUTER_ROUTER_REQREP": tc.reqRep,
+		} {
+			got, err := resolveBatch(pattern, tc.size, "")
+			if err != nil || got != want {
+				t.Errorf("%s %d B batch = %d, %v, want %d", pattern, tc.size, got, err, want)
+			}
+			got, err = resolveBatch(pattern, tc.size, "3")
+			if err != nil || got != 3 {
+				t.Errorf("%s %d B override = %d, %v, want 3", pattern, tc.size, got, err)
+			}
+		}
+	}
+	for _, override := range []string{"", "3"} {
+		if _, err := resolveBatch("ROUTER_ROUTER_REQREP", 2048, override); err == nil {
+			t.Errorf("unsupported REQREP size with override %q succeeded", override)
+		}
+	}
+	for _, override := range []string{"zero", "0", "-3"} {
+		if _, err := resolveBatch("PAIR", 64, override); err == nil {
+			t.Errorf("invalid batch override %q succeeded", override)
+		}
+	}
+}
+
+func TestBatchWindowCountsOnlyValidActiveMessages(t *testing.T) {
+	const size = 64
+	const start, end = 100, 200
+	stats := perfcommon.NewSingleStats()
+	window := batchWindow{start: start, end: end, msgSize: size, stats: stats}
+	record := func(received, sent int64, phase uint8, mutate func([][]byte) [][]byte) {
+		t.Helper()
+		payload := perfcommon.PrepareMeasurementPayload(size)
+		perfcommon.StampPayloadPhaseAtSequence(payload, phase, sent, 0)
+		frames := [][]byte{payload}
+		if perfcommon.MeasurementPartCount() == 2 {
+			frames = append(frames, nil)
+		}
+		if mutate != nil {
+			frames = mutate(frames)
+		}
+		parts := make([]*zlink.Message, 0, len(frames))
+		defer func() { zlink.MultipartClose(parts) }()
+		for _, frame := range frames {
+			part, err := zlink.NewMessage(frame)
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts = append(parts, part)
+		}
+		window.record(parts, received)
+	}
+	record(end, 160, perfcommon.PhaseActive, nil)
+	record(210, 201, perfcommon.PhaseActive, nil)
+	record(110, 99, perfcommon.PhaseActive, nil)
+	record(170, 171, perfcommon.PhaseActive, nil)
+	record(170, 160, perfcommon.PhaseWarmup, nil)
+	record(170, 160, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
+		binary.LittleEndian.PutUint32(frames[0][4:8], perfcommon.MetricRunID+1)
+		return frames
+	})
+	record(170, 160, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
+		frames[0] = frames[0][:size-1]
+		return frames
+	})
+	record(170, 160, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
+		return append(frames, nil)
+	})
+	if perfcommon.MeasurementPartCount() == 2 {
+		record(170, 160, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
+			frames[1] = []byte("unexpected tail")
+			return frames
+		})
+	}
+	if result := stats.Snapshot(time.Second, size); result.Valid || result.Count != 0 {
+		t.Fatalf("invalid input contributed to the result: %+v", result)
+	}
+	record(170, 160, perfcommon.PhaseActive, nil)
+	result := stats.Snapshot(time.Second, size)
+	if !result.Valid || result.Throughput != 1 || result.LatencyNs != 10 || result.LatencyP95Ns != 10 || result.LatencyP99Ns != 10 {
+		t.Fatalf("valid messages should still contribute after invalid input: %+v", result)
+	}
+}
+
+func TestRunBatchesFinishesCurrentBatchAtDeadline(t *testing.T) {
+	cfg := benchmarkConfig{
+		SingleConfig: perfcommon.SingleConfig{MsgSize: 64, Duration: 100 * time.Millisecond},
+		batch:        3,
+	}
+	var submitted, drained int
+	result := runBatches(cfg, func(payload []byte) {
+		header, _ := perfcommon.DecodeMetricHeader(payload)
+		if header.Phase == perfcommon.PhaseActive {
+			submitted++
+		}
+	}, func(window batchWindow) {
+		if window.stats == nil {
+			time.Sleep(time.Duration(window.end - perfcommon.MonotonicNowNs()))
+			return
+		}
+		time.Sleep(time.Duration(window.end - perfcommon.MonotonicNowNs()))
+		for range cfg.batch {
+			drained++
+			window.record(nil, perfcommon.MonotonicNowNs())
+		}
+	})
+	if submitted != cfg.batch || drained != cfg.batch || result.Valid || result.Count != 0 {
+		t.Fatalf("submitted %d, drained %d, result %+v, want one finished batch with no active samples", submitted, drained, result)
+	}
+}
+
+type orderedSubmission struct {
+	zlink.RequestSubmission
+	index int
+}
+
+func TestRunRequestBatchesUsesThreeStages(t *testing.T) {
+	cfg := benchmarkConfig{
+		SingleConfig: perfcommon.SingleConfig{MsgSize: 64, Duration: 50 * time.Millisecond},
+		batch:        3,
+	}
+	// Reuse the fake submissions across batches. Each stage must finish all
+	// three operations before the next stage starts.
+	submissions := make([]orderedSubmission, cfg.batch)
+	for i := range submissions {
+		submissions[i].index = i
+	}
+	var step, batches int
+	result := runRequestBatches(cfg, func([]byte) zlink.RequestSubmission {
+		if step >= cfg.batch {
+			t.Fatalf("submission at step %d", step)
+		}
+		submission := &submissions[step]
+		step++
+		return submission
+	}, func(first bool) {
+		if step < cfg.batch || step >= 2*cfg.batch || first != (step == cfg.batch) {
+			t.Fatalf("receive/reply at step %d (first=%t)", step, first)
+		}
+		step++
+	}, func(submission zlink.RequestSubmission) []*zlink.Message {
+		if index := submission.(*orderedSubmission).index; step != 2*cfg.batch+index {
+			t.Fatalf("completion %d at step %d", index, step)
+		}
+		step++
+		if step == 3*cfg.batch {
+			step = 0
+			batches++
+			time.Sleep(time.Millisecond)
+		}
+		return nil
+	})
+	if step != 0 || batches == 0 {
+		t.Fatalf("finished %d batches, ended at step %d", batches, step)
+	}
+	if result.Valid || result.Count != 0 {
+		t.Fatalf("REQREP without valid completions returned %+v", result)
+	}
+}
+
+func TestRunReqRepCompletesMalformedRequestsAndCountsValidReplies(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	cfg := benchmarkConfig{
+		SingleConfig: perfcommon.SingleConfig{
+			Pattern: "DEALER_ROUTER_REQREP", Transport: "inproc", MsgSize: 64, Duration: 200 * time.Millisecond,
+		},
+		batch: 2,
+	}
+	ctx, err := perfcommon.NewSingleContext()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctx.Close()
+	dealer, err := ctx.DealerSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dealer.Close()
+	router, err := ctx.RouterSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer router.Close()
+	connectSockets(cfg, router, dealer, router)
+
+	malformed := true
+	result := runReqRep(cfg, dealer, router, func() zlink.RequestOp {
+		request := dealer.Request()
+		malformed = !malformed
+		if malformed {
+			return request.Bytes(nil) // Add an extra application part.
+		}
+		return request
+	})
+	if !result.Valid || result.Count == 0 {
+		t.Fatalf("no valid replies after malformed requests: %+v", result)
+	}
+}

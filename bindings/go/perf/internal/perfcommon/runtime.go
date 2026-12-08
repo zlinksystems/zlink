@@ -31,29 +31,6 @@ func NewBenchmarkWindow(duration time.Duration) BenchmarkWindow {
 	}
 }
 
-func StampWindowPayload(payload []byte, activeAt time.Time) {
-	if time.Now().Before(activeAt) {
-		StampProbePayload(payload)
-		return
-	}
-	StampPayload(payload)
-}
-
-func RecordMessageLatency(stats *Stats, activeAtNs int64, stopAtNs int64, msgSize int, part *zlink.Message) {
-	nowNs := MonotonicNowNs()
-	if nowNs < activeAtNs || nowNs >= stopAtNs {
-		return
-	}
-	sentTsNs, ok := SentTimestampNsFromMessagePhase(part, msgSize, PhaseActive)
-	if !ok {
-		return
-	}
-	stats.AddCount()
-	if nowNs >= sentTsNs {
-		stats.AddLatencySampleNs(float64(nowNs - sentTsNs))
-	}
-}
-
 func RecordMessageRTTLatency(stats *Stats, activeAtNs int64, stopAtNs int64, msgSize int, part *zlink.Message) {
 	nowNs := MonotonicNowNs()
 	if nowNs < activeAtNs || nowNs >= stopAtNs {
@@ -99,12 +76,8 @@ func RecordBytesRTTLatency(stats *Stats, activeAtNs int64, stopAtNs int64, msgSi
 	}
 }
 
-func PostReadySettle(pattern string) {
-	duration := readySettleDuration(pattern)
-	if duration <= 0 {
-		return
-	}
-	time.Sleep(duration)
+func PostReadySettle() {
+	PollIdle(durationFromEnv("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", time.Second))
 }
 
 func PollIdle(timeout time.Duration) {
@@ -116,21 +89,8 @@ func PollIdle(timeout time.Duration) {
 	}
 }
 
-func readySettleDuration(pattern string) time.Duration {
-	switch pattern {
-	case "PUBSUB":
-		return durationFromEnv("PERF_SINGLE_PUBSUB_READY_SETTLE_MS", time.Second)
-	default:
-		return 0
-	}
-}
-
-func SingleIdleDrainDuration() time.Duration {
-	return durationFromEnv("PERF_SINGLE_RCVTIMEO_MS", 200*time.Millisecond)
-}
-
 func SinglePubSubReceiveTimeout() time.Duration {
-	return durationFromEnv("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", SingleIdleDrainDuration())
+	return durationFromEnv("PERF_SINGLE_PUBSUB_RCVTIMEO_MS", SingleReceiveTimeout())
 }
 
 func SingleReadyTimeout() time.Duration {
