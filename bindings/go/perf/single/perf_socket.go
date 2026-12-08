@@ -28,11 +28,7 @@ func connectSockets(cfg benchmarkConfig, binder, connector singleSocket, activit
 		perfcommon.Must(options.SetReceiveHighWaterMark(cfg.rcvHWM))
 		perfcommon.Must(options.SetLinger(0))
 		perfcommon.Must(options.SetSendTimeout(perfcommon.SingleSendTimeout()))
-		timeout := perfcommon.SingleReceiveTimeout()
-		if cfg.Pattern == "PUBSUB" {
-			timeout = perfcommon.SinglePubSubReceiveTimeout()
-		}
-		perfcommon.Must(options.SetReceiveTimeout(timeout))
+		perfcommon.Must(options.SetReceiveTimeout(-1))
 	}
 
 	perfcommon.Must(perfcommon.ConfigureTLSServer(binder, cfg.Transport))
@@ -120,20 +116,10 @@ func isNoData(err error) bool {
 	return errors.As(err, &recvErr) && recvErr.Result == zlink.RecvNoData
 }
 
-// Drain queued messages after the first blocking receive. On a transport
-// gap, the next message still belongs to the batch, so wait for it once.
-func receiveBatchMessage(recv func(zlink.RecvFlags) (bool, error), first bool) {
-	if !first {
-		ok, err := recv(zlink.RecvFlagsDontWait)
-		perfcommon.Must(err)
-		if ok {
-			return
-		}
-	}
-	ok, err := recv(zlink.RecvFlagsNone)
+func requireReceived(ok bool, err error) {
 	perfcommon.Must(err)
 	if !ok {
-		perfcommon.Must(fmt.Errorf("single batch receive timed out"))
+		perfcommon.Must(fmt.Errorf("single batch receive returned no data"))
 	}
 }
 

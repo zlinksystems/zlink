@@ -20,21 +20,17 @@ sockets use `SNDHWM=0` and `RCVHWM=0` before bind or connect. A rejected
 submission fails the case.
 
 After both connection-ready events and the PUBSUB settle where applicable,
-the benchmark warms up for 1,000 ms using the same batches as in the active
-window. A batch sends N messages and receives N messages. For request-reply,
-it submits N requests, receives and replies to them on the replier, then
+the benchmark warms up using the same batches as in the active window.
+A batch sends N messages and receives N messages. For request-reply, it
+submits N requests, receives and replies to them on the replier, then
 processes N requester completions on that same thread. The benchmark finishes
 the last batch and counts only valid messages received or requests completed
 before the active deadline. Latency includes time spent waiting within a batch.
 
 `--duration N` overrides `PERF_SINGLE_DURATION_SECONDS` (default 5 seconds).
-`--batch N` overrides `PERF_SINGLE_BATCH`. The one-way default is
-`min(1024, max(1, floor(4 MiB / message size)))`. REQREP supports the sizes
-in this table and uses these defaults.
-
-| Message size (B) | 64 | 256 | 1024 | 4096 | 16384 | 65536 |
-|---|---:|---:|---:|---:|---:|---:|
-| REQREP batch | 1024 | 1024 | 1024 | 466 | 7 | 1 |
+`--batch N` overrides `PERF_SINGLE_BATCH`. See the
+[single test policy §1.1.3](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창)
+for warmup, the one-way and REQREP defaults, and supported REQREP sizes.
 
 The default application message is two parts, the payload with a 29-byte
 header and an empty tail. `--part-count 1` selects a direct-send diagnostic.
@@ -51,12 +47,16 @@ the actual batch size in **Socket Options**, using the binary's
 `SOCKET_OPTIONS` lines.
 
 `PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` default to 200 ms.
-REQREP uses `PERF_SINGLE_RCVTIMEO_MS` as the request timeout.
+The runner applies the receive timeout only when a one-way batch has started
+and its next message is unavailable. It waits indefinitely for the first
+message and uses the public Request API's default for REQREP.
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` inherits the receive timeout and
 `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` defaults to 1,000 ms. The runner uses a
 per-case timeout of `max(30, duration*6+15)` seconds, overridable with
-`PERF_SINGLE_TIMEOUT_SECONDS`. `PERF_TRANSPORT_TRANSITION_MS` defaults to
-3,000 ms between transports. The Core I/O thread default is one.
+`PERF_SINGLE_TIMEOUT_SECONDS`. The
+[single test policy §7.1](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout)
+defines `PERF_TRANSPORT_TRANSITION_MS` and the minimum wait for ws or wss
+followed by inproc. The Core I/O thread default is one.
 `--io-threads` and `PERF_IO_THREADS` select a diagnostic value.
 
 ```sh

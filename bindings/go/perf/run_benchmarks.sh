@@ -171,9 +171,7 @@ Options:
   --pattern NAME
   --duration N            Active seconds (default: 5).
   --batch N               Messages per batch. Overrides PERF_SINGLE_BATCH.
-                          One-way default: min(1024, max(1, floor(4 MiB / size))).
-                          REQREP defaults (bytes -> batch):
-                          64/256/1024 -> 1024, 4096 -> 466, 16384 -> 7, 65536 -> 1.
+                          See doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 for defaults.
                           Actual batches appear in the report's Socket Options.
   --part-count N          Application frame count per measured message (1 or 2; default: 2).
   --msg-sizes LIST
@@ -203,9 +201,10 @@ Options:
   -h, --help
 
 Notes:
+  - Transport cooldown: doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
   - Supported single patterns: PAIR,PUBSUB,DEALER_DEALER,DEALER_ROUTER,ROUTER_ROUTER,DEALER_ROUTER_REQREP,ROUTER_ROUTER_REQREP
   - Each case runs on one application thread with HWM 0 by default.
-    After ready (and PUBSUB settle), the same batches warm up for 1 second.
+    After ready (and PUBSUB settle), warmup uses the same batches.
     Only valid receives or reply completions within the active window count.
     The last batch finishes before exit.
   - Debug socket overrides require PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1.
@@ -303,6 +302,13 @@ if ! is_uint "${TRANSPORT_TRANSITION_MS}"; then
   exit 1
 fi
 TRANSPORT_TRANSITION_MS="$((10#${TRANSPORT_TRANSITION_MS}))"
+SINGLE_POLICY_SOURCE="${SCRIPT_DIR}/single/perf_main.go"
+SINGLE_WARMUP_MS="$(sed -nE 's/^[[:space:]]*singleWarmupMS[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' "${SINGLE_POLICY_SOURCE}")"
+SINGLE_WS_TO_INPROC_COOLDOWN_MS="$(sed -nE 's/^const singleWsToInprocCooldownMS[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' "${SINGLE_POLICY_SOURCE}")"
+if ! is_positive_uint "${SINGLE_WARMUP_MS}" || ! is_positive_uint "${SINGLE_WS_TO_INPROC_COOLDOWN_MS}"; then
+  echo "Error: could not read single policy constants from ${SINGLE_POLICY_SOURCE}." >&2
+  exit 1
+fi
 export PERF_SINGLE_BATCH="${BATCH}"
 
 if [[ "${PART_COUNT}" != "1" && "${PART_COUNT}" != "2" ]]; then
@@ -579,7 +585,8 @@ emit_effective_options_single() {
   echo "- duration_seconds: ${DURATION}"
   echo "- timeout_seconds: ${TIMEOUT_SECONDS}"
   echo "- transport_transition_ms: ${TRANSPORT_TRANSITION_MS}"
-  echo "- warmup_ms: 1000"
+  echo "- ws_to_inproc_cooldown_ms: ${SINGLE_WS_TO_INPROC_COOLDOWN_MS}"
+  echo "- warmup_ms: ${SINGLE_WARMUP_MS}"
   echo "- batch: ${BATCH:-pattern and size dependent (see Socket Options)}"
   echo "- pin_cpu: ${PIN_CPU}"
   echo "- io_threads: ${IO_THREADS:-${PERF_IO_THREADS:-1}}"
@@ -695,7 +702,12 @@ for run in $(seq 1 "${RUNS}"); do
         continue
       fi
       if [[ -n "${previous_transport}" && "${previous_transport}" != "${transport}" ]]; then
-        sleep_millis "${TRANSPORT_TRANSITION_MS}"
+        cooldown_ms="${TRANSPORT_TRANSITION_MS}"
+        if [[ "${transport}" == "inproc" && ( "${previous_transport}" == "ws" || "${previous_transport}" == "wss" ) ]] &&
+           (( cooldown_ms < SINGLE_WS_TO_INPROC_COOLDOWN_MS )); then
+          cooldown_ms="${SINGLE_WS_TO_INPROC_COOLDOWN_MS}"
+        fi
+        sleep_millis "${cooldown_ms}"
       fi
       previous_transport="${transport}"
       echo "    Testing ${transport}:"

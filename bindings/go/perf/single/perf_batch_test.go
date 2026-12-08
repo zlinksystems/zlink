@@ -28,9 +28,9 @@ func TestResolveBatch(t *testing.T) {
 			if err != nil || got != want {
 				t.Errorf("%s %d B batch = %d, %v, want %d", pattern, tc.size, got, err, want)
 			}
-			got, err = resolveBatch(pattern, tc.size, "3")
-			if err != nil || got != 3 {
-				t.Errorf("%s %d B override = %d, %v, want 3", pattern, tc.size, got, err)
+			got, err = resolveBatch(pattern, tc.size, "2048")
+			if err != nil || got != 2048 {
+				t.Errorf("%s %d B override = %d, %v, want 2048", pattern, tc.size, got, err)
 			}
 		}
 	}
@@ -51,7 +51,7 @@ func TestBatchWindowCountsOnlyValidActiveMessages(t *testing.T) {
 	const start, end = 100, 200
 	stats := perfcommon.NewSingleStats()
 	window := batchWindow{start: start, end: end, msgSize: size, stats: stats}
-	record := func(received, sent int64, phase uint8, mutate func([][]byte) [][]byte) {
+	record := func(received, sent, requestStart int64, phase uint8, mutate func([][]byte) [][]byte) {
 		t.Helper()
 		payload := perfcommon.PrepareMeasurementPayload(size)
 		perfcommon.StampPayloadPhaseAtSequence(payload, phase, sent, 0)
@@ -71,26 +71,26 @@ func TestBatchWindowCountsOnlyValidActiveMessages(t *testing.T) {
 			}
 			parts = append(parts, part)
 		}
-		window.record(parts, received)
+		window.record(parts, received, requestStart)
 	}
-	record(end, 160, perfcommon.PhaseActive, nil)
-	record(210, 201, perfcommon.PhaseActive, nil)
-	record(110, 99, perfcommon.PhaseActive, nil)
-	record(170, 171, perfcommon.PhaseActive, nil)
-	record(170, 160, perfcommon.PhaseWarmup, nil)
-	record(170, 160, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
+	record(end, 160, 0, perfcommon.PhaseActive, nil)
+	record(210, 201, 0, perfcommon.PhaseActive, nil)
+	record(110, 99, start, perfcommon.PhaseActive, nil)
+	record(170, end, start, perfcommon.PhaseActive, nil)
+	record(170, 160, 0, perfcommon.PhaseWarmup, nil)
+	record(170, 160, 0, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
 		binary.LittleEndian.PutUint32(frames[0][4:8], perfcommon.MetricRunID+1)
 		return frames
 	})
-	record(170, 160, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
+	record(170, 160, 0, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
 		frames[0] = frames[0][:size-1]
 		return frames
 	})
-	record(170, 160, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
+	record(170, 160, 0, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
 		return append(frames, nil)
 	})
 	if perfcommon.MeasurementPartCount() == 2 {
-		record(170, 160, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
+		record(170, 160, 0, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
 			frames[1] = []byte("unexpected tail")
 			return frames
 		})
@@ -98,10 +98,18 @@ func TestBatchWindowCountsOnlyValidActiveMessages(t *testing.T) {
 	if result := stats.Snapshot(time.Second, size); result.Valid || result.Count != 0 {
 		t.Fatalf("invalid input contributed to the result: %+v", result)
 	}
-	record(170, 160, perfcommon.PhaseActive, nil)
+	record(170, 160, start, perfcommon.PhaseActive, nil)
 	result := stats.Snapshot(time.Second, size)
 	if !result.Valid || result.Throughput != 1 || result.LatencyNs != 10 || result.LatencyP95Ns != 10 || result.LatencyP99Ns != 10 {
 		t.Fatalf("valid messages should still contribute after invalid input: %+v", result)
+	}
+	record(110, 99, 0, perfcommon.PhaseActive, func(frames [][]byte) [][]byte {
+		binary.LittleEndian.PutUint64(frames[0][13:21], 42)
+		return frames
+	})
+	record(170, 171, 0, perfcommon.PhaseActive, nil)
+	if result := stats.Snapshot(time.Second, size); result.Count != 3 || result.LatencyNs != 7 {
+		t.Fatalf("one-way active receive should count regardless of sequence or send time: %+v", result)
 	}
 }
 
@@ -124,7 +132,7 @@ func TestRunBatchesFinishesCurrentBatchAtDeadline(t *testing.T) {
 		time.Sleep(time.Duration(window.end - perfcommon.MonotonicNowNs()))
 		for range cfg.batch {
 			drained++
-			window.record(nil, perfcommon.MonotonicNowNs())
+			window.record(nil, perfcommon.MonotonicNowNs(), 0)
 		}
 	})
 	if submitted != cfg.batch || drained != cfg.batch || result.Valid || result.Count != 0 {
@@ -156,9 +164,9 @@ func TestRunRequestBatchesUsesThreeStages(t *testing.T) {
 		submission := &submissions[step]
 		step++
 		return submission
-	}, func(first bool) {
-		if step < cfg.batch || step >= 2*cfg.batch || first != (step == cfg.batch) {
-			t.Fatalf("receive/reply at step %d (first=%t)", step, first)
+	}, func() {
+		if step < cfg.batch || step >= 2*cfg.batch {
+			t.Fatalf("receive/reply at step %d", step)
 		}
 		step++
 	}, func(submission zlink.RequestSubmission) []*zlink.Message {

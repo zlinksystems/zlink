@@ -25,6 +25,9 @@ func TestBatchMeasurementCopiesStampedPayload(t *testing.T) {
 	if !ok || header.Phase != PhaseActive {
 		t.Fatalf("message header = %+v, valid=%v", header, ok)
 	}
+	if int(header.MsgSize) != len(payload) {
+		t.Fatalf("header message size = %d, want %d", header.MsgSize, len(payload))
+	}
 	if !bytes.Equal(got[MetricHeaderSize:], payload[MetricHeaderSize:]) {
 		t.Fatalf("message padding differs from prefilled payload")
 	}

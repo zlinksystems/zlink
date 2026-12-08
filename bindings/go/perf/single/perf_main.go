@@ -11,6 +11,34 @@ import (
 	"zlink.systems/zlink/perf/internal/perfcommon"
 )
 
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 defines warmup and one-way batching.
+const (
+	singleWarmupMS        = 1000
+	singleBatchByteBudget = 4194304
+	singleBatchMax        = 1024
+)
+
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 defines N_rr by message size.
+const (
+	singleReqRepBatchSmall = 1024
+	singleReqRepBatch4KiB  = 466
+	singleReqRepBatch16KiB = 7
+	singleReqRepBatch64KiB = 1
+)
+
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 defines the supported REQREP sizes.
+var singleReqRepBatch = map[int]int{
+	64:    singleReqRepBatchSmall,
+	256:   singleReqRepBatchSmall,
+	1024:  singleReqRepBatchSmall,
+	4096:  singleReqRepBatch4KiB,
+	16384: singleReqRepBatch16KiB,
+	65536: singleReqRepBatch64KiB,
+}
+
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1 sets the minimum ws/wss to inproc wait.
+const singleWsToInprocCooldownMS = 30000
+
 type benchmarkConfig struct {
 	perfcommon.SingleConfig
 	batch          int
@@ -27,7 +55,7 @@ func main() {
 	transport := flag.String("transport", "tcp", "")
 	msgSize := flag.Int("msg-size", 64, "")
 	duration := flag.Int("duration", 0, "active seconds (default 5)")
-	batch := flag.String("batch", os.Getenv("PERF_SINGLE_BATCH"), "messages per batch (overrides PERF_SINGLE_BATCH); defaults: one-way min(1024, max(1, 4 MiB / size)), REQREP 64/256/1024 B=1024, 4096 B=466, 16384 B=7, 65536 B=1; actual batch in SOCKET_OPTIONS")
+	batch := flag.String("batch", os.Getenv("PERF_SINGLE_BATCH"), "messages per batch (overrides PERF_SINGLE_BATCH); see doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 for defaults; actual batch in SOCKET_OPTIONS")
 	flag.Parse()
 
 	cfg := benchmarkConfig{
@@ -61,21 +89,13 @@ func main() {
 func resolveBatch(pattern string, size int, override string) (int, error) {
 	var batch int
 	if strings.HasSuffix(pattern, "_REQREP") {
-		// Single policy §1.1.3, request-reply.
-		switch size {
-		case 64, 256, 1024:
-			batch = 1024
-		case 4096:
-			batch = 466
-		case 16384:
-			batch = 7
-		case 65536:
-			batch = 1
-		default:
+		var ok bool
+		batch, ok = singleReqRepBatch[size]
+		if !ok {
 			return 0, fmt.Errorf("no single REQREP batch size for %d B", size)
 		}
 	} else {
-		batch = min(1024, max(1, (4<<20)/size))
+		batch = min(singleBatchMax, max(1, singleBatchByteBudget/size))
 	}
 	if override != "" {
 		value, err := strconv.Atoi(override)

@@ -24,7 +24,7 @@ func runRouted(cfg benchmarkConfig, ctx *zlink.Context) perfcommon.Result {
 		if cfg.Pattern == "DEALER_ROUTER_REQREP" {
 			return runReqRep(cfg, dealer, receiver, dealer.Request)
 		}
-		return runSocketOneWay(cfg, dealer.Send, receiver.Recv, true)
+		return runSocketOneWay(cfg, dealer.Send, receiver)
 	}
 
 	router, err := ctx.RouterSocket()
@@ -43,7 +43,7 @@ func runRouted(cfg benchmarkConfig, ctx *zlink.Context) perfcommon.Result {
 	if cfg.Pattern == "ROUTER_ROUTER_REQREP" {
 		return runReqRep(cfg, router, receiver, func() zlink.RequestOp { return router.Request(serverID) })
 	}
-	return runSocketOneWay(cfg, func() zlink.SendOp { return router.SendTo(serverID) }, receiver.Recv, true)
+	return runSocketOneWay(cfg, func() zlink.SendOp { return router.SendTo(serverID) }, receiver)
 }
 
 func checkRoute(send func() zlink.SendOp, receiver *zlink.RouterSocket, peer zlink.RoutingID, probe string) {

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-
 	zlink "zlink.systems/zlink"
 	"zlink.systems/zlink/perf/internal/perfcommon"
 )
@@ -25,7 +24,7 @@ func runPubSub(cfg benchmarkConfig, ctx *zlink.Context) perfcommon.Result {
 
 	var received zlink.TopicMessage
 	defer received.Close()
-	return runOneWay(cfg, func(payload []byte) {
+	return runOneWay(cfg, subscriber, func(payload []byte) {
 		ok, err := perfcommon.MeasurementParts(publisher.Publish(singlePubSubTopic), payload).Submit(context.Background())
 		perfcommon.Must(err)
 		if !ok {
@@ -33,10 +32,5 @@ func runPubSub(cfg benchmarkConfig, ctx *zlink.Context) perfcommon.Result {
 		}
 	}, func(flags zlink.RecvFlags) (bool, error) {
 		return subscriber.Subscribe(&received, flags)
-	}, func() []*zlink.Message {
-		if received.Topic() != singlePubSubTopic || received.HasRoutingID() {
-			perfcommon.Must(fmt.Errorf("unexpected PUBSUB receive metadata"))
-		}
-		return received.Parts()
-	})
+	}, received.Parts)
 }

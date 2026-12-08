@@ -390,10 +390,8 @@ func MultiReceiveTimeout() time.Duration {
 	return multiSocketTimeout(false)
 }
 
-// bench_common_runtime.hpp bench_single_manual_socket_overrides_allowed /
-// perf_multi_runtime.hpp bench_manual_socket_overrides_allowed: numeric
-// HWM only applies when the manual-override env flag is "1"; otherwise
-// context auto-HWM stays in effect.
+// manualSocketOverridesAllowed enables numeric HWM for multi when the scoped
+// flag or its global fallback is "1". Otherwise multi uses context auto-HWM.
 func manualSocketOverridesAllowed(scopedEnv string) bool {
 	value := os.Getenv(scopedEnv)
 	if value == "" {
@@ -402,9 +400,8 @@ func manualSocketOverridesAllowed(scopedEnv string) bool {
 	return value == "1"
 }
 
-// resolveManualSocketHWM mirrors resolve_single_socket_hwm /
-// bench_hwm_from_env: base default is 0 (auto-HWM); send/recv envs
-// override. Returns 0 when no numeric HWM should be set.
+// resolveManualSocketHWM resolves multi's per-direction HWM over the base
+// override. A result of 0 keeps context auto-HWM.
 func resolveManualSocketHWM(baseEnv, sendEnv, recvEnv string, send bool) int {
 	base := resolveIntEnv(baseEnv, 0)
 	if send {
