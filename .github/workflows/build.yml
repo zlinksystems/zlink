@@ -275,17 +275,6 @@ jobs:
           dir /s core\dist\windows-x64\
         continue-on-error: true
 
-      - name: Build UDP client for Windows x64
-        shell: pwsh
-        run: |
-          cmake -S core/udp/unity/native -B build-udp-win-x64 `
-            -G "Visual Studio 17 2022" -A x64
-          if ($LASTEXITCODE -ne 0) { throw "UDP client configure failed" }
-          cmake --build build-udp-win-x64 --config Release --target zlink_udp_client
-          if ($LASTEXITCODE -ne 0) { throw "UDP client build failed" }
-          Copy-Item build-udp-win-x64/Release/zlink_udp_client.dll core/dist/windows-x64/bin/
-          Copy-Item core/udp/client/include/zlink_udp_client.h core/dist/windows-x64/include/
-
       - name: Upload artifacts
         uses: actions/upload-artifact@v6
         with:
@@ -474,13 +463,6 @@ jobs:
             "core/dist/linux-x64/lib/libzlink.a" \
             core/src/libzlink.vers
 
-      - name: Build UDP client for Linux x64
-        run: |
-          cmake -S core/udp/unity/native -B build-udp-linux-x64 -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-udp-linux-x64 --parallel 2 --target zlink_udp_client
-          cp build-udp-linux-x64/libzlink_udp_client.so core/dist/linux-x64/lib/
-          cp core/udp/client/include/zlink_udp_client.h core/dist/linux-x64/include/
-
       - name: Upload artifacts
         uses: actions/upload-artifact@v6
         with:
@@ -554,13 +536,6 @@ jobs:
           bash core/tools/check_static_archive_exports.sh \
             "core/dist/linux-arm64/lib/libzlink.a" \
             core/src/libzlink.vers
-
-      - name: Build UDP client for Linux ARM64
-        run: |
-          cmake -S core/udp/unity/native -B build-udp-linux-arm64 -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-udp-linux-arm64 --parallel 2 --target zlink_udp_client
-          cp build-udp-linux-arm64/libzlink_udp_client.so core/dist/linux-arm64/lib/
-          cp core/udp/client/include/zlink_udp_client.h core/dist/linux-arm64/include/
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v6
@@ -660,13 +635,6 @@ jobs:
             "core/dist/macos-arm64/lib/libzlink.a" \
             core/src/libzlink.vers
 
-      - name: Build UDP client for macOS ARM64
-        run: |
-          cmake -S core/udp/unity/native -B build-udp-macos-arm64 -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-udp-macos-arm64 --parallel 2 --target zlink_udp_client
-          cp build-udp-macos-arm64/libzlink_udp_client.dylib core/dist/macos-arm64/lib/
-          cp core/udp/client/include/zlink_udp_client.h core/dist/macos-arm64/include/
-
       - name: Upload artifacts
         uses: actions/upload-artifact@v6
         with:
@@ -679,20 +647,20 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
-      - name: Build Android shared library
+      - name: Build Android shared library and check exported symbols
         run: |
           set -euo pipefail
           ndk_version=27.2.12479018
           "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "ndk;${ndk_version}"
-          ndk="${ANDROID_HOME}/ndk/${ndk_version}"
-          cmake -S core/udp/unity/native -B build-udp-android-arm64 -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_TOOLCHAIN_FILE="${ndk}/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 -DANDROID_STL=c++_static
-          cmake --build build-udp-android-arm64 --parallel 2 --target zlink_udp_client
-          mkdir -p core/dist/udp-android-arm64/lib core/dist/udp-android-arm64/include
-          cp build-udp-android-arm64/libzlink_udp_client.so core/dist/udp-android-arm64/lib/
-          cp core/udp/client/include/zlink_udp_client.h core/dist/udp-android-arm64/include/
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${ndk_version}"
+          sh core/udp/unity/native/build_android.sh build-udp-android-arm64
+          # The version script is generated from zlink_udp_client.h (core/udp/cmake/client.cmake).
+          sed -n 's/^ *\(zlink_udp_[A-Za-z0-9_]*\);$/\1/p' build-udp-android-arm64/zlink_udp_client.map | sort -u > expected-symbols.txt
+          "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm" -D --defined-only \
+            build-udp-android-arm64/libzlink_udp_client.so | awk '$2 == "T" { print $3 }' | grep '^zlink_udp_' | sort -u > actual-symbols.txt
+          test -s expected-symbols.txt
+          diff -u expected-symbols.txt actual-symbols.txt
+          cmake --install build-udp-android-arm64 --prefix core/dist/udp-android-arm64
       - uses: actions/upload-artifact@v6
         with:
           name: zlink-udp-client-android-arm64
@@ -708,23 +676,15 @@ jobs:
       - name: Build iOS static library and check public symbols
         run: |
           set -euo pipefail
-          cmake -S .github/workflows/udp-ios -B build-udp-ios-arm64 -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT=iphoneos \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
-            -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
-            -DZLINK_UDP_DIR="${GITHUB_WORKSPACE}/core/udp"
-          cmake --build build-udp-ios-arm64 --target zlink_udp_client
-          lib=build-udp-ios-arm64/libzlink_udp_client.a
-          lipo -info "$lib" | grep -q arm64
-          symbols=$(nm -g "$lib" | grep -E ' T _zlink_udp_' | sort -u)
-          for symbol in create destroy connect send update poll disconnect_reason_string; do
-            echo "$symbols" | grep -q " T _zlink_udp_client_${symbol}$"
-          done
-          echo "$symbols" | grep -q ' T _zlink_udp_event_release$'
-          mkdir -p core/dist/udp-ios-arm64/lib core/dist/udp-ios-arm64/include
-          cp "$lib" core/dist/udp-ios-arm64/lib/
-          cp core/udp/client/include/zlink_udp_client.h core/dist/udp-ios-arm64/include/
+          sh core/udp/unity/native/build_ios.sh build-udp-ios-arm64
+          lipo -info build-udp-ios-arm64/libzlink_udp_client.a | grep -q arm64
+          # zlink_udp_client.symbols is generated from zlink_udp_client.h (core/udp/cmake/client.cmake).
+          sort -u build-udp-ios-arm64/zlink_udp_client.symbols > expected-symbols.txt
+          nm -g build-udp-ios-arm64/libzlink_udp_client.a | awk '$2 == "T" { print $3 }' | sed 's/^_//' \
+            | grep '^zlink_udp_' | sort -u > actual-symbols.txt
+          test -s expected-symbols.txt
+          diff -u expected-symbols.txt actual-symbols.txt
+          cmake --install build-udp-ios-arm64 --prefix core/dist/udp-ios-arm64
       - uses: actions/upload-artifact@v6
         with:
           name: zlink-udp-client-ios-arm64
@@ -768,7 +728,7 @@ jobs:
       - name: Verify public headers
         run: |
           for platform in windows-x64 linux-x64 linux-arm64 macos-arm64; do
-            for header in zlink.h zlink_enum.h zlink_errno.h zlink_udp_client.h; do
+            for header in zlink.h zlink_enum.h zlink_errno.h; do
               test -f "artifacts/libzlink-${platform}/include/${header}" || {
                 echo "missing public header: ${platform}/include/${header}" >&2
                 exit 1
@@ -780,10 +740,6 @@ jobs:
           for platform in android-arm64 ios-arm64; do
             test -f "artifacts/zlink-udp-client-${platform}/include/zlink_udp_client.h"
           done
-          test -s artifacts/libzlink-windows-x64/bin/zlink_udp_client.dll
-          test -s artifacts/libzlink-linux-x64/lib/libzlink_udp_client.so
-          test -s artifacts/libzlink-linux-arm64/lib/libzlink_udp_client.so
-          test -s artifacts/libzlink-macos-arm64/lib/libzlink_udp_client.dylib
 
       # Every archive must carry a complete `make install` prefix, not just
       # the flat runtime + headers: bindings/cpp/CMakeLists.txt requires
