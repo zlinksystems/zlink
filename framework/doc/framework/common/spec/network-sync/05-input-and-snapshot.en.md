@@ -13,7 +13,7 @@ title: "Input and snapshot"
 One input packet (`NetworkSyncInputV1`) carries two things.
 
 - Held input (`input`): The player's input state to apply at the target tick (`target_tick`). On a tick with no input, the previous value can be held.
-- One-shot actions (`actions`): A list of actions that must execute only once, such as firing. The previous value is not held. Each action has an `action_id`. Each action keeps the view at the moment it occurred and sends it, and a resend uses the first view ([Lag compensation §1](07-lag-compensation.en.md#1-view-time)).
+- One-shot actions (`actions`): A list of actions that must execute only once, such as firing. The previous value is not held. Each action has an `action_id`. Each action keeps the view at the moment it occurred and sends it, and a resend uses the first view ([Lag compensation §1](07-lag-compensation.en.md#1-display-time)).
 
 The input packet also contains the current `match_id` and `epoch`, the time `t1_us` the client sent it, and the tick number `last_snapshot_tick` of the last snapshot received (which can be absent). A full resynchronization request sets this field to `null` ([Delta snapshot §5](12-delta-snapshot.ko.md#5-client-적용과-복구)).
 
