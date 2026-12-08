@@ -3,7 +3,7 @@ export interface ZLinkSessionLocalActor {
 }
 
 export class ZLinkSessionLocalActorBindings<TActor extends ZLinkSessionLocalActor> {
-  private readonly actors = new Map<string, { actor: TActor; token: string; actorSlot?: number }>();
+  private readonly actors = new Map<string, { actor: TActor; token: string; actorSlot?: number; udpBindingGeneration?: number }>();
   private readonly actorIdsBySlot = new Map<number, string>();
 
   snapshot(): readonly TActor[] {
@@ -23,12 +23,17 @@ export class ZLinkSessionLocalActorBindings<TActor extends ZLinkSessionLocalActo
     return actorId === undefined ? undefined : this.actors.get(actorId)?.actor;
   }
 
-  bind(actor: TActor, token: string, actorSlot?: number): void {
+  udpBindingGenerationForSlot(actorSlot: number): number | undefined {
+    const actorId = this.actorIdsBySlot.get(actorSlot);
+    return actorId === undefined ? undefined : this.actors.get(actorId)?.udpBindingGeneration;
+  }
+
+  bind(actor: TActor, token: string, actorSlot?: number, udpBindingGeneration?: number): void {
     const previous = this.actors.get(actor.actorId);
     if (previous?.actorSlot !== undefined && previous.actorSlot !== actorSlot) {
       this.actorIdsBySlot.delete(previous.actorSlot);
     }
-    this.actors.set(actor.actorId, { actor, token, actorSlot });
+    this.actors.set(actor.actorId, { actor, token, actorSlot, udpBindingGeneration });
     if (actorSlot !== undefined) {
       this.actorIdsBySlot.set(actorSlot, actor.actorId);
     }

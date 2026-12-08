@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import type { StreamUnreliableInfo } from '../../contracts/messaging/stream_packet';
 import type { ConnectionAttempt } from '../../contracts/sockets/connection_attempt';
 
 import type {
@@ -48,11 +49,19 @@ export interface SocketNativeBinding {
   ) => NativeHandle;
   socketReadableWatchStop: (watch: NativeHandle) => void;
   socketReply: (socket: NativeHandle, sourceRid: Buffer, replyToken: bigint, parts: unknown) => void;
+  socketStreamConfigureUdp: (
+    socket: NativeHandle, key: Buffer, previousKey: Buffer | undefined,
+    protocolId: bigint, publicAddress?: string
+  ) => void;
+  socketStreamSendUnreliable: (
+    socket: NativeHandle, routingId: Buffer, channel: number,
+    bindingGeneration: number, headerLength: number, body: Buffer
+  ) => boolean;
   socketStreamRecvPacket: (
     socket: NativeHandle,
     flags: number,
     allocator: typeof Buffer.allocUnsafe
-  ) => { routingId: Buffer; header: Buffer; body: Buffer } | null;
+  ) => { routingId: Buffer; header: Buffer; body: Buffer; unreliable?: StreamUnreliableInfo } | null;
   handleGetRoutingId: (handle: NativeHandle) => Buffer;
   handleSetRoutingId: (handle: NativeHandle, routingId: Buffer) => void;
   monitorOpen: (

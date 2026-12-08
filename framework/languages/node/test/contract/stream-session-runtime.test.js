@@ -734,7 +734,7 @@ test('stream session dispatch resolves only current Actor slots for sends and re
     }),
     fakeJsonMessage('stale-request')
   );
-  await waitForCondition(() => socket.sent.length === 3, 'stale slot error reply');
+  await waitForCondition(() => socket.sent.length === 4, 'stale slot error reply');
   await waitForCondition(() => telemetryRecords.some((record) =>
     record.eventName === 'zlink.dispatch_error' && record.attributes.packet_name === 'StaleRequest'
   ), 'stale slot diagnostics');
@@ -747,10 +747,13 @@ test('stream session dispatch resolves only current Actor slots for sends and re
   assert.equal(dispatches[0].actor, boundActor);
   assert.equal(dispatches[1].actor, boundActor);
   assert.equal(dispatches[2].actor, undefined);
-  assert.equal(socket.sent.length, 3);
+  assert.equal(socket.sent.length, 4);
   assert.equal(decodeServerSentFrame(socket.sent[0]).header.name, '$zlink.actor.bound');
-  assert.equal(decodeServerSentFrame(socket.sent[1]).header.actorSlot, 1);
-  const staleReply = decodeServerSentFrame(socket.sent[2]);
+  const generation = decodeServerSentFrame(socket.sent[1]);
+  assert.equal(generation.header.name, '$zlink.actor.generation');
+  assert.deepEqual([...generation.payload], [1, 0, 1, 0, 1]);
+  assert.equal(decodeServerSentFrame(socket.sent[2]).header.actorSlot, 1);
+  const staleReply = decodeServerSentFrame(socket.sent[3]);
   assert.equal(staleReply.header.kind, connector.ZlinkStreamMessageKind.Error);
   assert.equal(staleReply.header.requestSeq, 2n);
   assert.equal(JSON.parse(new TextDecoder().decode(staleReply.payload)).code, 'invalid_operation');

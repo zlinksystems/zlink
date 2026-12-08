@@ -1,3 +1,4 @@
+import { ZLINK_STREAM_FRAME_PREFIX_BYTES } from '@zlink-systems/stream-wire';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { isRelocationDebugEnabled, relocationDebug, relocationDebugTerminal } from '../diagnostics';
 import {
@@ -46,6 +47,7 @@ import {
 } from '../backend/mesh-completion-table';
 import {
   encodeActorBoundFrame,
+  encodeActorGenerationFrame,
   encodeActorUnboundFrame,
   encodeSessionClosingFrame,
   streamControlFrame,
@@ -59,6 +61,12 @@ const IDEMPOTENT_UNBIND_TERMINAL_RESULTS: ReadonlySet<number> = new Set([
   RequestResult.NotConnected,
   RequestResult.NotFound
 ]);
+
+export class ZLinkActorGenerationCleanupError extends AggregateError {
+  constructor(announcementError: unknown, cleanupError: unknown) {
+    super([announcementError, cleanupError], 'STREAM Actor generation announcement failed.');
+  }
+}
 
 export interface ZLinkNativeSessionRoute {
   readonly service: StreamSessionService;
@@ -149,20 +157,56 @@ export class ZLinkManagedStream implements ZLinkStream {
     return this.socket.send(this.backendRoutingId(), payload, flags ?? 0);
   }
 
-  captureBoundSessionSubmission(actorId: string): (payload: Message) => Promise<ZLinkSubmitResult> {
-    if (this.isShutdownForced()) return (payload) => this.submitRaw(payload);
-    const native = this.nativeActorBindings.get(actorId);
-    if (native?.route === undefined || native.binding === undefined) {
-      return (payload) => this.submitRaw(payload);
-    }
-    const enqueue = native.route.service.captureSubmission(native.binding);
-    return enqueue === undefined
+  captureBoundSessionSubmission(
+    actorId: string, unreliableChannel?: number, generation?: number
+  ): (payload: Message) => Promise<ZLinkSubmitResult> {
+    const submit = (payload: Message) =>
+      unreliableChannel === undefined || generation === undefined
+        ? this.submitRaw(payload)
+        : this.submitUnreliable(payload, unreliableChannel, generation);
+    if (this.isShutdownForced()) return submit;
+    const enqueue = this.boundActorEgress(actorId);
+    if (enqueue === undefined) return submit;
+    return enqueue === null
       ? () => Promise.resolve({ status: ZLinkSubmitStatus.TargetNotFound })
-      : (payload) => enqueue(() => this.submitRaw(payload));
+      : (payload) => enqueue(() => submit(payload));
   }
 
-  submitRaw(payload: Message): Promise<ZLinkSubmitResult> {
+  private boundActorEgress(actorId: string) {
+    const native = this.nativeActorBindings.get(actorId);
+    if (native?.route === undefined || native.binding === undefined) return undefined;
+    return native.route.service.captureSubmission(native.binding) ?? null;
+  }
+
+  submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult> {
+    if (unreliableChannel !== undefined) return this.submitUnreliable(payload, unreliableChannel, 0);
     if (this.isShutdownForced()) return Promise.resolve({ status: ZLinkSubmitStatus.Shutdown });
+    return submitStreamRaw(this.socket, this.backendSessionRoutingId, payload);
+  }
+
+  private async submitUnreliable(
+    payload: Message,
+    channel: number,
+    generation: number
+  ): Promise<ZLinkSubmitResult> {
+    if (this.isShutdownForced()) return { status: ZLinkSubmitStatus.Shutdown };
+    if (this.socket.sendUnreliable !== undefined) {
+      const frame = payload.data();
+      const headerLength = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint16(0);
+      try {
+        if (this.socket.sendUnreliable(
+          this.backendRoutingId(),
+          channel,
+          generation,
+          headerLength,
+          frame.subarray(ZLINK_STREAM_FRAME_PREFIX_BYTES)
+        )) {
+          return { status: ZLinkSubmitStatus.Submitted };
+        }
+      } catch (error) {
+        return classifyStreamSubmitError(error);
+      }
+    }
     return submitStreamRaw(this.socket, this.backendSessionRoutingId, payload);
   }
 
@@ -423,8 +467,33 @@ export class ZLinkManagedStream implements ZLinkStream {
     }
   }
 
-  async enqueueActorBound(actorSlot: number, actorId: string): Promise<void> {
-    await this.submitActorBindingControl(encodeActorBoundFrame(actorSlot, actorId));
+  async enqueueActorBound(actorSlot: number, actorId: string, generation: number): Promise<void> {
+    const bound = encodeActorBoundFrame(actorSlot, actorId);
+    const enqueue = this.boundActorEgress(actorId);
+    if (enqueue === null) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.ActorSessionNotBound,
+        'Actor session is not bound.'
+      );
+    }
+    const generationFrame = encodeActorGenerationFrame(actorSlot, generation);
+    const submit = async () => {
+      const [boundResult, generationResult] = await Promise.allSettled([
+        this.submitActorBindingControl(bound),
+        this.submitActorBindingControl(generationFrame)
+      ]);
+      if (boundResult.status === 'rejected') throw boundResult.reason;
+      if (generationResult.status === 'rejected') {
+        try {
+          await this.enqueueActorUnbound(actorSlot);
+        } catch (cleanupError) {
+          throw new ZLinkActorGenerationCleanupError(generationResult.reason, cleanupError);
+        }
+        throw generationResult.reason;
+      }
+    };
+    // The existing delivery lane keeps slotted pushes behind both controls.
+    await (enqueue === undefined ? submit() : enqueue(submit));
   }
 
   async enqueueActorUnbound(actorSlot: number): Promise<void> {
@@ -558,11 +627,15 @@ export async function submitStreamRaw(
     await socket.submit(routingId as never, payload);
     return { status: ZLinkSubmitStatus.Submitted };
   } catch (error) {
-    if (isZLinkBackendResultError(error) && error.operation === 'submit') {
-      return classifySubmitResult(error.result, 'STREAM submit', error.phase);
-    }
-    throw error;
+    return classifyStreamSubmitError(error);
   }
+}
+
+function classifyStreamSubmitError(error: unknown): ZLinkSubmitResult {
+  if (isZLinkBackendResultError(error) && error.operation === 'submit') {
+    return classifySubmitResult(error.result, 'STREAM submit', error.phase, error);
+  }
+  throw error;
 }
 
 export function streamSessionIdFromRoutingId(routingId: unknown): string {

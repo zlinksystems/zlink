@@ -480,7 +480,8 @@ export class ZLinkStreamSessionRuntime {
       admit?: () => Promise<AdmissionResult>;
       reject: (reason: 'queueRequired' | 'unavailable') => Promise<void>;
       used: () => void;
-    }
+    },
+    unreliable?: ZLinkBackendStreamPacket['unreliable']
   ): void {
     this.recordInbound();
     this.lastApplicationActivityAt = this.lastInboundFrameAt;
@@ -562,7 +563,8 @@ export class ZLinkStreamSessionRuntime {
               decodedHeader,
               completeAdmission,
               queueAdmission?.used,
-              releasePermit
+              releasePermit,
+              unreliable
             );
           if (applicationJobPermit === undefined) await dispatch();
           else await runWithApplicationJobPermit(applicationJobPermit, dispatch);
@@ -808,13 +810,19 @@ export class ZLinkStreamSessionRuntime {
     decodedHeader: ZLinkStreamFrameHeader,
     completeAdmission?: () => void,
     ticketUsed?: () => void,
-    releasePermit?: () => void
+    releasePermit?: () => void,
+    unreliable?: ZLinkBackendStreamPacket['unreliable']
   ): Promise<void> {
     let dispatchPayload = payload;
     let enteredDispatch = false;
     try {
       const session = await this.session;
       if (session === undefined || this.stream.isShutdownForced()) return;
+      if (unreliable !== undefined &&
+          this.context.udpBindingGenerationForSlot(decodedHeader.actorSlot) !== unreliable.bindingGeneration) {
+        this.options.metrics?.count(METRIC_NAMES.StreamUnreliableDrops, 1, { reason: 'stale_binding' });
+        return;
+      }
       dispatchPayload = this.context.payloadForHeader(
         decodedHeader,
         payload,
@@ -921,10 +929,7 @@ export class ZLinkStreamSessionRuntime {
               this.context.routingId === undefined ? undefined : String(this.context.routingId)
           });
           if (session.onDispatch !== undefined) {
-            const sessionDispatchContext = createSessionDispatchContext(
-              inboundHeader,
-              dispatchActor
-            );
+            const sessionDispatchContext = createSessionDispatchContext(inboundHeader, dispatchActor);
             const frameworkPayload = wrapFrameworkPayloadMessage(
               dispatchPayload,
               this.options.messageSerializers,
@@ -1718,6 +1723,15 @@ export class ZLinkStreamSessionNodeRuntime {
         throw error;
       }
       const admission = this.options.authenticationAdmission;
+      if (
+        packet.unreliable !== undefined &&
+        (decodedHeader.kind !== ZLinkStreamMessageKind.Send ||
+          decodedHeader.name === enqueuePacketName ||
+          admission?.matchesPacketName(decodedHeader.name) === true)
+      ) {
+        this.options.metrics?.count(METRIC_NAMES.StreamUnreliableDrops, 1, { reason: 'invalid_kind' });
+        return bytes;
+      }
       const queue = this.options.admissionQueue;
       const socket = this.options.socket;
       let queueAdmission: Parameters<ZLinkStreamSessionRuntime['enqueuePacket']>[5];
@@ -1807,7 +1821,8 @@ export class ZLinkStreamSessionNodeRuntime {
         owner,
         applicationPermit,
         releaseAuthentication,
-        queueAdmission
+        queueAdmission,
+        packet.unreliable
       );
       releaseAuthentication = undefined;
       releasePermitOnFailure = false;

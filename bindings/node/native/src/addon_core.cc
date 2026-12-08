@@ -2983,6 +2983,111 @@ napi_value subscription_at (napi_env env, napi_callback_info info)
     return obj;
 }
 
+napi_value socket_stream_configure_udp (napi_env env, napi_callback_info info)
+{
+    napi_value argv[5];
+    size_t argc = 5;
+    napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
+
+    void *socket = NULL;
+    void *key = NULL;
+    size_t key_size = 0;
+    void *previous = NULL;
+    size_t previous_size = 0;
+    uint64_t protocol = 0;
+    bool lossless = false;
+    napi_valuetype previous_type;
+    napi_valuetype address_type = napi_undefined;
+    size_t address_size = 0;
+    if (argc < 4
+        || napi_get_value_external (env, argv[0], &socket) != napi_ok
+        || napi_get_buffer_info (env, argv[1], &key, &key_size) != napi_ok
+        || napi_typeof (env, argv[2], &previous_type) != napi_ok
+        || (previous_type != napi_undefined
+            && napi_get_buffer_info (env, argv[2], &previous, &previous_size) != napi_ok)
+        || napi_get_value_bigint_uint64 (env, argv[3], &protocol, &lossless) != napi_ok
+        || !lossless
+        || (argc == 5 && napi_typeof (env, argv[4], &address_type) != napi_ok)
+        || (address_type != napi_undefined
+            && napi_get_value_string_utf8 (env, argv[4], NULL, 0, &address_size) != napi_ok)) {
+        napi_throw_type_error (env, NULL, "Invalid STREAM UDP configuration");
+        return NULL;
+    }
+
+    // Only an omitted previous key requests Core's NULL/0 reset.
+    unsigned char empty_previous_key = 0;
+    if (previous_type != napi_undefined && !previous)
+        previous = &empty_previous_key;
+
+    std::vector<char> address;
+    if (address_type != napi_undefined) {
+        address.resize (address_size + 1);
+        if (napi_get_value_string_utf8 (
+              env, argv[4], address.data (), address.size (), &address_size) != napi_ok)
+            return NULL;
+    }
+    const struct
+    {
+        zlink_stream_option_t option;
+        const void *value;
+        size_t size;
+    } options[] = {
+      {ZLINK_STREAM_OPT_UDP_PRIVATE_KEY, key, key_size},
+      {ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY, previous, previous_size},
+      {ZLINK_STREAM_OPT_UDP_PROTOCOL_ID, &protocol, sizeof protocol},
+      {ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS, address.data (), address_size}
+    };
+    for (const auto &option : options) {
+        if (option.option == ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS && address.empty ())
+            continue;
+        const int result = zlink_set_stream_option (socket, option.option, option.value, option.size);
+        if (result != ZLINK_CONFIG_OK)
+            return throw_result_error (env, "STREAM UDP option failed", result);
+    }
+    napi_value result;
+    napi_get_undefined (env, &result);
+    return result;
+}
+
+napi_value socket_stream_send_unreliable (napi_env env, napi_callback_info info)
+{
+    napi_value argv[6];
+    size_t argc = 6;
+    napi_get_cb_info (env, info, &argc, argv, NULL, NULL);
+
+    void *socket = NULL;
+    zlink_routing_id_t rid;
+    double channel = 0;
+    double generation = 0;
+    double header_size = 0;
+    void *body = NULL;
+    size_t body_size = 0;
+    if (argc != 6
+        || napi_get_value_external (env, argv[0], &socket) != napi_ok
+        || !parse_routing_id_value (env, argv[1], &rid)
+        || napi_get_value_double (env, argv[2], &channel) != napi_ok
+        || napi_get_value_double (env, argv[3], &generation) != napi_ok
+        || napi_get_value_double (env, argv[4], &header_size) != napi_ok
+        || !(channel >= 0 && channel <= UINT8_MAX && channel == static_cast<uint8_t> (channel))
+        || !(generation >= 0 && generation <= UINT16_MAX
+             && generation == static_cast<uint16_t> (generation))
+        || !(header_size >= 0 && header_size <= UINT16_MAX
+             && header_size == static_cast<uint16_t> (header_size))
+        || napi_get_buffer_info (env, argv[5], &body, &body_size) != napi_ok) {
+        napi_throw_type_error (env, NULL, "Invalid STREAM unreliable send arguments");
+        return NULL;
+    }
+
+    const int result = zlink_stream_send_unreliable (
+      socket, &rid, static_cast<uint8_t> (channel), static_cast<uint16_t> (generation),
+      static_cast<uint16_t> (header_size), body, body_size);
+    if (result != ZLINK_SUBMIT_OK && result != ZLINK_SUBMIT_NOT_SUPPORTED)
+        return throw_result_error (env, "STREAM unreliable send failed", result);
+    napi_value accepted;
+    napi_get_boolean (env, result == ZLINK_SUBMIT_OK, &accepted);
+    return accepted;
+}
+
 napi_value socket_stream_recv_packet (napi_env env, napi_callback_info info)
 {
     napi_value argv[3];
@@ -3025,6 +3130,15 @@ napi_value socket_stream_recv_packet (napi_env env, napi_callback_info info)
         zlink_msg_close (&body);
         return failure;
     }
+    zlink_stream_udp_message_info_t udp_info = {};
+    udp_info.size = sizeof udp_info;
+    const int info_result = zlink_stream_get_udp_message_info (&header, &udp_info);
+    if (info_result != ZLINK_CONFIG_OK) {
+        napi_value failure = throw_result_error (env, "STREAM UDP message info failed", info_result);
+        zlink_msg_close (&header);
+        zlink_msg_close (&body);
+        return failure;
+    }
     napi_value out;
     napi_create_object (env, &out);
     napi_value rid = create_routing_id_value (env, *source_rid);
@@ -3037,6 +3151,14 @@ napi_value socket_stream_recv_packet (napi_env env, napi_callback_info info)
     napi_set_named_property (env, out, "routingId", rid);
     napi_set_named_property (env, out, "header", header_value);
     napi_set_named_property (env, out, "body", body_value);
+    if (udp_info.unreliable) {
+        napi_value unreliable;
+        napi_create_object (env, &unreliable);
+        set_int64_property (env, unreliable, "channel", udp_info.channel);
+        set_int64_property (env, unreliable, "sequence", udp_info.sequence);
+        set_int64_property (env, unreliable, "bindingGeneration", udp_info.binding_generation);
+        napi_set_named_property (env, out, "unreliable", unreliable);
+    }
     return out;
 }
 

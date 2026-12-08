@@ -1,3 +1,4 @@
+import { requireUnreliableChannel } from '../streams/session-calls';
 import { routingIdsEqual } from '../routing-id';
 import {
   type RoutingId,
@@ -505,6 +506,11 @@ class UnboundZLinkSession implements ZLinkBoundSession {
 }
 
 class UnboundZLinkSessionSendCall implements ZLinkBoundSessionSendCall {
+  unreliable(channel: number): this {
+    requireUnreliableChannel(channel);
+    return this;
+  }
+
   metadata(): this {
     return this;
   }

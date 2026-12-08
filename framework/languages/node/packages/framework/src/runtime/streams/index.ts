@@ -354,16 +354,27 @@ export class ZLinkStreamRuntimeManager {
           tlsServer.requireClientCertificate ?? false
         );
       }
+      const { fallbackEndpoint } = streamNode;
+      const transport = fallbackEndpoint === undefined ? 'tcp' : 'udp';
+      if (transport === 'udp') {
+        socket.configureUdp!(
+          tokenOptions!.key!,
+          tokenOptions!.previousKey,
+          tokenOptions!.protocolId!,
+          tokenOptions!.spotAddress!
+        );
+      }
       socket.bind(streamNode.bind!);
       const boundEndpoint = socket.lastEndpoint ?? streamNode.bind!;
       const advertisedEndpoint = buildAdvertisedEndpoint(
         boundEndpoint,
         streamNode.advertiseHost,
-        'tcp'
+        transport
       );
+      if (transport === 'udp') socket.bind(fallbackEndpoint!);
       if (advertisedEndpoint === undefined) {
         throw new ZLinkConfigurationException(
-          `STREAM node '${nodeName}' advertised host requires a TCP endpoint, received '${boundEndpoint}'.`
+          `STREAM node '${nodeName}' advertised host is incompatible with the bind endpoint, received '${boundEndpoint}'.`
         );
       }
       const nativeSessionRoutes = new Map<
@@ -783,14 +794,16 @@ export class ZLinkStreamBindingRuntime {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     return await this.boundSessions.sendBoundSession(
       actorId,
       message,
       packetName,
       metadata,
-      signal
+      signal,
+      unreliableChannel
     );
   }
 
@@ -799,14 +812,16 @@ export class ZLinkStreamBindingRuntime {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult> {
     return await this.boundSessions.submitLocalBoundSession(
       actorId,
       message,
       packetName,
       metadata,
-      signal
+      signal,
+      unreliableChannel
     );
   }
 

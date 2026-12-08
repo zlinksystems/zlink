@@ -189,6 +189,7 @@ export interface ZLinkFanoutChannelBuilder {
 }
 
 export interface ZLinkStreamNodeBuilder {
+  setFallbackEndpoint(endpoint: string): this;
   setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this;
   setAuthenticationAdmission(
     packetName: string,

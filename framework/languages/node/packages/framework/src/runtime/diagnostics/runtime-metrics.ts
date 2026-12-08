@@ -101,6 +101,7 @@ export const METRIC_NAMES = Object.freeze({
   HostRelocationBlocked: 'zlink.host.relocation.blocked',
   HostShutdownForced: 'zlink.host.shutdown.forced',
   StreamConnectionsActive: 'zlink.stream.connections.active',
+  StreamUnreliableDrops: 'zlink.stream.unreliable.dropped',
   StreamConnectTokenValidations: 'zlink.stream.connect_token.validations',
   SpotCount: 'zlink.spot.count',
   ActorCount: 'zlink.actor.count',
@@ -154,6 +155,7 @@ export const METRIC_NAMES = Object.freeze({
 export const COUNTER_UNITS = Object.freeze({
   [METRIC_NAMES.StreamConnectionsOpened]: '{connection}',
   [METRIC_NAMES.StreamConnectionsClosed]: '{connection}',
+  [METRIC_NAMES.StreamUnreliableDrops]: '{packet}',
   [METRIC_NAMES.StreamConnectTokenValidations]: '{validation}',
   [METRIC_NAMES.MeshNodeChannelSelectionFailures]: '{failure}',
   [METRIC_NAMES.MeshNodeRequestTimeouts]: '{request}',

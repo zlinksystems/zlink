@@ -7,6 +7,7 @@ import {
   decodeStreamWireFrame,
   decodeStreamWireHeader,
   encodeStreamWireActorBoundPayload,
+  encodeStreamWireActorGenerationPayload,
   encodeStreamWireActorUnboundPayload,
   encodeStreamWireFrame,
   encodeStreamWireHeader,
@@ -123,6 +124,13 @@ export function encodeActorBoundFrame(actorSlot: number, actorId: string): Uint8
   return encodeStreamFrame(
     controlHeader(ZlinkStreamControlPacket.ActorBound),
     encodeStreamWireActorBoundPayload(actorSlot, actorId)
+  );
+}
+
+export function encodeActorGenerationFrame(actorSlot: number, generation: number): Uint8Array {
+  return encodeStreamFrame(
+    controlHeader(ZlinkStreamControlPacket.ActorGeneration),
+    encodeStreamWireActorGenerationPayload(actorSlot, generation)
   );
 }
 

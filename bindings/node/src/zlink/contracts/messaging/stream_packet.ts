@@ -3,11 +3,18 @@
 import type { RoutingId } from '../core';
 import type { Message } from './message';
 
+export interface StreamUnreliableInfo {
+  readonly channel: number;
+  readonly sequence: number;
+  readonly bindingGeneration: number;
+}
+
 /** Reusable output storage for one STREAM packet. */
 export class StreamPacket {
   private _receiving = false;
   private _routingId: RoutingId | null = null;
   private _header: Message | null = null;
+  private _unreliable: StreamUnreliableInfo | undefined;
   private _body: Message | null = null;
 
   get isEmpty(): boolean {
@@ -19,11 +26,13 @@ export class StreamPacket {
 
   get routingId(): RoutingId | null { return this._routingId; }
   get header(): Message | null { return this._header; }
+  get unreliable(): StreamUnreliableInfo | undefined { return this._unreliable; }
   get body(): Message | null { return this._body; }
 
   close(): void {
     this._header?.close();
     this._body?.close();
+    this._unreliable = undefined;
     this._routingId = null;
     this._header = null;
     this._body = null;
@@ -32,6 +41,7 @@ export class StreamPacket {
 
 interface StreamPacketState {
   _receiving: boolean;
+  _unreliable: StreamUnreliableInfo | undefined;
   _routingId: RoutingId | null;
   _header: Message | null;
   _body: Message | null;

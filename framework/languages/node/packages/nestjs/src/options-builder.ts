@@ -675,6 +675,11 @@ class DefaultZLinkNestStreamNodeBuilder
     super(state);
   }
 
+  setFallbackEndpoint(endpoint: string): this {
+    this.streamOptions.fallbackEndpoint = endpoint;
+    return this;
+  }
+
   setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this {
     this.streamOptions.connectTokenVerification = options;
     return this;

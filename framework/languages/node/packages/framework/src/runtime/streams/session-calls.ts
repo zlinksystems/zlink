@@ -20,14 +20,16 @@ export interface ZLinkBoundSessionSendRuntime {
     actorId: string,
     message: unknown,
     packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
+    metadata: ReadonlyMap<string, string>,
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult>;
 }
 
 export interface ZLinkSessionCallContext {
   readonly stream: {
     writeRaw(payload: Message): boolean;
-    submitRaw(payload: Message): Promise<ZLinkSubmitResult>;
+    submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult>;
   };
   readonly dispatchHeader: ZLinkStreamFrameHeader | undefined;
   createJsonFrameMessage(
@@ -59,8 +61,16 @@ export interface ZLinkSessionCallContext {
   ): void;
 }
 
+export function requireUnreliableChannel(channel: number): number {
+  if (!Number.isInteger(channel) || channel < 0 || channel > 255) {
+    throw new RangeError('STREAM unreliable channel must be an integer from 0 to 255.');
+  }
+  return channel;
+}
+
 export class DefaultZLinkBoundSessionSendCall implements ZLinkBoundSessionSendCall {
   private selectedPacketName: string | undefined;
+  private unreliableChannel?: number;
   private readonly selectedMetadata = new Map<string, string>();
   private executed = false;
 
@@ -72,6 +82,11 @@ export class DefaultZLinkBoundSessionSendCall implements ZLinkBoundSessionSendCa
 
   metadata(key: string, value: string): this {
     this.selectedMetadata.set(key, value);
+    return this;
+  }
+
+  unreliable(channel: number): this {
+    this.unreliableChannel = requireUnreliableChannel(channel);
     return this;
   }
 
@@ -88,7 +103,9 @@ export class DefaultZLinkBoundSessionSendCall implements ZLinkBoundSessionSendCa
       this.actorId,
       this.message,
       packetName,
-      this.selectedMetadata
+      this.selectedMetadata,
+      undefined,
+      this.unreliableChannel
     );
     requireOneWayCompletion(
       result,
@@ -100,6 +117,7 @@ export class DefaultZLinkBoundSessionSendCall implements ZLinkBoundSessionSendCa
 
 export class DefaultZLinkSessionSendCall implements ZLinkSessionSendCall {
   private selectedPacketName: string | undefined;
+  private unreliableChannel?: number;
   private readonly selectedMetadata = new Map<string, string>();
   private compressionEnabled = false;
   private executed = false;
@@ -111,6 +129,11 @@ export class DefaultZLinkSessionSendCall implements ZLinkSessionSendCall {
 
   metadata(key: string, value: string): this {
     this.selectedMetadata.set(key, value);
+    return this;
+  }
+
+  unreliable(channel: number): this {
+    this.unreliableChannel = requireUnreliableChannel(channel);
     return this;
   }
 
@@ -137,7 +160,7 @@ export class DefaultZLinkSessionSendCall implements ZLinkSessionSendCall {
       this.message
     );
     try {
-      const result = await this.context.stream.submitRaw(message);
+      const result = await this.context.stream.submitRaw(message, this.unreliableChannel);
       requireOneWayCompletion(result, 'STREAM session send');
       this.context.traceFrameWritten?.(ZLinkStreamMessageKind.Send, packetName, undefined);
     } finally {
