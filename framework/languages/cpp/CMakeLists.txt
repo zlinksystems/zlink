@@ -2617,7 +2617,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_zlink_framework_test(
     test_cpp_framework_stream_udp
     tests/Zlink.Framework.UnitTests/test_cpp_framework_stream_udp.cpp
-    "framework-unit;framework-contract;stream;stream-session")
+    "framework-unit;framework-contract;stream;stream-session"
+    contract)
   target_link_libraries(test_cpp_framework_stream_udp PRIVATE zlink::stream_connector)
   set(stream_reliable_transports tcp ws)
   if(ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL)
