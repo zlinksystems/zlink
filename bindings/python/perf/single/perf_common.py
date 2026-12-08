@@ -226,8 +226,8 @@ def run_one_way(pattern, args, submit, recv_into, storage, recv_options, *, rout
     unpack_header = _HEADER_UNPACK_FROM
     sample = measurement.sampler.add
     now_ns = time.monotonic_ns
-    block = zlink.RecvFlags.NONE
-    drain = zlink.RecvFlags.DONT_WAIT
+    block = int(zlink.RecvFlags.NONE)
+    drain = int(zlink.RecvFlags.DONT_WAIT)
     if routing_probe:
         # A single routed send/receive verifies the route before warmup.
         stamp(payload, 0, run_id, 0, msg_size)

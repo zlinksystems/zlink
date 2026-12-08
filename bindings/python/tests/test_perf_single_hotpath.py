@@ -31,15 +31,18 @@ def test_single_stamp_matches_public_stamp(
 
 def test_single_stamp_uses_fresh_monotonic_timestamp(hotpath, monkeypatch):
     common, metrics = hotpath
-    values = iter((200, 201))
+    values = iter((200, 201, 202))
     monkeypatch.setattr(metrics.time, "monotonic_ns", lambda: next(values))
     payload = bytearray(64)
     for sequence, expected in [(8, 200), (9, 201)]:
         common.stamp_single_payload(payload, 1, 7, sequence, len(payload))
         assert metrics.decode_header(payload)["sent_ts_ns"] == expected
+    metrics.stamp_payload(payload, phase=1, run_id=7, seq=10)
+    assert metrics.decode_header(payload)["sent_ts_ns"] == 202
 
 
-def test_latency_sampler_state_matches_reference(hotpath):
+@pytest.mark.parametrize("cap", [0, 7, 100])
+def test_latency_sampler_state_matches_reference(hotpath, cap):
     _, metrics = hotpath
 
     class ReferenceSampler:
@@ -66,11 +69,12 @@ def test_latency_sampler_state_matches_reference(hotpath):
             if slot < self._sample_cap:
                 self.samples[slot] = sample
 
-    actual = metrics.LatencySampler(7)
-    expected = ReferenceSampler(7)
-    for value in [0, 1, -2, 100, *range(8, 40)]:
+    actual = metrics.LatencySampler(cap)
+    expected = ReferenceSampler(cap)
+    for value in [0, -0.0, 1, -2, float("nan"), 100, *range(8, 40)]:
         actual.add(value)
         expected.add(value)
-    assert (actual.count, actual.sum_ns, actual.samples, actual._seen, actual._rng) == (
-        expected.count, expected.sum_ns, expected.samples, expected._seen, expected._rng
-    )
+        assert actual.count == actual._seen == expected.count == expected._seen
+        assert (actual.sum_ns, actual.samples, actual._rng) == (
+            expected.sum_ns, expected.samples, expected._rng
+        )

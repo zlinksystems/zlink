@@ -269,7 +269,7 @@ def interpolated_percentile(values, ratio):
 class LatencySampler:
     """Keep an exact mean and a bounded reservoir for percentiles."""
 
-    __slots__ = ("count", "sum_ns", "samples", "_sample_cap", "_seen", "_rng")
+    __slots__ = ("count", "sum_ns", "samples", "_sample_cap", "_rng")
 
     def __init__(self, sample_cap=None):
         self.count = 0
@@ -281,23 +281,27 @@ class LatencySampler:
             if sample_cap is None
             else int(sample_cap),
         )
-        self._seen = 0
         self._rng = 0xA341316C
 
+    @property
+    def _seen(self):
+        return self.count
+
     def add(self, latency_ns):
-        sample = max(0.0, float(latency_ns))
-        self.count += 1
+        sample = float(latency_ns)
+        if not sample > 0.0:  # Preserve max(0.0, sample) for NaN and signed zero.
+            sample = 0.0
+        count = self.count + 1
+        self.count = count
         self.sum_ns += sample
-        self._seen += 1
-        if self._sample_cap == 0:
-            return
-        if len(self.samples) < self._sample_cap:
+        cap = self._sample_cap
+        if count <= cap:
             self.samples.append(sample)
-            return
-        self._rng = (self._rng * 1664525 + 1013904223) & 0xFFFFFFFF
-        slot = self._rng % self._seen
-        if slot < self._sample_cap:
-            self.samples[slot] = sample
+        elif cap:
+            self._rng = (self._rng * 1664525 + 1013904223) & 0xFFFFFFFF
+            slot = self._rng % count
+            if slot < cap:
+                self.samples[slot] = sample
 
 
 def result_metrics(

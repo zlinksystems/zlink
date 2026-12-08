@@ -19,9 +19,10 @@ def main(argv=None):
         zlink.create_received() as storage,
     ):
         connect_pair(receiver, sender, args, "pair")
+        send = sender.send
 
         def submit(parts):
-            sender.send().messages(*parts).submit_sync()
+            send().messages(*parts).submit_sync()
 
         run_one_way("PAIR", args, submit, receiver.recv_into, storage, receiver.options)
 
