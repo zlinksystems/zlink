@@ -82,9 +82,9 @@ public sealed class NetworkSyncSpotTests
 
     [Theory]
     [InlineData("application/x-protobuf")]
-    [InlineData("application/x-msgpack")]
-    public void FrameworkCodecsOtherThanJsonAreNotSupportedYet(string codec) =>
-        Assert.Throws<NotSupportedException>(() => Start(new GameSpot { Opts = new() { Codec = codec } }));
+    [InlineData("APPLICATION/X-MSGPACK")]
+    public void BuiltInCodecsAreAcceptedDuringConfiguration(string codec) =>
+        Start(new GameSpot { Opts = new() { Codec = codec } });
 
     [Fact]
     public async Task OptionsAreReadOnceDuringConfiguration()

@@ -98,6 +98,7 @@ namespace Zlink.NetworkSync
         private readonly PendingSamples _samples = new();
 
         private IZlinkStreamConnector? _connector;
+        private IZlinkStreamCodecRegistration? _payloadCodec;
         private IDisposable? _connectionStateHandler;
         private IDisposable? _pongHandler;
         private IDisposable? _snapshotHandler;
@@ -158,7 +159,9 @@ namespace Zlink.NetworkSync
             if (_applyDelta is not null) throw new InvalidOperationException("A delta decoder is already registered.");
             _applyDelta = (baseline, element) => decoder.Apply(
                 baseline,
-                JsonSerializer.Deserialize<TDelta>(element.GetRawText(), ZlinkStreamJsonCodec.SerializerOptions)!);
+                _payloadCodec is null
+                    ? JsonSerializer.Deserialize<TDelta>(element.GetRawText(), ZlinkStreamJsonCodec.SerializerOptions)!
+                    : DecodeBinary<TDelta>(element.GetBytesFromBase64()));
             return this;
         }
 
@@ -173,22 +176,27 @@ namespace Zlink.NetworkSync
                 throw new ArgumentNullException(nameof(connector));
             if (string.IsNullOrEmpty(matchId))
                 throw new ArgumentException("A match ID is required.", nameof(matchId));
-            if (connector.Options.DispatchMode != ZlinkStreamDispatchMode.Manual ||
-                connector.Options.PayloadCodec != null)
-                throw new ArgumentException("Use Manual dispatch and the default JSON codec.", nameof(connector));
+            if (connector.Options.DispatchMode != ZlinkStreamDispatchMode.Manual)
+                throw new ArgumentException("Use Manual dispatch.", nameof(connector));
+
+            var codec = connector.Options.PayloadCodec;
+            var registration = codec as IZlinkStreamCodecRegistration;
+            if (codec is not null && registration is not
+                ({ Codec: ZlinkStreamCodec.Protobuf, ContentType: "application/x-protobuf" } or
+                 { Codec: ZlinkStreamCodec.MessagePack, ContentType: "application/x-msgpack" }))
+                throw new ArgumentException("Use the default JSON codec or a registered Protobuf or MessagePack payload codec.", nameof(connector));
 
             _connectionStateHandler = connector.OnConnectionStateChanged(OnConnectionStateChanged);
-            _pongHandler = connector.On<NetworkSyncPongV1>(NetworkSyncPackets.Pong, OnPong);
             try
             {
-                _snapshotHandler = connector.On<NetworkSyncSnapshotV1<TState>>(
-                    NetworkSyncPackets.Snapshot, OnSnapshot);
+                _pongHandler = connector.On(NetworkSyncPackets.Pong, OnPong);
+                _snapshotHandler = connector.On(NetworkSyncPackets.Snapshot, OnSnapshot);
             }
             finally
             {
                 if (_snapshotHandler is null)
                 {
-                    _pongHandler.Dispose();
+                    _pongHandler?.Dispose();
                     _pongHandler = null;
                     _connectionStateHandler?.Dispose();
                     _connectionStateHandler = null;
@@ -196,6 +204,7 @@ namespace Zlink.NetworkSync
             }
 
             _matchId = matchId;
+            _payloadCodec = registration;
             _connector = connector;
         }
 
@@ -318,7 +327,7 @@ namespace Zlink.NetworkSync
 
             var probe = _nextProbeId++;
             var ping = new NetworkSyncPingV1 { MatchId = _matchId!, ProbeId = probe, T1Us = now };
-            var send = connector.Send(ping).PacketName(NetworkSyncPackets.Ping);
+            var send = connector.Send(ping.ToJson()).PacketName(NetworkSyncPackets.Ping);
             _nextProbeAt = now + (_clock.HasSample ? IdleProbeIntervalUs : WarmupProbeIntervalUs);
             _samples.Remember(true, probe, now);
             return send.Async();
@@ -417,6 +426,29 @@ namespace Zlink.NetworkSync
             else
                 entries = Array.Empty<NetworkSyncAction<TAction>>();
 
+            byte[]? binaryInput = null;
+            NetworkSyncAction<byte[]>[]? binaryActions = null;
+            long? encodedPayloadSize = null;
+            if (_payloadCodec is not null)
+            {
+                binaryInput = EncodeBinary(connector, input);
+                long size = binaryInput.Length;
+                binaryActions = new NetworkSyncAction<byte[]>[entries.Length];
+                for (var i = 0; i < entries.Length; i++)
+                {
+                    var action = entries[i];
+                    var bytes = EncodeBinary(connector, action.Payload!);
+                    size += bytes.Length;
+                    binaryActions[i] = new NetworkSyncAction<byte[]>
+                    {
+                        ActionId = action.ActionId,
+                        Payload = bytes,
+                        View = action.View,
+                    };
+                }
+                encodedPayloadSize = size;
+            }
+
             if (_prediction is { } prediction)
             {
                 TAction[]? actions = null;
@@ -426,7 +458,7 @@ namespace Zlink.NetworkSync
                     for (var i = 0; i < entries.Length; i++)
                         actions[i] = entries[i].Payload!;
                 }
-                prediction.Run(targetTick, input, actions);
+                prediction.Run(targetTick, input, actions, encodedPayloadSize);
             }
 
             if (pending is not null)
@@ -434,22 +466,40 @@ namespace Zlink.NetworkSync
                     action.Attempted = true;
 
             var sentAt = _now();
-            var packet = new NetworkSyncInputV1<TInput, TAction>
+            var packet = binaryInput is null
+                ? InputPacket(input, entries).ToJson()
+                : InputPacket(binaryInput, binaryActions!, _payloadCodec!.ContentType).ToJson();
+            var send = connector.Send(packet).PacketName(NetworkSyncPackets.Input);
+            _lastTargetTick = targetTick;
+            _nextProbeAt = sentAt + IdleProbeIntervalUs;
+            _samples.Remember(false, targetTick, sentAt);
+            await send.Async(cancellationToken).ConfigureAwait(false);
+
+            NetworkSyncInputV1<TWireInput, TWireAction> InputPacket<TWireInput, TWireAction>(
+                TWireInput wireInput, NetworkSyncAction<TWireAction>[] wireActions, string? contentType = null) => new()
             {
                 MatchId = _matchId!,
                 Epoch = _epoch!.Value,
                 TargetTick = targetTick,
                 T1Us = sentAt,
                 LastSnapshotTick = FullSnapshotRequired ? null : _lastRestoredSnapshotTick,
-                Input = input,
-                Actions = entries,
+                Input = wireInput,
+                Actions = wireActions,
+                PayloadCodec = contentType,
             };
-            var send = connector.Send(packet).PacketName(NetworkSyncPackets.Input);
-            _lastTargetTick = packet.TargetTick;
-            _nextProbeAt = sentAt + IdleProbeIntervalUs;
-            _samples.Remember(false, packet.TargetTick, sentAt);
-            await send.Async(cancellationToken).ConfigureAwait(false);
         }
+
+        private byte[] EncodeBinary<T>(IZlinkStreamConnector connector, T value)
+        {
+            var payload = connector.Options.PayloadCodec!.Encode(value);
+            if (payload.Codec != _payloadCodec!.Codec)
+                throw new InvalidOperationException("The payload codec returned a different STREAM codec.");
+            return payload.Payload.ToArray();
+        }
+
+        private T DecodeBinary<T>(byte[] bytes) =>
+            _connector!.Options.PayloadCodec!.Decode<T>(new ZlinkStreamEncodedPayload(
+                _payloadCodec!.Codec, bytes ?? throw new JsonException("A binary game payload must be base64.")));
 
         /// <summary>Test seam: returns false while preparing or after the hold period expires.</summary>
         internal bool TryGetInterpolation(out SnapshotPair<TState> pair) => TryInterpolate(out pair);
@@ -501,6 +551,7 @@ namespace Zlink.NetworkSync
             _pongHandler = null;
             _snapshotHandler = null;
             _connector = null;
+            _payloadCodec = null;
             _predictionCallbacks = null;
             _applyDelta = null;
             _pendingActions.Clear();
@@ -512,10 +563,10 @@ namespace Zlink.NetworkSync
             _clock.Reset();
         }
 
-        private ValueTask OnPong(ZlinkStreamMessage<NetworkSyncPongV1> message, CancellationToken _)
+        private ValueTask OnPong(ZlinkStreamMessage<ZlinkStreamEncodedPayload> message, CancellationToken _)
         {
             var now = _now();
-            var pong = message.Payload;
+            var pong = message.Payload.FromJson<NetworkSyncPongV1>();
             if (pong != null && Matches(pong.Anchor) &&
                 TryEcho(true, pong.ProbeId, pong.T1Us, pong.HoldUs, now, out var rtt))
             {
@@ -539,12 +590,25 @@ namespace Zlink.NetworkSync
             return default;
         }
 
-        private ValueTask OnSnapshot(ZlinkStreamMessage<NetworkSyncSnapshotV1<TState>> message, CancellationToken _)
+        private ValueTask OnSnapshot(ZlinkStreamMessage<ZlinkStreamEncodedPayload> message, CancellationToken _)
         {
             var now = _now();
-            var snapshot = message.Payload;
-            if (snapshot is null || !Matches(snapshot.Anchor))
-                return default;
+            NetworkSyncSnapshotV1<TState> snapshot;
+            if (_payloadCodec is null)
+            {
+                snapshot = message.Payload.FromJson<NetworkSyncSnapshotV1<TState>>();
+                if (snapshot is null || !Matches(snapshot.Anchor))
+                    return default;
+                ValidateSnapshotCodec(snapshot.PayloadCodec);
+            }
+            else
+            {
+                var encoded = message.Payload.FromJson<NetworkSyncSnapshotV1<byte[]>>();
+                if (encoded is null || !Matches(encoded.Anchor))
+                    return default;
+                ValidateSnapshotCodec(encoded.PayloadCodec);
+                snapshot = encoded.DecodeState(DecodeBinary<TState>);
+            }
 
             EnterEpoch(snapshot.Anchor);
             AdoptAnchor(snapshot.Anchor);
@@ -575,6 +639,12 @@ namespace Zlink.NetworkSync
 
             MarkReady(now);
             return default;
+        }
+
+        private void ValidateSnapshotCodec(string? contentType)
+        {
+            if (contentType != _payloadCodec?.ContentType)
+                throw new JsonException("The snapshot payload codec does not match the connector payload codec.");
         }
 
         // The server is ahead of the IDs handed out so far (for example after a reconnect). Actions never sent

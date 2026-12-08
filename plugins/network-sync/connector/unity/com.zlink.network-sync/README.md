@@ -1,8 +1,19 @@
 # ZLink Network Sync for Unity
 
 Install this UPM package in a native Unity project and include the `netstandard2.1`
-`Zlink.Stream.Connector` assembly and its managed dependencies. Use the connector's
-default JSON profile and Manual dispatch mode.
+`Zlink.Stream.Connector` assembly and its managed dependencies. Use Manual dispatch
+mode. For a JSON match, leave `PayloadCodec` unset.
+
+For a binary match, configure `ZlinkStreamConnectorOptions.PayloadCodec` with a
+Unity-compatible implementation of both `IZlinkStreamPayloadCodec` and
+`IZlinkStreamCodecRegistration`. The registration uses `application/x-protobuf`
+with `ZlinkStreamCodec.Protobuf`, or `application/x-msgpack` with
+`ZlinkStreamCodec.MessagePack`. Match the server codec and game DTO schema. The
+consumer project supplies the serializer assemblies and any generated formatters or
+Protobuf messages required by its Unity player. The Framework codec packages target
+.NET 8.0. Network Sync keeps its packet body on the default JSON profile and applies
+the selected codec to the input, action, state and delta values. Application packets
+sent through the connector's typed API still use the connector's configured codec.
 
 For a player build with managed stripping, preserve the reflected types in your
 project's `Assets/link.xml`. Add the game DTOs alongside the two assemblies below.

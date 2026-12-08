@@ -8,7 +8,7 @@ internal readonly record struct InputSample(ulong TargetTick, ulong T1Us, long R
 
 internal sealed class SnapshotRecipient<TState>(
     string actorId, IZLinkBoundSession initialSession, ILogger logger, RewindValidator rewind, ulong snapshotUs,
-    ISnapshotDelta<TState>? delta, long retainTicks)
+    NetworkSyncPayloadCodec? codec, ISnapshotDelta<TState>? delta, long retainTicks)
 {
     internal const int MaximumRetainedTicks = 128;
 
@@ -106,8 +106,11 @@ internal sealed class SnapshotRecipient<TState>(
         if (delta is not null && _ackedTick is { } baseTick && Find(baseTick) is { } baseline)
             call = delta.TrySend(_session, baseline.State, snapshot.State, (ulong)baseTick, anchor, snapshot.LastActionId,
                 snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback);
-        call ??= _session.Send(new NetworkSyncSnapshotV1<TState>(anchor, snapshot.State, snapshot.LastActionId,
-            snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback));
+        call ??= codec is null
+            ? _session.Send(new NetworkSyncSnapshotV1<TState>(anchor, snapshot.State, snapshot.LastActionId,
+                snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback))
+            : _session.Send(new NetworkSyncSnapshotV1<byte[]>(anchor, codec.Encode(snapshot.State), snapshot.LastActionId,
+                snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback, codec.ContentType));
 
         _pending = null;
         Rewind.RecordSent(tick.Epoch, tick.Tick, now);

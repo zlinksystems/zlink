@@ -51,6 +51,8 @@ public sealed class WireTests
         var payload = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, Encoding.UTF8.GetBytes(json));
         return packet switch
         {
+            NetworkSyncPackets.Input when json.Contains("\"payload_codec\"", StringComparison.Ordinal) =>
+                payload.FromJson<NetworkSyncInputV1<byte[], byte[]>>().ToJson(),
             NetworkSyncPackets.Input => payload.FromJson<NetworkSyncInputV1<JsonElement, JsonElement>>().ToJson(),
             NetworkSyncPackets.Ping => payload.FromJson<NetworkSyncPingV1>().ToJson(),
             NetworkSyncPackets.Snapshot => payload.FromJson<NetworkSyncSnapshotV1<JsonElement>>().ToJson(),

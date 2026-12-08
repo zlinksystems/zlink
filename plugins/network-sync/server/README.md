@@ -6,7 +6,7 @@
 ## Usage
 
 - A match Spot derives from `NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>` and overrides `OnActorJoinAsync`, `Step(in NetworkSyncStep)` and `Capture()` (or implements `INetworkSyncInterest<TState>` instead of `Capture()`). Override `Options` to set `NetworkSyncOptions` (tick rate, snapshot rate, `InputHold`, late-action and rewind-failure policies, codec). The Framework lifecycle names (`Configure`, `OnInitializeAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync`) are protected virtual and run after the base class's own work. Register the Spot with SpotWide execution and relocation disabled.
-- Only `application/json` is supported as `Options.Codec`; the other Framework codecs fail at configuration with `NotSupportedException`.
+- `Options.Codec` accepts `application/json` (default), `application/x-protobuf`, and `application/x-msgpack` without regard to case. Use generated Protobuf message types or MessagePack-serializable types for the input, action, state and delta. Configure the client for the same codec. The match packets use the [Network Sync wire profile](../protocol/README.md).
 - **Session dispatch must go through `NetworkSyncSession.TryRelayAsync`.** The input byte limit is checked only at the Session ingress against the original payload length, because the typed Spot handler does not receive the original bytes. Input forwarded to the Actor without this call skips the size check.
 - Each recipient holds at most one send admission in progress and the newest snapshot not yet sent. Ticks never wait for an admission, so a slow client does not block the Spot.
 - If the simulation (`Step` or `Capture`) throws, the timer stops and the Spot closes.
