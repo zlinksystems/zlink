@@ -19,14 +19,19 @@
 
 using boost::asio::ip::udp;
 namespace {
-std::mutex yojimbo_mutex;
-size_t yojimbo_clients = 0;
 constexpr int ReliableChannel = 0;
 constexpr size_t PacketPrefixBytes = sizeof(uint16_t) + sizeof(uint32_t);
 constexpr size_t MaxUnreliableBody = zlink_udp::InlinePayloadBytes - zlink_udp::ChannelLayer::PrefixBytes;
 #ifdef ZLINK_UDP_TEST_HOOKS
 thread_local uint16_t next_bind_port = 0;
 #endif
+#ifdef ZLINK_UDP_TEST_CORE_RUNTIME
+// The static fault-test executable binds Core before creating any clients.
+bool acquire_yojimbo() { return true; }
+void release_yojimbo() {}
+#else
+std::mutex yojimbo_mutex;
+size_t yojimbo_clients = 0;
 bool acquire_yojimbo() {
     std::lock_guard<std::mutex> lock(yojimbo_mutex);
     if (yojimbo_clients == 0 && !InitializeYojimbo()) return false;
@@ -37,6 +42,7 @@ void release_yojimbo() {
     std::lock_guard<std::mutex> lock(yojimbo_mutex);
     if (--yojimbo_clients == 0) ShutdownYojimbo();
 }
+#endif
 }
 struct zlink_udp_client {
     boost::asio::io_context io;
@@ -260,7 +266,7 @@ int zlink_udp_client_update(zlink_udp_client *c, double time) {
             data.release();
         }
         c->send_failed = false;
-        zlink_udp::SendPacketsForTick(*c->client);
+        zlink_udp::SendPacketsForTick([&] { c->client->SendPackets(); });
         return c->send_failed ? -1 : 0;
     } catch (...) { return -1; }
 }

@@ -203,7 +203,7 @@ public static class NetworkSyncSession
 
 - 게임의 session handler는 패킷을 받을 때마다 `TryRelayAsync`를 먼저 부른다. `actor`는 게임이 고른, 인증된 현재 바인딩의 Actor이다. Framework를 바꾸지 않으므로 이 호출은 재설계안에서도 게임이 한다.
 - 반환이 `true`이면 network sync의 패킷이므로 게임은 그 패킷을 더 처리하지 않는다. `false`이면 network sync의 패킷이 아니므로 게임이 처리한다.
-- 패킷 이름이 `NetworkSyncInputV1` 또는 `NetworkSyncPingV1`이면 `true`를 돌려준다. 그중 아래는 Actor로 넘기지 않고 버린다. `actor`가 `null`일 때, `dispatch.CanReply`가 참일 때(응답을 기다리는 호출로 온 패킷), 입력 패킷의 바이트 길이가 0이거나 4,096을 넘을 때이다. 나머지는 `actor.RelayAsync(payload)`로 매치 Spot에 넘긴다.
+- 패킷 이름이 `NetworkSyncInputV1`, `NetworkSyncActionsV1`, `NetworkSyncPingV1` 중 하나이면 `true`를 돌려준다. 그중 아래는 Actor로 넘기지 않고 버린다. `actor`가 `null`일 때, `dispatch.CanReply`가 참일 때(응답을 기다리는 호출로 온 패킷), 입력·행동 패킷의 바이트 길이가 0이거나 4,096을 넘을 때이다. 나머지는 `actor.RelayAsync(payload)`로 매치 Spot에 넘긴다.
 - 예외는 `RelayAsync`가 던진 것을 그대로 전달한다.
 
 ## 6. 클라이언트
@@ -246,7 +246,7 @@ public readonly struct NetworkSyncFrame<TState>
   - 붙지 않았거나 준비 전이면([시간 동기화 §7](02-time-synchronization.ko.md#7-준비-상태)) 입력을 보내지 않고 `HasState`가 `false`이다.
   - 목표 틱이 이미 보낸 목표 틱 이하이면 입력을 보내지 않는다.
   - `ct`가 이미 취소됐으면 `OperationCanceledException`이다. 목표 틱과 `action_id` 부여, 보기 시각 첨부 규칙은 [입력과 스냅샷](05-input-and-snapshot.ko.md)이 소유한다.
-- `Fire(action)`: 한 번만 일어나는 행동(사격 등)을 낸다. 다음에 보내는 입력에 실린다. 서버로 가지 못한 행동은 client가 보관하고 다시 보낸다.
+- `Fire(action)`: 한 번만 일어나는 행동(사격 등)을 낸다. 다음 `Advance`가 다음 목표 틱의 행동 패킷으로 신뢰 Send에 제출한다. 제출이 실패하면 같은 `action_id`와 처음의 view로 보관했다가 다음 `Advance`에서 다시 제출한다. 다시 연결하거나 epoch가 바뀌면 보관한 행동을 버린다([재접속 §2](08-reconnect.ko.md#2-다시-붙을-때)). 유지 입력 전송이 실패해도 행동 제출은 막히지 않는다.
 - `NetworkSyncFrame`: `Advance`가 돌려주는 한 프레임이다. `HasState`가 `false`이면 아직 그릴 상태가 없거나(준비 전, 새 스냅샷 없이 유지 시간이 끝남) `RequiresResynchronization`을 제외한 나머지 값을 쓰지 않는다. `true`이면 지금 그릴 두 스냅샷(`From`, `To`)과 그 사이 비율 `Ratio`이다. `FromTick`과 `ToTick`이 같으면(`IsHolding`) 마지막 스냅샷을 그대로 보여 준다는 뜻이고 `Ratio`는 0이다. 0.35.x의 `SnapshotPair`와 같은 내용이다. 규칙은 [타임라인 앵커](03-timeline-anchor.ko.md)가 소유한다.
 - `RequiresResynchronization`: `HasState` 값과 관계없이 항상 유효하다. 참이면 client를 `Dispose`하고 새 client를 만들어 `Attach`해 복구한다(확정: PM 판정 2026-12-07).
 - client의 internal 이벤트 `SnapshotRejected`(델타 적용에 실패한 스냅샷을 폐기할 때)는 공개하지 않는다. 공개 이벤트가 필요한지는 정하지 않았다(§10).
@@ -445,12 +445,12 @@ public interface INetworkSyncDeltaDecoder<TState, TDelta>
 - 확인 항목의 나머지는 [델타 스냅샷 §8](12-delta-snapshot.ko.md#8-검증-요구)과 [관심 영역 §6](13-area-of-interest.ko.md#6-미정과-검증-요구)이 정한다.
 
 **session 연결**
-- 길이가 0인 입력 패킷은 Actor로 넘어가지 않고 `TryRelayAsync`는 `true`를 돌려준다.
+- 길이가 0인 입력·행동 패킷은 Actor로 넘어가지 않고 `TryRelayAsync`는 `true`를 돌려준다.
 - network sync의 것이 아닌 패킷에는 `false`를 돌려준다.
 
 **client**
 - 준비 전에 `Advance`는 입력을 보내지 않고 `HasState`가 `false`이다.
-- 보내지 못한 `Fire`의 행동은 다음 입력에 실린다.
+- 제출하지 못한 `Fire`의 행동은 다음 `Advance`에서 같은 `action_id`로 한 번 더 제출되고, 서버에서 한 번만 적용된다.
 - 앵커에 `snapshot_us`가 없으면 client는 50밀리초를 쓴다(확정: 07:52 추천 결정).
 - 수동 dispatch가 아닌 connector를 `Attach`하면 `ArgumentException`이다.
 - `Attach`를 두 번 부르면 `InvalidOperationException`이다.

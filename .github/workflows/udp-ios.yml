@@ -10,7 +10,6 @@ on:
       - 'core/udp/**'
       - 'core/udp/external/**'
       - '.github/workflows/udp-ios.yml'
-      - '.github/workflows/udp-ios/**'
   workflow_dispatch:
 
 permissions:
@@ -33,16 +32,9 @@ jobs:
       - name: Build static client library
         run: |
           set -euo pipefail
-          UDP_DIR=""; for d in $UDP_DIR_CANDIDATES; do [ -f "$d/client/client.cpp" ] && UDP_DIR="$d" && break; done
-          [ -n "$UDP_DIR" ] || { echo "UDP directory not found"; exit 1; }
-          echo "UDP_DIR=$UDP_DIR" >> "$GITHUB_ENV"
           xcodebuild -version
           cmake --version
-          cmake -S .github/workflows/udp-ios -B build-ios -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT=iphoneos \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED=NO \
-            -DZLINK_UDP_DIR="$GITHUB_WORKSPACE/$UDP_DIR"
-          cmake --build build-ios --target zlink_udp_client device_probe 2>&1 | tail -n 40
+          sh core/udp/unity/native/build_ios.sh build-ios device_probe 2>&1 | tail -n 40
       - name: Measure and check symbols
         run: |
           set -euo pipefail
@@ -54,7 +46,6 @@ jobs:
             echo "## iOS arm64 static library (iphoneos SDK) -- build only, simulator/device NOT run here"
             echo
             echo "- Xcode: \`$(xcodebuild -version | tr '\n' ' ')\`"
-            echo "- Source dir: \`$UDP_DIR\`"
             echo "- libzlink_udp_client.a bytes: **$(stat -f %z "$A")** (includes yojimbo, netcode, reliable, tlsf, bundled sodium; unlinked archive, not a final binary size)"
             echo "- lipo -info: \`$(lipo -info "$A")\`"
             echo "- Approximate linked cost (device_probe Mach-O, -dead_strip, includes libc++ link and the probe itself) bytes: $(stat -f %z build-ios/device_probe)"
@@ -105,10 +96,7 @@ jobs:
       - name: Build simulator client library and probe
         run: |
           set -euo pipefail
-          cmake -S .github/workflows/udp-ios -B build-sim -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT=iphonesimulator \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DZLINK_UDP_DIR="$GITHUB_WORKSPACE/$UDP_DIR"
-          cmake --build build-sim --target zlink_udp_client device_probe 2>&1 | tail -n 20
+          IOS_SDK=iphonesimulator sh core/udp/unity/native/build_ios.sh build-sim device_probe 2>&1 | tail -n 20
           vtool -show-build build-sim/device_probe | tr -s ' \n' ' '; echo
       - name: Boot simulator
         run: |
@@ -132,7 +120,7 @@ jobs:
           set -euo pipefail
           PORT=40123; PROTO=0x7a11; KEY=$(printf '00%.0s' $(seq 32))
           # device_probe defaults: protocol 0x7a11, client id 5000+index, token index 0 => client id 5000
-          build-host/udp_token_issuer "127.0.0.1:$PORT" 300 5000 "$PROTO" "$KEY" tokens.bin
+          build-host/udp_token_issuer "127.0.0.1:$PORT" 60 5000 "$PROTO" "$KEY" tokens.bin
           ls -l tokens.bin
           ZLINK_UDP_AUTH_TRACE=1 build-host/zlink_udp_server "$PORT" "$PROTO" "$KEY" > server.log 2>&1 &
           SERVER_PID=$!

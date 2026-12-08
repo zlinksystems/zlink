@@ -4,10 +4,12 @@
 #include "reliable.h"
 #include "../client/include/zlink_udp_client.h"
 #include "../server/message.hpp"
+#include "../server/fast_tick.hpp"
 #include "../channel/channel.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <ctime>
 #include <cstring>
 #include <cstdlib>
 #include <thread>
@@ -40,27 +42,41 @@ bool legacy_packets = false;
 bool test_send_budget = false;
 bool test_throughput = false;
 bool receipt_only = false;
+bool product_server = false;
 int timeout_seconds = 8;
+// Tick experiments (#6533). Defaults keep the harness behaviour: send -> receive -> advance,
+// 16 ms with a bandwidth cap (else 2 ms), and a 1 ms polling wait.
+int tick_ms = 0;                  // --tick-ms: override the tick period of this peer
+int idle_ms = 0;                  // --idle-ms: client waits after connecting; server reports idle CPU
+int idle_probe_ms = 0;
 int outage_ms = 0;
 uint32_t reliable_window = 0;
 constexpr int LinkDelayMs = 40;
 constexpr int DefaultLossPermille = 50;
 int BandwidthLossPermille = 10;
 uint32_t ThroughputSeed = 1;
+bool fixed_loss_positions = false;
 std::chrono::steady_clock::time_point transfer_started;
 std::vector<double> unreliable_ages_ms;
+
+double Now() {
+    using Clock = std::chrono::steady_clock;
+    static const auto origin = Clock::now();
+    return 100.0 + std::chrono::duration<double>(Clock::now() - origin).count();
+}
 
 // Test-only IPv4 UDP link: loss and propagation delay precede a byte-rate
 // serializer, matching NetworkSimulator's impairment-before-adapter-send path.
 class PacketLink {
 public:
-    explicit PacketLink(bool server) {
+    explicit PacketLink(bool server, bool open_socket = true) : loss_stream_base_(server ? 0 : 2) {
+        if (test_send_budget || test_throughput) rng_.seed(ThroughputSeed + (server ? 0 : 1));
+        if (!open_socket) return;
         fd_ = ::socket(AF_INET, SOCK_DGRAM, 0);
         sockaddr_in local{}; local.sin_family=AF_INET; local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
         local.sin_port=htons(server ? uint16_t(port) : 0);
         if (fd_ < 0 || bind(fd_, reinterpret_cast<sockaddr*>(&local), sizeof local) != 0) std::abort();
         fcntl(fd_, F_SETFL, fcntl(fd_, F_GETFL, 0) | O_NONBLOCK);
-        if (test_send_budget || test_throughput) rng_.seed(ThroughputSeed + (server ? 0 : 1));
     }
     ~PacketLink() { if (fd_ >= 0) close(fd_); }
     template <typename Peer>
@@ -91,11 +107,10 @@ public:
             if (credit_ < 0) ++budget_excess_;
         }
         // Block fragments are at least the remaining fragment payload size; control frames stay below 256 bytes.
-        constexpr int NetcodePayloadPacket = 5;
         const int remainder = static_cast<int>(MaxFrameSize % zlink_udp::BlockFragmentBytes);
-        const int minimum_fragment_datagram = std::max(remainder, 256);
-        if (test_throughput && bytes >= minimum_fragment_datagram &&
-            (data[0] & 0x0f) == NetcodePayloadPacket) ++block_datagrams_;
+        const bool block_datagram = (test_throughput || fixed_loss_positions) &&
+            bytes >= remainder && zlink_udp::FastTickPolicy::IsLargeDatagram(data, bytes);
+        if (test_throughput && block_datagram) ++block_datagrams_;
         const auto now = Clock::now();
         const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - transfer_started).count();
         if (outage_ms && elapsed_ms >= 2000 && elapsed_ms < 2000 + outage_ms) {
@@ -103,7 +118,10 @@ public:
             return;
         }
         const int loss_per_mille = bandwidth_bps ? BandwidthLossPermille : DefaultLossPermille;
-        if (std::uniform_int_distribution<int>(0, 999)(rng_) < loss_per_mille) {
+        const int loss_sample = fixed_loss_positions
+            ? FixedLossSample(block_datagram)
+            : std::uniform_int_distribution<int>(0, 999)(rng_);
+        if (loss_sample < loss_per_mille) {
             ++loss_;
             return;
         }
@@ -129,13 +147,19 @@ public:
         queued_bytes_ += bytes;
         if (rate_limited) next_send_ = start + serialization;
     }
-    int Receive(Address &from, uint8_t *data, int max) {
+    int Receive(Address &from, uint8_t *data, int max, PacketLink *inbound = nullptr) {
         Drain();
-        sockaddr_in peer{}; socklen_t n=sizeof peer;
-        int bytes=recvfrom(fd_,data,max,0,reinterpret_cast<sockaddr*>(&peer),&n);
-        if (bytes <= 0) return 0;
-        uint8_t ip[4]; std::memcpy(ip,&peer.sin_addr.s_addr,4); from=Address(ip,ntohs(peer.sin_port));
-        return bytes;
+        if (!inbound) return ReadSocket(from, data, max);
+
+        while (const int bytes = ReadSocket(from, data, max))
+            inbound->Send(from, data, bytes);
+        if (!inbound->Ready()) return 0;
+        const auto &packet = inbound->queue_.front();
+        from = packet.to;
+        const int size = packet.size;
+        std::copy_n(packet.data.begin(), size, data);
+        inbound->Pop();
+        return size;
     }
     Address LocalAddress() const {
         sockaddr_in local{};
@@ -177,12 +201,46 @@ public:
         return true;
     }
 private:
+    int FixedLossSample(bool block_datagram) {
+        // Sequence block-sized datagrams separately so changes in control traffic
+        // do not shift their loss positions.
+        const uint64_t stream = loss_stream_base_ + block_datagram;
+        const uint64_t sequence = loss_sequence_[block_datagram]++;
+        uint64_t key = (uint64_t(ThroughputSeed) << 32) + 4 * sequence + stream;
+        key = (key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        key = (key ^ (key >> 27)) * 0x94d049bb133111ebULL;
+        return static_cast<int>((key ^ (key >> 31)) % 1000);
+    }
+
     using Clock=std::chrono::steady_clock;
     struct Packet { Address to; std::array<uint8_t,MaxAdapterPacketBytes> data{}; int size=0; Clock::time_point due{},enqueued{}; };
     sockaddr_in Native(const Address &a) const { sockaddr_in x{}; x.sin_family=AF_INET; std::memcpy(&x.sin_addr.s_addr,a.GetAddress4(),4); x.sin_port=htons(a.GetPort()); return x; }
-    void Drain() { auto now=Clock::now(); while(!queue_.empty() && queue_.front().due<=now) { auto &p=queue_.front(); Forward(p.to,p.data.data(),p.size); delays_.push_back(std::max(0.0,std::chrono::duration<double,std::milli>(now-p.enqueued).count()-LinkDelayMs)); queued_bytes_-=p.size; queue_.pop_front(); } }
+    int ReadSocket(Address &from, uint8_t *data, int max) {
+        sockaddr_in peer{}; socklen_t n=sizeof peer;
+        int bytes=recvfrom(fd_,data,max,0,reinterpret_cast<sockaddr*>(&peer),&n);
+        if (bytes <= 0) return 0;
+        uint8_t ip[4]; std::memcpy(ip,&peer.sin_addr.s_addr,4); from=Address(ip,ntohs(peer.sin_port));
+        return bytes;
+    }
+    bool Ready() const { return Pending() && queue_.front().due <= Clock::now(); }
+    void Pop() {
+        const auto &packet = queue_.front();
+        const double delay = std::chrono::duration<double, std::milli>(Clock::now() - packet.enqueued).count();
+        delays_.push_back(std::max(0.0, delay - LinkDelayMs));
+        queued_bytes_ -= packet.size;
+        queue_.pop_front();
+    }
+    void Drain() {
+        while (Ready()) {
+            const auto &packet = queue_.front();
+            Forward(packet.to, packet.data.data(), packet.size);
+            Pop();
+        }
+    }
     int fd_=-1; std::deque<Packet> queue_; size_t queued_bytes_=0;
     Clock::time_point next_send_{}; uint64_t drops_=0,loss_=0,outage_drops_=0; std::vector<double> delays_; std::mt19937 rng_{std::random_device{}()};
+    const uint64_t loss_stream_base_;
+    std::array<uint64_t, 2> loss_sequence_{};
     uint64_t block_datagrams_ = 0;
     static constexpr double BurstCredit = 3 * MaxAdapterPacketBytes;
     double credit_ = BurstCredit;
@@ -198,19 +256,31 @@ private:
 
 class StressAdapter final : public Adapter {
 public:
-    explicit StressAdapter(bool server) : link(server) {}
+    explicit StressAdapter(bool server) : link(server) {
+        if (!server && product_server) inbound = std::make_unique<PacketLink>(true, false);
+    }
     MessageFactory *CreateMessageFactory(Allocator &allocator) override {
         return YOJIMBO_NEW(allocator, zlink_udp::PayloadFactory, allocator);
     }
     bool UseCustomPacketIO() const override { return true; }
-    void SendPacket(const Address &to,const uint8_t *data,int bytes) override { link.Send(to,data,bytes); }
-    int ReceivePacket(Address &from,uint8_t *data,int max) override { return link.Receive(from,data,max); }
+    void SendPacket(const Address &to,const uint8_t *data,int bytes) override { ++sent_packets; link.Send(to,data,bytes); }
+    int ReceivePacket(Address &from,uint8_t *data,int max) override {
+        const int bytes = link.Receive(from, data, max, inbound.get());
+        if (idle_probe_ms && zlink_udp::FastTickPolicy::IsPayloadDatagram(data, bytes)) {
+            const auto at = std::chrono::steady_clock::now().time_since_epoch();
+            std::printf("idle payload at=%.6f\n", std::chrono::duration<double>(at).count());
+        }
+        return bytes;
+    }
     PacketLink link;
+    std::unique_ptr<PacketLink> inbound;
+    uint64_t sent_packets = 0;
 };
-class TestServer final : public Server {
-public:
-    using Server::Server;
-};
+double ProcessCpuSeconds() {
+    timespec t{};
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+    return double(t.tv_sec) + double(t.tv_nsec) / 1e9;
+}
 class TestClient final : public Client {
 public:
     using Client::Client;
@@ -225,11 +295,6 @@ ClientServerConfig MakeConfig() {
     config.timeout = timeout_seconds;
     if (legacy_packets) { config.maxPacketSize = 70 * 1024; config.maxPacketFragments = 70; }
     return config;
-}
-double Now() {
-    using Clock = std::chrono::steady_clock;
-    static const auto origin = Clock::now();
-    return 100.0 + std::chrono::duration<double>(Clock::now() - origin).count();
 }
 std::vector<uint8_t> Payload(uint32_t sequence, size_t size) {
     const size_t frame_header = StreamPrefixSize + StreamHeaderSize;
@@ -437,7 +502,7 @@ int server_main() {
     auto config = MakeConfig();
     StressAdapter adapter(true);
     zlink_udp::ReliableSendBudget budget;
-    TestServer server(GetDefaultAllocator(), PrivateKey, Address("127.0.0.1", port), config, adapter, Now());
+    Server server(GetDefaultAllocator(), PrivateKey, Address("127.0.0.1", port), config, adapter, Now());
     if (!server.Start(1)) return 2;
 #if defined(ZLINK_UDP_PEER_SERVER)
     if (test_send_budget) {
@@ -455,15 +520,40 @@ int server_main() {
     double unreliable_gap_max_ms = 0.0;
     zlink_udp::ChannelLayer unreliable_receiver;
     std::chrono::steady_clock::time_point completion_started;
-    auto next_tick = std::chrono::steady_clock::now();
-    while (true) {
-        if (std::chrono::steady_clock::now() < next_tick) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
-        next_tick += std::chrono::milliseconds(bandwidth_bps ? 16 : 2);
+    using SteadyClock = std::chrono::steady_clock;
+    const auto base_period = std::chrono::milliseconds(tick_ms ? tick_ms : (bandwidth_bps ? 16 : 2));
+    uint64_t ticks = 0;
+    auto send_all = [&] {
         if (test_throughput && server.IsClientConnected(0))
             adapter.link.SendPacedTick(server, server.HasMessagesToSend(0, ReliableChannel));
         else
             server.SendPackets();
-        server.ReceivePackets(); server.AdvanceTime(Now());
+    };
+    // CPU phases: idle = connect+300 ms .. connect+idle_ms, busy = end of idle .. last reliable frame.
+    struct Phase { double cpu = 0; SteadyClock::time_point at{}; uint64_t tx = 0, ticks = 0; bool set = false; };
+    Phase connected_phase, idle_start, idle_end, busy_end;
+    auto mark = [&](Phase &phase) {
+        if (phase.set) return;
+        phase = Phase{ProcessCpuSeconds(), SteadyClock::now(), adapter.sent_packets, ticks, true};
+    };
+    auto next_tick = SteadyClock::now();
+    while (true) {
+        const auto now = SteadyClock::now();
+        if (now < next_tick) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
+        next_tick += base_period;
+        ++ticks;
+        send_all();
+        server.ReceivePackets();
+        server.AdvanceTime(Now());
+        if (server.IsClientConnected(0)) {
+            mark(connected_phase);
+            const auto since = SteadyClock::now() - connected_phase.at;
+            if (idle_ms && since >= std::chrono::milliseconds(300)) mark(idle_start);
+            if (since >= std::chrono::milliseconds(idle_ms)) mark(idle_end);
+        }
         for (int channel : {ReliableChannel, UnreliableChannel}) {
             while (Message *base = server.ReceiveMessage(0, channel)) {
                 if (!zlink_udp::IsPayloadMessage(base)) { server.ReleaseMessage(0, base); server.Stop(); return 3; }
@@ -522,12 +612,26 @@ int server_main() {
         // everything and disconnects; a fixed grace period raced the last echoes under 5% loss.
         if (reliable_received == ReliableCount && last_unreliable == UnreliableCount) {
             if (completion_started == std::chrono::steady_clock::time_point()) completion_started = std::chrono::steady_clock::now();
+            if (!server.IsClientConnected(0) || !server.HasMessagesToSend(0, ReliableChannel)) mark(busy_end);
             if (!server.IsClientConnected(0)) break;
             if (std::chrono::steady_clock::now() - completion_started > std::chrono::seconds(15)) {
                 std::fprintf(stderr, "server: client did not finish within 15 s of server completion\n");
                 server.Stop(); return 6;
             }
         }
+    }
+    if (idle_end.set && busy_end.set) {
+        const auto wall = [](const Phase &a, const Phase &b) { return std::chrono::duration<double>(b.at - a.at).count(); };
+        const Phase &busy_start = idle_end;
+        std::printf("server cpu tick_ms=%lld idle_cpu_s=%.6f idle_wall_s=%.3f idle_tx=%llu idle_ticks=%llu "
+                    "busy_cpu_s=%.6f busy_wall_s=%.3f busy_tx=%llu busy_ticks=%llu total_cpu_s=%.6f ticks=%llu\n",
+                    (long long)base_period.count(),
+                    idle_start.set ? busy_start.cpu - idle_start.cpu : 0.0, idle_start.set ? wall(idle_start, busy_start) : 0.0,
+                    (unsigned long long)(idle_start.set ? busy_start.tx - idle_start.tx : 0),
+                    (unsigned long long)(idle_start.set ? busy_start.ticks - idle_start.ticks : 0),
+                    busy_end.cpu - busy_start.cpu, wall(busy_start, busy_end),
+                    (unsigned long long)(busy_end.tx - busy_start.tx), (unsigned long long)(busy_end.ticks - busy_start.ticks),
+                    ProcessCpuSeconds(), (unsigned long long)ticks);
     }
     server.Stop();
     adapter.link.Report("server link");
@@ -550,21 +654,24 @@ int client_main() {
     zlink_udp::ReliableSendBudget budget;
     SendWindow requests;
     TestClient client(GetDefaultAllocator(), Address("0.0.0.0", 0), config, adapter, Now());
-    if (!client.InsecureConnect(PrivateKey, ProtocolId, Address("127.0.0.1", port))) return 8;
+    const uint64_t client_id = idle_probe_ms ? ProtocolId + 1 : ProtocolId;
+    if (!client.InsecureConnect(PrivateKey, client_id, Address("127.0.0.1", port))) return 8;
     zlink_udp::ChannelLayer unreliable_sender;
     zlink_udp::ChannelLayer unreliable_receiver;
     uint32_t next_reliable = 1, reliable_received = 0, next_unreliable = 1;
     double reliable_completion_s = 0.0;
     auto reliable_started = transfer_started;
+    auto reliable_finished = transfer_started;
     uint32_t last_unreliable = 0;
     std::chrono::steady_clock::time_point last_unreliable_at;
     double unreliable_gap_max_ms = 0.0;
     auto next_state = std::chrono::steady_clock::now();
     auto next_tick = next_state;
+    std::chrono::steady_clock::time_point connected_at;
     auto next_legacy_report = next_state + std::chrono::seconds(5);
     while (true) {
         if (std::chrono::steady_clock::now() < next_tick) { std::this_thread::sleep_for(std::chrono::milliseconds(1)); continue; }
-        next_tick += std::chrono::milliseconds(bandwidth_bps ? 16 : 2);
+        next_tick += std::chrono::milliseconds(tick_ms ? tick_ms : (bandwidth_bps ? 16 : 2));
         if (test_throughput && client.IsConnected())
             adapter.link.SendPacedTick(client, client.HasMessagesToSend(ReliableChannel));
         else
@@ -577,7 +684,19 @@ int client_main() {
             break;
         }
         if (client.IsConnected()) {
-            if (test_throughput && !requests.Submit(reliable_received, [&](const auto &bytes) {
+            if (connected_at == std::chrono::steady_clock::time_point()) {
+                connected_at = std::chrono::steady_clock::now();
+                if (idle_probe_ms) std::puts("idle probe connected");
+            }
+            if (idle_probe_ms) {
+                if (std::chrono::steady_clock::now() - connected_at < std::chrono::milliseconds(idle_probe_ms))
+                    continue;
+                client.Disconnect();
+                adapter.link.Flush();
+                return 0;
+            }
+            const bool idle = std::chrono::steady_clock::now() - connected_at < std::chrono::milliseconds(idle_ms);
+            if (test_throughput && !idle && !requests.Submit(reliable_received, [&](const auto &bytes) {
                 if (requests.sent == 0) reliable_started = std::chrono::steady_clock::now();
                 return SubmitBudgeted(budget, bytes.size(),
                     [&] { return zlink_udp::CreatePayload(client, ReliableChannel, bytes.data(), bytes.size()); },
@@ -620,7 +739,8 @@ int client_main() {
                     if (sequence != reliable_received + 1 || !valid) { client.ReleaseMessage(base); return 12; }
                     ++reliable_received;
                     if (reliable_received == ReliableCount) {
-                        reliable_completion_s = std::chrono::duration<double>(std::chrono::steady_clock::now()-reliable_started).count();
+                        reliable_finished = std::chrono::steady_clock::now();
+                        reliable_completion_s = std::chrono::duration<double>(reliable_finished - reliable_started).count();
                         if (bandwidth_bps && last_unreliable_at != std::chrono::steady_clock::time_point())
                             unreliable_gap_max_ms = std::max(unreliable_gap_max_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-last_unreliable_at).count());
                     }
@@ -660,6 +780,7 @@ int client_main() {
     client.Disconnect();
     if (test_throughput) adapter.link.Flush();
     adapter.link.Report("client link");
+    if (adapter.inbound) adapter.inbound->Report("server link");
     if (test_throughput && !adapter.link.ReportBudget("client")) return 14;
     if (reliable_received != ReliableCount || last_unreliable != UnreliableCount) {
         std::fprintf(stderr, "client incomplete reliable=%u next=%u unreliable=%u last=%u\n",
@@ -667,6 +788,11 @@ int client_main() {
         return 14;
     }
     if (test_throughput && !adapter.link.ReportBlockRetries("client", requests.sent)) return 14;
+    if (product_server) {
+        const auto seconds = [](auto time) { return std::chrono::duration<double>(time.time_since_epoch()).count(); };
+        std::printf("product client phases connected=%.6f reliable_started=%.6f reliable_finished=%.6f\n",
+                    seconds(connected_at), seconds(reliable_started), seconds(reliable_finished));
+    }
     std::sort(unreliable_ages_ms.begin(), unreliable_ages_ms.end());
     const double p50 = unreliable_ages_ms.empty() ? 0.0 : unreliable_ages_ms[(unreliable_ages_ms.size()-1)*50/100];
     const double p99 = unreliable_ages_ms.empty() ? 0.0 : unreliable_ages_ms[(unreliable_ages_ms.size()-1)*99/100];
@@ -717,7 +843,7 @@ bool VerifyEqualRounds(int busy_slot) {
         [&](auto *message) { server.SendMessage(busy_slot, ReliableChannel, message); });
     const auto other = 1 - busy_slot;
     bool ok = result == 0 && Send(server, other, UnreliableChannel, state);
-    zlink_udp::SendPacketsForTick(server);
+    zlink_udp::SendPacketsForTick([&] { server.SendPackets(); });
     adapter.clients[other]->ReceivePackets();
     auto *message = adapter.clients[other]->ReceiveMessage(UnreliableChannel);
     if (message) {
@@ -729,11 +855,30 @@ bool VerifyEqualRounds(int busy_slot) {
     }
     std::printf("fairness busy_slot=%d rounds=%d slots=%d,%d received=%d\n",
                 busy_slot, zlink_udp::MaxSendRoundsPerTick, adapter.opportunities[0], adapter.opportunities[1], ok);
+    ok = ok && adapter.opportunities[0] == zlink_udp::MaxSendRoundsPerTick &&
+              adapter.opportunities[1] == zlink_udp::MaxSendRoundsPerTick;
+
+    for (const bool has_snapshot : {false, true}) {
+        const int before = adapter.opportunities[busy_slot];
+        bool pending = has_snapshot;
+        yojimbo::UnreliablePacketSource source{UnreliableChannel, [&]() -> Message * {
+            if (!pending) return nullptr;
+            pending = false;
+            return zlink_udp::CreatePayload(server, busy_slot, UnreliableChannel, state.data(), state.size());
+        }};
+        const bool first_packet_sent = server.SendPacket(busy_slot, &source);
+        zlink_udp::SendPacketsForTick([&] { server.SendPacket(busy_slot); }, first_packet_sent);
+        const int packets = adapter.opportunities[busy_slot] - before;
+        std::printf("snapshot source sent=%d serialized=%d packets=%d\n",
+                    first_packet_sent, source.serializedMessages, packets);
+        ok = ok && first_packet_sent == has_snapshot && source.serializedMessages == has_snapshot &&
+                  packets == zlink_udp::MaxSendRoundsPerTick;
+    }
+
     first.DisconnectLoopback();
     second.DisconnectLoopback();
     server.Stop();
-    return ok && adapter.opportunities[0] == zlink_udp::MaxSendRoundsPerTick &&
-           adapter.opportunities[1] == zlink_udp::MaxSendRoundsPerTick;
+    return ok;
 }
 }
 #endif
@@ -769,11 +914,18 @@ int main(int argc, char **argv) {
             if (seed > 0xffffffffUL) return 64;
             ThroughputSeed=static_cast<uint32_t>(seed);
         }
+        else if (!std::strcmp(argv[i], "--fixed-loss-positions")) fixed_loss_positions=true;
+        else if (!std::strcmp(argv[i], "--product-server")) product_server=true;
         else if (!std::strcmp(argv[i], "--receipt-only")) receipt_only=true;
+        else if (!std::strcmp(argv[i], "--tick-ms") && i+1<argc) tick_ms=std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--idle-ms") && i+1<argc) idle_ms=std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--idle-probe-ms") && i+1<argc) idle_probe_ms=std::atoi(argv[++i]);
         else if (argv[i][0]!='-' && port==49381) port=std::atoi(argv[i]);
         else return 64;
     }
     if (port <= 0 || port > 65535 || ReliableCount == 0 || timeout_seconds <= 0 || outage_ms < 0) return 64;
+    if (tick_ms < 0 || idle_ms < 0 || idle_probe_ms < 0) return 64;
+    if (idle_probe_ms) std::setvbuf(stdout, nullptr, _IOLBF, 0);
     // A low-bandwidth run limits in-flight block messages so the unreliable state
     // channel continues to transmit while reliable fragments occupy the link.
     if (!reliable_window) reliable_window = bandwidth_bps ? 1 : 256;

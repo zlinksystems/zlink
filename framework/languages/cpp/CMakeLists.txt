@@ -93,7 +93,7 @@ option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
   "Use packaged Boost instead of the repository's vendored Boost" ${_zlink_use_system_boost})
 set(ZLINK_FRAMEWORK_CPP_LOCAL_PACKAGE_ROOT "$ENV{ZLINK_LOCAL_PACKAGE_ROOT}" CACHE PATH
   "Root directory containing local package outputs")
-set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.28.0" CACHE STRING
+set(ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION "1.29.0" CACHE STRING
   "Exact local zlink_cpp package version consumed by the C++ framework")
 set(ZLINK_FRAMEWORK_CPP_ZLINK_CORE_VERSION "1.29.0" CACHE STRING
   "Exact local zlink Core package version embedded by zlink_cpp")
@@ -2536,6 +2536,16 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_client_server_manual_snapshot
     COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 60)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot_same_channel_client
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-same-channel-client
+    LABELS "framework-unit;framework-client-server;framework-monitoring"
+    TIMEOUT 60)
+  zlink_framework_cpp_add_test(
+    NAME test_cpp_framework_client_server_manual_snapshot_other_channel_client
+    COMMAND test_cpp_framework_client_server_manual_snapshot --manual-server-snapshot-other-channel-client
     LABELS "framework-unit;framework-client-server;framework-monitoring"
     TIMEOUT 60)
   zlink_framework_cpp_add_test(

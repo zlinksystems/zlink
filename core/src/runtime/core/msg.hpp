@@ -205,6 +205,8 @@ class msg_t
     bool get_request_reply_metadata (unsigned char *kind_out_,
                                      uint64_t *sequence_out_) const;
     void reset_request_reply_metadata ();
+    void set_stream_udp_message_info (const zlink_stream_udp_message_info_t &info_);
+    zlink_stream_udp_message_info_t stream_udp_message_info () const;
 
     //  After calling this function you can copy the message in POD-style
     //  refs_ times. No need to call copy.
@@ -275,7 +277,8 @@ class msg_t
         auxiliary_none,
         auxiliary_group_short,
         auxiliary_group_long,
-        auxiliary_request_reply
+        auxiliary_request_reply,
+        auxiliary_stream_udp
     };
 
     struct long_group_t
@@ -304,6 +307,11 @@ class msg_t
             unsigned char reserved[6];
             uint64_t sequence;
         } request_reply;
+        struct
+        {
+            unsigned char type;
+            zlink_stream_udp_message_info_t info;
+        } stream_udp;
     };
 
     static_assert (sizeof (message_auxiliary_t) == auxiliary_size,

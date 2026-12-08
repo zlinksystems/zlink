@@ -54,16 +54,6 @@ inline bool is_socket_monitor_error_event (uint64_t event_)
     }
 }
 
-inline bool socket_monitor_event_ready (const zlink_socket_monitor_event_t &event_,
-                                        uint64_t success_event_)
-{
-    if (event_.event != success_event_)
-        return false;
-    if (success_event_ == ZLINK_EVENT_CONNECTION_READY)
-        return true;
-    return event_.value > 0;
-}
-
 inline void *open_configured_socket_monitor (void *socket_, uint64_t events_)
 {
     if (!socket_ || events_ == 0)
@@ -79,17 +69,6 @@ inline void *open_configured_socket_monitor (void *socket_, uint64_t events_)
         return NULL;
     configure_perf_monitor_socket (monitor);
     return monitor;
-}
-
-inline bool wait_for_socket_monitor_event_with_activity (void *monitor_,
-                                                         void *activity_socket_,
-                                                         uint64_t success_event_,
-                                                         int timeout_ms_);
-
-inline bool wait_for_socket_monitor_event (void *monitor_, uint64_t success_event_, int timeout_ms_)
-{
-    return wait_for_socket_monitor_event_with_activity (monitor_, NULL, success_event_,
-                                                        timeout_ms_);
 }
 
 inline bool wait_for_socket_monitor_event_with_activity (void *monitor_,
@@ -142,7 +121,7 @@ inline bool wait_for_socket_monitor_event_with_activity (void *monitor_,
             (void) zlink_poller_destroy (&poller);
             return false;
         }
-        if (socket_monitor_event_ready (event, success_event_)) {
+        if (event.event == success_event_) {
             ready = true;
             break;
         }
@@ -184,16 +163,6 @@ inline void print_result (const std::string &lib_type,
               << std::endl;
 }
 
-inline void print_result (const std::string &lib_type,
-                          const std::string &pattern,
-                          const std::string &transport,
-                          size_t size,
-                          double throughput,
-                          double latency)
-{
-    print_result (lib_type, pattern, transport, size, throughput, latency, latency, latency);
-}
-
 inline void print_failure_diagnostics (const std::string &lib_type,
                                        const std::string &pattern,
                                        const std::string &transport,
@@ -204,14 +173,6 @@ inline void print_failure_diagnostics (const std::string &lib_type,
     if (detail_ && *detail_)
         std::cerr << "," << detail_;
     std::cerr << std::endl;
-}
-
-inline void print_fail_result (const std::string &lib_type,
-                               const std::string &pattern,
-                               const std::string &transport,
-                               size_t size)
-{
-    print_failure_diagnostics (lib_type, pattern, transport, size);
 }
 
 #endif

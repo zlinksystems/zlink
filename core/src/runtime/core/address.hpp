@@ -29,6 +29,7 @@ namespace protocol_name
 {
 static const char inproc[] = "inproc";
 static const char tcp[] = "tcp";
+static const char udp[] = "udp";
 #ifdef ZLINK_HAVE_WS
 static const char ws[] = "ws";
 #endif

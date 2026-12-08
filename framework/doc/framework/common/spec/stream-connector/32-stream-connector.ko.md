@@ -205,6 +205,7 @@ flag가 없다. `$zlink.actor.bound`와 `$zlink.actor.unbound`의 slot도 contro
 | `session-closing` | **비어 있지 않다** — 아래 참조 |
 | `$zlink.actor.bound` | **비어 있지 않다** — 아래 참조 |
 | `$zlink.actor.unbound` | **비어 있지 않다** — 아래 참조 |
+| `$zlink.actor.generation` | **비어 있지 않다** — 아래 참조 |
 
 위 표는 현재 정의된 payload 형식이다. 수신자는 §4.5의 헤더 검사와 §4.7의
 payload 크기 검사를 먼저 적용한다. 검사를 통과한 control 이름이 위 목록에 없더라도
@@ -267,6 +268,22 @@ $zlink.actor.unbound
 
 알 수 없는 version, `actor_slot = 0`, `id_len = 0`, 또는 실제 payload 길이와 어긋나면 decode
 error다.
+
+`$zlink.actor.generation`은 서버가 `$zlink.actor.bound` 바로 뒤, 같은 신뢰 경로에서 그 slot의
+binding 세대를 알리는 control packet이다(§5.6, UDP 비신뢰 packet의 `bind_gen`).
+
+```text
+$zlink.actor.generation
++------------+---------------+------------------------+
+| version u8 | actor_slot u16| binding_generation u16 |
+| = 1        | 1..65535      | 1..65535               |
++------------+---------------+------------------------+
+```
+
+알 수 없는 version, `actor_slot = 0`, `binding_generation = 0`, 표에 없는 slot, 또는 실제 payload 길이와
+어긋나면 decode error다. 세대를 bound payload의 필드로 더하지 않고 control을 따로 둔 이유는
+bound payload v1이 길이가 어긋나면 decode error라서 필드를 더하면 옛 connector가 연결을 끊기
+때문이다. 이 control은 `$zlink.` 확장 control이라 모르는 connector는 무시한다(위 표 아래 규칙).
 
 ### 4.7 payload 크기 한도
 
@@ -399,6 +416,16 @@ application이 payload에 식별자를 넣어 구분하지 않는다.
   유지한다. 이미 열린 slot의 bound, 다른 열린 slot이 이미 쓰는 `actor_id`의 bound, 표에 없는
   slot의 unbound와 표에 없는 `actor_slot`을 실은 packet은 모두 `FrameDecodeFailed`이며 §9에 따라
   연결을 끝낸다.
+- **binding 세대**(UDP 비신뢰 경로용): slot마다 `binding_generation:u16`이 있다. 정하는 곳은 서버
+  Framework의 bind 경로 한 곳이다. 한 session 안에서 slot이 처음 bind되면 1이고, 같은 slot이 unbound 뒤
+  다시 bind될 때마다 1 늘며 65535 다음은 1이다(0은 쓰지 않는다). 세대 0은 "Actor slot이 없는 packet"을 뜻한다.
+  [Session과 Actor binding §4](../server/04-session/02-session-actor-binding.ko.md#4-binding이-잇는-값과-보관하는-정보)이 한 물리 session 안에서 끝난 binding의 slot을 다시 쓰지 않으므로(Actor slot 행), 0.36.0에서 세대는 늘 1이다. 재bind·순환 규칙은 slot 재사용을 허용할 때를 위해 둔다(PM 판정 2026-12-08 13:14).
+  connector는 `$zlink.actor.generation`으로 받은 값만 쓰고 스스로 정하지 않으며, `$zlink.actor.unbound`를 받으면 그 slot의 세대를 지운다.
+  `$zlink.actor.bound`와 `$zlink.actor.generation` 사이에 도착한 그 slot의 비신뢰 packet은 세대를 아직 받지 않은 경우라 버리고 센다. 세대는 크기 비교 없이
+  **지금 값과 같은지만** 본다. 지금 세대와 다른 비신뢰 packet, 세대를 아직 받지 않은 slot의 비신뢰 packet,
+  표에 없는 slot의 비신뢰 packet은 **연결을 끊지 않고 버리고 지표로 센다**(신뢰 경로의 `FrameDecodeFailed`와 다르다).
+  이 판정은 수신 쪽 한 곳(connector는 수신 dispatcher, 서버는 Framework 수신 경로)에서 한다. 세대를 모르는
+  옛 connector는 Actor slot 비신뢰 Send를 쓸 수 없다(`ValidationFailed`).
 - **수신 message는 `actor_id`를 노출한다.** `has actor slot`이 선 frame은 표에서 찾은 `actor_id`를
   싣고, 서지 않은 frame은 비어 있다.
 - **Actor handle**은 bind된 Actor 하나를 나타내는 connector 객체다. handle의 상태는 connector가

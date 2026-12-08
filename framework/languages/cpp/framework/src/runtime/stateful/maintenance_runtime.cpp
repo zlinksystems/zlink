@@ -716,17 +716,6 @@ bool maintenance_runtime_t::abort_target_before_cutover (
     }
 }
 
-namespace
-{
-std::uint32_t boundary_batch_checksum (const std::vector<protocol::relocation_data_t> &records)
-{
-    relocation_boundary_checksum_t checksum;
-    for (const auto &record : records)
-        checksum.add (record);
-    return checksum.value ();
-}
-} // namespace
-
 std::shared_ptr<void> maintenance_runtime_t::begin_pending_relocation_unit () noexcept
 {
     auto tracking = _shutdown_tracking;
@@ -1226,7 +1215,7 @@ maintenance_runtime_t::relocate_cutover (std::shared_ptr<relocation_terminal_sta
       state->context.relocation, state->context.target_attempt_generation,
       state->context.coordinator, protocol::relocation_role_t::source, object};
     cutover.boundary_record_count = state->records->size ();
-    cutover.boundary_checksum_crc32c = boundary_batch_checksum (*state->records);
+    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (*state->records);
     const auto cutover_result = co_await await_result (submit_cutover (state->context, cutover));
     const auto terminal_now = std::chrono::steady_clock::now ();
     state->cutover_terminal_at = terminal_now;
@@ -1464,7 +1453,7 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
       {to_wire_object_kind (root.owner.kind), root.stable_type, root.owner.key,
        root.owner.object_generation, root.owner.authority_owner_generation}};
     cutover.boundary_record_count = records->size ();
-    cutover.boundary_checksum_crc32c = boundary_batch_checksum (*records);
+    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (*records);
     const auto cutover_result = co_await await_result (submit_cutover (state->context, cutover));
     state->cutover_terminal_at = std::chrono::steady_clock::now ();
     if (_metrics)

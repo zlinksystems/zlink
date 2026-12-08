@@ -21,12 +21,14 @@
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
+#include "runtime/stateful/relocation_transfer.hpp"
 
 #include <algorithm>
 #include <exception>
 #include <functional>
 #include <iomanip>
 #include <limits>
+#include <ranges>
 #include <runtime/locations/location_repository.hpp>
 #include <service_wire_constants.hpp>
 #include <service_wire_pilot_codec.hpp>
@@ -643,11 +645,14 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     const auto count = cutover->boundary_record_count;
                     bool matches = count <= batch.size ();
                     if (matches) {
-                        stateful::relocation_boundary_checksum_t accumulator;
-                        for (auto record = batch.end () - static_cast<std::ptrdiff_t> (count);
-                             record != batch.end (); ++record)
-                            accumulator.add (std::get<1> (*record));
-                        matches = accumulator.value () == cutover->boundary_checksum_crc32c;
+                        const auto records = std::ranges::subrange (
+                          batch.end () - static_cast<std::ptrdiff_t> (count), batch.end ());
+                        matches = stateful::compute_relocation_boundary_checksum (
+                                    records,
+                                    [] (const auto &entry) -> const protocol::relocation_data_t & {
+                                        return std::get<1> (entry);
+                                    })
+                                  == cutover->boundary_checksum_crc32c;
                     }
                     if (matches) {
                         found->second.phase = relocation_target_phase_t::cutover_received;

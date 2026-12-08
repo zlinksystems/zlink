@@ -4,12 +4,24 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <chrono>
 #include <map>
+#include <utility>
 #include <vector>
 
 namespace zlink_udp {
+static constexpr size_t MaxPayloadBytes = 65536;
+// Leave room for message, connection and reliable headers in a 1200-byte packet.
+static constexpr size_t InlinePayloadBytes = 900;
+
+inline uint64_t ChannelClockMilliseconds() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
 struct ChannelMetrics {
     uint64_t replaced = 0;
+    uint64_t expired = 0;
     uint64_t invalid_frame = 0;
     uint64_t stale_sequence = 0;
     uint64_t stale_binding = 0;
@@ -25,21 +37,28 @@ struct UnreliableFrame {
 
 class ChannelLayer {
 public:
+    using Clock = std::function<uint64_t()>; // monotonic milliseconds
     using Sender = std::function<void(const std::vector<uint8_t> &)>;
+    static constexpr uint64_t QueueLifetimeMs = 100;
     static constexpr size_t PrefixBytes = 10;
+
+    // Without a clock a queued frame never expires: it lives until it is replaced, sent or cleared
+    // with its connection (the UDP client C ABI).
+    ChannelLayer() : lifetime_ms_(0) {}
+    explicit ChannelLayer(Clock clock, uint64_t lifetime_ms = QueueLifetimeMs)
+        : clock_(std::move(clock)), lifetime_ms_(lifetime_ms) {}
 
     bool QueueUnreliable(uint8_t channel, uint16_t bind_generation,
                          uint16_t header_length, const uint8_t *body,
                          size_t body_size) {
-        if (body_size > 65536u || header_length > body_size || (body_size && !body)) return false;
+        if (body_size > MaxPayloadBytes || header_length > body_size || (body_size && !body)) return false;
         std::vector<uint8_t> copy;
         if (body_size) copy.assign(body, body + body_size);
         auto &sequence = next_sequence_[channel];
-        // yojimbo requires only cxx_std_11 (CMakeLists.txt), so targets may build this header as C++11.
-        auto entry = pending_.find(channel);
-        if (entry == pending_.end()) entry = pending_.emplace(channel, Pending()).first;
-        else ++metrics_.replaced;
-        auto &slot = entry->second;
+        auto &slot = pending_[channel];
+        if (slot.present) ++metrics_.replaced;
+        slot.present = true;
+        slot.queued_at = clock_ ? clock_() : 0;
         slot.sequence = sequence++;
         slot.binding_generation = bind_generation;
         slot.header_length = header_length;
@@ -47,26 +66,53 @@ public:
         return true;
     }
 
-    // Pending frames belong to this connection and are discarded when it closes.
+    // Drops queued frames without sending them. Used when the transport is gone: "latest only,
+    // 100 ms lifetime" means a frame that missed its connection is never replayed on a later one.
     void ClearPending() { pending_.clear(); }
 
     size_t SendPending(const Sender &send, const std::function<bool()> &can_send = {}) {
         size_t sent = 0;
+        std::vector<uint8_t> wire;
         for (auto it = pending_.begin(); it != pending_.end();) {
             auto &slot = it->second;
             if (can_send && !can_send()) break;
-            std::vector<uint8_t> wire(PrefixBytes + slot.body.size());
-            wire[0] = 1;
-            wire[1] = it->first;
-            Put32(wire.data() + 2, slot.sequence);
-            Put16(wire.data() + 6, slot.binding_generation);
-            Put16(wire.data() + 8, slot.header_length);
-            std::copy(slot.body.begin(), slot.body.end(), wire.begin() + PrefixBytes);
+            if (lifetime_ms_ && clock_() - slot.queued_at > lifetime_ms_) {
+                ++metrics_.expired;
+                it = pending_.erase(it);
+                continue;
+            }
+            Encode(it->first, slot, wire);
             send(wire);
             ++sent;
             it = pending_.erase(it);
         }
         return sent;
+    }
+
+    // Commit only the prefix the packet builder serialized.
+    template <typename SendPacket>
+    size_t SendFromPending(SendPacket send_packet) {
+        if (pending_.empty()) return 0;
+        auto first = pending_.lower_bound(next_send_channel_);
+        if (first == pending_.end()) first = pending_.begin();
+
+        auto candidate = first;
+        size_t remaining = pending_.size();
+        const size_t serialized = send_packet([&](std::vector<uint8_t> &wire) {
+            if (remaining == 0) return false;
+            Encode(candidate->first, candidate->second, wire);
+            if (++candidate == pending_.end()) candidate = pending_.begin();
+            --remaining;
+            return true;
+        });
+
+        auto sent = first;
+        for (size_t count = 0; count < serialized; ++count) {
+            next_send_channel_ = static_cast<uint8_t>(sent->first + 1);
+            sent = pending_.erase(sent);
+            if (sent == pending_.end()) sent = pending_.begin();
+        }
+        return serialized;
     }
 
     bool ReceiveUnreliable(const uint8_t *wire, size_t size,
@@ -126,11 +172,22 @@ public:
 
 private:
     struct Pending {
+        bool present = false;
+        uint64_t queued_at = 0;
         uint32_t sequence = 0;
         uint16_t binding_generation = 0;
         uint16_t header_length = 0;
         std::vector<uint8_t> body;
     };
+    static void Encode(uint8_t channel, const Pending &slot, std::vector<uint8_t> &wire) {
+        wire.resize(PrefixBytes + slot.body.size());
+        wire[0] = 1;
+        wire[1] = channel;
+        Put32(wire.data() + 2, slot.sequence);
+        Put16(wire.data() + 6, slot.binding_generation);
+        Put16(wire.data() + 8, slot.header_length);
+        std::copy(slot.body.begin(), slot.body.end(), wire.begin() + PrefixBytes);
+    }
     static void Put16(uint8_t *p, uint16_t v) { p[0] = uint8_t(v >> 8); p[1] = uint8_t(v); }
     static void Put32(uint8_t *p, uint32_t v) {
         p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16); p[2] = uint8_t(v >> 8); p[3] = uint8_t(v);
@@ -139,9 +196,12 @@ private:
     static uint32_t Get32(const uint8_t *p) {
         return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
     }
+    Clock clock_;
+    uint64_t lifetime_ms_;
     std::map<uint8_t, Pending> pending_;
     std::map<uint8_t, uint32_t> next_sequence_;
     std::map<uint8_t, uint32_t> received_sequence_;
     ChannelMetrics metrics_;
+    uint8_t next_send_channel_ = 0;
 };
 }

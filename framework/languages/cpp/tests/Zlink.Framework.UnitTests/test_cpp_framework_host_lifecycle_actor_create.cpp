@@ -127,7 +127,7 @@ bool verify_remote_actor_create_target_owns_completion ()
     auto source_services = source.advanced ().services ().build_provider ();
     auto &routes = source_services.get_required<zlink::framework::route_mesh_runtime_t> ();
     const auto route_ready = wait_until (
-      [&] { return routes.snapshot ("host-remote-actor-create-mesh").ready_peer_count == 1; },
+      [&] { return routes.snapshot ("host-remote-actor-create-mesh")->ready_peer_count == 1; },
       std::chrono::seconds (5));
 
     auto &actors = source_services.get_required<zlink::framework::actor_manager_t> ();
@@ -292,7 +292,7 @@ bool verify_first_request_after_remote_actor_create (int iterations)
             auto &routes = source_services.get_required<zlink::framework::route_mesh_runtime_t> ();
             route_ready = wait_until (
               [&] {
-                  return routes.snapshot ("host-remote-actor-create-mesh").ready_peer_count == 1;
+                  return routes.snapshot ("host-remote-actor-create-mesh")->ready_peer_count == 1;
               },
               std::chrono::seconds (5));
             const auto actor_id = "actor-first-request-" + std::to_string (iteration);

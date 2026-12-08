@@ -133,7 +133,7 @@ class Fixture {
                     const int attempts = ++f.tls_auth;
                     const auto client = f.tls_mode_ == TlsMode::different_client_on_second_auth && attempts == 2
                         ? client_id + 1 : client_id;
-                    const auto decision = f.authenticate(self->token.data(), self->token.size(), client, Path::tls);
+                    const auto decision = f.authenticate(self->token.data(), self->token.size(), client);
                     f.last_tls_auth = decision;
                     self->receipt = decision == AuthDecision::accepted;
                     asio::async_write(transport, asio::buffer(&self->receipt, 1),
@@ -230,7 +230,9 @@ private:
         issued_.erase(issued_.begin(), issued_.upper_bound(now_()));
     }
 
-    AuthDecision authenticate(const uint8_t *bytes, size_t size, uint64_t client, Path path) {
+    // UDP and TLS share one consumption record per server instance (02-udp-transport.md:87,115):
+    // a successful authentication on either path spends the token for both.
+    AuthDecision authenticate(const uint8_t *bytes, size_t size, uint64_t client) {
         TokenHash hash;
         if (size != Token{}.size() || SHA256(bytes, size, hash.data()) == nullptr)
             return AuthDecision::invalid_or_expired;
@@ -241,7 +243,7 @@ private:
             if (record.hash != hash) continue;
             if (record.client != client) return AuthDecision::wrong_client;
             if (record.spent) return AuthDecision::spent;
-            if (path == Path::tls) record.spent = true;
+            record.spent = true;
             ++binds;
             return AuthDecision::accepted;
         }
@@ -320,7 +322,7 @@ private:
                     ++udp_auth;
                     const auto [bytes, size] = zlink_udp::PayloadBytes(message);
                     const uint8_t receipt = udp_mode_ != UdpMode::reject_auth &&
-                        authenticate(bytes, size, server_->GetClientId(slot), Path::udp) == AuthDecision::accepted;
+                        authenticate(bytes, size, server_->GetClientId(slot)) == AuthDecision::accepted;
                     server_->ReleaseMessage(slot, message);
                     if (udp_mode_ == UdpMode::race) {
                         auto timer = std::make_shared<asio::steady_timer>(io_, 120ms);
@@ -384,7 +386,8 @@ void run(const std::string &name) {
         auto result = coordinator.connect(f.target(), [&] { return f.issue(); });
         require(result.winner == Path::udp && result.outcome == Outcome::connected, "normal UDP must win");
         require(!result.tls.started && f.tls_accepts == 0, "normal UDP must not start TLS");
-        require(f.udp_auth == 1 && f.tls_auth == 0 && f.binds == 1 && !result.memory_updated, "normal UDP auth/bind count");
+        require(f.udp_auth == 1 && f.tls_auth == 0 && f.binds == 1 && !result.memory_updated &&
+            f.recorded_tokens() == 1, "normal UDP auth/bind count and token consumed once");
     } else if (name == "local_failure") {
         Fixture f;
         asio::io_context io;
@@ -477,7 +480,7 @@ void run(const std::string &name) {
         require(result.tls.closed && result.auth_started && *result.tls.closed <= *result.auth_started,
             "TLS loser must close before UDP auth");
         require(f.udp_auth == 1 && f.tls_auth == 0 && f.binds == 1 && !result.memory_updated &&
-            f.recorded_tokens() == 0, "race must authenticate and bind once without consuming on TLS");
+            f.recorded_tokens() == 1, "race must authenticate, bind and consume the token once on UDP");
     } else if (name == "token_reuse" || name == "token_auth_failure") {
         const bool reject_first = name == "token_auth_failure";
         Fixture f(UdpMode::blocked, reject_first ? TlsMode::different_client_on_second_auth : TlsMode::normal);
@@ -554,8 +557,8 @@ void run(const std::string &name) {
         Coordinator coordinator(f.client_context);
         auto result = coordinator.connect(f.target(), [&] { return f.issue(); });
         require(result.winner == Path::udp && result.outcome == Outcome::auth_denied &&
-            !result.tls.started && f.udp_auth == 1 && f.tls_accepts == 0 && !result.memory_updated,
-            "UDP application auth denial must terminate without fallback");
+            !result.tls.started && f.udp_auth == 1 && f.tls_accepts == 0 && !result.memory_updated &&
+            f.recorded_tokens() == 0, "UDP application auth denial must terminate without fallback or consumption");
     } else {
         throw std::runtime_error("unknown test scenario");
     }

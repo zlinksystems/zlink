@@ -837,7 +837,7 @@ class worker_t final : public fw::hosted_service_t
                   stop,
                   [&] {
                       const auto snapshot = mesh_runtime.snapshot (mesh);
-                      return std::ranges::any_of (snapshot.peers, [&] (const auto &row) {
+                      return std::ranges::any_of (snapshot->peers, [&] (const auto &row) {
                           return row.node_rid.to_hex () == peer.to_hex ()
                                  && row.state == fw::peer_state_t::ready;
                       });

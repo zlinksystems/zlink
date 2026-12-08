@@ -13,13 +13,6 @@ public final class PerfErrno {
     private PerfErrno() {
     }
 
-    public static boolean isRetryableSend(int errno) {
-        return errno == EAGAIN
-            || errno == EINTR
-            || errno == ETIMEDOUT
-            || errno == EWOULDBLOCK_WIN;
-    }
-
     public static boolean isRetryableRecv(int errno) {
         return errno == EAGAIN
             || errno == EINTR

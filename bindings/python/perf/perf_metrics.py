@@ -14,6 +14,14 @@ from pathlib import Path
 
 
 DEFAULT_READY_TIMEOUT_MS = 1000
+SINGLE_POLICY_DOC = "doc/perf/PERF_SINGLE_TEST_POLICY.md"
+SINGLE_MANUAL_OVERRIDES = "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES"
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (warmup).
+SINGLE_WARMUP_MS = 1000
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2 (single socket timeouts).
+SINGLE_SOCKET_TIMEOUT_MS = 200
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (N_rr, as amended by #6743).
+SINGLE_REQREP_BATCH = {64: 1024, 256: 1024, 1024: 1024, 4096: 466, 16384: 7, 65536: 1}
 HEADER_MAGIC = 0x5A4C4E4B
 HEADER_FORMAT = "<IIBIQq"
 _HEADER_STRUCT = struct.Struct(HEADER_FORMAT)
@@ -38,6 +46,28 @@ def _env_int(name, default):
 
 def env_int(name, default):
     return _env_int(name, default)
+
+
+def _resolve_single_socket_timeout_ms(name):
+    error = f"{name} must be in 1..2147483647 ms"
+    try:
+        timeout_ms = int(os.environ.get(name) or SINGLE_SOCKET_TIMEOUT_MS)
+    except ValueError:
+        raise ValueError(error) from None
+    if not 1 <= timeout_ms <= 2_147_483_647:
+        raise ValueError(error)
+    return timeout_ms
+
+
+def resolve_single_send_timeout_ms():
+    return _resolve_single_socket_timeout_ms("PERF_SINGLE_SNDTIMEO_MS")
+
+
+def resolve_single_recv_timeout_ms(*, pubsub=False):
+    timeout_ms = _resolve_single_socket_timeout_ms("PERF_SINGLE_RCVTIMEO_MS")
+    if pubsub and os.environ.get("PERF_SINGLE_PUBSUB_RCVTIMEO_MS"):
+        return _resolve_single_socket_timeout_ms("PERF_SINGLE_PUBSUB_RCVTIMEO_MS")
+    return timeout_ms
 
 
 def resolve_auto_hwm_profile(zlink_mod, value):
@@ -203,16 +233,10 @@ def _write_header(payload, phase, run_id, seq, msg_size, sent_ts_ns):
     return payload
 
 
-def stamp_single_payload(payload, run_id, seq):
-    """Stamp a single-runner active message without wrapper defaults/kwargs."""
-    return _write_header(
-        payload,
-        1,
-        run_id,
-        seq,
-        len(payload),
-        time.monotonic_ns(),
-    )
+def stamp_single_payload(payload, phase, run_id, seq, msg_size):
+    """Stamp a single-runner message with its already validated header fields."""
+    _HEADER_PACK_INTO(payload, 0, HEADER_MAGIC, run_id, phase, msg_size, seq, time.monotonic_ns())
+    return payload
 
 
 def new_payload(size):
@@ -245,7 +269,7 @@ def interpolated_percentile(values, ratio):
 class LatencySampler:
     """Keep an exact mean and a bounded reservoir for percentiles."""
 
-    __slots__ = ("count", "sum_ns", "samples", "_sample_cap", "_seen", "_rng")
+    __slots__ = ("count", "sum_ns", "samples", "_sample_cap", "_rng")
 
     def __init__(self, sample_cap=None):
         self.count = 0
@@ -257,23 +281,23 @@ class LatencySampler:
             if sample_cap is None
             else int(sample_cap),
         )
-        self._seen = 0
         self._rng = 0xA341316C
 
     def add(self, latency_ns):
-        sample = max(0.0, float(latency_ns))
-        self.count += 1
+        sample = float(latency_ns)
+        if not sample > 0.0:  # Preserve max(0.0, sample) for NaN and signed zero.
+            sample = 0.0
+        count = self.count + 1
+        self.count = count
         self.sum_ns += sample
-        self._seen += 1
-        if self._sample_cap == 0:
-            return
-        if len(self.samples) < self._sample_cap:
+        cap = self._sample_cap
+        if count <= cap:
             self.samples.append(sample)
-            return
-        self._rng = (self._rng * 1664525 + 1013904223) & 0xFFFFFFFF
-        slot = self._rng % self._seen
-        if slot < self._sample_cap:
-            self.samples[slot] = sample
+        elif cap:
+            self._rng = (self._rng * 1664525 + 1013904223) & 0xFFFFFFFF
+            slot = self._rng % count
+            if slot < cap:
+                self.samples[slot] = sample
 
 
 def result_metrics(

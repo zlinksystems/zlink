@@ -386,8 +386,9 @@ Checks the operational status of each of RouteMesh/ClientServer/Fanout. The thre
 the same shape (one `snapshot` query, streaming observation with `observe`).
 
 ```cpp
-zlink::framework::mesh_node_snapshot_t status = route_mesh_runtime.snapshot("play");
-bool can_place_new_objects = status.is_ready && status.placement.is_available;
+std::shared_ptr<const zlink::framework::mesh_node_snapshot_t> status =
+  route_mesh_runtime.snapshot("play");
+bool can_place_new_objects = status->is_ready && status->placement.is_available;
 
 auto observation = route_mesh_runtime.observe(
   "play",
@@ -401,11 +402,13 @@ auto observation = route_mesh_runtime.observe(
 
 | Runtime | Target | Returned snapshot |
 | --- | --- | --- |
-| `route_mesh_runtime_t` | MeshName | `mesh_node_snapshot_t` (includes channels, peers, placement) |
+| `route_mesh_runtime_t` | MeshName | `std::shared_ptr<const mesh_node_snapshot_t>` (includes channels, peers, placement) |
 | `client_server_runtime_t` | ChannelName | `client_server_channel_snapshot_t` (includes servers) |
 | `fanout_runtime_t` | ChannelName | `fanout_channel_snapshot_t` (includes publishers) |
 
-**Completion result.** `snapshot(...)` is a synchronous call that returns a value immediately.
+**Completion result.** `snapshot(...)` is a synchronous call that returns immediately. RouteMesh
+returns the published status as a non-null shared pointer whose values stay unchanged after later
+publications; ClientServer and Fanout return a value.
 `observe(...)` delivers `observed_status_t<TStatus>` to the callback, and the `loss` field
 (`coalesced_count`/`discarded_terminal_count`) tells you whether observations were lost. Ending
 the observation calls `close()` on the returned observation handle (or destroys the

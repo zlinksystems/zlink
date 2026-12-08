@@ -473,7 +473,7 @@ TEST_F (ActorDestroyContract, RemoteDestroyWithoutAdmittedOwnerIsUnavailable)
     ASSERT_TRUE (ready (caller));
     auto caller_services = caller.app.advanced ().services ().build_provider ();
     auto &routes = caller_services.get_required<fw::route_mesh_runtime_t> ();
-    ASSERT_EQ (routes.snapshot (mesh_name).ready_peer_count, 0u);
+    ASSERT_EQ (routes.snapshot (mesh_name)->ready_peer_count, 0u);
 
     release_gate_t release{store->authority_delete_gate.released};
     auto &remote = caller_services.get_required<fw::actor_manager_t> ();

@@ -189,68 +189,6 @@ public static class PerfShared
         return 0;
     }
 
-    private static string SingleAutoHwmRoleName(uint role)
-    {
-        // Mirrors bench_common_runtime.hpp single_auto_hwm_role_name so the
-        // dotnet AUTO_HWM_DETAIL line is byte-identical to the C benchmark.
-        return role switch
-        {
-            1u => "control",
-            2u => "routed",
-            3u => "fanout",
-            4u => "recv_ingress",
-            6u => "peer_queue",
-            7u => "stream",
-            _ => "none",
-        };
-    }
-
-    private static bool SingleAutoHwmStatusVisible(MonitorStatus s)
-    {
-        return s.AutoHwmAppliedSendHighWaterMarkBytes > 0
-            || s.AutoHwmAppliedReceiveHighWaterMarkBytes > 0;
-    }
-
-    // Byte-identical port of bench_common_runtime.hpp
-    // emit_single_socket_hwm_detail. The single report emitter
-    // (run_emit.py) parses this AUTO_HWM_DETAIL line exactly like the C
-    // single canonical emitter parses the C benchmark output, so the
-    // "## Auto-HWM Detail" report block matches the C single report.
-    public static void EmitSingleAutoHwmDetail(ISocketMonitor monitor,
-        string pattern, string transport, string component,
-        string socketType, int msgSize)
-    {
-        if (monitor is null)
-            return;
-        MonitorStatus snapshot;
-        try
-        {
-            snapshot = monitor.Status();
-        }
-        catch
-        {
-            return;
-        }
-        if (snapshot is null || !SingleAutoHwmStatusVisible(snapshot))
-            return;
-
-        WriteStdoutLine(
-            "AUTO_HWM_DETAIL"
-            + $",pattern={pattern}"
-            + $",transport={transport}"
-            + $",component={component}"
-            + $",msg_size={msgSize}"
-            + ",owner=socket"
-            + ",owner_id=0"
-            + $",socket={component}"
-            + $",socket_type={socketType}"
-            + $",role={SingleAutoHwmRoleName(snapshot.AutoHwmRole)}"
-            + $",sndhwm={snapshot.AutoHwmAppliedSendHighWaterMarkBytes}"
-            + $",rcvhwm={snapshot.AutoHwmAppliedReceiveHighWaterMarkBytes}"
-            + $",effective_sndbuf={snapshot.AutoHwmEffectiveSndbuf}"
-            + $",effective_rcvbuf={snapshot.AutoHwmEffectiveRcvbuf}");
-    }
-
     public static void WriteStdoutLine(string line)
     {
         Console.WriteLine(line);
@@ -290,12 +228,13 @@ public static class PerfShared
         uint phase = Unsafe.Add(ref head, 8);
         uint msgSize = Unsafe.ReadUnaligned<uint>(ref Unsafe.Add(ref head, 9));
         ulong seq = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref head, 13));
-        ulong sentTsNs = checked((ulong)Unsafe.ReadUnaligned<long>(
-            ref Unsafe.Add(ref head, 21)));
+        long sentTsNs = Unsafe.ReadUnaligned<long>(ref Unsafe.Add(ref head, 21));
+        if (magic != PerfMetricMagic || sentTsNs < 0)
+            return false;
 
         header = new PerfMetricHeader(magic, runId, phase, msgSize, seq,
-            sentTsNs);
-        return magic == PerfMetricMagic;
+            (ulong)sentTsNs);
+        return true;
     }
 
     public static bool IsWouldBlock(int errno)
