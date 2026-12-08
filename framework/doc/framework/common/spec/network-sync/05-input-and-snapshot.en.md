@@ -101,7 +101,7 @@ On a STREAM UDP connection, packets take the paths below (the UDP contract is ow
 
 - If held input is lost, the server fills the tick with the hold rule in §3. Actions use reliable Send and are not lost.
 - Send queuing for periodic snapshots is the same as §4. Because the channel is unreliable, snapshots can reach the client reordered or duplicated. The client drops a snapshot whose tick is older than or equal to the latest tick it has received in the current epoch.
-- If the UDP layer rejects a periodic snapshot for size (header plus payload over 890 bytes), the server sends the same snapshot with reliable Send and adds 1 to `zlink.network_sync.snapshots.oversize_reliable`.
+- If the UDP layer rejects an unreliable packet for size (header plus payload over the Core limit, currently 890 bytes), the sender sends the same packet with reliable Send. The same rule applies to held input (client) and periodic snapshots (server). The decision uses only the size rejection result returned by Core and does not compare against a copied limit. The server then adds 1 to `zlink.network_sync.snapshots.oversize_reliable`.
 - On a connection that downgrades the unreliable modifier to plain Send (TCP, TLS, WebSocket, remote relay), every packet goes through plain Send.
 
 ## 5. Limits for input and snapshot
