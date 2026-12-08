@@ -163,6 +163,70 @@ int bound_actors_are_current_ordered_snapshot ()
     return 0;
 }
 
+// The client must learn the slot and generation before a binding is usable. A failed write of
+// either control ends the binding through the unbind path, so no half-announced binding stays.
+int failed_binding_notification_ends_the_binding ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+
+    for (const char *failing : {"$zlink.actor.bound", "$zlink.actor.generation"}) {
+        auto state = std::make_shared<actor_gateway_state_t> ();
+        actor_gateway_runtime_t gateway (state);
+        auto manager = gateway.manager ();
+        zlink_builder_t builder = zlink::framework::test::runtime_failure_builder ();
+        builder.stream ("notification-failure").bind ("tcp://127.0.0.1:0");
+        auto runtime = stream_runtime_t::from (builder);
+        auto stream = runtime.open_session ("notification-failure");
+        auto writer_stream = stream;
+        std::atomic_int unbound_controls{0};
+        runtime.attach_transport_writer (
+          writer_stream, [&] (const stream_header_t &header, const zlink::message_t &) {
+              if (header.packet_name () == failing)
+                  return task_t<void> (result_t<void>::failure (
+                    framework_error_kind_t::unavailable, "notification write failed"));
+              if (header.packet_name () == "$zlink.actor.unbound")
+                  ++unbound_controls;
+              return task_t<void> (result_t<void>::success ());
+          });
+        session_actor_manager_access_t::attach (manager, std::move (stream));
+        session_actor_manager_access_t::bind_native (manager, [] (actor_ref_t, std::uint64_t) {
+            return task_t<void> (result_t<void>::success ());
+        });
+        const auto actor = test_actor_ref ("actor-node", "player", "notification-failure-actor", 1);
+        (void) manager.bind (actor).async ().result ();
+        const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (3);
+        while (std::chrono::steady_clock::now () < deadline
+               && (gateway.actor_bound ("notification-failure-actor")
+                   || unbound_controls.load () == 0)) {
+            std::this_thread::sleep_for (std::chrono::milliseconds (1));
+        }
+        if (gateway.actor_bound ("notification-failure-actor") || unbound_controls.load () != 1) {
+            std::cerr << "failed " << failing << " write must unbind the actor and send unbound\n";
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int actor_generation_control_requires_slot_and_generation ()
+{
+    using namespace zlink::framework;
+    using zlink::framework::detail::stream_runtime_t;
+    for (const auto &[slot, generation] : {std::pair<std::uint16_t, std::uint16_t>{0, 1}, {1, 0}}) {
+        bool rejected = false;
+        try {
+            (void) stream_runtime_t::encode_actor_generation_payload (slot, generation);
+        }
+        catch (const framework_exception_t &) {
+            rejected = true;
+        }
+        if (!rejected)
+            return 1;
+    }
+    return stream_runtime_t::encode_actor_generation_payload (1, 1).size () == 5 ? 0 : 2;
+}
+
 int bind_or_get_reuses_same_physical_session_generation ()
 {
     using namespace zlink::framework;

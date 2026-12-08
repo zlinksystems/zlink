@@ -16,6 +16,7 @@
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/streams/connect_token_verification.hpp"
+#include "runtime/transport/endpoint_notation.hpp"
 #include "runtime/streams/session_serial_executor.hpp"
 #include "runtime/streams/admission_queue_messages.hpp"
 
@@ -186,7 +187,7 @@ class stream_write_call_state_t
     void unreliable (std::uint8_t channel)
     {
         if (_header)
-            _header->unreliable = stream_unreliable_t{channel};
+            _header->unreliable = stream_unreliable_t{channel, no_actor_binding_generation};
     }
 
 
@@ -504,29 +505,6 @@ message_flow_event_t stream_packet_flow_event (message_flow_outcome_t outcome,
 
 // One owner retains the callback arguments until its coroutine settles. Keeping
 // metadata in place also avoids allocating map sentinels when MSVC moves a map.
-result_t<zlink::message_t> decompress_stream_payload (
-  const zlink::message_t &payload,
-  const std::shared_ptr<const stream_compression_codec_t> &codec)
-{
-    constexpr std::size_t max_payload_size = 64 * 1024;
-    if (!codec)
-        return result_t<zlink::message_t>::failure (framework_error_kind_t::protocol_error,
-                                                    "STREAM compression codec is not configured");
-    try {
-        auto decoded = codec->decompress (payload, max_payload_size);
-        if (decoded.size () > max_payload_size) {
-            return result_t<zlink::message_t>::failure (
-              framework_error_kind_t::protocol_error,
-              "STREAM decompressed payload exceeds configured receive limit");
-        }
-        return result_t<zlink::message_t>::success (std::move (decoded));
-    }
-    catch (const std::exception &error) {
-        return result_t<zlink::message_t>::failure (framework_error_kind_t::protocol_error,
-                                                    error.what ());
-    }
-}
-
 struct packet_dispatch_state_t
 {
     explicit packet_dispatch_state_t (const stream_header_t &value) : header (value) {}
@@ -1149,13 +1127,13 @@ stream_builder_t &stream_builder_t::bind (std::string endpoint)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM bind endpoint must not be empty");
     }
-    _state->snapshot.bind_endpoint = std::move (endpoint);
+    _state->snapshot.bind_endpoint = runtime::transport::normalize_endpoint (endpoint);
     return *this;
 }
 
 stream_builder_t &stream_builder_t::set_fallback_endpoint (std::string endpoint)
 {
-    _state->snapshot.fallback_endpoint = std::move (endpoint);
+    _state->snapshot.fallback_endpoint = runtime::transport::normalize_endpoint (endpoint);
     return *this;
 }
 
@@ -1174,9 +1152,9 @@ stream_builder_t &stream_builder_t::set_bind_host (std::string host)
     const auto separator = endpoint.rfind (':');
     const auto port =
       separator == std::string::npos ? std::string ("0") : endpoint.substr (separator + 1);
-    const auto scheme = endpoint.rfind ("ws://", 0) == 0    ? std::string ("ws://")
-                        : endpoint.rfind ("tls://", 0) == 0 ? std::string ("tls://")
-                                                            : std::string ("tcp://");
+    const auto scheme_end = endpoint.find ("://");
+    const auto scheme =
+      scheme_end == std::string::npos ? std::string ("tcp://") : endpoint.substr (0, scheme_end + 3);
     return bind (scheme + std::move (host) + ":" + port);
 }
 
@@ -1302,6 +1280,29 @@ bool has_flag (stream_header_flags_t flags, stream_header_flags_t flag)
     return (static_cast<std::uint8_t> (flags) & static_cast<std::uint8_t> (flag)) != 0;
 }
 
+constexpr std::size_t max_stream_decompressed_payload_size = 64 * 1024;
+
+result_t<zlink::message_t> decompress_stream_payload (
+  const zlink::message_t &payload,
+  const std::shared_ptr<const stream_compression_codec_t> &codec)
+{
+    if (!codec)
+        return result_t<zlink::message_t>::failure (framework_error_kind_t::protocol_error,
+                                                    "STREAM compression codec is not configured");
+    try {
+        auto decoded = codec->decompress (payload, max_stream_decompressed_payload_size);
+        if (decoded.size () > max_stream_decompressed_payload_size) {
+            return result_t<zlink::message_t>::failure (
+              framework_error_kind_t::protocol_error,
+              "STREAM decompressed payload exceeds configured receive limit");
+        }
+        return result_t<zlink::message_t>::success (std::move (decoded));
+    }
+    catch (const std::exception &error) {
+        return result_t<zlink::message_t>::failure (framework_error_kind_t::protocol_error,
+                                                    error.what ());
+    }
+}
 
 bool known_kind (stream_message_kind_t kind)
 {
@@ -1685,7 +1686,7 @@ stream_runtime_t::encode_frame (const stream_header_t &header,
     auto header_bytes = std::move (encoded_header.value ());
     const auto header_size = header_bytes.size ();
     std::vector<std::uint8_t> frame;
-    frame.reserve (6 + header_size + payload_size);
+    frame.reserve (frame_prefix_size + header_size + payload_size);
     frame.push_back (static_cast<std::uint8_t> ((header_size >> 8) & 0xff));
     frame.push_back (static_cast<std::uint8_t> (header_size & 0xff));
     frame.push_back (static_cast<std::uint8_t> ((payload_size >> 24) & 0xff));
@@ -1695,6 +1696,11 @@ stream_runtime_t::encode_frame (const stream_header_t &header,
     frame.insert (frame.end (), header_bytes.begin (), header_bytes.end ());
     frame.insert (frame.end (), payload_bytes.begin (), payload_bytes.end ());
     return result_t<std::vector<std::uint8_t>>::success (std::move (frame));
+}
+
+std::uint16_t stream_runtime_t::frame_header_length (std::span<const std::uint8_t> frame) noexcept
+{
+    return static_cast<std::uint16_t> ((static_cast<std::uint16_t> (frame[0]) << 8) | frame[1]);
 }
 
 std::pair<stream_header_t, zlink::message_t>
@@ -1710,25 +1716,26 @@ stream_runtime_t::decode_frame (const std::vector<zlink::message_t> &parts, bool
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame must contain one part");
     const auto bytes = parts.front ().to_bytes ();
-    if (bytes.size () < 6)
+    if (bytes.size () < frame_prefix_size)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame prefix is incomplete");
-    const auto header_size =
-      (static_cast<std::size_t> (bytes[0]) << 8) | static_cast<std::size_t> (bytes[1]);
+    const std::size_t header_size = frame_header_length (bytes);
     const auto payload_size =
       (static_cast<std::size_t> (bytes[2]) << 24) | (static_cast<std::size_t> (bytes[3]) << 16)
       | (static_cast<std::size_t> (bytes[4]) << 8) | static_cast<std::size_t> (bytes[5]);
-    if (header_size > bytes.size () - 6 || payload_size != bytes.size () - 6 - header_size)
+    if (header_size > bytes.size () - frame_prefix_size
+        || payload_size != bytes.size () - frame_prefix_size - header_size)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame size does not match its prefix");
-    std::vector<std::uint8_t> header_bytes (bytes.begin () + 6, bytes.begin () + 6 + header_size);
+    const auto header_begin = bytes.begin () + frame_prefix_size;
+    std::vector<std::uint8_t> header_bytes (header_begin, header_begin + header_size);
     const auto header = decode_header (header_bytes, capture_flow);
     if (!header)
         throw framework_exception_t (header.error_kind (), header.error ()
                                                              ? header.error ()->what ()
                                                              : "STREAM header decode failed");
     return {header.value (), zlink::message_t::from (std::vector<std::uint8_t> (
-                               bytes.begin () + 6 + header_size, bytes.end ()))};
+                               header_begin + header_size, bytes.end ()))};
 }
 
 stream_header_t stream_runtime_t::make_terminal_header (stream_message_kind_t kind,
@@ -1956,6 +1963,10 @@ std::vector<std::uint8_t> stream_runtime_t::encode_actor_unbound_payload (std::u
 std::vector<std::uint8_t> stream_runtime_t::encode_actor_generation_payload (
   std::uint16_t actor_slot, std::uint16_t generation)
 {
+    if (generation == 0) {
+        throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                     "STREAM Actor binding generation must not be zero");
+    }
     auto bytes = encode_actor_unbound_payload (actor_slot);
     append_u16 (bytes, generation);
     return bytes;

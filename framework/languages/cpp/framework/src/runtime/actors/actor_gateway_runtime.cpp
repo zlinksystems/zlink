@@ -214,6 +214,42 @@ void observe_bound_session_write (
       });
 }
 
+std::string failure_text (const result_t<void> &terminal)
+{
+    return terminal.error () ? terminal.error ()->what () : "unknown failure";
+}
+
+//  The client must learn the Actor slot (`$zlink.actor.bound`) and its generation
+//  (`$zlink.actor.generation`) before the binding is usable. When either write fails the binding
+//  ends through the one unbind path; the trace carries the notification failure, and a failed
+//  cleanup write adds its own text to a second event so neither is lost.
+void observe_binding_notification (const std::shared_ptr<detail::actor_gateway_state_t> &state,
+                                   std::string actor_id,
+                                   std::string session_id,
+                                   std::uint64_t binding_token,
+                                   task_t<void> task)
+{
+    auto running = std::make_shared<task_t<void>> (std::move (task));
+    detail::observe_task_terminal (
+      *running, [running, state, actor_id = std::move (actor_id), session_id = std::move (session_id),
+                 binding_token] (const result_t<void> &terminal) {
+          if (terminal)
+              return;
+          const auto notification = "binding_notification_failed=" + failure_text (terminal);
+          trace_detached_bound_session_send_failure (state, actor_id, notification,
+                                                     message_flow_reason_t::target_closed, nullptr,
+                                                     nullptr);
+          detail::actor_gateway_runtime_t (state).unbind_session_stream (
+            actor_id, session_id, binding_token,
+            [state, actor_id, notification] (const result_t<void> &cleanup) {
+                if (!cleanup)
+                    trace_detached_bound_session_send_failure (
+                      state, actor_id, notification + " cleanup_failed=" + failure_text (cleanup),
+                      message_flow_reason_t::target_closed, nullptr, nullptr);
+            });
+      });
+}
+
 bool drain_bound_session_sends (
   const std::shared_ptr<detail::actor_gateway_state_t> &state,
   const detail::actor_gateway_state_t::bound_session_send_queue_key_t &queue_key)
@@ -1090,8 +1126,9 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                      co_return co_await remote_sender (actor_ref, expected_binding_generation,
                                                        header, payload);
                  }
-                 catch (const framework_exception_t &error) {
-                     co_return detail::result_access_t::failure<void> (error);
+                 catch (const framework_exception_t &) {
+                     // Keep the thrown object: a Core submit failure rides on it as the nested cause.
+                     co_return detail::result_access_t::failure<void> (std::current_exception ());
                  }
                  catch (const std::exception &error) {
                      co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
@@ -2249,9 +2286,11 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         else
             state->sync (publish_stream);
         if (publication->submitted)
-            observe_bound_session_write (state, actor_id, std::move (*publication->submitted));
+            observe_binding_notification (state, actor_id, session_id, token,
+                                          std::move (*publication->submitted));
         if (publication->generation_submitted)
-            observe_bound_session_write (state, actor_id, std::move (*publication->generation_submitted));
+            observe_binding_notification (state, actor_id, session_id, token,
+                                          std::move (*publication->generation_submitted));
         const auto registrar = state->sync ([&] { return state->bound_session_registrar; });
         if (registrar)
             registrar (actor_ref).value ();
@@ -3169,7 +3208,8 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
           if (actor_slot != 0)
               header.with_actor_slot (actor_slot);
           if (channel) {
-              const std::uint16_t generation = actor_slot != 0 ? actor_binding_generation : 0;
+              const std::uint16_t generation =
+                actor_slot != 0 ? actor_binding_generation : detail::no_actor_binding_generation;
               header.unreliable = stream_unreliable_t{*channel, generation};
           }
           return stream.write_packet_with_header (std::move (header), payload).async ();
@@ -3646,9 +3686,11 @@ bool actor_gateway_runtime_t::prepare_session_relocation_target_route (
     });
 }
 
-void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,
-                                                     std::string session_id,
-                                                     std::uint64_t binding_token)
+void actor_gateway_runtime_t::unbind_session_stream (
+  std::string actor_id,
+  std::string session_id,
+  std::uint64_t binding_token,
+  std::function<void (const result_t<void> &)> cleanup_observer)
 {
     std::optional<stream_t> stream;
     std::uint16_t actor_slot = 0;
@@ -3685,8 +3727,16 @@ void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,
                                  .async ());
         }
     });
-    if (submitted)
+    if (!submitted)
+        return;
+    if (!cleanup_observer) {
         observe_bound_session_write (_state, actor_id, std::move (*submitted));
+        return;
+    }
+    auto running = std::make_shared<task_t<void>> (std::move (*submitted));
+    detail::observe_task_terminal (
+      *running, [running, cleanup_observer = std::move (cleanup_observer)] (
+                  const result_t<void> &terminal) { cleanup_observer (terminal); });
 }
 
 void restore_session_stream_on_lane (const std::shared_ptr<actor_gateway_state_t> &state,

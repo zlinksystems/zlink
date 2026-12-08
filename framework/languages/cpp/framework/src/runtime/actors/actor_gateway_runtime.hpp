@@ -498,9 +498,12 @@ class actor_gateway_runtime_t
     bool prepare_session_relocation_target_route (
       const runtime::protocol::session_relocation_route_t &route,
       std::uint64_t target_owner_lease_generation);
+    /* `cleanup_observer`, when given, receives the terminal of the `$zlink.actor.unbound` write
+     * in place of the default trace. */
     void unbind_session_stream (std::string actor_id,
                                 std::string session_id = {},
-                                std::uint64_t binding_token = 0);
+                                std::uint64_t binding_token = 0,
+                                std::function<void (const result_t<void> &)> cleanup_observer = {});
     void restore_session_stream (std::string actor_id,
                                  const std::string &session_id,
                                  std::uint64_t binding_token,

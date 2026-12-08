@@ -100,6 +100,7 @@ class stream_receive_scheduler_t final
 
 bool stream_uses_udp (std::string_view endpoint);
 bool stream_uses_websocket (std::string_view endpoint);
+bool stream_uses_wss (std::string_view endpoint);
 bool stream_uses_tls (std::string_view endpoint);
 std::optional<std::string> socket_endpoint_text (const tcp::endpoint &endpoint);
 bool stream_trace_enabled ();

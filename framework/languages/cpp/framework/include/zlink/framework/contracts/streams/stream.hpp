@@ -169,10 +169,14 @@ class stream_metadata_t
     std::map<std::string, std::string> _values;
 };
 
+/* The Actor binding issues every generation (always from 1). Zero is written only by a send
+ * that carries no Actor slot, because such a send has no binding to match. */
+inline constexpr std::uint16_t no_actor_binding_generation = 0;
+
 struct stream_unreliable_t
 {
     std::uint8_t channel;
-    std::uint16_t binding_generation = 0;
+    std::uint16_t binding_generation;
 };
 
 class stream_header_t

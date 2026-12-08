@@ -311,6 +311,9 @@ void configuration ()
     reject_udp (options (), "udp://127.0.0.1:0", "tcp://127.0.0.1:0",
                 "TLS or WSS");
     reject_udp (options (), "udp://127.0.0.1:0", {}, "TLS or WSS");
+    // Schemes are case-insensitive, so the same rules apply to the uppercase forms.
+    reject_udp (options (), "UDP://127.0.0.1:0", "TCP://127.0.0.1:0", "TLS or WSS");
+    reject_udp (options (), "TCP://127.0.0.1:0", "TLS://127.0.0.1:0", "requires a UDP bind");
     reject_udp (options (), "tcp://127.0.0.1:0", "tls://127.0.0.1:0",
                 "requires a UDP bind");
     auto invalid = options ();

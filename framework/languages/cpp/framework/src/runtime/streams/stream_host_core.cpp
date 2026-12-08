@@ -106,6 +106,27 @@ void stream_host_service_t::listener_t::run_core_liveness (
     schedule_core_liveness (current);
 }
 
+/* The one place a Core submit failure becomes a Framework failure. Called from the handler of the
+ * failed submit, so the Core result stays attached as the cause (std::rethrow_if_nested yields the
+ * zlink::submit_error_t with its result and errno). UDP adds two boundary conditions: a session
+ * that is not connected and a body over the datagram limit (Core INVALID_ARGUMENT with EMSGSIZE). */
+[[noreturn]] static void
+throw_core_submit_failure (const zlink::submit_error_t &error, bool udp, bool admitted)
+{
+    if (udp && error.result () == zlink::submit_result_t::not_connected) {
+        std::throw_with_nested (detail_make_boundary_exception (
+          detail::boundary_error_t::disconnected, "STREAM session is disconnected"));
+    }
+    if (udp && error.result () == zlink::submit_result_t::invalid_argument
+        && error.internal_errno () == EMSGSIZE) {
+        std::throw_with_nested (detail_make_boundary_exception (
+          detail::boundary_error_t::message_size, "STREAM unreliable body exceeds the UDP limit"));
+    }
+    throw runtime::messaging::map_submit_result_exception (
+      admitted ? runtime::messaging::map_submit_completion_result (error.result ()) : error.result (),
+      error.what ());
+}
+
 /* Coroutine invariant (session-reconnect-and-coroutine-lifetime doc):
  * parameters are taken by value. Callers pass stack locals and
  * temporaries (send_core_error_frame's error_header/payload) that die
@@ -145,12 +166,11 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
                                              "Core STREAM socket is stopped");
             }
             if (udp) {
-                constexpr std::size_t prefix_size = 6;
-                const auto header_length = static_cast<std::uint16_t> (
-                  (static_cast<std::uint16_t> (encoded_frame[0]) << 8) | encoded_frame[1]);
+                using codec = detail::stream_runtime_t;
                 if (_core_socket->send_unreliable (
                       rid, header.unreliable->channel, header.unreliable->binding_generation,
-                      header_length, std::span<const std::uint8_t> (encoded_frame).subspan (prefix_size)))
+                      codec::frame_header_length (encoded_frame),
+                      std::span<const std::uint8_t> (encoded_frame).subspan (codec::frame_prefix_size)))
                     co_return;
             }
             auto frame = zlink::message_t::from (std::move (encoded_frame));
@@ -173,19 +193,7 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
         }
     }
     catch (const zlink::submit_error_t &error) {
-        if (udp && error.result () == zlink::submit_result_t::not_connected) {
-            throw detail_make_boundary_exception (detail::boundary_error_t::disconnected,
-                                                  "STREAM session is disconnected");
-        }
-        if (udp && error.result () == zlink::submit_result_t::invalid_argument
-            && error.internal_errno () == EMSGSIZE) {
-            throw detail_make_boundary_exception (
-              detail::boundary_error_t::message_size, "STREAM unreliable body exceeds the UDP limit");
-        }
-        throw runtime::messaging::map_submit_result_exception (
-          pending ? runtime::messaging::map_submit_completion_result (error.result ())
-                  : error.result (),
-          error.what ());
+        throw_core_submit_failure (error, udp, pending.has_value ());
     }
     trace_stream_host ("core-write", _stream, header,
                        "rid=" + rid.to_hex () + " bytes=" + std::to_string (frame_bytes)
@@ -991,7 +999,10 @@ bool stream_host_service_t::listener_t::process_core_packet (
         return false;
     }
     if (udp) {
-        if (decoded.value ().kind () != stream_message_kind_t::send) {
+        // An unreliable packet is untrusted: only a plain Send may reach a handler, never a packet
+        // the host consumes itself (authentication, admission queue).
+        if (decoded.value ().kind () != stream_message_kind_t::send
+            || _ingress.reserved_packet_name (decoded.value ().packet_name ())) {
             record_unreliable_drop ("invalid_kind");
             return false;
         }

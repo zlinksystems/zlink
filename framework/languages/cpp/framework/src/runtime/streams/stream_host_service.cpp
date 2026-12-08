@@ -28,14 +28,21 @@ bool stream_uses_udp (std::string_view endpoint)
     return endpoint.starts_with ("udp://");
 }
 
+// Endpoints reach these predicates already normalized by the stream builder, so the scheme is
+// lowercase and one comparison per scheme is enough.
+bool stream_uses_wss (std::string_view endpoint)
+{
+    return endpoint.starts_with ("wss://");
+}
+
 bool stream_uses_websocket (std::string_view endpoint)
 {
-    return endpoint.starts_with ("ws://") || endpoint.starts_with ("wss://");
+    return endpoint.starts_with ("ws://") || stream_uses_wss (endpoint);
 }
 
 bool stream_uses_tls (std::string_view endpoint)
 {
-    return endpoint.starts_with ("tls://") || endpoint.starts_with ("wss://");
+    return endpoint.starts_with ("tls://") || stream_uses_wss (endpoint);
 }
 
 std::optional<std::string> socket_endpoint_text (const tcp::endpoint &endpoint)
@@ -108,6 +115,7 @@ namespace zlink::framework::runtime
 using stream_host_detail::socket_endpoint_text;
 using stream_host_detail::stream_uses_tls;
 using stream_host_detail::stream_uses_udp;
+using stream_host_detail::stream_uses_wss;
 using stream_host_detail::stream_uses_websocket;
 
 namespace
@@ -151,7 +159,7 @@ parsed_tcp_endpoint_t parse_host_port (const std::string &endpoint, std::string_
 
 parsed_tcp_endpoint_t parse_websocket_endpoint (const std::string &endpoint)
 {
-    const std::string_view prefix = endpoint.starts_with ("wss://") ? "wss://" : "ws://";
+    const std::string_view prefix = stream_uses_wss (endpoint) ? "wss://" : "ws://";
     if (!endpoint.starts_with (prefix)) {
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM WebSocket host requires ws://host:port endpoint");
@@ -261,7 +269,7 @@ stream_host_service_t::listener_t::listener_t (
     _endpoint (fallback ? _stream.fallback_endpoint : _stream.bind_endpoint),
     _connect_token_verification (std::move (connect_token_verification)),
     _metric_transport (stream_uses_udp (_endpoint)             ? "udp"
-                       : _endpoint.starts_with ("wss://") ? "wss"
+                       : stream_uses_wss (_endpoint)           ? "wss"
                        : stream_uses_websocket (_endpoint)     ? "ws"
                        : stream_uses_tls (_endpoint)           ? "tls"
                                                              : "tcp"),

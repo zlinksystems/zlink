@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -149,6 +150,10 @@ class stream_runtime_t
     decode_frame (const std::vector<zlink::message_t> &parts, bool capture_flow);
     static result_t<void> validate_frame_representation (std::size_t header_size,
                                                          std::uint64_t payload_size);
+    /* The frame prefix is u16 header length and u32 payload length in network order. Only the
+     * codec reads or writes it; a caller that needs the split asks for the header length. */
+    static constexpr std::size_t frame_prefix_size = 6;
+    static std::uint16_t frame_header_length (std::span<const std::uint8_t> frame) noexcept;
     result_t<std::vector<std::uint8_t>> encode_frame (const stream_header_t &header,
                                                       const zlink::message_t &payload) const;
     static std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>

@@ -13,10 +13,13 @@
 #include <boost/asio/ip/udp.hpp>
 
 #include <array>
+#include <cctype>
+#include <cerrno>
 #include <atomic>
 #include <chrono>
 #include <ctime>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <thread>
 
@@ -31,6 +34,8 @@ using boost::asio::ip::udp;
 constexpr std::uint64_t protocol_id = 0x6533;
 constexpr std::uint64_t client_id = 99;
 constexpr char auth_packet[] = "Authenticate";
+
+bool core_cause_is_emsgsize (const framework_exception_t &error);
 using token_t = std::array<std::uint8_t, ZLINK_UDP_CONNECT_TOKEN_BYTES>;
 
 void require (bool condition, const char *description)
@@ -122,7 +127,7 @@ class session_t final : public packet_stream_session_t
                 const auto result = std::move (submission).result ();
                 const bool valid =
                   !result && result.error_kind () == framework_error_kind_t::invalid_operation
-                  && error.code () == std::errc::message_size;
+                  && error.code () == std::errc::message_size && core_cause_is_emsgsize (error);
                 (bound ? bound_session_size_error : session_size_error) = valid;
                 if (!valid)
                     std::cerr << context.packet_name
@@ -185,10 +190,13 @@ stream_message_kind_t udp_request (zlink_udp_client &client, const stream_runtim
       [&] (const zlink_udp_event &event) {
           if (event.type != ZLINK_UDP_MESSAGE)
               return false;
-          require (event.len >= 6, "received STREAM prefix");
-          const auto header_size = static_cast<std::size_t> ((event.data[0] << 8) | event.data[1]);
-          require (header_size <= event.len - 6, "received complete STREAM header");
-          const auto header = runtime.decode_header ({event.data + 6, event.data + 6 + header_size});
+          constexpr auto prefix = stream_runtime_t::frame_prefix_size;
+          require (event.len >= prefix, "received STREAM prefix");
+          const auto header_size = static_cast<std::size_t> (
+            stream_runtime_t::frame_header_length ({event.data, event.len}));
+          require (header_size <= event.len - prefix, "received complete STREAM header");
+          const auto header =
+            runtime.decode_header ({event.data + prefix, event.data + prefix + header_size});
           require (static_cast<bool> (header), "decode STREAM reply");
           if (header.value ().request_seq () != seq)
               return false;
@@ -197,6 +205,31 @@ stream_message_kind_t udp_request (zlink_udp_client &client, const stream_runtim
       },
       "receive UDP request terminal");
     return kind;
+}
+
+// Endpoint schemes are case-insensitive; the host must treat "UDP://" and "WSS://" like the
+// lowercase forms.
+std::string upper_scheme (std::string endpoint)
+{
+    const auto end = endpoint.find ("://");
+    for (std::size_t index = 0; index < end; ++index)
+        endpoint[index] = static_cast<char> (std::toupper (static_cast<unsigned char> (endpoint[index])));
+    return endpoint;
+}
+
+// The Core submit result stays attached as the cause of an oversize failure.
+bool core_cause_is_emsgsize (const framework_exception_t &error)
+{
+    try {
+        std::rethrow_if_nested (error);
+    }
+    catch (const zlink::submit_error_t &cause) {
+        return cause.result () == zlink::submit_result_t::invalid_argument
+               && cause.internal_errno () == EMSGSIZE;
+    }
+    catch (...) {
+    }
+    return false;
 }
 
 auto reliable_request (connector::connector_t &client, const char *name, const std::string &json)
@@ -214,9 +247,10 @@ void verify_udp_drops (zlink_udp_client &client, const stream_runtime_t &runtime
     const auto submit = [&] (const stream_header_t &header, std::uint8_t channel,
                              std::uint16_t generation) {
         const auto frame = runtime.encode_frame (header, zlink::message_t::from ("{}")).value ();
-        const auto header_size = static_cast<std::uint16_t> ((frame[0] << 8) | frame[1]);
-        require (zlink_udp_client_send_unreliable (&client, channel, generation, header_size,
-                                                   frame.data () + 6, frame.size () - 6)
+        constexpr auto prefix = stream_runtime_t::frame_prefix_size;
+        require (zlink_udp_client_send_unreliable (&client, channel, generation,
+                                                   stream_runtime_t::frame_header_length (frame),
+                                                   frame.data () + prefix, frame.size () - prefix)
                    == ZLINK_UDP_SUBMIT_OK,
                  "submit UDP drop probe");
     };
@@ -226,11 +260,14 @@ void verify_udp_drops (zlink_udp_client &client, const stream_runtime_t &runtime
                            stream_header_flags_t::none, std::nullopt, "StaleBinding");
     stale.with_actor_slot (1);
     submit (stale, 5, 2);
+    // The host consumes these names itself, so an untrusted unreliable Send must not reach them.
+    submit (stream_header_t (stream_message_kind_t::send, stream_codec_t::json,
+                             stream_header_flags_t::none, std::nullopt, auth_packet), 6, 0);
 
     const auto deadline = std::chrono::steady_clock::now () + 3s;
     while (std::chrono::steady_clock::now () < deadline) {
         require (zlink_udp_client_update_now (&client) == 0, "drive UDP drop probes");
-        std::set<std::string> reasons;
+        std::map<std::string, double> reasons;
         const auto data = metrics.collect ();
         for (const auto &metric : data) {
             if (metric.instrument_descriptor.name_ != "zlink.stream.unreliable.dropped")
@@ -239,16 +276,18 @@ void verify_udp_drops (zlink_udp_client &client, const stream_runtime_t &runtime
             for (const auto &point : metric.point_data_attr_) {
                 const auto &sum = opentelemetry::nostd::get<metric_test::sdk::SumPointData> (
                   point.point_data);
-                require (opentelemetry::nostd::get<double> (sum.value_) == 1,
-                         "each UDP drop must be counted once");
-                reasons.insert (opentelemetry::nostd::get<std::string> (point.attributes.at ("reason")));
+                reasons[opentelemetry::nostd::get<std::string> (point.attributes.at ("reason"))] =
+                  opentelemetry::nostd::get<double> (sum.value_);
             }
         }
-        if (reasons == std::set<std::string>{"invalid_kind", "stale_binding"})
+        require (reasons["invalid_kind"] <= 2 && reasons["stale_binding"] <= 1,
+                 "each UDP drop must be counted once");
+        if (reasons == std::map<std::string, double>{{"invalid_kind", 2}, {"stale_binding", 1}})
             return;
         std::this_thread::sleep_for (1ms);
     }
-    throw std::runtime_error ("UDP drop counter must emit invalid_kind and stale_binding");
+    throw std::runtime_error ("UDP drop counter must count a request and a reserved-name Send as "
+                              "invalid_kind and a stale Actor slot as stale_binding");
 }
 } // namespace
 
@@ -275,8 +314,8 @@ try {
     verification.protocol_id = protocol_id;
     verification.spot_address = relay.address ();
     framework.add_stream_node ("game")
-      .bind ("udp://127.0.0.1:0")
-      .set_fallback_endpoint (argv[1])
+      .bind ("UDP://127.0.0.1:0")
+      .set_fallback_endpoint (upper_scheme (argv[1]))
       .set_tls_server (argv[2], argv[3], false)
       .set_authentication_packet_name (auth_packet)
       .set_connect_token_verification (verification)

@@ -260,6 +260,7 @@ using stream_host_detail::socket_endpoint_text;
 using stream_host_detail::stream_trace_enabled;
 using stream_host_detail::stream_uses_tls;
 using stream_host_detail::stream_uses_websocket;
+using stream_host_detail::stream_uses_wss;
 
 namespace
 {
@@ -745,7 +746,7 @@ void stream_host_service_t::listener_t::handle_boost_accept (
     const auto websocket = [this] (auto owner, auto transport) {
         handle_websocket_connection (std::move (owner), std::move (transport));
     };
-    if (_endpoint.starts_with ("wss://")) {
+    if (stream_uses_wss (_endpoint)) {
 #ifdef ZLINK_FRAMEWORK_STREAM_WITH_OPENSSL
         using wss_stream_t = boost::beast::websocket::stream<ssl::stream<tcp::socket>>;
         track_and_run (

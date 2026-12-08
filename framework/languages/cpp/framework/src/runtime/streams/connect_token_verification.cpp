@@ -263,7 +263,11 @@ connect_token_authentication_t::try_verify (std::span<const std::uint8_t> token,
             by_expiry.erase (by_expiry.begin ());
         }
 
-        if (opened->expires_at < opened->issued_at || opened->expires_at - opened->issued_at > 61
+        // The issuer caps a lifetime at ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS; one more second covers
+        // the issued-at and expires-at seconds being counted inclusively.
+        constexpr std::uint64_t max_lifetime_seconds = ZLINK_UDP_TOKEN_LIFETIME_MAX_SECONDS + 1;
+        if (opened->expires_at < opened->issued_at
+            || opened->expires_at - opened->issued_at > max_lifetime_seconds
             || opened->expires_at > static_cast<std::uint64_t> (
                  duration_cast<seconds> (system_clock::duration::max ()).count ()))
             return "invalid_or_expired";
