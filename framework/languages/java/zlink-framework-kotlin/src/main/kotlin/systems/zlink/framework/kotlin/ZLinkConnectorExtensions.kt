@@ -64,8 +64,6 @@ private fun ZLinkStreamConnectorOptions.copyStreamCompression(
         waitTimeout(),
         maxReconnectAttempts(),
         connectTimeout(),
-        maxSendPayloadSize(),
-        maxReceivePayloadSize(),
         heartbeatEnabled(),
         heartbeatInterval(),
         heartbeatTimeout(),

@@ -5,6 +5,8 @@
 
 Every defined field is required. `?` allows an explicit `null`; omitting the field is not allowed. Fields listed under `optional` in `wire-v1.json` may be omitted; when present they follow their type (an optional field is not nullable unless its type ends with `?`). When one is omitted the receiver uses the default stated for that field. A reader that does not know an optional field ignores it, so adding one does not change the wire version. Unknown fields are ignored, and duplicate fields are rejected in every object. Strings are case sensitive. `json` is a JSON payload owned by the game; its structure and nullability are defined by the game DTO. Byte sequences use the padded base64 string of the default profile.
 
+The delta snapshot extension keeps the `NetworkSyncSnapshotV1` packet name and requires the server and client to be upgraded together without compatibility support (decided: PM ruling 2026-12-07). Delta snapshots are defined in `wire-v1.json` with `base_tick` and `delta`, and the server (`server/Server/WireMessages.cs`) and the client (`WirePackets.cs`) implement them.
+
 | Definition type | Representation and range |
 |---|---|
 | `u64` | Decimal string without sign or leading zeros, 0..18446744073709551615 |

@@ -291,15 +291,15 @@ struct route_mesh_runtime_service_t::state_t
     // Runtime monitoring §4·§6: a projection is published only from the status it was taken
     // from. When another publication won the turn first, either projection may describe the
     // later node state, so this returns nullptr and the caller projects again from the winner.
-    const mesh_node_snapshot_t *publish_snapshot_locked (
-      hub_t &hub, route_mesh_snapshot_projection_t projection)
+    std::shared_ptr<const mesh_node_snapshot_t>
+    publish_snapshot_locked (hub_t &hub, route_mesh_snapshot_projection_t projection)
     {
         if (hub.last_snapshot && detail::topology_is_terminal (hub.last_snapshot->state))
-            return hub.last_snapshot.get ();
+            return hub.last_snapshot;
         if (projection.previous != hub.last_snapshot)
             return nullptr;
         if (!projection.changed)
-            return hub.last_snapshot.get ();
+            return hub.last_snapshot;
         auto &snapshot = *projection.changed;
         snapshot.sequence = hub.last_snapshot ? hub.last_snapshot->sequence + 1 : 1;
         snapshot.observed_at = std::chrono::system_clock::now ();
@@ -314,7 +314,7 @@ struct route_mesh_runtime_service_t::state_t
             }
         }
         hub.observers.erase (write, hub.observers.end ());
-        return &published;
+        return hub.last_snapshot;
     }
 
     void publish_current_snapshot (hub_t &hub) noexcept
@@ -816,7 +816,8 @@ build_snapshot_async (std::shared_ptr<route_mesh_runtime_service_t::state_t> sta
                                 spot_count);
 }
 
-mesh_node_snapshot_t route_mesh_runtime_service_t::snapshot (std::string mesh_name) const
+std::shared_ptr<const mesh_node_snapshot_t>
+route_mesh_runtime_service_t::snapshot (std::string mesh_name) const
 {
     const auto hub = _state->require_hub (mesh_name);
     {
@@ -824,7 +825,7 @@ mesh_node_snapshot_t route_mesh_runtime_service_t::snapshot (std::string mesh_na
         if (hub->last_snapshot
             && (hub->stopped.load (std::memory_order_acquire)
                 || detail::topology_is_terminal (hub->last_snapshot->state)))
-            return *hub->last_snapshot;
+            return hub->last_snapshot;
     }
     return complete_query (mesh_name, query_projection (mesh_name));
 }
@@ -841,7 +842,7 @@ route_mesh_runtime_service_t::query_projection (const std::string &mesh_name) co
     return build_snapshot (*_state, *hub, mesh_name, std::move (previous));
 }
 
-mesh_node_snapshot_t
+std::shared_ptr<const mesh_node_snapshot_t>
 route_mesh_runtime_service_t::complete_query (const std::string &mesh_name,
                                               route_mesh_snapshot_projection_t projection) const
 {
@@ -850,10 +851,9 @@ route_mesh_runtime_service_t::complete_query (const std::string &mesh_name,
         {
             std::lock_guard lock (hub->mutex);
             if (hub->last_snapshot && hub->stopped.load (std::memory_order_acquire))
-                return *hub->last_snapshot;
-            if (const auto *published =
-                  _state->publish_snapshot_locked (*hub, std::move (projection)))
-                return *published;
+                return hub->last_snapshot;
+            if (auto published = _state->publish_snapshot_locked (*hub, std::move (projection)))
+                return published;
         }
         projection = query_projection (mesh_name);
     }
@@ -876,18 +876,17 @@ std::unique_ptr<mesh_runtime_observation_t> route_mesh_runtime_service_t::observ
     {
         std::lock_guard lock (hub->mutex);
         hub->observers.push_back (registered);
-        if (hub->last_snapshot && hub->last_snapshot->sequence > initial.sequence)
-            initial = *hub->last_snapshot;
-        const bool terminal = detail::topology_is_terminal (initial.state);
-        const auto source_key = initial.mesh_name;
-        registered->enqueue (source_key, std::move (initial), terminal);
+        if (hub->last_snapshot && hub->last_snapshot->sequence > initial->sequence)
+            initial = hub->last_snapshot;
+        const bool terminal = detail::topology_is_terminal (initial->state);
+        registered->enqueue (initial->mesh_name, *initial, terminal);
     }
     return std::make_unique<observation_t> (std::move (registered));
 }
 
 bool route_mesh_runtime_service_t::is_ready (std::string mesh_name) const
 {
-    return snapshot (std::move (mesh_name)).is_ready;
+    return snapshot (std::move (mesh_name))->is_ready;
 }
 
 route_mesh_runtime_host_service_t::route_mesh_runtime_host_service_t (

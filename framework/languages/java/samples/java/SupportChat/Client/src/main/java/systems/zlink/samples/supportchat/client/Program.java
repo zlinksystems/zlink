@@ -47,8 +47,6 @@ public final class Program {
                         SampleTimings.RequestTimeout,
                         2,
                         SampleTimings.ConnectTimeout,
-                        64 * 1024,
-                        64 * 1024,
                         true,
                         Duration.ofSeconds(1),
                         SampleTimings.RequestTimeout.plusSeconds(5),

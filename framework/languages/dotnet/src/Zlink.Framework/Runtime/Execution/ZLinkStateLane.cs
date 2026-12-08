@@ -105,6 +105,27 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
         return RunSynchronous(work, null, state);
     }
 
+    // Orders input captured by producers with insertion into the same FIFO.
+    // The monitor covers submission only. Lane turns still run under the lane's drain claim.
+    internal ValueTask<TResult> EnqueueOrderedAsync<TState, TResult>(
+        Func<TState> capture,
+        Func<TState, TResult> work
+    )
+    {
+        ObserveEntry();
+        ThrowIfReentrant();
+        ValueTask<TResult> completion;
+        var mailbox = Mailbox;
+        lock (mailbox)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _closed) != 0, this);
+            completion = Enqueue(work, null, capture());
+        }
+        if (Volatile.Read(ref _scheduled) == 0)
+            ScheduleDrain();
+        return completion;
+    }
+
     private ValueTask<T> RunSynchronous<TState, T>(
         Func<TState, T>? work,
         Action<TState>? post,

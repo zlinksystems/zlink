@@ -487,9 +487,87 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, otherTimeout.Result);
     }
 
+    [Fact]
+    public async Task ActorJoin_claimed_prepare_assembly_ends_at_source_deadline()
+    {
+        await using var runtime = await ConnectedRuntime.CreateAsync(null);
+        var claimedAt = new TaskCompletionSource<DateTimeOffset>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var target = new CountingRelocationTarget
+        {
+            ClaimJoinPreparation = () =>
+            {
+                claimedAt.SetResult(DateTimeOffset.UtcNow);
+                return () =>
+                {
+                    released.SetResult();
+                    return ValueTask.CompletedTask;
+                };
+            },
+        };
+        runtime.Target.SetCanonicalRelocationTarget(target);
+        var prepare = new ZLinkServiceWireCodec.RelocationPrepareRecord(
+            new(1, 1),
+            1,
+            new("source-owner", 1, runtime.SourceRid, 1, "v-source"),
+            new(runtime.TargetRid, runtime.Target.Status().LifecycleGeneration, "target-owner", 1),
+            1,
+            new(1, "actor", "actor", 1, 1),
+            runtime.SourceRid,
+            1,
+            1,
+            1,
+            0,
+            1,
+            checked((ulong)DateTimeOffset.UtcNow.AddSeconds(2).ToUnixTimeMilliseconds())
+        );
+        var deadline = DateTimeOffset.FromUnixTimeMilliseconds(checked((long)prepare.DeadlineUnixMs));
+        using var message = Message.From(ZLinkServiceWireCodec.EncodeRelocationPrepare(prepare));
+        // Send only command 40. The missing chunk keeps assembly pending past the
+        // wire deadline while the native request can still receive the target's reply.
+        var reply = await runtime
+            .Source.Request()
+            .Message(message)
+            .Timeout(TimeSpan.FromSeconds(6))
+            .Async(CancellationToken.None)
+            .Reply;
+        try
+        {
+            Assert.True(claimedAt.Task.IsCompletedSuccessfully);
+            Assert.True(await claimedAt.Task < deadline);
+            Assert.True(released.Task.IsCompletedSuccessfully);
+            Assert.Equal(0, target.PrepareCount);
+            Assert.Single(reply);
+            Assert.True(
+                ZLinkServiceWireCodec.TryDecodeRelocationFailed(
+                    reply[0].AsReadOnlyMemory().Span,
+                    out var failed,
+                    out var error
+                )
+            );
+            Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
+            Assert.Equal(prepare.RelocationId, failed.RelocationId);
+            Assert.Equal(prepare.TargetAttemptGeneration, failed.TargetAttemptGeneration);
+            Assert.Equal(ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut, failed.FailureCode);
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(reply);
+        }
+    }
+
     private sealed class CountingRelocationTarget : ICanonicalRelocationTarget
     {
         internal int PrepareCount;
+        internal Func<Func<ValueTask>>? ClaimJoinPreparation { get; init; }
+
+        public ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
+            ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+            RoutingId authenticatedSourceNodeRid,
+            Func<TimeProvider, TimeSpan> captureArrival
+        ) => ValueTask.FromResult(ClaimJoinPreparation?.Invoke());
 
         public void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) { }
 

@@ -57,8 +57,7 @@ class held_compression_codec_t final : public zlink::stream_connector::compressi
         return payload;
     }
 
-    std::vector<std::uint8_t> decompress (const std::vector<std::uint8_t> &payload,
-                                          std::size_t) const override
+    std::vector<std::uint8_t> decompress (const std::vector<std::uint8_t> &payload) const override
     {
         return payload;
     }

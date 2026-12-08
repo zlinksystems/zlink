@@ -10,31 +10,10 @@ import (
 	zlink "zlink.systems/zlink"
 )
 
-func TestActiveMeasurementCopiesStampedPayload(t *testing.T) {
-	payload := bytes.Repeat([]byte{'a'}, 80)
-	const sequence = 42
-	sender, receiver := measurementTestPair(t)
-	StampActivePayload(payload, sequence)
-	sendTestMeasurement(t, sender.Send(), payload)
-	message := receiveTestMeasurement(t, receiver).Parts()[0]
-
-	got := message.Data()
-	if len(got) != len(payload) {
-		t.Fatalf("message length = %d, want %d", len(got), len(payload))
-	}
-	header, ok := DecodeMetricHeader(got)
-	if !ok || header.Phase != PhaseActive || header.Sequence != sequence || int(header.MsgSize) != len(payload) {
-		t.Fatalf("message header = %+v, valid=%v", header, ok)
-	}
-	if !bytes.Equal(got[MetricHeaderSize:], payload[MetricHeaderSize:]) {
-		t.Fatalf("message padding = %q, want prefilled bytes %q", got[MetricHeaderSize:], payload[MetricHeaderSize:])
-	}
-}
-
-func TestWindowMeasurementCopiesStampedPayload(t *testing.T) {
+func TestBatchMeasurementCopiesStampedPayload(t *testing.T) {
 	payload := bytes.Repeat([]byte{'a'}, 80)
 	sender, receiver := measurementTestPair(t)
-	StampWindowPayload(payload, time.Now().Add(-time.Second))
+	StampPayloadPhaseAtSequence(payload, PhaseActive, MonotonicNowNs(), 1)
 	sendTestMeasurement(t, sender.Send(), payload)
 	message := receiveTestMeasurement(t, receiver).Parts()[0]
 
@@ -46,6 +25,9 @@ func TestWindowMeasurementCopiesStampedPayload(t *testing.T) {
 	if !ok || header.Phase != PhaseActive {
 		t.Fatalf("message header = %+v, valid=%v", header, ok)
 	}
+	if int(header.MsgSize) != len(payload) {
+		t.Fatalf("header message size = %d, want %d", header.MsgSize, len(payload))
+	}
 	if !bytes.Equal(got[MetricHeaderSize:], payload[MetricHeaderSize:]) {
 		t.Fatalf("message padding differs from prefilled payload")
 	}
@@ -54,9 +36,9 @@ func TestWindowMeasurementCopiesStampedPayload(t *testing.T) {
 func TestActiveMeasurementReturnsIndependentCopies(t *testing.T) {
 	payload := bytes.Repeat([]byte{'a'}, 80)
 	sender, receiver := measurementTestPair(t)
-	StampActivePayload(payload, 1)
+	StampPayloadPhaseAtSequence(payload, PhaseActive, MonotonicNowNs(), 1)
 	sendTestMeasurement(t, sender.Send(), payload)
-	StampActivePayload(payload, 2)
+	StampPayloadPhaseAtSequence(payload, PhaseActive, MonotonicNowNs(), 2)
 	sendTestMeasurement(t, sender.Send(), payload)
 	first := receiveTestMeasurement(t, receiver).Parts()[0]
 	second := receiveTestMeasurement(t, receiver).Parts()[0]

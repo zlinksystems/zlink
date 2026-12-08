@@ -117,6 +117,11 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     // Teardown completes this with false if initial publication has not finished.
     task_t<bool> descriptors_published () const { return _startup_publication.task (); }
 
+    bool serves_client_server (const channel_snapshot_t &channel) const noexcept
+    {
+        return _client_server && _client_server->serves (channel);
+    }
+
     bool participates_in_drain_propagation () const noexcept override { return true; }
 
     void seal_application_dispatch () noexcept override

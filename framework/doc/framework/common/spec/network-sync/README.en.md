@@ -17,8 +17,8 @@ Network sync is the contract of a plugin that aligns the screens of multiple cli
 | [09. Overload and late actions](09-overload-and-late-actions.en.md) | Resynchronization, late one-shot action policy, metrics |
 | [10. Techniques and coverage](10-techniques-and-coverage.en.md) | Adopted, excluded, required, and deferred per technique, implementation location and status, start conditions, lower and upper layer |
 | [11. Public interface](11-public-interface.en.md) | Signature, call timing, and errors of the server game contract, Spot, options, callbacks, session connection, the client public surface, and the optional interfaces (delta, area of interest), with a minimal usage example |
-| [12. Delta snapshot](12-delta-snapshot.ko.md) (Korean only) | Base, selection, wire, and recovery of delta snapshots that send only changed state (proposal) |
-| [13. Area of interest](13-area-of-interest.ko.md) (Korean only) | Area of interest that sends a different state to each receiver (proposal) |
+| [12. Delta snapshot](12-delta-snapshot.ko.md) (Korean only) | Base, selection, wire, and recovery of delta snapshots that send only changed state |
+| [13. Area of interest](13-area-of-interest.ko.md) (Korean only) | Area of interest that sends a different state to each receiver |
 
 ## Transport used
 

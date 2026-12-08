@@ -20,19 +20,14 @@ final class ZLinkWebSocketTransportConnection
             new ArrayDeque<>();
     private volatile WebSocket webSocket;
     private volatile Throwable failure;
-    private final int maxReceivePayloadSize;
     //  The parts of the message being received. Only the listener thread
     //  touches it: the JDK delivers one onBinary call at a time.
     private final ByteArrayOutputStream message = new ByteArrayOutputStream();
 
-    private ZLinkWebSocketTransportConnection(int maxReceivePayloadSize) {
-        this.maxReceivePayloadSize = maxReceivePayloadSize;
-    }
-
     static CompletionStage<ZLinkWebSocketTransportConnection> connectStage(
-            HttpClient client, URI endpoint, int maxReceivePayloadSize) {
+            HttpClient client, URI endpoint) {
         ZLinkWebSocketTransportConnection connection =
-                new ZLinkWebSocketTransportConnection(maxReceivePayloadSize);
+                new ZLinkWebSocketTransportConnection();
         CompletableFuture<WebSocket> opening =
                 client.newWebSocketBuilder().buildAsync(endpoint, connection);
         connection.opened.whenComplete(
@@ -61,33 +56,20 @@ final class ZLinkWebSocketTransportConnection
         WebSocket.Listener.super.onOpen(socket);
     }
 
+    /** Collects WebSocket message fragments before decoding the complete message. */
     @Override
-    /**
-     * Collects the parts the JDK hands over into one message and decodes it once the last part
-     * arrives. A message that grows past the receive limit while it is collected is {@code
-     * FrameTooLarge} (spec 32 9); its remaining parts are not kept.
-     */
     public CompletionStage<?> onBinary(WebSocket socket, ByteBuffer data, boolean last) {
         if (failure == null) {
-            if ((long) message.size() + data.remaining()
-                    > ZLinkStreamWireProtocol.maxFrameLength(maxReceivePayloadSize)) {
+            byte[] part = new byte[data.remaining()];
+            data.get(part);
+            message.writeBytes(part);
+            if (last) {
+                byte[] frame = message.toByteArray();
                 message.reset();
-                fail(
-                        ZLinkStreamException.of(
-                                ZLinkStreamErrorCode.FRAME_TOO_LARGE,
-                                "websocket message exceeds max receive payload size"));
-            } else {
-                byte[] part = new byte[data.remaining()];
-                data.get(part);
-                message.writeBytes(part);
-                if (last) {
-                    byte[] frame = message.toByteArray();
-                    message.reset();
-                    try {
-                        enqueue(ZLinkStreamWireProtocol.decodeFrame(frame, maxReceivePayloadSize));
-                    } catch (RuntimeException ex) {
-                        fail(ex);
-                    }
+                try {
+                    enqueue(ZLinkStreamWireProtocol.decodeFrame(frame));
+                } catch (RuntimeException ex) {
+                    fail(ex);
                 }
             }
         }

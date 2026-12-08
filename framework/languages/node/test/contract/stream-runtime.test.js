@@ -9711,7 +9711,7 @@ test('session client reply compress uses configured stream compression codec', a
   assert.equal(new TextDecoder().decode(frame.payload), 'reply:{"accepted":true}');
 });
 
-test('session context payloadForHeader uses configured stream compression codec and runtime limit', () => {
+test('session context payloadForHeader uses configured stream compression codec and the node MaxMessageSize', () => {
   const compression = prefixCompressionCodec('in');
   const runtime = new framework.ZLinkStreamBindingRuntime({
     streamCompression: { codec: compression }
@@ -9746,8 +9746,17 @@ test('session context payloadForHeader uses configured stream compression codec 
     fakeStream('session-custom-too-large', 'rid-custom-too-large')
   );
   assert.throws(
-    () => oversizedContext.payloadForHeader(header, bindingMessage('compressed')),
-    /maximum stream payload size/
+    () => oversizedContext.payloadForHeader(header, bindingMessage('compressed'), 64 * 1024),
+    /EMSGSIZE/
+  );
+  // At the limit, and with no MaxMessageSize (0), the result is delivered.
+  assert.equal(
+    bytesOf(oversizedContext.payloadForHeader(header, bindingMessage('compressed'), 64 * 1024 + 1)).length,
+    64 * 1024 + 1
+  );
+  assert.equal(
+    bytesOf(oversizedContext.payloadForHeader(header, bindingMessage('compressed'))).length,
+    64 * 1024 + 1
   );
 });
 

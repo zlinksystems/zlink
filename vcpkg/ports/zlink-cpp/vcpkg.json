@@ -1,6 +1,6 @@
 {
   "name": "zlink-cpp",
-  "version": "1.28.0",
+  "version": "1.30.0",
   "description": "C++20 binding for the zlink messaging library",
   "homepage": "https://github.com/zlink-systems/zlink",
   "license": "MPL-2.0",

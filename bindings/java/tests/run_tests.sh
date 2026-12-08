@@ -24,7 +24,7 @@ if [[ "${ZLINK_CORE_SOURCE}" == "local" \
 fi
 zlink_export_local_core_runtime
 if [[ "${ZLINK_CORE_SOURCE}" == "release" && "${ZLINK_CORE_PACKAGE_PREFIX:-}" != /* ]]; then
-  echo "ZLINK_CORE_PACKAGE_PREFIX must name the approved Core 1.28.0 install prefix" >&2
+  echo "ZLINK_CORE_PACKAGE_PREFIX must name the approved Core 1.29.0 install prefix" >&2
   exit 2
 fi
 TASKS=(
@@ -32,6 +32,7 @@ TASKS=(
   ":integrationTest"
   ":zlink-ext-netty:test"
   ":kotlin-contract-test:test"
+  ":perf-multi:test"
 )
 LOG_DIR="${ROOT_DIR}/build/test-runner-logs"
 
@@ -85,7 +86,8 @@ print_report_hints() {
   fi
 }
 
-run_task() {
+run_task() (
+  set -o pipefail
   local task="$1"
   local log_file="$2"
   mkdir -p "$(dirname "${log_file}")"
@@ -94,7 +96,7 @@ run_task() {
     return $?
   fi
   ./gradlew "${task}" --no-daemon 2>&1 | tee "${log_file}"
-}
+)
 
 for task in "${TASKS[@]}"; do
   log_file="${LOG_DIR}/$(task_log_name "${task}")"
@@ -123,8 +125,8 @@ else
   printf '[LOG] %s\n' "${sample_log}"
 fi
 
-# Multi perf runner option parsing (no measurement).
-for perf_test in "${ROOT_DIR}"/perf/multi/tests/*.sh; do
+# Perf runner option parsing and reports (no measurement).
+for perf_test in "${ROOT_DIR}"/perf/{multi,single}/tests/*.sh; do
   printf '[RUN] %s\n' "${perf_test#"${ROOT_DIR}/"}"
   if bash "${perf_test}"; then
     printf '[PASS] %s\n' "${perf_test#"${ROOT_DIR}/"}"

@@ -124,6 +124,24 @@ add_cpp_multi_client_bench(cpp_comp_src_router_router_reqrep_client
 add_cpp_multi_client_bench(cpp_comp_src_pubsub_client
   "${PERF_ROOT_DIR}/multi/src/perf_pubsub_client.cpp")
 if(ZLINK_CPP_REGISTER_CTEST AND UNIX AND NOT WIN32)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME perf_cpp_single_batch
+    COMMAND "${Python3_EXECUTABLE}" "${PERF_ROOT_DIR}/single/tests/perf_batch.py"
+      $<TARGET_FILE:cpp_perf_pair> $<TARGET_FILE:cpp_perf_dealer_router_reqrep>
+      $<TARGET_FILE:cpp_perf_pubsub> "$<TARGET_FILE:${ZLINK_CPP_CORE_TARGET}>"
+  )
+  set_tests_properties(perf_cpp_single_batch PROPERTIES
+    LABELS "perf-regression" TIMEOUT 25)
+
+  add_executable(perf_cpp_single_validation
+    "${PERF_ROOT_DIR}/single/tests/perf_validation.cpp"
+    "${PERF_ROOT_DIR}/single/common/perf_single_common.cpp")
+  configure_perf_target(perf_cpp_single_validation "single")
+  add_test(NAME perf_cpp_single_validation COMMAND perf_cpp_single_validation)
+  set_tests_properties(perf_cpp_single_validation PROPERTIES
+    LABELS "perf-regression" TIMEOUT 15
+    ENVIRONMENT "PERF_SINGLE_BATCH=1;PERF_SINGLE_DURATION_SECONDS=1;PERF_PART_COUNT=2;PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=0")
+
   add_executable(perf_cpp_paced_admission
     "${PERF_ROOT_DIR}/multi/tests/perf_paced_admission.cpp")
   configure_perf_target(perf_cpp_paced_admission "multi")

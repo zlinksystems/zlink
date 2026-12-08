@@ -184,8 +184,6 @@ public record ZLinkStreamConnectorOptions(
     Duration waitTimeout,                      // default 5s
     int maxReconnectAttempts,                  // default 3. UNLIMITED_RECONNECT_ATTEMPTS(-1)이 무제한이다
     Duration connectTimeout,                   // default 5s
-    int maxSendPayloadSize,                    // default 64 * 1024
-    int maxReceivePayloadSize,                 // default 64 * 1024
     boolean heartbeatEnabled,                  // default true
     Duration heartbeatInterval,                // default 1s
     Duration heartbeatTimeout,                 // default 5s
@@ -509,7 +507,6 @@ public enum ZLinkStreamErrorCode {
     REQUEST_TIMEOUT,
     CONNECT_TIMEOUT,
     FRAME_DECODE_FAILED,
-    FRAME_TOO_LARGE,
     SEND_FAILED,
     COMPRESSION_FAILED,
     TLS_VALIDATION_FAILED,

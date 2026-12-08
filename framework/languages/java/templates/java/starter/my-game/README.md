@@ -101,8 +101,7 @@ public final class ConnectOnce {
         var d = ZLinkStreamConnectorOptions.createDefault(uri);
         var connector = ZLinkStreamConnectorFactory.create(
                 new ZLinkStreamConnectorOptions(uri, ZLinkStreamDispatchMode.IMMEDIATE,
-                        d.requestTimeout(), d.maxReconnectAttempts(), d.connectTimeout(),
-                        d.maxSendPayloadSize(), d.heartbeatEnabled(), d.heartbeatInterval(),
+                        d.requestTimeout(), d.maxReconnectAttempts(), d.connectTimeout(), d.heartbeatEnabled(), d.heartbeatInterval(),
                         d.heartbeatTimeout(), false, d.reconnectInitialDelay(),
                         d.reconnectMaxDelay(), d.reconnectBackoffFactor()));
         try {
