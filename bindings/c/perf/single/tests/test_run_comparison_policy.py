@@ -88,13 +88,8 @@ class RunComparisonPolicyTests(unittest.TestCase):
                 f"_core_lib:FILEPATH={runtime}\n",
                 encoding="utf-8",
             )
-            manifest = package / "share" / "zlink" / "core-package-provenance.json"
-            manifest.parent.mkdir(parents=True)
-            manifest.write_text('{"source": {"revision": "abc123"}}', encoding="utf-8")
-            targets = package / "lib" / "cmake" / "zlink" / "zlinkTargets-release.cmake"
-            targets.parent.mkdir(parents=True)
-            targets.write_text('  IMPORTED_LOCATION_RELEASE "${_IMPORT_PREFIX}/lib/libzlink.so"\n',
-                               encoding="utf-8")
+            runtime.parent.mkdir(parents=True)
+            runtime.touch()
 
             def check_renderer(command, **kwargs):
                 self.assertEqual(command[1:3], [str(RC.PERF_REPORT_PATH), "render-single"])
@@ -104,12 +99,14 @@ class RunComparisonPolicyTests(unittest.TestCase):
                     ("--msg-sizes", "64"), ("--runs", "2"), ("--duration", "4"),
                     ("--sndtimeo-ms", "41"), ("--rcvtimeo-ms", "73"),
                     ("--pubsub-rcvtimeo-ms", "91"),
-                    ("--timeout-seconds", "39"), ("--core-revision", "abc123"),
-                    ("--build-type", "Release"),
+                    ("--timeout-seconds", "39"), ("--core-runtime", str(runtime.resolve())),
                     ("--warmup-ms", str(RC.SINGLE_WARMUP_MS)), ("--batch", "1024"),
                 ):
                     self.assertEqual(command[command.index(option) + 1], value)
                 self.assertIn("--allow-manual-socket-overrides", command)
+                self.assertNotIn("--build-type", command)
+                self.assertNotIn("--core-revision", command)
+                self.assertEqual(kwargs["env"]["PERF_CORE_RUNTIME"], str(runtime.resolve()))
 
                 def read_rows(option):
                     with open(command[command.index(option) + 1], newline="", encoding="utf-8") as stream:
@@ -155,8 +152,7 @@ class RunComparisonPolicyTests(unittest.TestCase):
                     "PERF_SINGLE_PUBSUB_RCVTIMEO_MS": "91",
                     "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES": "1",
                 }, remove=["PERF_SINGLE_DURATION_SECONDS", "PERF_SINGLE_BATCH",
-                           "PERF_SINGLE_TIMEOUT_SECONDS", "PERF_CORE_REVISION",
-                           "PERF_CORE_RUNTIME"]),
+                           "PERF_SINGLE_TIMEOUT_SECONDS", "PERF_CORE_RUNTIME"]),
                 patch.object(sys, "argv", ["run_comparison.py", "PAIR", "--runs", "2",
                                            "--duration", "4", "--batch", "1024",
                                            "--build-dir", directory,
@@ -173,29 +169,21 @@ class RunComparisonPolicyTests(unittest.TestCase):
                 self.assertEqual(RC.main(), 1)
             launch.assert_called_once()
             self.assertEqual([call.args[7] for call in run.call_args_list], [39] * 5)
+        self.assertEqual({call.args[1] for call in run.call_args_list}, {str(runtime.parent.resolve())})
 
-    def test_build_type_uses_core_cache_or_unknown(self):
-        with tempfile.TemporaryDirectory() as directory, EnvPatch(remove=["PERF_CORE_RUNTIME"]):
-            core = pathlib.Path(directory) / "core-build"
-            binding = pathlib.Path(directory) / "Release"
-            core.mkdir()
-            binding.mkdir()
-            (binding / "CMakeCache.txt").write_text("CMAKE_BUILD_TYPE:STRING=Release\n", encoding="utf-8")
-            self.assertEqual(RC.detect_build_type(str(binding), str(core)), "unknown")
-            (core / "CMakeCache.txt").write_text("CMAKE_BUILD_TYPE:STRING=Debug\n", encoding="utf-8")
-            self.assertEqual(RC.detect_build_type(str(binding), str(core)), "Debug")
-
-    def test_workspace_revision_uses_core_source_and_dirty_status(self):
-        with tempfile.TemporaryDirectory() as directory, EnvPatch(remove=["PERF_CORE_REVISION"]):
-            core_source = pathlib.Path(directory) / "core-src"
-            cache = pathlib.Path(directory) / "CMakeCache.txt"
-            cache.write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={core_source}\n", encoding="utf-8")
-            with patch.object(RC.subprocess, "check_output", side_effect=["abc123\n", "?? changed\n"]) as git:
-                self.assertEqual(RC.detect_core_revision(directory), "abc123-dirty")
-            self.assertEqual([call.args[0] for call in git.call_args_list], [
-                ["git", "-C", str(core_source), "rev-parse", "HEAD"],
-                ["git", "-C", str(core_source), "status", "--porcelain", "--untracked-files=normal"],
-            ])
+    def test_core_runtime_prefers_linked_file_over_launcher_hint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build = pathlib.Path(directory)
+            runtime = build / "linked" / "zlink.dll"
+            runtime.parent.mkdir()
+            runtime.touch()
+            hint = build / "zlink.dll"
+            hint.touch()
+            (build / "CMakeCache.txt").write_text(
+                f"_core_lib:FILEPATH={runtime}\n", encoding="utf-8"
+            )
+            with EnvPatch({"PERF_CORE_RUNTIME": str(hint)}):
+                self.assertEqual(RC.resolve_core_runtime(directory), str(runtime.resolve()))
 
     def test_duration_env_lower_bound_and_cli_precedence(self):
         for invalid in ("0", "-1"):
@@ -222,6 +210,8 @@ class RunComparisonPolicyTests(unittest.TestCase):
         common = MODULE_PATH.parent / "common"
         for header, name, expected in (
             ("perf_single_one_way.hpp", "SINGLE_WARMUP_MS", RC.SINGLE_WARMUP_MS),
+            ("perf_single_one_way.hpp", "SINGLE_DEFAULT_DURATION_SECONDS",
+             RC.SINGLE_DEFAULT_DURATION_SECONDS),
             ("bench_common_runtime.hpp", "SINGLE_DEFAULT_SOCKET_TIMEOUT_MS",
              RC.SINGLE_DEFAULT_SOCKET_TIMEOUT_MS),
         ):
@@ -270,14 +260,16 @@ class RunComparisonPolicyTests(unittest.TestCase):
         )
 
     def test_default_transports_follow_policy_matrix(self):
-        with EnvPatch(remove=["PERF_TRANSPORTS"]):
-            pair_transports = RC.select_transports("PAIR")
-
-        self.assertEqual(pair_transports[:5], ["tcp", "tls", "ws", "wss", "inproc"])
-        if RC.IS_WINDOWS:
-            self.assertNotIn("ipc", pair_transports)
-        else:
-            self.assertIn("ipc", pair_transports)
+        for windows in (False, True):
+            with (
+                self.subTest(windows=windows),
+                EnvPatch(remove=["PERF_TRANSPORTS"]),
+                patch.object(RC, "IS_WINDOWS", windows),
+            ):
+                self.assertEqual(
+                    RC.select_transports("PAIR"),
+                    ["tcp", "tls", "ws", "wss", "inproc", "ipc"],
+                )
 
     def test_socket_options_use_applied_values_from_both_sockets(self):
         self.assertEqual(

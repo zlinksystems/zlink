@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
-import json
 import os
 import platform
 import re
@@ -15,7 +14,6 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -52,8 +50,13 @@ PATTERN_TO_BINARY = {
     "ROUTER_ROUTER_REQREP": "perf_router_router_reqrep",
 }
 
-# doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3. Matches the C benchmark constant.
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3. Match the C benchmark constants.
 SINGLE_WARMUP_MS = 1000
+SINGLE_DEFAULT_DURATION_SECONDS = 5
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1. Case timeout is max(minimum, duration × factor + grace).
+SINGLE_CASE_TIMEOUT_MIN_SECONDS = 30
+SINGLE_CASE_TIMEOUT_DURATION_FACTOR = 6
+SINGLE_CASE_TIMEOUT_GRACE_SECONDS = 15
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.2. Matches the C benchmark constant.
 SINGLE_DEFAULT_SOCKET_TIMEOUT_MS = 200
 # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS (#6755).
@@ -429,81 +432,19 @@ def run_cmake_build(cmake_build_dir: str, targets: List[str]) -> int:
         return 127
 
 
-def core_build_directory(cmake_dir: str) -> str:
-    if not cmake_dir:
-        return ""
-    if read_cmake_cache_value(cmake_dir, "CMAKE_PROJECT_NAME") == "zlink":
-        return cmake_dir
-    return read_cmake_cache_value(cmake_dir, "ZLINK_C_CORE_BUILD_DIR")
+def resolve_core_runtime(build_dir: str) -> str:
+    cmake_dir = derive_cmake_build_dir(build_dir)
+    linked_runtime = read_cmake_cache_value(cmake_dir, "_core_lib") if cmake_dir else ""
+    for path in (linked_runtime, env_get("PERF_CORE_RUNTIME")):
+        if os.path.isfile(path):
+            return os.path.realpath(path)
 
-
-def detect_build_type(cmake_dir: str, core_dir: str) -> str:
-    if not core_dir:
-        return "unknown"
-    runtime = read_cmake_cache_value(cmake_dir, "_core_lib") or env_get("PERF_CORE_RUNTIME")
-    runtime_config = ""
-    if runtime:
-        # Match the actual library to the package's CMake configuration export.
-        try:
-            runtime_path = Path(runtime).resolve().relative_to(Path(core_dir).resolve())
-        except (OSError, ValueError):
-            return "unknown"
-        package_cmake = Path(core_dir) / "lib" / "cmake" / "zlink"
-        for config in BUILD_CONFIG_DIRS:
-            targets = package_cmake / f"zlinkTargets-{config.lower()}.cmake"
-            location = f'IMPORTED_LOCATION_{config.upper()} "${{_IMPORT_PREFIX}}/{runtime_path.as_posix()}"'
-            try:
-                with targets.open(encoding="utf-8") as stream:
-                    if any(line.strip() == location for line in stream):
-                        return config
-            except (OSError, UnicodeError):
-                continue
-        runtime_dir = runtime_path.parent
-        if runtime_dir.name in BUILD_CONFIG_DIRS and runtime_dir.parent.name in ("bin", "lib"):
-            runtime_config = runtime_dir.name
-    if not read_cmake_cache_value(core_dir, "CMAKE_CONFIGURATION_TYPES"):
-        config = read_cmake_cache_value(core_dir, "CMAKE_BUILD_TYPE")
-        if config:
-            return config
-    return runtime_config or "unknown"
-
-
-def detect_core_revision(core_dir: str) -> str:
-    revision = env_get("PERF_CORE_REVISION").strip()
-    if revision and revision.lower() != "unknown":
-        return revision
-    if not core_dir:
-        return "unknown"
-    manifest = os.path.join(core_dir, "share", "zlink", "core-package-provenance.json")
-    if os.path.isfile(manifest):
-        try:
-            with open(manifest, encoding="utf-8") as stream:
-                source = json.load(stream).get("source", {})
-                revision = source.get("revision")
-                if isinstance(revision, str) and revision.strip().lower() not in ("", "unknown"):
-                    return revision.strip() + ("-dirty" if source.get("dirty") is True else "")
-        except (OSError, ValueError, AttributeError):
-            pass
-        return "unknown"
-
-    core_source = read_cmake_cache_value(core_dir, "CMAKE_HOME_DIRECTORY")
-    if core_source:
-        git = ["git", "-C", core_source]
-        try:
-            revision = subprocess.check_output(
-                [*git, "rev-parse", "HEAD"], text=True, stderr=subprocess.DEVNULL,
-            ).strip()
-        except (OSError, subprocess.CalledProcessError):
-            return "unknown"
-        try:
-            changes = subprocess.check_output(
-                [*git, "status", "--porcelain", "--untracked-files=normal"],
-                text=True, stderr=subprocess.DEVNULL,
-            )
-        except (OSError, subprocess.CalledProcessError):
-            changes = ""
-        return revision + ("-dirty" if changes else "")
-    return "unknown"
+    lib_dir = derive_current_lib_dir(build_dir)
+    for name in ("zlink.dll", "libzlink.so", "libzlink.dylib"):
+        path = os.path.join(lib_dir, name)
+        if os.path.isfile(path):
+            return os.path.realpath(path)
+    return lib_dir
 
 
 def windows_ipc(transport: str) -> bool:
@@ -518,7 +459,7 @@ def select_transports(pattern: str) -> List[str]:
     )
     env_transports = parse_env_list("PERF_TRANSPORTS", str)
     if not env_transports:
-        return [t for t in base if not windows_ipc(t)]
+        return list(base)
     return [t for t in base if t in env_transports]
 
 
@@ -796,7 +737,7 @@ def render_single_report(
     metric_rows: List[tuple],
     socket_option_rows: List[tuple],
     timeout_sec: int,
-    build_dir: str,
+    core_runtime: str,
 ) -> int:
     result_file = os.path.abspath(result_file)
     output_file = os.path.abspath(args.output) if args.output else ""
@@ -804,8 +745,6 @@ def render_single_report(
         print("Error: --output cannot point to the same file as result output.", file=sys.stderr)
         return 2
     os.makedirs(os.path.dirname(result_file), exist_ok=True)
-    cmake_dir = derive_cmake_build_dir(build_dir)
-    core_dir = core_build_directory(cmake_dir)
     command = [
         sys.executable, PERF_REPORT_PATH, "render-single",
         "--report", result_file,
@@ -816,8 +755,7 @@ def render_single_report(
         "--runs", str(args.runs),
         "--duration", str(args.duration),
         "--timeout-seconds", str(timeout_sec),
-        "--build-type", detect_build_type(cmake_dir, core_dir),
-        "--core-revision", detect_core_revision(core_dir),
+        "--core-runtime", core_runtime,
         "--sndtimeo-ms", str(args.sndtimeo_ms),
         "--rcvtimeo-ms", str(args.rcvtimeo_ms),
         "--pubsub-rcvtimeo-ms", str(args.pubsub_rcvtimeo_ms),
@@ -852,7 +790,10 @@ def render_single_report(
             with open(path, "w", encoding="utf-8", newline="") as stream:
                 csv.writer(stream).writerows(rows)
             command.extend([f"--{name}", path])
-        return subprocess.run(command, cwd=ROOT_DIR, check=False).returncode
+        return subprocess.run(
+            command, cwd=ROOT_DIR, check=False,
+            env={**os.environ, "PERF_CORE_RUNTIME": core_runtime},
+        ).returncode
 
 
 def positive_batch(value: str) -> int:
@@ -886,7 +827,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("pattern", nargs="?", default="ALL")
     parser.add_argument("--runs", type=int, default=None)
     parser.add_argument("--duration", type=int,
-                        default=env_get("PERF_SINGLE_DURATION_SECONDS") or "5",
+                        default=env_get("PERF_SINGLE_DURATION_SECONDS") or SINGLE_DEFAULT_DURATION_SECONDS,
                         help="active duration (also PERF_SINGLE_DURATION_SECONDS)")
     parser.add_argument(
         "--batch", type=positive_batch, default=env_get("PERF_SINGLE_BATCH") or None,
@@ -949,9 +890,10 @@ def main() -> int:
         auto_build_dir, _ = resolve_linux_paths()
         build_dir = normalize_build_dir(args.build_dir or auto_build_dir)
 
-    current_lib_dir = derive_current_lib_dir(build_dir)
-    # doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
-    default_timeout_sec = max(30, args.duration * 6 + 15)
+    default_timeout_sec = max(
+        SINGLE_CASE_TIMEOUT_MIN_SECONDS,
+        args.duration * SINGLE_CASE_TIMEOUT_DURATION_FACTOR + SINGLE_CASE_TIMEOUT_GRACE_SECONDS,
+    )
     timeout_sec = max(
         1,
         parse_env_int(
@@ -988,7 +930,7 @@ def main() -> int:
             print("  missing: " + ", ".join(missing_patterns), file=sys.stderr)
             return 1
 
-            targets = collect_missing_build_targets(build_dir, runnable_patterns)
+        targets = collect_missing_build_targets(build_dir, runnable_patterns)
         build_rc = run_cmake_build(cmake_build_dir, targets)
         if build_rc != 0:
             print(f"Error: auto-build failed with exit code {build_rc}", file=sys.stderr)
@@ -1002,6 +944,11 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+
+    core_runtime = resolve_core_runtime(build_dir)
+    current_lib_dir = os.path.dirname(core_runtime) if os.path.isfile(core_runtime) else core_runtime
+    if runnable_patterns:
+        print(f"Perf runtime libzlink: {core_runtime}", flush=True)
 
     results_root = os.path.abspath(args.results_dir)
     result_dir = single_result_dir(results_root)
@@ -1120,7 +1067,7 @@ def main() -> int:
         metric_rows,
         socket_option_rows,
         timeout_sec,
-        build_dir,
+        core_runtime,
     )
     if rc in (0, 1):
         enforce_file_retention(os.path.dirname(os.path.abspath(result_file)))

@@ -115,8 +115,10 @@ direct-send diagnostics. The
 defines the socket send and receive timeout defaults.
 `PERF_SINGLE_SNDTIMEO_MS` and `PERF_SINGLE_RCVTIMEO_MS` accept positive integers.
 Blocking receives, including REQREP request and completion waits, wait
-indefinitely within the measurement window. The first receive and any blocking
-fallback after the deadline use the remaining time until `deadline + RCVTIMEO`.
+indefinitely within the measurement window. After the deadline, every receive
+tries `DONTWAIT` first, including when the finish budget has expired. When no
+message is queued, any blocking wait uses the time remaining until
+`deadline + RCVTIMEO`.
 REQREP uses the
 [Core default request timeout](../../../core/doc/spec/core/socket/README.en.md#request-and-reply).
 `PERF_SINGLE_PUBSUB_RCVTIMEO_MS` overrides the SUB batch finish timeout.

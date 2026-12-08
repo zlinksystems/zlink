@@ -18,17 +18,16 @@ constexpr uint64_t SINGLE_WARMUP_MS = 1000;
 constexpr size_t SINGLE_BATCH_BYTE_BUDGET = 4194304;
 // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
 constexpr size_t SINGLE_BATCH_MAX = 1024;
+constexpr uint64_t SINGLE_DEFAULT_DURATION_SECONDS = 5;
 constexpr uint64_t NS_PER_MS = 1000000;
 
 template <typename Receive>
 inline zlink_recv_result_t receive_batch_finish (void *socket, uint64_t remaining_ns,
-                                                 bool try_nonblocking, Receive receive)
+                                                 Receive receive)
 {
     // Round down because the socket timeout accepts whole milliseconds.
     const int timeout = static_cast<int> (remaining_ns / NS_PER_MS);
     if (timeout == 0) {
-        if (remaining_ns > 0 && try_nonblocking)
-            return receive (ZLINK_RECV_FLAGS_DONTWAIT);
         errno = EAGAIN;
         return ZLINK_RECV_NO_DATA;
     }
@@ -151,30 +150,22 @@ struct batch_t
 };
 
 template <typename Receive>
-inline zlink_recv_result_t receive_batch_blocking (const batch_t &batch, void *socket,
-                                                   int finish_timeout, bool try_nonblocking,
-                                                   Receive receive)
-{
-    const int64_t remaining_ns = batch.remaining_receive_wait_ns (finish_timeout);
-    if (remaining_ns < 0)
-        return receive (ZLINK_RECV_FLAGS_NONE);
-    return receive_batch_finish (socket, static_cast<uint64_t> (remaining_ns),
-                                 try_nonblocking, receive);
-}
-
-template <typename Receive>
 inline zlink_recv_result_t receive_batch_item (const batch_t &batch, bool first,
                                                void *socket, int finish_timeout,
                                                Receive receive)
 {
-    // A nonblocking drain already has a zero wait. Check the deadline before
-    // the first blocking receive and before blocking on a stalled drain.
-    if (!first) {
-        const auto result = receive (ZLINK_RECV_FLAGS_DONTWAIT);
-        if (result != ZLINK_RECV_NO_DATA)
-            return result;
-    }
-    return receive_batch_blocking (batch, socket, finish_timeout, first, receive);
+    if (first && batch.remaining_receive_wait_ns (finish_timeout) < 0)
+        return receive (ZLINK_RECV_FLAGS_NONE);
+
+    // Drain queued messages even if the finish budget has expired.
+    const auto result = receive (ZLINK_RECV_FLAGS_DONTWAIT);
+    if (result != ZLINK_RECV_NO_DATA)
+        return result;
+
+    const int64_t remaining_ns = batch.remaining_receive_wait_ns (finish_timeout);
+    if (remaining_ns < 0)
+        return receive (ZLINK_RECV_FLAGS_NONE);
+    return receive_batch_finish (socket, static_cast<uint64_t> (remaining_ns), receive);
 }
 
 template <typename Receive>
@@ -186,7 +177,7 @@ inline void receive_one (received_parts_t &message, const batch_t &batch, bool f
     // can advance and the caller can exclude this record from measurement.
     if (result == ZLINK_RECV_BUFFER_TOO_SMALL && message.count > message.capacity ()) {
         message.grow ();
-        result = receive_batch_blocking (batch, socket, finish_timeout, true, receive);
+        result = receive_batch_item (batch, true, socket, finish_timeout, receive);
     }
     require_single (result == ZLINK_RECV_OK, "receive batch message");
     message.owns_parts = true;
@@ -294,7 +285,8 @@ inline int run_case (int argc, char **argv, const char *pattern,
         if (n == 0 || n > (std::numeric_limits<size_t>::max) ())
             throw std::invalid_argument ("PERF_SINGLE_BATCH must be a positive size_t");
         batch_t batch (size, static_cast<size_t> (n));
-        const uint64_t seconds = parse_single_u64_env ("PERF_SINGLE_DURATION_SECONDS", 5);
+        const uint64_t seconds = parse_single_u64_env (
+          "PERF_SINGLE_DURATION_SECONDS", SINGLE_DEFAULT_DURATION_SECONDS);
         if (seconds == 0 || seconds > INT_MAX)
             throw std::invalid_argument ("PERF_SINGLE_DURATION_SECONDS must be a positive int");
         const single_socket_options_t options (receiver_type == ZLINK_SOCKET_SUB);

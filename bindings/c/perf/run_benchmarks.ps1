@@ -590,27 +590,6 @@ if ($OutputFile) {
 
 $RunEnv = @{
     PERF_CORE_RUNTIME = $CoreRuntime
-    PERF_CORE_REVISION = "unknown"
-}
-if ($CoreSource -eq "release") {
-    $RunEnv["PERF_CORE_REVISION"] = $CoreManifest.source.revision
-} elseif (Get-Command git -ErrorAction SilentlyContinue) {
-    $CoreSourceDir = $CoreDir
-    $CoreCache = Join-Path $CoreBuildDir "CMakeCache.txt"
-    if (Test-Path -LiteralPath $CoreCache -PathType Leaf) {
-        $SourceEntry = Select-String -LiteralPath $CoreCache -Pattern '^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$'
-        if ($SourceEntry) {
-            $CoreSourceDir = $SourceEntry.Matches[0].Groups[1].Value
-        }
-    }
-    $LocalRevision = & git -C $CoreSourceDir rev-parse HEAD 2>$null
-    if ($LASTEXITCODE -eq 0 -and $LocalRevision) {
-        $CoreStatus = & git -C $CoreSourceDir status --porcelain --untracked-files=normal 2>$null
-        if ($LASTEXITCODE -eq 0 -and $CoreStatus) {
-            $LocalRevision += "-dirty"
-        }
-        $RunEnv["PERF_CORE_REVISION"] = $LocalRevision
-    }
 }
 if (-not $IoThreads) { $IoThreads = $env:PERF_IO_THREADS }
 if (-not $MsgSizes) { $MsgSizes = $env:PERF_MSG_SIZES }
@@ -619,7 +598,6 @@ if (-not $Duration) { $Duration = $env:PERF_SINGLE_DURATION_SECONDS }
 if (-not $Hwm) { $Hwm = $env:PERF_SINGLE_HWM }
 if (-not $SendHwm) { $SendHwm = $env:PERF_SINGLE_SNDHWM }
 if (-not $RecvHwm) { $RecvHwm = $env:PERF_SINGLE_RCVHWM }
-if (-not $Duration) { $Duration = "5" }
 if (-not $Sndbuf) { $Sndbuf = if ($Buf) { $Buf } else { $env:PERF_SINGLE_SNDBUF } }
 if (-not $Rcvbuf) { $Rcvbuf = if ($Buf) { $Buf } else { $env:PERF_SINGLE_RCVBUF } }
 foreach ($value in @($Hwm, $SendHwm, $RecvHwm)) {
@@ -720,7 +698,7 @@ Show-EffectiveOption "build_mode" $BuildMode
 Show-EffectiveOption "reuse_build" $(if ($BuildMode -eq "reuse") { "1" } else { "0" })
 Show-EffectiveOption "clean_build" $(if ($BuildMode -eq "clean") { "1" } else { "0" })
 Show-EffectiveOption "runs" $Runs.ToString()
-Show-EffectiveOption "duration_seconds" $Duration
+Show-EffectiveOption "duration_seconds" $(if ($Duration) { $Duration } else { "default (§1.1.3)" })
 Show-EffectiveOption "batch" (Get-ValueOrDefault -Value $(if ($Batch) { $Batch } else { $env:PERF_SINGLE_BATCH }) -DefaultValue "size-based")
 Show-EffectiveOption "hwm" (Get-ValueOrDefault -Value $Hwm -DefaultValue "0")
 Show-EffectiveOption "send_hwm" (Get-ValueOrDefault -Value $EffectiveSendHwm -DefaultValue "0")
