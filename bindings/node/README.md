@@ -138,8 +138,10 @@ cd bindings/node && npm run perf:multi -- --recv recv --pattern STREAM --warmup 
 - Single perf covers `PAIR`, `PUBSUB`, `DEALER_DEALER`, `DEALER_ROUTER`,
   `ROUTER_ROUTER`, `DEALER_ROUTER_REQREP`, and `ROUTER_ROUTER_REQREP`.
   Each case uses one Node thread for both sockets and measures batched I/O
-  after a fixed one-second warmup. The one-way and request/reply batch defaults,
-  overrides, and result format are documented in the [Node perf README](perf/README.md).
+  after warmup. The policy defines the batch defaults and transport cooldown.
+  [Batch size and measurement window (§1.1.3)](../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창),
+  [Phase and timeout settings (§7.1)](../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout).
+  Runner options and result format are documented in the [Node perf README](perf/README.md).
 - multi perf is implemented for `DEALER_DEALER`, `PUBSUB`, `STREAM`
 - multi perf supports:
   - `DEALER_DEALER`: `--recv recv`

@@ -4,31 +4,56 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import test from 'node:test';
-import type { Batch } from '../perf/single/perf_single_common';
+import type {
+  Message, Received, RecvFlags as ReceiveFlags, ReplySubmitOperation, RequestSubmitOperation,
+  RoutingId, TopicMessage
+} from '../src';
+import type { Batch, SingleOptions } from '../perf/single/perf_single_common';
 
-const { createContext, RecvError, RecvFlags, RecvResult } = require('@zlink-systems/zlink');
+const zlink: typeof import('../src') = require('@zlink-systems/zlink');
+const { createContext, RecvError, RecvFlags, RecvResult } = zlink;
 const { decodeMetricHeader } = require('../perf/common/perf_metrics');
+const savedPartCount = process.env.PERF_PART_COUNT;
+process.env.PERF_PART_COUNT = '2';
 const {
-  emitSocketOptions, receiveBatchMessage, resolveBatchSize, runBatchPhases, runCase, runOneWay,
+  emitSocketOptions, receiveBatchRemainder, resolveBatchSize, runBatchPhases, runCase, runOneWay,
 } = require('../perf/single/perf_single_common');
-const { resolveReqRepBatchSize } = require('../perf/single/perf_socket_reqrep');
+if (savedPartCount === undefined) delete process.env.PERF_PART_COUNT;
+else process.env.PERF_PART_COUNT = savedPartCount;
+const { runPubSubBenchmark } = require('../perf/single/perf_pubsub');
+const { resolveReqRepBatchSize, runSocketReqRep } = require('../perf/single/perf_socket_reqrep');
 const packageRoot = path.resolve(__dirname, '../..');
 const singleDir = path.join(packageRoot, 'dist-tools/perf/single');
 
+function setEnv(t: test.TestContext, name: string, value: string): void {
+  const saved = process.env[name];
+  process.env[name] = value;
+  t.after(() => {
+    if (saved === undefined) delete process.env[name];
+    else process.env[name] = saved;
+  });
+}
+
 test('single finishes each batch and counts only valid active receives before the deadline', async (t) => {
   const batchSize = 7;
+  setEnv(t, 'PERF_SINGLE_BATCH', String(batchSize));
   const second = 1_000_000_000n;
   let now = 0n;
   t.mock.method(process.hrtime, 'bigint', () => now);
   t.mock.method(console, 'error', () => {});
   const socket = { options: { sendHwm: 0n, recvHwm: 0n } };
+  const wait = t.mock.fn((_events: unknown, timeout: number) => {
+    assert.equal(timeout, -1);
+    return 1;
+  });
+  t.mock.method(zlink, 'createPoller', () => ({ add() {}, wait, close() {} }));
   const message = (data: Buffer) => ({ data: () => data, size: () => data.length });
   const empty = message(Buffer.alloc(0));
   const envelope = { parts: [] as ReturnType<typeof message>[] };
   const payloads: Buffer[] = [];
   const sendPhases: number[] = [];
   const events: string[] = [];
-  const metrics = await runOneWay(64, { transport: 'inproc', duration: 1, batch: batchSize },
+  const metrics = await runOneWay(64, { transport: 'inproc', duration: 1 },
     socket, socket, envelope,
     (payload: Buffer) => {
       events.push('send');
@@ -37,7 +62,9 @@ test('single finishes each batch and counts only valid active receives before th
     },
     (flags: number) => {
       const index = events.filter((event) => event === 'receive').length;
-      assert.equal(flags, index % batchSize === 0 ? RecvFlags.None : RecvFlags.DontWait);
+      assert.equal(flags, RecvFlags.DontWait);
+      // The first poll may wake without a message. The next wait must also be infinite.
+      if (index === 0 && wait.mock.callCount() === 1) return false;
       events.push('receive');
       const payload = payloads.shift();
       assert.ok(payload);
@@ -52,6 +79,7 @@ test('single finishes each batch and counts only valid active receives before th
       return true;
     });
   const batch = [...Array(batchSize).fill('send'), ...Array(batchSize).fill('receive')];
+  assert.equal(wait.mock.callCount(), 3);
   assert.deepEqual(events, [...batch, ...batch]);
   assert.deepEqual(sendPhases, [...Array(batchSize).fill(0), ...Array(batchSize).fill(1)]);
   assert.equal(metrics.accepted, 1);
@@ -73,8 +101,10 @@ test('single uses the policy defaults for one-way and REQREP batch sizes', () =>
     process.env.PERF_SINGLE_BATCH = '3';
     assert.equal(resolveBatchSize(4096), 3);
     assert.equal(resolveReqRepBatchSize(4096), 3);
-    assert.equal(resolveReqRepBatchSize(4096, 2), 2);
-    assert.throws(() => resolveReqRepBatchSize(8192, 2), /unsupported single REQREP msg size/);
+    process.env.PERF_SINGLE_BATCH = '2048';
+    assert.equal(resolveBatchSize(4096), 2048);
+    assert.equal(resolveReqRepBatchSize(64), 2048);
+    assert.throws(() => resolveReqRepBatchSize(8192), /unsupported single REQREP msg size/);
   } finally {
     if (saved === undefined) delete process.env.PERF_SINGLE_BATCH;
     else process.env.PERF_SINGLE_BATCH = saved;
@@ -83,7 +113,7 @@ test('single uses the policy defaults for one-way and REQREP batch sizes', () =>
 
 test('single waits in blocking recv on NO_DATA while draining the batch', () => {
   const receive = test.mock.fn((flags: number) => flags === RecvFlags.None);
-  receiveBatchMessage(receive, 1);
+  receiveBatchRemainder(receive, 1);
   assert.deepEqual(receive.mock.calls.map(({ arguments: args }) => args),
     [[RecvFlags.DontWait], [RecvFlags.None]]);
 });
@@ -93,7 +123,7 @@ test('single fails the batch when blocking recv times out after NO_DATA', () => 
     if (flags === RecvFlags.None) throw new RecvError(RecvResult.NoData);
     return false;
   });
-  assert.throws(() => receiveBatchMessage(receive, 1), /receive timed out at batch message 2/);
+  assert.throws(() => receiveBatchRemainder(receive, 1), /receive timed out at batch message 2/);
   assert.deepEqual(receive.mock.calls.map(({ arguments: args }) => args),
     [[RecvFlags.DontWait], [RecvFlags.None]]);
 });
@@ -165,40 +195,158 @@ test('single REQREP exits with failure on a BACKPRESSURED request submission', (
   assert.doesNotMatch(result.stdout, /^RESULT,/m);
 });
 
-for (const [pattern, file, transport] of [
-  ['PUBSUB', 'perf_pubsub', 'wss'],
-  ['DEALER_ROUTER_REQREP', 'perf_dealer_router_reqrep', 'tcp'],
-  ['ROUTER_ROUTER_REQREP', 'perf_router_router_reqrep', 'tcp'],
-]) {
-  test(`single ${pattern} measures valid two-part payloads through its public I/O path`, () => {
-    const result = spawnSync(
-      process.execPath, [path.join(singleDir, `${file}.js`), 'current', transport, '1024'],
-      {
-        cwd: packageRoot,
-        encoding: 'utf8',
-        timeout: 15_000,
-        env: {
-          ...process.env,
-          PERF_PART_COUNT: '2',
-          PERF_SINGLE_DURATION_SECONDS: '1',
-          PERF_SINGLE_BATCH: '4',
-          PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES: '0',
-        },
+const multipartBatchSize = 4;
+const multipartPayloadSize = 1024;
+
+function assertMeasurementParts(parts: readonly Message[]): void {
+  assert.equal(parts.length, 2);
+  assert.equal(parts[0].data().length, multipartPayloadSize);
+  assert.equal(parts[1].data().length, 0);
+}
+
+function advanceClockAfterBatch(t: test.TestContext): () => void {
+  const monotonicNow = process.hrtime.bigint;
+  let elapsed = 0n;
+  let received = 0;
+  t.mock.method(process.hrtime, 'bigint', () => monotonicNow() + elapsed);
+  // Keep real connection deadlines and run one batch per measurement phase.
+  return () => {
+    received += 1;
+    if (received % multipartBatchSize === 0) elapsed += 1_000_000_000n;
+  };
+}
+
+async function assertMultipartCaseResults(
+  t: test.TestContext,
+  pattern: string,
+  transport: string,
+  benchmark: (size: number, options: SingleOptions) => Promise<unknown>
+): Promise<void> {
+  setEnv(t, 'PERF_SINGLE_DURATION_SECONDS', '1');
+  setEnv(t, 'PERF_SINGLE_BATCH', String(multipartBatchSize));
+  setEnv(t, 'PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES', '0');
+  const output = t.mock.method(console, 'log', () => {});
+  const errors = t.mock.method(console, 'error', () => {});
+  const savedArgv = process.argv;
+  const savedExitCode = process.exitCode;
+  process.argv = [process.execPath, 'perf_case.js', 'current', transport, String(multipartPayloadSize)];
+  try {
+    await runCase(pattern, benchmark);
+    assert.equal(process.exitCode, savedExitCode,
+      errors.mock.calls.map(({ arguments: args }) => args.join(' ')).join('\n'));
+  } finally {
+    process.argv = savedArgv;
+    process.exitCode = savedExitCode;
+  }
+
+  assert.deepEqual(errors.mock.calls[0]?.arguments, [
+    `SOCKET_OPTIONS,send_sndhwm=0,send_rcvhwm=0,recv_sndhwm=0,recv_rcvhwm=0,batch=${multipartBatchSize}`,
+  ]);
+  const rows = output.mock.calls.map(({ arguments: args }) => String(args[0]).split(','));
+  assert.deepEqual(rows.map((row) => row.slice(0, 5)),
+    Array.from({ length: 5 }, () => ['RESULT', 'current', pattern, transport, String(multipartPayloadSize)]));
+  assert.deepEqual(rows.map((row) => row[5]),
+    ['throughput', 'bandwidth', 'latency', 'latency_p95', 'latency_p99']);
+  assert.ok(rows.every((row) => row.length === 7 && Number.isFinite(Number(row[6]))));
+  assert.ok(Number(rows[0][6]) > 0);
+  const bandwidth = (Number(rows[0][6]) * multipartPayloadSize / 1_000_000).toFixed(3);
+  assert.equal(rows[1][6], bandwidth);
+}
+
+test('single WSS PUBSUB delivers two wire parts of 1024 and 0 bytes', { timeout: 15_000 }, async (t) => {
+  let received = 0;
+  const onReceive = advanceClockAfterBatch(t);
+  const createSubSocket = zlink.createSubSocket;
+  t.mock.method(zlink, 'createSubSocket', (ctx: Parameters<typeof createSubSocket>[0]) => {
+    const socket = createSubSocket(ctx);
+    const subscribe = socket.subscribe.bind(socket);
+    t.mock.method(socket, 'subscribe', (message: TopicMessage, flags?: ReceiveFlags) => {
+      const result = subscribe(message, flags);
+      if (result) {
+        assertMeasurementParts(message.parts);
+        received += 1;
+        onReceive();
       }
-    );
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stderr, /^SOCKET_OPTIONS,send_sndhwm=0,send_rcvhwm=0,recv_sndhwm=0,recv_rcvhwm=0,batch=4$/m);
-    const rows = result.stdout.trim().split('\n').map((line) => line.split(','));
-    assert.deepEqual(rows.map(([tag, lib, name, medium, size]) => [tag, lib, name, medium, size]),
-      Array.from({ length: 5 }, () => ['RESULT', 'current', pattern, transport, '1024']));
-    assert.deepEqual(rows.map((row) => row[5]),
-      ['throughput', 'bandwidth', 'latency', 'latency_p95', 'latency_p99']);
-    assert.ok(rows.every((row) => row.length === 7 && Number.isFinite(Number(row[6]))));
-    assert.ok(Number(rows[0][6]) > 0);
-    const bandwidth = (Number(rows[0][6]) * 1024 / 1_000_000).toFixed(3);
-    assert.equal(rows[1][6], bandwidth);
+      return result;
+    });
+    return socket;
   });
+  await assertMultipartCaseResults(t, 'PUBSUB', 'wss', runPubSubBenchmark);
+  assert.equal(received, 2 * multipartBatchSize);
+});
+
+function observeSubmit<T>(operation: { submit(): T }, submitted: () => void): void {
+  const submit = operation.submit.bind(operation);
+  operation.submit = () => {
+    const result = submit();
+    submitted();
+    return result;
+  };
+}
+
+for (const [pattern, routedClient] of [
+  ['DEALER_ROUTER_REQREP', false],
+  ['ROUTER_ROUTER_REQREP', true],
+] as const) {
+  test(`single ${pattern} submits N requests, replies N times, then completes N two-part replies`,
+    { timeout: 15_000 }, async (t) => {
+      const events: string[] = [];
+      const onCompletion = advanceClockAfterBatch(t);
+      const createDealerSocket = zlink.createDealerSocket;
+      const createRouterSocket = zlink.createRouterSocket;
+      const multipartClose = zlink.multipartClose;
+      const beginReply = zlink.Received.prototype.reply;
+      t.mock.method(zlink, 'createDealerSocket', (ctx: Parameters<typeof createDealerSocket>[0]) => {
+        const socket = createDealerSocket(ctx);
+        const request = socket.request.bind(socket);
+        t.mock.method(socket, 'request', () => {
+          const operation = request();
+          t.mock.method(operation, 'timeout', () => assert.fail('single requester set a per-request timeout'));
+          observeSubmit(operation as RequestSubmitOperation, () => events.push('request'));
+          return operation;
+        });
+        return socket;
+      });
+      t.mock.method(zlink, 'createRouterSocket', (ctx: Parameters<typeof createRouterSocket>[0]) => {
+        const socket = createRouterSocket(ctx);
+        const request = socket.request.bind(socket);
+        const recv = socket.recv.bind(socket);
+        t.mock.method(socket, 'request', (routingId: RoutingId) => {
+          const operation = request(routingId);
+          t.mock.method(operation, 'timeout', () => assert.fail('single requester set a per-request timeout'));
+          observeSubmit(operation as RequestSubmitOperation, () => events.push('request'));
+          return operation;
+        });
+        t.mock.method(socket, 'recv', (message: Received, flags?: ReceiveFlags) => {
+          const received = recv(message, flags);
+          if (received) events.push('receive');
+          return received;
+        });
+        return socket;
+      });
+      t.mock.method(zlink.Received.prototype, 'reply', function (this: Received) {
+        const operation = beginReply.call(this);
+        observeSubmit(operation as ReplySubmitOperation, () => events.push('reply'));
+        return operation;
+      });
+      t.mock.method(zlink, 'multipartClose', (parts: Message[]) => {
+        try {
+          assertMeasurementParts(parts);
+          events.push('completion');
+          onCompletion();
+        } finally {
+          multipartClose(parts);
+        }
+      });
+      await assertMultipartCaseResults(t, pattern, 'tcp',
+        (size, options) => runSocketReqRep(size, options, routedClient));
+      const batch = [
+        ...Array(multipartBatchSize).fill('request'),
+        ...Array.from({ length: multipartBatchSize }, () => ['receive', 'reply']).flat(),
+        ...Array(multipartBatchSize).fill('completion'),
+      ];
+      assert.deepEqual(events, [...batch, ...batch]);
+    });
 }
 
 test('single context policy defaults io threads to 1 without PERF_IO_THREADS', () => {

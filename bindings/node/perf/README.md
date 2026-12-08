@@ -38,15 +38,16 @@ Current implemented scope:
 
 Each pattern, transport, message size, and repetition runs in its own Node
 process. The main thread owns both sockets. After `CONNECTION_READY` and the
-PUBSUB settle, it runs the same batch loop for 1000 ms of warmup and the active
-window. Every batch submits N sends before receiving N messages. Request/reply
+PUBSUB settle, it runs the same batch loop during warmup and the active window. Every batch submits N sends before receiving N messages. Request/reply
 batches submit N requests, receive and reply to all N on the replier, then
 complete all N replies on the requester. The active window defaults to five
 seconds. The last batch finishes even when its remaining messages fall outside
 the window. Only valid messages received or completed within the active window
-contribute to the five RESULT metrics. Latency is a reference value. Each
-request completion is bounded by the requester's `RCVTIMEO`
-(`PERF_SINGLE_RCVTIMEO_MS`, default 200 ms).
+contribute to the five RESULT metrics. Latency is a reference value.
+The first receive and the requester's completion poll wait indefinitely.
+`PERF_SINGLE_RCVTIMEO_MS` (default 200 ms) bounds blocking receives for the
+rest of a batch. Requests use the public API's default timeout.
+`PERF_SINGLE_TIMEOUT_SECONDS` bounds the child process.
 
 ```bash
 ./perf/single/run_benchmarks.sh --pattern PAIR --transports tcp,inproc --msg-sizes 64,65536 --duration 1 --runs 1
@@ -56,17 +57,10 @@ Both sockets use `SNDHWM=0` and `RCVHWM=0` by default. A backpressured
 submission fails the case. The report records both sockets' applied HWM
 values and the actual batch size for each case in `## Socket Options`.
 
-One-way patterns default to `N = min(1024, max(1, floor(4 MiB / message_size)))`.
-Request/reply patterns support the message sizes in this table.
-
-| Message size (B) | Default REQREP batch size |
-|-----------------:|--------------------------:|
-|               64 |                      1024 |
-|              256 |                      1024 |
-|             1024 |                      1024 |
-|             4096 |                       466 |
-|            16384 |                         7 |
-|            65536 |                         1 |
+The single test policy specifies the warmup, one-way and request/reply batch
+sizes, supported request/reply message sizes, and transport cooldown.
+[Batch size and measurement window (§1.1.3)](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#113-묶음-크기와-측정-창),
+[Phase and timeout settings (§7.1)](../../../doc/perf/PERF_SINGLE_TEST_POLICY.md#71-phasetimeout).
 
 - `--batch N` overrides the batch size for both pattern types and takes
   precedence over `PERF_SINGLE_BATCH`. `--duration N` takes precedence over
@@ -79,8 +73,6 @@ Request/reply patterns support the message sizes in this table.
   has two parts, with an empty second part.
 - `--core-version VERSION` selects a Core release. The runner otherwise defaults
   to the workspace Core. Use `--reuse-build` to reuse the Node build artifacts.
-- The shell launcher uses GNU `timeout` (`timeout` or `gtimeout`) to enforce
-  the case deadline.
 
 ## Multi
 - `STREAM` uses the Node public API server with the shared core

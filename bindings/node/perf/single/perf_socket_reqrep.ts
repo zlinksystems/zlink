@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 
-import type { DealerSocket, RecvFlags, RouterSocket } from '../../src';
+import type { DealerSocket, Message, RecvFlags, RouterSocket } from '../../src';
 import {
-  appendMeasurement, connectSockets, emitSocketOptions, receiveBatchMessage,
-  resolveBatchSize, runBatchPhases, withSockets, type SingleOptions
+  appendMeasurement, connectSockets, emitSocketOptions, receiveBatchRemainder,
+  resolveBatchSize, runBatchPhases, withBatchReceiver, withSockets, type Batch, type SingleOptions
 } from './perf_single_common';
 
 const zlink: typeof import('../../src') = require('@zlink-systems/zlink');
 const SERVER_RID = zlink.RoutingId.from('SERVER');
 const CLIENT_RID = zlink.RoutingId.from('CLIENT');
 
-// PERF_SINGLE_TEST_POLICY §1.1.3, request-reply batch sizes.
-const REQREP_BATCH_SIZES = new Map([
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+const SINGLE_REQREP_BATCH = new Map([
   [64, 1024],
   [256, 1024],
   [1024, 1024],
@@ -20,14 +20,14 @@ const REQREP_BATCH_SIZES = new Map([
   [65536, 1],
 ]);
 
-export function resolveReqRepBatchSize(msgSize: number, explicit?: number): number {
-  const defaultBatch = REQREP_BATCH_SIZES.get(msgSize);
+export function resolveReqRepBatchSize(msgSize: number): number {
+  const defaultBatch = SINGLE_REQREP_BATCH.get(msgSize);
   if (defaultBatch === undefined) throw new Error(`unsupported single REQREP msg size: ${msgSize}`);
-  return resolveBatchSize(msgSize, explicit, defaultBatch);
+  return resolveBatchSize(msgSize, defaultBatch);
 }
 
 export function runSocketReqRep(msgSize: number, options: SingleOptions, routedClient: boolean) {
-  const size = resolveReqRepBatchSize(msgSize, options.batch);
+  const size = resolveReqRepBatchSize(msgSize);
   return withSockets(
     ctx => routedClient ? zlink.createRouterSocket(ctx) : zlink.createDealerSocket(ctx),
     zlink.createRouterSocket, async (client, replier) => {
@@ -49,56 +49,65 @@ export function runSocketReqRep(msgSize: number, options: SingleOptions, routedC
       const beginRequest = routedClient
         ? () => (client as RouterSocket).request(SERVER_RID)
         : () => (client as DealerSocket).request();
-      const requestTimeout = client.options.recvTimeout;
+      let activeBatch: Batch;
+      let remaining = 0;
+      let failed = false;
+      let failure: unknown;
+      function rejectReply(error: unknown) {
+        if (!failed) failure = error;
+        failed = true;
+        remaining -= 1;
+      }
+      function completeReply(parts: Message[]) {
+        try {
+          try {
+            activeBatch.record(parts);
+          } finally {
+            zlink.multipartClose(parts);
+          }
+        } catch (error) {
+          rejectReply(error);
+          return;
+        }
+        remaining -= 1;
+      }
+
       try {
         poller.add(client, [zlink.PollEventFlag.PollCompletion], 0);
-        return await runBatchPhases(msgSize, options, size, async (batch) => {
-          let remaining = batch.size;
-          let failure: unknown;
-          for (let i = 0; i < batch.size; i += 1) {
-            const payload = batch.nextPayload();
-            const submission = appendMeasurement(beginRequest(), payload).timeout(requestTimeout).submit();
-            if (submission.result !== zlink.SubmitResult.Ok) {
-              const result = Object.keys(zlink.SubmitResult)
-                .find(name => zlink.SubmitResult[name] === submission.result);
-              throw new Error(`request submission ${i + 1}/${batch.size} returned ${result}`);
-            }
-            void submission.reply.then(parts => {
-              try {
-                try {
-                  batch.record(parts);
-                } finally {
-                  zlink.multipartClose(parts);
-                }
-              } catch (error) {
-                failure ??= error;
-              } finally {
-                remaining -= 1;
+        return await withBatchReceiver(replier, receive, (receiveFirst) =>
+          runBatchPhases(msgSize, options, size, async (batch) => {
+            activeBatch = batch;
+            remaining = batch.size;
+            for (let i = 0; i < batch.size; i += 1) {
+              const payload = batch.nextPayload();
+              const submission = appendMeasurement(beginRequest(), payload).submit();
+              if (submission.result !== zlink.SubmitResult.Ok) {
+                const result = Object.keys(zlink.SubmitResult)
+                  .find(name => zlink.SubmitResult[name] === submission.result);
+                throw new Error(`request submission ${i + 1}/${batch.size} returned ${result}`);
               }
-            }, error => {
-              failure ??= error;
-              remaining -= 1;
-            });
-          }
-
-          for (let i = 0; i < batch.size; i += 1) {
-            receiveBatchMessage(receive, i);
-            const parts = request.parts;
-            let reply = request.reply().message(parts[0]);
-            for (let part = 1; part < parts.length; part += 1) {
-              reply = reply.message(parts[part]);
+              void submission.reply.then(completeReply, rejectReply);
             }
-            reply.submit();
-          }
 
-          // The public poller drains completions synchronously on this thread.
-          // The microtask turn runs the resolved Promises on the same thread.
-          while (remaining > 0) {
-            poller.wait(events, -1);
-            await Promise.resolve();
-            if (failure !== undefined) throw failure;
-          }
-        });
+            for (let i = 0; i < batch.size; i += 1) {
+              if (i === 0) receiveFirst();
+              else receiveBatchRemainder(receive, i);
+              const parts = request.parts;
+              let reply = request.reply().message(parts[0]);
+              for (let part = 1; part < parts.length; part += 1) {
+                reply = reply.message(parts[part]);
+              }
+              reply.submit();
+            }
+
+            // The public poller drains completions synchronously on this thread.
+            // The microtask turn runs the resolved Promises on the same thread.
+            while (remaining > 0) {
+              poller.wait(events, -1);
+              await undefined;
+            }
+            if (failed) throw failure;
+          }));
       } finally {
         poller.close();
         events.close();

@@ -19,14 +19,18 @@ const { configureTlsClient, configureTlsServer } = require('../common/perf_tls')
 const EMPTY_PART = Buffer.alloc(0);
 const PART_COUNT = process.env.PERF_PART_COUNT === '1' ? 1 : 2;
 const NS_PER_MS = 1_000_000n;
-const WARMUP_NS = 1_000n * NS_PER_MS;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+const SINGLE_WARMUP_MS = 1_000;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+const SINGLE_BATCH_BYTE_BUDGET = 4 * 1024 * 1024;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+const SINGLE_BATCH_MAX = 1024;
 
 type MeasurementSocket = Exclude<BaseSocket, ReturnType<typeof zlink.createStreamSocket>>;
 
 export interface SingleOptions {
   transport: string;
   duration: number;
-  batch?: number;
 }
 
 export interface Batch {
@@ -35,10 +39,10 @@ export interface Batch {
   record(parts: readonly Message[]): void;
 }
 
-function resolveBatchSize(msgSize: number, explicit?: number, defaultBatch?: number): number {
-  return parseSingleBatch(explicit ?? process.env.PERF_SINGLE_BATCH)
+function resolveBatchSize(msgSize: number, defaultBatch?: number): number {
+  return parseSingleBatch(process.env.PERF_SINGLE_BATCH)
     ?? defaultBatch
-    ?? Math.min(1024, Math.max(1, Math.floor(4 * 1024 * 1024 / msgSize)));
+    ?? Math.min(SINGLE_BATCH_MAX, Math.max(1, Math.floor(SINGLE_BATCH_BYTE_BUDGET / msgSize)));
 }
 
 function appendMeasurement<T extends { message(payload: Buffer): T }>(
@@ -46,11 +50,6 @@ function appendMeasurement<T extends { message(payload: Buffer): T }>(
 ): T {
   const submit = operation.message(payload);
   return PART_COUNT === 2 ? submit.message(EMPTY_PART) : submit;
-}
-
-function measurementPayload(parts: readonly Message[]): Buffer | null {
-  if (parts.length !== PART_COUNT || (PART_COUNT === 2 && parts[1].size() !== 0)) return null;
-  return parts[0].data();
 }
 
 function applyContextPolicy(ctx: Context): void {
@@ -89,7 +88,7 @@ async function withSockets<S extends MeasurementSocket, R extends MeasurementSoc
     sender = createSender(ctx);
     receiver = createReceiver(ctx);
     const recvTimeout = integerEnv('PERF_SINGLE_RCVTIMEO_MS', 200);
-    applySocketPolicy(sender, recvTimeout);
+    applySocketPolicy(sender, -1);
     applySocketPolicy(receiver, pubsub
       ? integerEnv('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout) : recvTimeout);
     return await run(sender, receiver);
@@ -169,8 +168,28 @@ function emitSocketOptions(sender: MeasurementSocket, receiver: MeasurementSocke
   }
 }
 
-function receiveBatchMessage(receive: (flags: ReceiveFlags) => boolean, index: number): void {
-  if (index > 0 && receive(RecvFlags.DontWait)) return;
+async function withBatchReceiver<T>(
+  receiver: MeasurementSocket,
+  receive: (flags: ReceiveFlags) => boolean,
+  run: (receiveFirst: () => void) => Promise<T>
+): Promise<T> {
+  const poller = zlink.createPoller();
+  const events = zlink.createPollEvents(1);
+  try {
+    poller.add(receiver, [PollEventFlag.PollIn], 0);
+    return await run(() => {
+      do {
+        poller.wait(events, -1);
+      } while (!receive(RecvFlags.DontWait));
+    });
+  } finally {
+    poller.close();
+    events.close();
+  }
+}
+
+function receiveBatchRemainder(receive: (flags: ReceiveFlags) => boolean, index: number): void {
+  if (receive(RecvFlags.DontWait)) return;
   // A network batch can have transport gaps even after all submissions.
   // NO_DATA from the drain means wait for the next part of the same batch.
   try {
@@ -199,10 +218,10 @@ async function runBatchPhases(
       return payload;
     },
     record(parts) {
-      if (collector !== undefined) {
-        const receivedAtNs = currentEpochNs();
-        collector.recordPayload(measurementPayload(parts), receivedAtNs);
-      }
+      if (collector === undefined) return;
+      const receivedAtNs = currentEpochNs();
+      if (parts.length !== PART_COUNT || (PART_COUNT === 2 && parts[1].size() !== 0)) return;
+      collector.recordPayload(parts[0].data(), receivedAtNs);
     }
   };
 
@@ -212,7 +231,7 @@ async function runBatchPhases(
       if (completion !== undefined) await completion;
     }
   }
-  await runUntil(currentEpochNs() + WARMUP_NS);
+  await runUntil(currentEpochNs() + BigInt(SINGLE_WARMUP_MS) * NS_PER_MS);
   header.phase = 1;
   const activeStartNs = currentEpochNs();
   const activeStopNs = activeStartNs + BigInt(Math.round(options.duration * 1_000_000_000));
@@ -230,15 +249,18 @@ function runOneWay(
   send: (payload: Buffer) => void,
   receive: (flags: ReceiveFlags) => boolean
 ) {
-  const size = resolveBatchSize(msgSize, options.batch);
+  const size = resolveBatchSize(msgSize);
   emitSocketOptions(sender, receiver, size);
-  return runBatchPhases(msgSize, options, size, (batch) => {
-    for (let i = 0; i < batch.size; i += 1) send(batch.nextPayload());
-    for (let i = 0; i < batch.size; i += 1) {
-      receiveBatchMessage(receive, i);
+  return withBatchReceiver(receiver, receive, (receiveFirst) =>
+    runBatchPhases(msgSize, options, size, (batch) => {
+      for (let i = 0; i < batch.size; i += 1) send(batch.nextPayload());
+      receiveFirst();
       batch.record(envelope.parts);
-    }
-  });
+      for (let i = 1; i < batch.size; i += 1) {
+        receiveBatchRemainder(receive, i);
+        batch.record(envelope.parts);
+      }
+    }));
 }
 
 function parseSingleBinaryArgs(argv: string[]) {
@@ -273,6 +295,6 @@ async function runCase(
 
 export {
   appendMeasurement, applyContextPolicy, connectSockets, emitSocketOptions,
-  receiveBatchMessage, resolveBatchSize,
-  runBatchPhases, runCase, runOneWay, withSockets
+  receiveBatchRemainder, resolveBatchSize,
+  runBatchPhases, runCase, runOneWay, withBatchReceiver, withSockets
 };

@@ -13,6 +13,7 @@
 
 const os = require('node:os');
 const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const {
   resolveLatencyTriplet,
@@ -99,8 +100,8 @@ function singleTableRowLine(size, status, record, pattern) {
     lat = singleFormatLatencyMs(record.latency);
     lat95 = singleFormatLatencyMs(p95 !== undefined && p95 !== null ? p95 : 0.0);
     lat99 = singleFormatLatencyMs(p99 !== undefined && p99 !== null ? p99 : 0.0);
-  } else if (status === 'unsupported' || status === 'skip') {
-    tp = bw = lat = lat95 = lat99 = status === 'skip' ? 'SKIP' : 'UNSUPPORTED';
+  } else if (status === 'unsupported') {
+    tp = bw = lat = lat95 = lat99 = 'UNSUPPORTED';
   } else {
     tp = bw = lat = lat95 = lat99 = 'FAIL';
   }
@@ -196,7 +197,6 @@ function getCpuModel() {
         }
       }
     } else if (process.platform === 'darwin') {
-      const { execFileSync } = require('node:child_process');
       const out = execFileSync('sysctl', ['-n', 'machdep.cpu.brand_string'], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore']
@@ -229,7 +229,6 @@ function getLoadAvg() {
 
 function getCommitShortSha(rootDir) {
   try {
-    const { execFileSync } = require('node:child_process');
     return execFileSync('git', ['-C', rootDir, 'rev-parse', '--short', 'HEAD'], {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore']
@@ -299,6 +298,30 @@ function isoWithOffset(date) {
 }
 
 // --- effective options --------------------------------------------------
+
+function buildSingleOptionItems(opts) {
+  const { env } = opts;
+  return [
+    ['runs', String(opts.runs)],
+    ['duration_seconds', String(opts.duration)],
+    ['timeout_seconds', String(opts.timeoutSeconds)],
+    ['fail_fast', env.PERF_FAIL_FAST === '1' ? '1' : '0'],
+    ['pin_cpu', opts.pinCpu ? 'on' : 'off'],
+    ['io_threads', env.PERF_IO_THREADS],
+    ['batch', env.PERF_SINGLE_BATCH || 'pattern- and size-dependent'],
+    ['part_count', env.PERF_PART_COUNT || '2'],
+    ['hwm', env.PERF_SINGLE_HWM],
+    ['sndhwm', env.PERF_SINGLE_SNDHWM],
+    ['rcvhwm', env.PERF_SINGLE_RCVHWM],
+    ['sndbuf', env.PERF_SINGLE_SNDBUF],
+    ['rcvbuf', env.PERF_SINGLE_RCVBUF],
+    ['sndtimeo_ms', String(parseEnvInt('PERF_SINGLE_SNDTIMEO_MS', 200))],
+    ['rcvtimeo_ms', String(parseEnvInt('PERF_SINGLE_RCVTIMEO_MS', 200))],
+    ['patterns', opts.patterns.join(',')],
+    ['transports', opts.transports.length > 0 ? [...new Set(opts.transports)].sort().join(',') : 'none'],
+    ['msg_sizes', opts.msgSizes.length > 0 ? [...new Set<number>(opts.msgSizes)].sort((a, b) => a - b).join(',') : 'none']
+  ];
+}
 
 function buildMultiOptionItems(opts) {
   const transports = [...new Set(opts.transports)].sort();
@@ -679,6 +702,7 @@ module.exports = {
   normalizeMultiPatternName,
   buildMetaItems,
   metaLines,
+  buildSingleOptionItems,
   buildMultiOptionItems,
   effectiveOptionLines,
   resultDataLines,
