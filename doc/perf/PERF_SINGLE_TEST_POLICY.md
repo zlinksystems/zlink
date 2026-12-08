@@ -163,7 +163,7 @@ PUBSUB            = [ready] -> [post_ready_settle] -> [warmup] -> [active(durati
 | post-ready settle | bounded stabilization | PUBSUB만 수행 | `PERF_SINGLE_PUBSUB_READY_SETTLE_MS` |
 | warmup | time-based, 같은 묶음 루프, 집계 안 함 | 1,000 ms(§1.1.3) | 없음(고정) |
 | active | time-based, 묶음 반복 | 5초(§1.1.3) | `PERF_SINGLE_DURATION_SECONDS` |
-| batch finish | 진행 중 묶음의 남은 메시지 수신(REQREP는 완료) | 모든 패턴 | `PERF_SINGLE_RCVTIMEO_MS` 계열 timeout bound |
+| batch finish | 진행 중 묶음의 남은 메시지 수신(REQREP는 완료). 상한은 수신마다 새로 주지 않고 `deadline + RCVTIMEO`를 묶음 마무리의 끝으로 하는 누적 예산이다 | 모든 패턴 | `PERF_SINGLE_RCVTIMEO_MS` 계열 timeout bound |
 
 ### 2.0.1 Single 패턴별 handshake 고정
 
