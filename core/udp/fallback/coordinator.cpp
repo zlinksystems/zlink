@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "coordinator.hpp"
-#include "message.hpp"
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
 #include <memory>
@@ -55,7 +54,7 @@ private:
     void tick_udp() {
         // A ready timer handler can still run after cancellation closes this path.
         if (!udp_ || deadline_reached()) return;
-        if (zlink_udp_client_update(udp_.get(), zlink_udp::Now()) != 0) {
+        if (zlink_udp_client_update_now(udp_.get()) != 0) {
             udp_failed();
             return;
         }
@@ -67,8 +66,7 @@ private:
                 transport_ready(Path::udp);
                 break;
             case ZLINK_UDP_DISCONNECTED:
-                if (!result_.winner &&
-                    event.reason == yojimbo::YOJIMBO_CLIENT_DISCONNECT_REASON_CONNECTION_DENIED) {
+                if (!result_.winner && event.denied) {
                     finish(Outcome::udp_denied);
                 } else {
                     udp_failed();
@@ -127,7 +125,7 @@ private:
         if (deadline_reached()) return;
         result_.auth_started = Clock::now();
         if (path == Path::udp) {
-            if (zlink_udp_client_send(udp_.get(), 0, token_.data(), token_.size()) != 0)
+            if (zlink_udp_client_send(udp_.get(), token_.data(), token_.size()) != 0)
                 finish(Outcome::transport_error);
         } else {
             start_tls_auth();

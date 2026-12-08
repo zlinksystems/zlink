@@ -35,7 +35,7 @@ jobs:
           xcodebuild -version
           cmake --version
           sh core/udp/unity/native/build_ios.sh build-ios device_probe 2>&1 | tail -n 40
-      - name: Measure and check symbols
+      - name: Measure and report symbols
         run: |
           set -euo pipefail
           A=build-ios/libzlink_udp_client.a
@@ -49,9 +49,9 @@ jobs:
             echo "- device_probe file: \`$(file build-ios/device_probe | sed 's/^[^:]*: //')\`"
             echo "- vtool platform: \`$(vtool -show-build build-ios/device_probe | tr -s ' \n' ' ')\`"
             echo
-            echo "### zlink_udp_client_* exported symbols (nm -g, defined)"
+            echo "### UDP client C ABI symbols (header and archive)"
             echo '```'
-            nm -g "$A" 2>/dev/null | grep -E ' T _zlink_udp_' | sort -u
+            cat build-ios/zlink_udp_client.exports
             echo '```'
             echo "### size (Mach-O __TEXT/__DATA sums over archive members)"
             echo '```'
@@ -60,7 +60,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
           {
             echo
-            echo "All C ABI symbols declared in zlink_udp_client.h are present."
+            echo "The archive exports every UDP client C ABI symbol declared in the public header."
             echo
             echo "**Limits**: This job proves only that the C ABI client builds as an arm64 iphoneos static library and exposes its C symbols."
             echo "Unity IL2CPP static linking with \`DllImport(\"__Internal\")\` needs Unity and is not checked. Real device behaviour is not checked."

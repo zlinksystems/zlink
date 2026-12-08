@@ -263,7 +263,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<IReadOnlyList<ZLinkSessionBindingEntry>>? preparePublish = null,
-        Action<IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
+        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
     )
     {
         var actorKey = ZLinkActorId.FromBoundary(actorId, nameof(actorId));
@@ -557,15 +557,21 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     public ZLinkSessionActor? FindSessionActor(ZLinkSessionContext context, string actorId) =>
         AwaitStateLane(_sessionBindings.FindActorAsync(context, actorId));
 
-    public void UnbindSessionActor(string actorId, ZLinkSessionContext context, string bindingToken)
+    public void UnbindSessionActor(string actorId, ZLinkSessionContext context, string bindingToken) =>
+        ZLinkUnawaitedSubmit.Observe(
+            UnbindSessionActorAsync(actorId, context, bindingToken),
+            "actor unbound",
+            context.Runtime.ErrorSink
+        );
+
+    internal ValueTask UnbindSessionActorAsync(
+        string actorId, ZLinkSessionContext context, string bindingToken
+    )
     {
         var removed = AwaitStateLane(_sessionBindings.UnbindAsync(actorId, context, bindingToken));
-        if (removed is not null && context.SessionRuntime?.IsTransportTerminating != true)
-            ZLinkUnawaitedSubmit.Observe(
-                context.SendActorUnboundAsync(removed.ActorRef.Slot),
-                "actor unbound",
-                context.Runtime.ErrorSink
-            );
+        return removed is not null && context.SessionRuntime?.IsTransportTerminating != true
+            ? context.SendActorUnboundAsync(removed.ActorRef.Slot)
+            : ValueTask.CompletedTask;
     }
 
     public ZLinkSessionContext? GetSessionActorContext(string actorId, string bindingToken) =>
@@ -869,7 +875,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         string actorId,
         string expectedBindingToken,
         IReadOnlyList<Message> parts,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        byte? unreliableChannel = null
     )
     {
         var state = _getState(actorId);
@@ -883,7 +890,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.SkippedNotBound)
             );
         }
-        return SendCurrentAsync(state, actorId, session, parts, cancellationToken);
+        return SendCurrentAsync(state, actorId, session, parts, cancellationToken, unreliableChannel);
     }
 
     private async ValueTask<ZLinkOneWaySubmitResult> SendCurrentAsync(
@@ -891,7 +898,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         string actorId,
         ZLinkActorBoundSession session,
         IReadOnlyList<Message> parts,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        byte? unreliableChannel
     )
     {
         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
@@ -902,7 +910,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         {
             localFrame = ConcatParts(parts);
             var admission = await _sessionBindings
-                .AdmitOutboundAsync(OutboundTenure(actorId, session), localFrame)
+                .AdmitOutboundAsync(OutboundTenure(actorId, session), localFrame, unreliableChannel)
                 .ConfigureAwait(false);
             if (admission.Kind == ZLinkSessionOutboundAdmissionKind.Immediate)
             {

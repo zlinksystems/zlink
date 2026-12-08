@@ -9,6 +9,23 @@ public sealed class BackendStreamSocketConcurrencyTests
     private static readonly RoutingId NodeRid = RoutingId.From("stream-node");
 
     [Fact]
+    public async Task Multiple_stream_endpoints_share_the_first_bind_receive_mode()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        var socket = context.CreateStreamSocket();
+        await using var backend = new ZLinkBackendStreamSocketWrapper(
+            socket, null!, new ZLinkMeshCompletionTable(), ownsNode: false
+        );
+
+        backend.Bind("tcp://127.0.0.1:0");
+        var first = backend.GetLastEndpoint();
+        backend.Bind("tcp://127.0.0.1:0");
+
+        Assert.Equal(StreamReceiveMode.Packet, socket.Options.ReceiveMode);
+        Assert.NotEqual(first, backend.GetLastEndpoint());
+    }
+
+    [Fact]
     public async Task CloseAbsentPhysicalSession_AbsorbsOnlyConnectNotFound()
     {
         var socket = DispatchProxy.Create<IStreamSocket, NoopStreamSocketProxy>();
@@ -25,8 +42,7 @@ public sealed class BackendStreamSocketConcurrencyTests
         var stream = new ZLinkManagedStream(
             backend,
             RoutingId.From("absent-session"),
-            new ZLinkCodecRegistryBuilder(),
-            "test"
+            new ZLinkCodecRegistryBuilder()
         );
 
         await stream.CloseAsync();
@@ -55,8 +71,7 @@ public sealed class BackendStreamSocketConcurrencyTests
         var stream = new ZLinkManagedStream(
             backend,
             RoutingId.From("session"),
-            new ZLinkCodecRegistryBuilder(),
-            "test"
+            new ZLinkCodecRegistryBuilder()
         );
 
         var actual = await Assert.ThrowsAsync<ZlinkConnectException>(async () =>
@@ -87,8 +102,7 @@ public sealed class BackendStreamSocketConcurrencyTests
         var stream = new ZLinkManagedStream(
             backend,
             RoutingId.From("session"),
-            new ZLinkCodecRegistryBuilder(),
-            "test"
+            new ZLinkCodecRegistryBuilder()
         );
 
         var actual = await Assert.ThrowsAsync(

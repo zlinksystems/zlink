@@ -517,6 +517,7 @@ assembly Zlink.Framework
     method abstract Zlink.Framework.Contracts.Configuration.IZLinkStreamNodeBuilder MaxMessageSize(System.Int64 bytes [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Configuration.IZLinkStreamNodeBuilder SetAdvertiseHost(System.String advertiseHost [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Configuration.IZLinkStreamNodeBuilder SetBindHost(System.String bindHost [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method abstract Zlink.Framework.Contracts.Configuration.IZLinkStreamNodeBuilder SetFallbackEndpoint(System.String endpoint [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Configuration.IZLinkStreamNodeBuilder SetHeartbeat(System.TimeSpan interval [nullability=read:not-null,write:not-null], System.TimeSpan timeout [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Configuration.IZLinkStreamNodeBuilder SetIdleTimeout(System.TimeSpan timeout [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Configuration.IZLinkStreamNodeBuilder SetTlsServer(System.String certificatePath [nullability=read:not-null,write:not-null], System.String keyPath [nullability=read:not-null,write:not-null], System.Boolean requireClientCertificate = false [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
@@ -1546,6 +1547,7 @@ assembly Zlink.Framework
       generic TMessage variance=invariant nullable=nullable
   type interface Zlink.Framework.Contracts.Streams.IZLinkBoundSessionSendCall : Zlink.Framework.Contracts.Channels.IZLinkMetadataCall<Zlink.Framework.Contracts.Streams.IZLinkBoundSessionSendCall>
     method abstract System.Threading.Tasks.ValueTask Async() [return=read:not-null,write:not-null]
+    method abstract Zlink.Framework.Contracts.Streams.IZLinkBoundSessionSendCall Unreliable(System.Byte channel [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Streams.IZLinkConnectTokens
     method abstract System.Boolean TryVerify(System.ReadOnlySpan<System.Byte> token [nullability=read:not-null,write:not-null], System.UInt64 clientId [nullability=read:not-null,write:not-null], out Zlink.Framework.Contracts.Streams.ZLinkConnectTokenClaims claims [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Streams.IZLinkMessageMetadataPolicy
@@ -1601,6 +1603,7 @@ assembly Zlink.Framework
   type interface Zlink.Framework.Contracts.Streams.IZLinkSessionSendCall : Zlink.Framework.Contracts.Channels.IZLinkMetadataCall<Zlink.Framework.Contracts.Streams.IZLinkSessionSendCall>
     method abstract System.Threading.Tasks.ValueTask Async() [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Streams.IZLinkSessionSendCall Compress() [return=read:not-null,write:not-null]
+    method abstract Zlink.Framework.Contracts.Streams.IZLinkSessionSendCall Unreliable(System.Byte channel [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Streams.IZLinkStream
     property System.String? LocalAddr { get; } [nullability=read:nullable,write:unknown]
     property System.String? RemoteAddr { get; } [nullability=read:nullable,write:unknown]

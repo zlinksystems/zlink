@@ -3,6 +3,18 @@ using System.Text.Json;
 
 namespace Systems.Zlink.Stream.Connector.Runtime;
 
+internal readonly record struct ZlinkStreamUnreliableDrops(
+    ulong StaleSequence,
+    ulong InvalidFrame,
+    ulong OversizedFrame,
+    ulong DiscardedByLegacyPoll,
+    long InvalidKind,
+    long AdmissionPush,
+    long UnknownActorSlot,
+    long ActorGenerationUnavailable,
+    long BindingGenerationMismatch
+);
+
 internal sealed class ZlinkStreamReceiveDispatcher(
     ZlinkStreamHeaderCodec headerCodec,
     ZlinkStreamPendingRequests pending,
@@ -20,12 +32,35 @@ internal sealed class ZlinkStreamReceiveDispatcher(
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
+    private long _invalidKind;
+    private long _admissionPush;
+    private long _unknownActorSlot;
+    private long _actorGenerationUnavailable;
+    private long _bindingGenerationMismatch;
+
+    internal ZlinkStreamUnreliableDrops GetUnreliableDropCounts(ZlinkUdpReceiveDrops native) =>
+        new(
+            native.StaleSequence,
+            native.InvalidFrame,
+            native.OversizedFrame,
+            native.DiscardedByLegacyPoll,
+            Interlocked.Read(ref _invalidKind),
+            Interlocked.Read(ref _admissionPush),
+            Interlocked.Read(ref _unknownActorSlot),
+            Interlocked.Read(ref _actorGenerationUnavailable),
+            Interlocked.Read(ref _bindingGenerationMismatch)
+        );
+
     public async ValueTask DispatchPacketAsync(
         ZlinkStreamFrame frame,
         CancellationToken cancellationToken
     )
     {
         var header = headerCodec.Decode(frame.Header, captureFlow: false);
+        ZlinkStreamActor? actor = null;
+        if (frame.UdpInfo is { } info && !AcceptUnreliable(header, info, out actor))
+            return;
+
         if (header.Kind == ZlinkStreamMessageKind.Control)
         {
             await DispatchControlAsync(header, frame.Payload, cancellationToken)
@@ -58,7 +93,8 @@ internal sealed class ZlinkStreamReceiveDispatcher(
             return;
         }
 
-        var actor = header.ActorSlot is { } actorSlot ? actors.Resolve(actorSlot) : null;
+        if (frame.UdpInfo is null && header.ActorSlot is { } actorSlot)
+            actor = actors.Resolve(actorSlot);
 
         var receivedAt = header.Kind
             is ZlinkStreamMessageKind.Response
@@ -210,6 +246,38 @@ internal sealed class ZlinkStreamReceiveDispatcher(
             .ConfigureAwait(false);
     }
 
+    private bool AcceptUnreliable(
+        ZlinkStreamHeader header,
+        ZlinkUdpPacketInfo info,
+        out ZlinkStreamActor? actor
+    )
+    {
+        actor = null;
+        if (header.Kind != ZlinkStreamMessageKind.Send)
+            return Drop(ref _invalidKind);
+        if (ZlinkStreamAdmissionQueue.IsPush(header.Name))
+            return Drop(ref _admissionPush);
+
+        ushort generation = 0;
+        if (header.ActorSlot is { } slot)
+        {
+            actor = actors.FindSlot(slot);
+            if (actor is null)
+                return Drop(ref _unknownActorSlot);
+            if (actor.BindingGeneration is not { } bindingGeneration)
+                return Drop(ref _actorGenerationUnavailable);
+            generation = bindingGeneration;
+        }
+
+        return info.BindingGeneration == generation || Drop(ref _bindingGenerationMismatch);
+    }
+
+    private static bool Drop(ref long counter)
+    {
+        Interlocked.Increment(ref counter);
+        return false;
+    }
+
     private async ValueTask DispatchControlAsync(
         ZlinkStreamHeader header,
         ReadOnlyMemory<byte> payload,
@@ -233,6 +301,12 @@ internal sealed class ZlinkStreamReceiveDispatcher(
             await actors
                 .DispatchControlAsync(header.Name, payload, cancellationToken)
                 .ConfigureAwait(false);
+            return;
+        }
+
+        if (header.Name == ZlinkStreamControlProtocol.GenerationControlName)
+        {
+            actors.SetBindingGeneration(payload.Span);
             return;
         }
 

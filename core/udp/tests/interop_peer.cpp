@@ -451,7 +451,7 @@ int BudgetClient() {
     auto tick = std::chrono::steady_clock::now();
     while (received < ReliableCount) {
         relay();
-        if (zlink_udp_client_update(client.get(), Now()) != 0) return 11;
+        if (zlink_udp_client_update_now(client.get()) != 0) return 11;
         zlink_udp_event event{};
         while (zlink_udp_client_poll(client.get(), &event, 1)) {
             if (event.type == ZLINK_UDP_CONNECTED) connected = true;
@@ -467,7 +467,7 @@ int BudgetClient() {
             if (!valid) return 12;
         }
         if (connected && !window.Submit(received, [&](const auto &bytes) {
-            return zlink_udp_client_send(client.get(), ReliableChannel, bytes.data(), bytes.size());
+            return zlink_udp_client_send(client.get(), bytes.data(), bytes.size());
         })) return 9;
         tick += std::chrono::milliseconds(16);
         std::this_thread::sleep_until(tick);
@@ -518,7 +518,7 @@ int server_main() {
     uint32_t last_unreliable = 0;
     std::chrono::steady_clock::time_point last_unreliable_at;
     double unreliable_gap_max_ms = 0.0;
-    zlink_udp::ChannelLayer unreliable_receiver([] { return uint64_t(Now() * 1000.0); });
+    zlink_udp::ChannelLayer unreliable_receiver;
     std::chrono::steady_clock::time_point completion_started;
     using SteadyClock = std::chrono::steady_clock;
     const auto base_period = std::chrono::milliseconds(tick_ms ? tick_ms : (bandwidth_bps ? 16 : 2));
@@ -656,8 +656,8 @@ int client_main() {
     TestClient client(GetDefaultAllocator(), Address("0.0.0.0", 0), config, adapter, Now());
     const uint64_t client_id = idle_probe_ms ? ProtocolId + 1 : ProtocolId;
     if (!client.InsecureConnect(PrivateKey, client_id, Address("127.0.0.1", port))) return 8;
-    zlink_udp::ChannelLayer unreliable_sender([] { return uint64_t(Now() * 1000.0); });
-    zlink_udp::ChannelLayer unreliable_receiver([] { return uint64_t(Now() * 1000.0); });
+    zlink_udp::ChannelLayer unreliable_sender;
+    zlink_udp::ChannelLayer unreliable_receiver;
     uint32_t next_reliable = 1, reliable_received = 0, next_unreliable = 1;
     double reliable_completion_s = 0.0;
     auto reliable_started = transfer_started;

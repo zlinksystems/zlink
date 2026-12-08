@@ -22,18 +22,28 @@ internal sealed class ZLinkSessionStreamTransport(
         }
     }
 
-    public Task SubmitAsync(Message payload, CancellationToken cancellationToken) =>
-        SubmitAsync(stream, payload, cancellationToken);
+    internal Task SubmitAsync(
+        ZlinkStreamHeader? header,
+        Message frame,
+        CancellationToken cancellationToken,
+        byte? unreliableChannel,
+        ushort bindingGeneration
+    )
+    {
+        if (header?.Kind is ZlinkStreamMessageKind.Response or ZlinkStreamMessageKind.Error)
+            return SubmitReplyAsync(header, frame, cancellationToken);
 
-    internal Task SubmitReplyAsync(
+        return stream is ZLinkManagedStream managedStream
+            ? managedStream.SubmitRawAsync(frame, cancellationToken, unreliableChannel, bindingGeneration)
+            : SubmitAsync(stream, frame, cancellationToken);
+    }
+
+    private Task SubmitReplyAsync(
         ZlinkStreamHeader header,
         Message frame,
         CancellationToken cancellationToken
     )
     {
-        if (header.Kind is not (ZlinkStreamMessageKind.Response or ZlinkStreamMessageKind.Error))
-            return SubmitAsync(frame, cancellationToken);
-
         var authentication = context.AuthenticationAdmissionForReply(header);
         var submission = context.Runtime.SubmitStreamReplyAsync(
             context,
@@ -41,12 +51,13 @@ internal sealed class ZLinkSessionStreamTransport(
             normalized =>
             {
                 if (ReferenceEquals(header, normalized))
-                    return SubmitAsync(frame, cancellationToken);
+                    return SubmitAsync(stream, frame, cancellationToken);
                 using (frame)
                 {
                     if (!ZLinkStreamFrameCodec.TryDecode(frame.ToArray(), out _, out var payload))
                         throw new InvalidOperationException("STREAM reply frame is invalid.");
                     return SubmitAsync(
+                        stream,
                         Message.From(
                             ZLinkStreamFrameCodec.Encode(
                                 ZLinkStreamProtocolDefaults.EncodeHeader(normalized).Span,

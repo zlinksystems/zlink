@@ -695,7 +695,7 @@ public sealed partial class StreamConnectorTests
     ///     every written frame is recorded, writes can be held until released, and one write
     ///     can fail as a broken transport does.
     /// </summary>
-    private sealed class ScriptedConnection : IZlinkStreamConnection
+    private sealed class ScriptedConnection : ZlinkByteStreamConnection
     {
         private readonly Channel<object> _inbound = Channel.CreateUnbounded<object>();
         private readonly ConcurrentQueue<ZlinkStreamFrame> _written = new();
@@ -735,7 +735,7 @@ public sealed partial class StreamConnectorTests
             return _written.Select(frame => codec.Decode(frame.Header).Name).ToList();
         }
 
-        public async ValueTask<int> ReadAsync(
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -755,7 +755,7 @@ public sealed partial class StreamConnectorTests
             return count;
         }
 
-        public async ValueTask WriteAsync(
+        public override async ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
             CancellationToken cancellationToken
         )
@@ -778,7 +778,7 @@ public sealed partial class StreamConnectorTests
             _writeSignal.Release();
         }
 
-        public ValueTask CloseAsync(CancellationToken cancellationToken)
+        public override ValueTask CloseAsync(CancellationToken cancellationToken)
         {
             Volatile
                 .Read(ref _heldWrites)

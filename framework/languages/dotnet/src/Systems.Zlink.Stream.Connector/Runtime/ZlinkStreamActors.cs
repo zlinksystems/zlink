@@ -70,15 +70,43 @@ internal sealed class ZlinkStreamActors(
         );
     }
 
-    internal ZlinkStreamActor Resolve(ushort slot)
+    internal ZlinkStreamActor? FindSlot(ushort slot)
     {
         lock (_gate)
-            if (_bySlot.TryGetValue(slot, out var actor))
-                return actor.Value;
-        throw ZlinkStreamConnector.Error(
+            return _bySlot.TryGetValue(slot, out var node) ? node.Value : null;
+    }
+
+    internal ZlinkStreamActor Resolve(ushort slot) =>
+        FindSlot(slot)
+        ?? throw ZlinkStreamConnector.Error(
             ZlinkStreamErrorCode.FrameDecodeFailed,
             $"Actor slot '{slot}' is not bound."
         );
+
+    internal void SetBindingGeneration(ReadOnlySpan<byte> payload)
+    {
+        // Stream Connector §4.6: an unknown version, slot 0, generation 0, a slot missing from the
+        // table, or a length mismatch is a decode error.
+        if (
+            payload.Length != ZlinkStreamControlProtocol.ActorGenerationPayloadSize
+            || payload[0] != ZlinkStreamControlProtocol.ActorControlVersion
+        )
+            throw DecodeError("Actor generation control payload is invalid.");
+
+        var slot = BinaryPrimitives.ReadUInt16BigEndian(
+            payload[ZlinkStreamControlProtocol.ActorSlotOffset..]
+        );
+        var generation = BinaryPrimitives.ReadUInt16BigEndian(
+            payload[ZlinkStreamControlProtocol.ActorGenerationOffset..]
+        );
+        if (slot == 0 || generation == 0)
+            throw DecodeError("Actor generation control payload is invalid.");
+        lock (_gate)
+        {
+            if (!_bySlot.TryGetValue(slot, out var node))
+                throw DecodeError($"Actor slot '{slot}' is not bound.");
+            node.Value.SetBindingGeneration(generation);
+        }
     }
 
     internal async ValueTask ConnectionEndedAsync()
@@ -209,6 +237,7 @@ internal sealed class ZlinkStreamActor(
 {
     private readonly ZlinkStreamTypedHandlerRegistry _handlers = new();
     private int _bound = 1;
+    private int _bindingGeneration = -1;
 
     public string ActorId { get; } = actorId;
 
@@ -218,8 +247,27 @@ internal sealed class ZlinkStreamActor(
 
     internal ushort Slot => slot;
 
+    internal ushort? BindingGeneration
+    {
+        get
+        {
+            var generation = Volatile.Read(ref _bindingGeneration);
+            return generation == -1 ? null : (ushort)generation;
+        }
+    }
+
+    internal void SetBindingGeneration(ushort generation) =>
+        Volatile.Write(ref _bindingGeneration, generation);
+
+    internal ushort GetUnreliableBindingGeneration()
+    {
+        var generation = BindingGeneration;
+        EnsureBound(generation.HasValue);
+        return generation.GetValueOrDefault();
+    }
+
     public IZlinkStreamSendCall Send(ZlinkStreamEncodedPayload payload) =>
-        new ZlinkStreamSendBuilder(connector, ResolveName(payload), payload, CurrentSlot);
+        new ZlinkStreamSendBuilder(connector, ResolveName(payload), payload, this);
 
     public IZlinkStreamRequestCall Request(ZlinkStreamEncodedPayload payload) =>
         new ZlinkStreamRequestBuilder(
@@ -251,14 +299,19 @@ internal sealed class ZlinkStreamActor(
 
     internal void Close() => Volatile.Write(ref _bound, 0);
 
-    private ushort? CurrentSlot()
+    internal ushort? CurrentSlot()
     {
-        if (!IsBound)
+        EnsureBound();
+        return slot;
+    }
+
+    private void EnsureBound(bool generationAvailable = true)
+    {
+        if (!IsBound || !generationAvailable)
             throw ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.ValidationFailed,
                 $"Actor '{ActorId}' is no longer bound."
             );
-        return slot;
     }
 
     private string? ResolveName(ZlinkStreamEncodedPayload payload) =>

@@ -27,9 +27,18 @@ public sealed partial class StreamPacket : IDisposable
     /// <summary>Gets the decoded packet body.</summary>
     public Message? Body => _body;
 
+    /// <summary>Gets the UDP metadata for an unreliable packet.</summary>
+    public StreamUdpMessageInfo? UdpInfo { get; private set; }
+
     /// <summary>Releases the current packet and leaves this output reusable.</summary>
     public void Dispose()
     {
         ResetForReuse();
     }
 }
+
+/// <summary>Transport metadata carried by an unreliable STREAM packet.</summary>
+/// <param name="Sequence">The sequence number within the logical channel.</param>
+/// <param name="BindingGeneration">The sender's Actor binding generation, or zero for a packet without an Actor slot.</param>
+/// <param name="Channel">The logical channel.</param>
+public readonly record struct StreamUdpMessageInfo(uint Sequence, ushort BindingGeneration, byte Channel);

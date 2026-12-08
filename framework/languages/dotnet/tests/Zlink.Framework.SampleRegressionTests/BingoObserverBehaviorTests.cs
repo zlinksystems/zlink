@@ -294,6 +294,8 @@ public sealed class BingoObserverBehaviorTests
                 )
                 : ValueTask.CompletedTask;
 
+        public IZLinkBoundSessionSendCall Unreliable(byte channel) => this;
+
         public IZLinkBoundSessionSendCall Metadata(string key, string value) => this;
 
         public IZLinkBoundSessionSendCall Metadata(ZLinkMessageMetadata metadata) => this;

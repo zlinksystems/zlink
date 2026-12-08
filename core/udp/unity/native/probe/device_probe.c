@@ -41,7 +41,7 @@ static int read_scenario(const char *path, scenario *s){
         else if(!strcmp(key,"unreliable_payload_bytes")) s->unreliable_bytes=(int)value;
         else if(!strcmp(key,"reliable_payload_bytes")) s->reliable_bytes=(int)value;
     }
-    fclose(f); return s->hz>0 && s->reliable_interval>0 && s->max_burst>0 && s->unreliable_bytes>=4 && s->unreliable_bytes<=PROBE_PAYLOAD_MAX && s->reliable_bytes>=4 && s->reliable_bytes<=PROBE_PAYLOAD_MAX;
+    fclose(f); return s->hz>0 && s->reliable_interval>0 && s->max_burst>0 && s->reliable_channel == 0 && s->unreliable_channel >= 0 && s->unreliable_channel <= UINT8_MAX && s->unreliable_bytes>=4 && s->unreliable_bytes<=PROBE_PAYLOAD_MAX && s->reliable_bytes>=4 && s->reliable_bytes<=PROBE_PAYLOAD_MAX;
 }
 int main(int argc,char**argv){
     if(argc<8) return 64;
@@ -52,7 +52,7 @@ int main(int argc,char**argv){
     signal(SIGINT,on_term); signal(SIGTERM,on_term);
     setvbuf(stdout,NULL,_IONBF,0);
     static uint8_t tok[2048]; zlink_udp_client*c=NULL; int connected=0, want=1; double t0=now_s(), next_conn=0, next_u=0, next_r=0, next_stat=10, conn_at=0, drain_deadline=0;
-    long tx0=0,tx1=0,rx0=0,rx1=0,conns=0,discs=0; unsigned su=0,sr=0; zlink_udp_event ev[32];
+    long tx0=0,tx1=0,rx0=0,rx1=0,conns=0,discs=0; unsigned su=0,sr=0; zlink_udp_packet_event packets[32];
     printf("ZLINK-UDP start duration=%.0f hz=%d exit=%s pid=%d\n",duration,cfg.hz,argv[4],
 #ifdef _WIN32
         (int)GetCurrentProcessId()
@@ -79,20 +79,21 @@ int main(int argc,char**argv){
             printf("ZLINK-UDP connect token=%d clientId=%llu rc=%d t=%.2f\n",idx,base+idx,rc,now); idx++; want=0; connected=0;
         }
         if(c){
-            int rc=zlink_udp_client_update(c,100.0+now); if(rc) printf("ZLINK-UDP update rc=%d\n",rc);
-            size_t n=zlink_udp_client_poll(c,ev,32); int dropped=0;
+            int rc=zlink_udp_client_update_now(c); if(rc) printf("ZLINK-UDP update rc=%d\n",rc);
+            size_t n=zlink_udp_client_poll_packet(c,packets,32); int dropped=0;
             for(size_t i=0;i<n;i++){
-                if(ev[i].type==ZLINK_UDP_CONNECTED){ connected=1; conns++; conn_at=now; next_u=now; next_r=now; printf("ZLINK-UDP CONNECTED t=%.2f\n",now); }
-                else if(ev[i].type==ZLINK_UDP_DISCONNECTED){ discs++; printf("ZLINK-UDP DISCONNECTED reason=%d (%s) connected_for=%.1fs\n",ev[i].reason,zlink_udp_client_disconnect_reason_string(ev[i].reason),now-conn_at); dropped=1; }
-                else if(ev[i].type==ZLINK_UDP_MESSAGE){ if(ev[i].channel==0){ rx0++; if(rx0<=5||rx0%60==0) printf("ZLINK-UDP MESSAGE ch=0 len=%zu n=%ld\n",ev[i].len,rx0);} else { rx1++; if(rx1<=3) printf("ZLINK-UDP MESSAGE ch=1 len=%zu n=%ld\n",ev[i].len,rx1);} }
-                zlink_udp_event_release(&ev[i]);
+                zlink_udp_event *event = &packets[i].event;
+                if(event->type==ZLINK_UDP_CONNECTED){ connected=1; conns++; conn_at=now; next_u=now; next_r=now; printf("ZLINK-UDP CONNECTED t=%.2f\n",now); }
+                else if(event->type==ZLINK_UDP_DISCONNECTED){ discs++; printf("ZLINK-UDP DISCONNECTED reason=%d (%s) connected_for=%.1fs\n",event->reason,zlink_udp_client_disconnect_reason_string(event->reason),now-conn_at); dropped=1; }
+                else if(event->type==ZLINK_UDP_MESSAGE){ if(!packets[i].info.unreliable){ rx0++; if(rx0<=5||rx0%60==0) printf("ZLINK-UDP MESSAGE ch=0 len=%zu n=%ld\n",event->len,rx0);} else { rx1++; if(rx1<=3) printf("ZLINK-UDP MESSAGE ch=1 len=%zu n=%ld\n",event->len,rx1);} }
+                zlink_udp_event_release(event);
             }
             if(dropped){ zlink_udp_client_destroy(c); c=NULL; connected=0; want=1; next_conn=now+1.0; }
             else if(connected && !drain_deadline){
                 uint8_t b[PROBE_PAYLOAD_MAX]; memset(b,0x5a,sizeof b);
-                int guard=0; while(now>=next_u && guard++<cfg.max_burst){ next_u+=1.0/cfg.hz; memcpy(b,&su,4); su++; if(!zlink_udp_client_send(c,cfg.unreliable_channel,b,cfg.unreliable_bytes)) tx1++; }
+                int guard=0; while(now>=next_u && guard++<cfg.max_burst){ next_u+=1.0/cfg.hz; memcpy(b,&su,4); su++; if(zlink_udp_client_send_unreliable(c,(uint8_t)cfg.unreliable_channel,0,1,b,cfg.unreliable_bytes)==ZLINK_UDP_SUBMIT_OK) tx1++; }
                 if(now>=next_u+1) next_u=now;
-                if(now>=next_r){ next_r+=cfg.reliable_interval; if(next_r<now) next_r=now+cfg.reliable_interval; memcpy(b,&sr,4); sr++; if(!zlink_udp_client_send(c,cfg.reliable_channel,b,cfg.reliable_bytes)) tx0++; }
+                if(now>=next_r){ next_r+=cfg.reliable_interval; if(next_r<now) next_r=now+cfg.reliable_interval; memcpy(b,&sr,4); sr++; if(!zlink_udp_client_send(c,b,cfg.reliable_bytes)) tx0++; }
             }
         }
         if(now>=next_stat){ next_stat+=10; printf("ZLINK-UDP STAT t=%.0f connected=%d tx0=%ld tx1=%ld rx0=%ld rx1=%ld connects=%ld disconnects=%ld rss_kb=%ld\n",now,connected,tx0,tx1,rx0,rx1,conns,discs,rss_kb()); }

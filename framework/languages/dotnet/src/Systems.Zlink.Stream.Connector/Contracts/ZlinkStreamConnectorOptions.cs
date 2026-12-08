@@ -6,6 +6,8 @@ public sealed class ZlinkStreamConnectorOptions
 
     public ZlinkStreamTransport? Transport { get; init; }
 
+    public ZlinkStreamUdpOptions? Udp { get; init; }
+
     public TimeSpan ConnectTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(30);

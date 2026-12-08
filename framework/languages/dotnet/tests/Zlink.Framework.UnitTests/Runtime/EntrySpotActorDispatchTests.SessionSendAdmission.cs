@@ -538,8 +538,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     new ZLinkManagedStream(
                         new RelayStreamSocket(),
                         RoutingId.From("session-send-admission"),
-                        runtime.Registration.Codecs,
-                        "test"
+                        runtime.Registration.Codecs
                     ),
                     new RelaySessionHandlerRegistry(),
                     static () => ValueTask.CompletedTask,

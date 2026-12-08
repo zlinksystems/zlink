@@ -344,6 +344,11 @@ internal sealed class ZLinkStreamNodeRegistration
 {
     public ZLinkConnectTokenVerificationOptions ConnectTokenVerification { get; set; } = new();
 
+    public string? FallbackEndpoint { get; set; }
+
+    public bool BindsUdp =>
+        BindEndpoint?.StartsWith("udp://", StringComparison.Ordinal) == true;
+
     public ZLinkAuthenticationAdmissionOptions AuthenticationAdmission { get; set; } =
         ZLinkAuthenticationAdmissionOptions.Default;
 

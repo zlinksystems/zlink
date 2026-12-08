@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Streams;
+
 namespace Zlink.Framework.Runtime.Backend.Contracts;
 
 // STREAM keeps a semantic adapter because Framework coordinates actor binding,
@@ -7,6 +9,17 @@ namespace Zlink.Framework.Runtime.Backend.Contracts;
 internal interface IZLinkBackendStreamSocket : IAsyncDisposable
 {
     void Bind(string endpoint);
+
+    void ConfigureUdp(ZLinkConnectTokenVerificationOptions options) =>
+        throw new NotSupportedException("The backend does not support STREAM UDP.");
+
+    bool TrySendUnreliable(
+        RoutingId routingId,
+        byte channel,
+        ushort bindingGeneration,
+        ushort headerLength,
+        ReadOnlySpan<byte> body
+    ) => false;
 
     IZLinkBackendSocketPoller CreateReceivePoller() =>
         throw new NotSupportedException(
@@ -54,13 +67,16 @@ internal interface IZLinkBackendStreamSocket : IAsyncDisposable
 internal sealed class ZLinkBackendStreamReceive(
     RoutingId? sourceRoutingId,
     Message? header,
-    Message? payload
+    Message? payload,
+    ZLinkStreamUnreliableMetadata? unreliable = null
 ) : IDisposable
 {
     private Message? _header = header;
     private Message? _payload = payload;
 
     internal RoutingId? SourceRoutingId { get; } = sourceRoutingId;
+
+    internal ZLinkStreamUnreliableMetadata? Unreliable { get; } = unreliable;
 
     internal bool HasPacket => _header is not null && _payload is not null;
 

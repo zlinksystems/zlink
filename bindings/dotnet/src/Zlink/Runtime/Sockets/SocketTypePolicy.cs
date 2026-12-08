@@ -61,7 +61,11 @@ internal sealed class SocketTypePolicy
     {
         return option switch
         {
-            SocketOption.StreamNotify => SocketType == SocketType.Stream,
+            SocketOption.StreamNotify or SocketOption.StreamReceiveMode
+                or SocketOption.StreamUdpPrivateKey or SocketOption.StreamUdpPreviousPrivateKey
+                or SocketOption.StreamUdpProtocolId or SocketOption.StreamUdpMaxUnreliableBody
+                or SocketOption.StreamUdpPublicAddress
+                => SocketType == SocketType.Stream,
             SocketOption.XPubVerbose or SocketOption.XPubVerboser
                 or SocketOption.XPubManual or SocketOption.XPubManualLastValue
                 or SocketOption.XPubWelcomeMsg or SocketOption.TopicsCount

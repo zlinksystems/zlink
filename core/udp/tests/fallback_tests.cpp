@@ -205,7 +205,7 @@ public:
         require(zlink_udp_client_connect(runtime_.get(), token.data(), token.size()) == 0, "fixture slot token failed");
         const auto end = Clock::now() + 1s;
         while (Clock::now() < end) {
-            require(zlink_udp_client_update(runtime_.get(), zlink_udp::Now()) == 0, "fixture slot update failed");
+            require(zlink_udp_client_update_now(runtime_.get()) == 0, "fixture slot update failed");
             zlink_udp_event event;
             if (zlink_udp_client_poll(runtime_.get(), &event, 1)) {
                 const bool connected = event.type == ZLINK_UDP_CONNECTED;

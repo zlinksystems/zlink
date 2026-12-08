@@ -22,6 +22,7 @@ inline uint64_t ChannelClockMilliseconds() {
 struct ChannelMetrics {
     uint64_t replaced = 0;
     uint64_t expired = 0;
+    uint64_t invalid_frame = 0;
     uint64_t stale_sequence = 0;
     uint64_t stale_binding = 0;
 };
@@ -41,6 +42,9 @@ public:
     static constexpr uint64_t QueueLifetimeMs = 100;
     static constexpr size_t PrefixBytes = 10;
 
+    // Without a clock a queued frame never expires: it lives until it is replaced, sent or cleared
+    // with its connection (the UDP client C ABI).
+    ChannelLayer() : lifetime_ms_(0) {}
     explicit ChannelLayer(Clock clock, uint64_t lifetime_ms = QueueLifetimeMs)
         : clock_(std::move(clock)), lifetime_ms_(lifetime_ms) {}
 
@@ -54,7 +58,7 @@ public:
         auto &slot = pending_[channel];
         if (slot.present) ++metrics_.replaced;
         slot.present = true;
-        slot.queued_at = clock_();
+        slot.queued_at = clock_ ? clock_() : 0;
         slot.sequence = sequence++;
         slot.binding_generation = bind_generation;
         slot.header_length = header_length;
@@ -66,11 +70,12 @@ public:
     // 100 ms lifetime" means a frame that missed its connection is never replayed on a later one.
     void ClearPending() { pending_.clear(); }
 
-    size_t SendPending(const Sender &send) {
+    size_t SendPending(const Sender &send, const std::function<bool()> &can_send = {}) {
         size_t sent = 0;
         std::vector<uint8_t> wire;
         for (auto it = pending_.begin(); it != pending_.end();) {
             auto &slot = it->second;
+            if (can_send && !can_send()) break;
             if (lifetime_ms_ && clock_() - slot.queued_at > lifetime_ms_) {
                 ++metrics_.expired;
                 it = pending_.erase(it);
@@ -125,12 +130,18 @@ private:
     bool ReceiveUnreliableWithBinding(const uint8_t *wire, size_t size,
                                       const uint16_t *current_binding_generation,
                                       UnreliableFrame &out) {
-        if (!wire || size < PrefixBytes || wire[0] != 1) return false;
+        if (!wire || size < PrefixBytes || wire[0] != 1) {
+            ++metrics_.invalid_frame;
+            return false;
+        }
         const uint8_t channel = wire[1];
         const uint32_t sequence = Get32(wire + 2);
         const uint16_t binding = Get16(wire + 6);
         const uint16_t header_length = Get16(wire + 8);
-        if (size - PrefixBytes < header_length) return false;
+        if (size - PrefixBytes < header_length) {
+            ++metrics_.invalid_frame;
+            return false;
+        }
         if (current_binding_generation && binding != *current_binding_generation) {
             ++metrics_.stale_binding;
             return false;

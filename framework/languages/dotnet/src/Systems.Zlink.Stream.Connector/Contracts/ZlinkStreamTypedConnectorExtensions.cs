@@ -447,6 +447,12 @@ public sealed class ZlinkStreamTypedSendBuilder
         return this;
     }
 
+    public ZlinkStreamTypedSendBuilder Unreliable(byte channel)
+    {
+        _inner.Unreliable(channel);
+        return this;
+    }
+
     public ValueTask Async(CancellationToken cancellationToken = default)
     {
         return _inner.Async(cancellationToken);

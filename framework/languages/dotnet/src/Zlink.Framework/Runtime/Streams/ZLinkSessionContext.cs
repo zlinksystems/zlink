@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 namespace Zlink.Framework.Runtime.Streams;
 
 internal sealed class ZLinkSessionContext : IZLinkSessionContext
@@ -8,6 +10,8 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
     private readonly Func<ValueTask> _closeAsync;
     private readonly Func<CancellationToken, ValueTask> _closeByProxyAsync;
     private readonly IZLinkStream _stream;
+    private ImmutableDictionary<ushort, ZLinkSessionBindingEntry> _actorSlots =
+        ImmutableDictionary<ushort, ZLinkSessionBindingEntry>.Empty;
     private ZLinkSessionDispatchContext? _currentDispatch;
     private ZLinkSessionStreamTransport? _transport;
 
@@ -143,11 +147,21 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
 
     internal ZLinkSessionDispatchContext? EnterDispatch(
         ZlinkStreamHeader header,
-        ZLinkAuthenticationAdmission.Lease? authentication = null
+        ZLinkAuthenticationAdmission.Lease? authentication = null,
+        ZLinkStreamUnreliableMetadata? unreliable = null
     )
     {
-        var actor = header.ActorSlot is { } slot ? ActorCoordinator.FindActor(slot) : null;
-        if (header.ActorSlot is not null && actor is null)
+        IZLinkSessionActor? actor = null;
+        if (header.ActorSlot is { } slot)
+        {
+            var binding = FindActor(slot);
+            if (binding is null
+                || (unreliable is { } packet
+                    && packet.BindingGeneration != binding.WireBindingGeneration))
+                return null;
+            actor = binding.ActorRef;
+        }
+        else if (unreliable is { BindingGeneration: not 0 })
             return null;
 
         var metadata =
@@ -178,33 +192,56 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         return Transport.Write(payload);
     }
 
-    internal void SendActorBound(ZLinkSessionActor actor) =>
-        ZLinkStreamControlFrames.SendActorBound(_stream, actor.Slot, actor.ActorId);
+    private ZLinkSessionBindingEntry? FindActor(ushort slot) =>
+        Volatile.Read(ref _actorSlots).GetValueOrDefault(slot);
+
+    // The binding table serializes writes. Dispatch reads the published session slots.
+    internal void PublishActorSlot(ZLinkSessionBindingEntry binding) =>
+        Volatile.Write(ref _actorSlots, _actorSlots.SetItem(binding.ActorRef.Slot, binding));
+
+    internal void RetireActorSlot(ZLinkSessionBindingEntry binding)
+    {
+        var slot = binding.ActorRef.Slot;
+        if (
+            _actorSlots.TryGetValue(slot, out var active)
+            && ReferenceEquals(active.ActorRef, binding.ActorRef)
+        )
+            Volatile.Write(ref _actorSlots, _actorSlots.Remove(slot));
+    }
+
+    internal ValueTask SendActorBoundAsync(ZLinkSessionBindingEntry binding) =>
+        ZLinkStreamControlFrames.SendActorBoundAsync(
+            _stream, binding.ActorRef.Slot, binding.ActorRef.ActorId, binding.WireBindingGeneration
+        );
 
     internal ValueTask SendActorUnboundAsync(ushort slot) =>
         ZLinkStreamControlFrames.SendActorUnboundAsync(_stream, slot, CancellationToken.None);
 
-    internal async ValueTask<bool> SubmitOutboundAsync(Message payload)
+    internal async ValueTask<bool> SubmitOutboundAsync(
+        Message payload, byte? unreliableChannel, ushort bindingGeneration
+    )
     {
         // External streams expose boolean admission; native streams can retain a pending submission.
         if (_stream is not ZLinkManagedStream)
             return Write(payload);
-        await SubmitAsync(payload, header: null).ConfigureAwait(false);
+        await SubmitAsync(payload, header: null, unreliableChannel, bindingGeneration)
+            .ConfigureAwait(false);
         return true;
     }
 
     internal async ValueTask<ZLinkOneWaySubmitResult> SubmitAsync(
         Message payload,
-        ZlinkStreamHeader? header
+        ZlinkStreamHeader? header,
+        byte? unreliableChannel,
+        ushort bindingGeneration
     )
     {
         try
         {
-            await (
-                header is null
-                    ? Transport.SubmitAsync(payload, CancellationToken.None)
-                    : Transport.SubmitReplyAsync(header, payload, CancellationToken.None)
-            ).ConfigureAwait(false);
+            await Transport.SubmitAsync(
+                    header, payload, CancellationToken.None, unreliableChannel, bindingGeneration
+                )
+                .ConfigureAwait(false);
             return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
         }
         catch (ZlinkSubmitException error)

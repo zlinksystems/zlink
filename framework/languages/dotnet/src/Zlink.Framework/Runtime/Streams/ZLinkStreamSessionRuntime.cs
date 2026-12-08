@@ -145,7 +145,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         _requireConnectionReady = requireConnectionReady;
         _markLivenessDue = markLivenessDue;
         _handlerInstances = new ZLinkScopedHandlerInstanceOwner(scope.ServiceProvider);
-        Stream = new ZLinkManagedStream(socket, routingId, _runtime.Registration.Codecs, transport);
+        Stream = new ZLinkManagedStream(socket, routingId, _runtime.Registration.Codecs);
         _flow = new ZLinkMessageFlowTracer(
             _runtime.Registration.DispatchOptions,
             ZLinkMessageFlowTracer.GetLogger(scope.ServiceProvider),
@@ -334,7 +334,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         Message payload,
         ZlinkStreamHeader decoded,
         ZLinkApplicationJobQueueLease? applicationJobAdmission = null,
-        ZLinkAuthenticationAdmission.Lease? authentication = null
+        ZLinkAuthenticationAdmission.Lease? authentication = null,
+        ZLinkStreamUnreliableMetadata? unreliable = null
     )
     {
         if (
@@ -343,7 +344,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 payload,
                 decoded,
                 applicationJobAdmission,
-                authentication: authentication
+                authentication: authentication,
+                unreliable: unreliable
             ) == ZLinkSerialPostAdmission.Accepted
         )
             return;
@@ -357,7 +359,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         ZlinkStreamHeader decoded,
         ZLinkApplicationJobQueueLease? applicationJobAdmission = null,
         IDisposable? payloadOwner = null,
-        ZLinkAuthenticationAdmission.Lease? authentication = null
+        ZLinkAuthenticationAdmission.Lease? authentication = null,
+        ZLinkStreamUnreliableMetadata? unreliable = null
     )
     {
         if (Volatile.Read(ref _applicationDispatchClosed) != 0)
@@ -375,7 +378,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                         payload,
                         decoded,
                         cancellationToken,
-                        authentication
+                        authentication,
+                        unreliable
                     )
                     .ConfigureAwait(false);
             },
@@ -705,7 +709,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         Message payload,
         ZlinkStreamHeader decoded,
         CancellationToken cancellationToken,
-        ZLinkAuthenticationAdmission.Lease? authentication
+        ZLinkAuthenticationAdmission.Lease? authentication,
+        ZLinkStreamUnreliableMetadata? unreliable
     )
     {
         using (header)
@@ -749,9 +754,11 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 return;
             }
 
-            var dispatch = _context.EnterDispatch(decoded, authentication);
+            var dispatch = _context.EnterDispatch(decoded, authentication, unreliable);
             if (dispatch is null)
             {
+                if (unreliable is not null)
+                    ZLinkRuntimeMetrics.RecordUnreliableStreamDrop("stale_binding");
                 if (decoded.RequestSeq.HasValue)
                 {
                     var error = new ZLinkFrameworkException(

@@ -11,7 +11,12 @@ internal interface IZlinkStreamConnectorInternal : IZlinkStreamConnector
         ushort? actorSlot
     );
 
-    ValueTask SubmitFrameAsync(ZlinkStreamOutboundFrame frame, CancellationToken cancellationToken);
+    ValueTask SubmitFrameAsync(
+        ZlinkStreamOutboundFrame frame,
+        byte? unreliableChannel,
+        ZlinkStreamActor? actor,
+        CancellationToken cancellationToken
+    );
 
     ValueTask<ZlinkStreamEncodedPayload> RequestEncodedAsync(
         string name,

@@ -57,6 +57,7 @@
         <Compile Include="Transport/StaleDisconnectTests.cs"/>
         <Compile Include="Transport/TestHelperTests.cs"/>
         <Compile Include="Transport/TransportTests.cs"/>
+        <Compile Include="Transport/UdpTransportTests.cs"/>
         <Compile Include="Typed/CodecAndCallbackTests.cs"/>
         <Compile Include="Typed/CustomPayloadCodecTests.cs"/>
         <Compile Include="Typed/TypedConnectorExtensionTests.cs"/>

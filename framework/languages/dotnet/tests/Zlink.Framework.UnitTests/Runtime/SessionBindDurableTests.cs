@@ -69,17 +69,12 @@ public sealed partial class EntrySpotActorDispatchTests
 
             Assert.Empty(registry.BoundActors);
             Assert.Equal(0, closeCount);
-            Assert.Equal(2, stream.Writes.Count);
-            Assert.Equal(
-                Systems
-                    .Zlink
-                    .Stream
-                    .Connector
-                    .Runtime
-                    .Protocol
-                    .ZlinkStreamControlProtocol
-                    .ActorUnboundPayloadSize,
-                stream.Writes[1].Length
+            var actorId = System.Text.Encoding.UTF8.GetBytes(actor.ActorId);
+            Assert.Collection(
+                stream.Writes,
+                payload => Assert.Equal([1, 0, 1, (byte)actorId.Length, .. actorId], payload),
+                payload => Assert.Equal([1, 0, 1, 0, 1], payload),
+                payload => Assert.Equal([1, 0, 1], payload)
             );
         }
         finally

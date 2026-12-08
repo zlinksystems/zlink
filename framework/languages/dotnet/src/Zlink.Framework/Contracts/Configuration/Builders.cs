@@ -19,6 +19,9 @@ public interface IZLinkStreamNodeBuilder
 
     IZLinkStreamNodeBuilder Bind(string endpoint);
 
+    /// <summary>Sets the TLS or WSS listener endpoint for clients falling back from UDP.</summary>
+    IZLinkStreamNodeBuilder SetFallbackEndpoint(string endpoint);
+
     IZLinkStreamNodeBuilder Bind(int port = 0);
 
     IZLinkStreamNodeBuilder SetBindHost(string bindHost);

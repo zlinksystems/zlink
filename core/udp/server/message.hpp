@@ -225,5 +225,11 @@ inline yojimbo::ClientServerConfig Config(uint64_t protocol) {
     c.channel[0].blockFragmentSize = BlockFragmentBytes;
     c.networkSimulator = false; return c;
 }
-inline double Now() { using C=std::chrono::steady_clock; static auto start=C::now(); return 100.0+std::chrono::duration<double>(C::now()-start).count(); }
+inline double Now() {
+    using Clock = std::chrono::steady_clock;
+    // Use the same nonzero starting time as the yojimbo/reliable fixtures for relative timers.
+    constexpr double InitialTransportTimeSeconds = 100.0;
+    static const auto start = Clock::now();
+    return InitialTransportTimeSeconds + std::chrono::duration<double>(Clock::now() - start).count();
+}
 }
