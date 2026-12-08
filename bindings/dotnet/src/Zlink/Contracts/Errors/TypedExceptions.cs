@@ -105,6 +105,13 @@ public sealed partial class ZlinkSubmitException : ZlinkException
     ///     Gets the result code that classifies this failure.
     /// </summary>
     public ErrorCode Result { get; }
+
+    /// <summary>
+    ///     Gets whether Core rejected the submission because the message exceeded
+    ///     a size limit, as in the STREAM contract (§4.1).
+    /// </summary>
+    public bool IsMessageTooLarge =>
+        Result == ErrorCode.InvalidArgument && NativeErrno == Systems.Zlink.ErrorCode.EMsgSize;
 }
 
 /// <summary>
