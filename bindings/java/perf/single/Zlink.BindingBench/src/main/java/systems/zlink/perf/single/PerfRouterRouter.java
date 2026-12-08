@@ -27,7 +27,7 @@ final class PerfRouterRouter {
             sender.options().mandatory(true);
             sender.options().setConnectRoutingId(ROUTER1);
             batch.connect(receiver, sender, receiver::bind, sender::connect);
-            return batch.runOneWay(payload -> PerfSingleBatch.send(sender.send(ROUTER1), payload),
+            return batch.runOneWay(receiver, payload -> PerfSingleBatch.send(sender.send(ROUTER1), payload),
                 flags -> receiver.recv(received, flags), received::parts, received::close);
         }
     }

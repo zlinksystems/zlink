@@ -25,7 +25,7 @@ final class PerfPubSub {
             subscriber.setSubscription("");
             batch.connect(publisher, subscriber, publisher::bind, subscriber::connect);
             settleAfterReady();
-            return batch.runOneWay(payload -> {
+            return batch.runOneWay(subscriber, payload -> {
                 var publish = publisher.publish(TOPIC).message(payload);
                 if (PerfUtil.measurementPartCount() == 1) {
                     publish.submit();

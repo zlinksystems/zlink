@@ -5,10 +5,18 @@ package systems.zlink.perf;
 
 
 import java.util.Locale;
+import java.util.Map;
 
 final class PerfArgs {
     /** Single perf context I/O threads (PERF_SINGLE_TEST_POLICY.md: default 1 for every language). */
     private static final int SINGLE_DEFAULT_IO_THREADS = 1;
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (one-way byte budget).
+    private static final int SINGLE_BATCH_BYTE_BUDGET = 4 * 1024 * 1024;
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (one-way batch maximum).
+    private static final int SINGLE_BATCH_MAX = 1024;
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (N_rr by payload size).
+    private static final Map<Integer, Integer> SINGLE_REQREP_BATCH = Map.of(
+        64, 1024, 256, 1024, 1024, 1024, 4096, 466, 16384, 7, 65536, 1);
 
     private PerfArgs() {
     }
@@ -58,6 +66,9 @@ final class PerfArgs {
                 default -> throw unknownOption(args[i]);
             }
         }
+        if (ioThreads < 1) {
+            throw new IllegalArgumentException("--io-threads and PERF_IO_THREADS must be >= 1");
+        }
         if (recvTimeoutMs == null) {
             recvTimeoutMs = intEnv("PERF_SINGLE_RCVTIMEO_MS", 200);
             if ("PUBSUB".equals(pattern)) {
@@ -87,17 +98,13 @@ final class PerfArgs {
     private static int resolveSingleBatchSize(String pattern, int size, Integer batchOverride) {
         int defaultBatch;
         if ("DEALER_ROUTER_REQREP".equals(pattern) || "ROUTER_ROUTER_REQREP".equals(pattern)) {
-            // N_rr from PERF_SINGLE_TEST_POLICY.md §1.1.3.
-            defaultBatch = switch (size) {
-                case 64, 256, 1024 -> 1024;
-                case 4096 -> 466;
-                case 16384 -> 7;
-                case 65536 -> 1;
-                default -> throw new IllegalArgumentException(
-                    "unsupported single REQREP message size: " + size);
-            };
+            Integer reqRepBatch = SINGLE_REQREP_BATCH.get(size);
+            if (reqRepBatch == null) {
+                throw new IllegalArgumentException("unsupported single REQREP message size: " + size);
+            }
+            defaultBatch = reqRepBatch;
         } else {
-            defaultBatch = Math.min(1024, Math.max(1, (4 * 1024 * 1024) / size));
+            defaultBatch = Math.min(SINGLE_BATCH_MAX, Math.max(1, SINGLE_BATCH_BYTE_BUDGET / size));
         }
         int batchSize = batchOverride == null
             ? intEnv("PERF_SINGLE_BATCH", defaultBatch) : batchOverride;

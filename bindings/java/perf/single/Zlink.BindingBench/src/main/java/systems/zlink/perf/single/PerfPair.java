@@ -17,7 +17,7 @@ final class PerfPair {
              PairSocket sender = ctx.createPairSocket();
              var received = new Received()) {
             batch.connect(receiver, sender, receiver::bind, sender::connect);
-            return batch.runOneWay(payload -> PerfSingleBatch.send(sender.send(), payload),
+            return batch.runOneWay(receiver, payload -> PerfSingleBatch.send(sender.send(), payload),
                 flags -> receiver.recv(received, flags), received::parts, received::close);
         }
     }

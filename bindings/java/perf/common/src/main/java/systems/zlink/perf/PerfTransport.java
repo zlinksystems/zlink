@@ -34,11 +34,8 @@ final class PerfTransport {
         return ctx;
     }
 
-    static boolean manualSocketOverridesEnabled(String suite) {
-        String suiteEnv = "multi".equals(suite)
-            ? "PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES"
-            : "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES";
-        return PerfUtil.intEnv(suiteEnv, 0) > 0
+    private static boolean multiManualSocketOverridesEnabled() {
+        return PerfUtil.intEnv("PERF_MULTI_ALLOW_MANUAL_SOCKET_OVERRIDES", 0) > 0
             || PerfUtil.intEnv("PERF_ALLOW_MANUAL_SOCKET_OVERRIDES", 0) > 0;
     }
 
@@ -96,13 +93,13 @@ final class PerfTransport {
             socket.options().sendHwm(config.sendHwm());
             socket.options().recvHwm(config.recvHwm());
             applyManualSocketBuffers(socket, config);
-        } else if (manualSocketOverridesEnabled(config.suite())) {
+        } else if (multiManualSocketOverridesEnabled()) {
             applyManualSocketSizing(socket, config);
         }
         if (config.sendTimeoutMs() >= 0) {
             socket.options().sendTimeout(Duration.ofMillis(config.sendTimeoutMs()));
         }
-        if (config.recvTimeoutMs() >= 0) {
+        if (!"single".equals(config.suite()) && config.recvTimeoutMs() >= 0) {
             socket.options().recvTimeout(Duration.ofMillis(config.recvTimeoutMs()));
         }
     }

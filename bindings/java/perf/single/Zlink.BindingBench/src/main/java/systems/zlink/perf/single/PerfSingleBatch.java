@@ -6,6 +6,7 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.eventing.PollEventFlags;
 import systems.zlink.contracts.eventing.PollEvents;
+import systems.zlink.contracts.eventing.Poller;
 import systems.zlink.contracts.eventing.SocketMonitor;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.SendOperation;
@@ -19,7 +20,9 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 final class PerfSingleBatch {
-    private static final long WARMUP_NANOS = Duration.ofSeconds(1).toNanos();
+    // doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 (fixed warmup).
+    static final long SINGLE_WARMUP_MS = 1_000;
+    static final Duration WAIT_FOREVER = Duration.ofMillis(-1);
 
     private final PerfUtil.Config config;
     private final PerfUtil.Metrics metrics;
@@ -101,7 +104,7 @@ final class PerfSingleBatch {
     }
 
     PerfUtil.Result run(Consumer<PerfSingleBatch> batch) {
-        runPhase(batch, PerfUtil.PHASE_WARMUP, WARMUP_NANOS);
+        runPhase(batch, PerfUtil.PHASE_WARMUP, Duration.ofMillis(SINGLE_WARMUP_MS).toNanos());
         runPhase(batch, PerfUtil.PHASE_ACTIVE,
             Duration.ofSeconds(config.durationSeconds()).toNanos());
         return metrics.finishSingle(config);
@@ -124,11 +127,8 @@ final class PerfSingleBatch {
         if (phase != PerfUtil.PHASE_ACTIVE || receivedAt >= deadline) {
             return;
         }
-        Message message = PerfUtil.measurementPayload(parts);
-        var header = PerfUtil.decodeHeader(message, config.size(), receivedAt);
-        if (header != null && header.phase() == PerfUtil.PHASE_ACTIVE) {
-            metrics.recordNanos(header.latencyNanos());
-        }
+        PerfUtil.recordActiveLatency(metrics, PerfUtil.measurementPayload(parts),
+            config.size(), false, receivedAt);
     }
 
     @FunctionalInterface
@@ -136,15 +136,6 @@ final class PerfSingleBatch {
         boolean receive(RecvFlags flags);
     }
 
-    static void receive(Receive operation, boolean first) {
-        // A transport gap within a batch may require waiting for its next frame.
-        if (!first && operation.receive(RecvFlags.DONT_WAIT)) {
-            return;
-        }
-        if (!operation.receive(RecvFlags.NONE)) {
-            throw new IllegalStateException("batch receive timed out");
-        }
-    }
 
     static void send(SendOperation operation, Message payload) {
         try (Message tail = PerfUtil.measurementPartCount() == 2
@@ -157,23 +148,46 @@ final class PerfSingleBatch {
         }
     }
 
-    PerfUtil.Result runOneWay(Consumer<Message> send, Receive receive,
+    PerfUtil.Result runOneWay(Socket receiver, Consumer<Message> send, Receive receive,
                              Supplier<List<Message>> parts, Runnable closeReceived) {
-        return run(batch -> {
-            for (int index = 0; index < size; index++) {
-                try (Message payload = payload()) {
-                    send.accept(payload);
+        boolean bounded = config.recvTimeoutMs() >= 0;
+        if (bounded) {
+            receiver.options().recvTimeout(Duration.ofMillis(config.recvTimeoutMs()));
+        }
+        try (Poller poller = Zlink.createPoller()) {
+            poller.add(receiver, 0, PollEventFlags.POLLIN);
+            var events = new PollEvents(1);
+            return run(batch -> {
+                for (int index = 0; index < size; index++) {
+                    try (Message payload = payload()) {
+                        send.accept(payload);
+                    }
                 }
-            }
-            for (int index = 0; index < size; index++) {
-                receive(receive, index == 0);
-                long receivedAt = PerfUtil.nowNs();
-                try {
-                    record(parts.get(), receivedAt);
-                } finally {
-                    closeReceived.run();
+                // The socket's RCVTIMEO applies only after the first receive.
+                if (bounded) {
+                    while (!receive.receive(RecvFlags.DONT_WAIT)) {
+                        poller.wait(events, WAIT_FOREVER);
+                    }
+                } else if (!receive.receive(RecvFlags.NONE)) {
+                    throw new IllegalStateException("batch first receive failed");
                 }
-            }
-        });
+                recordReceived(parts, closeReceived);
+                for (int index = 1; index < size; index++) {
+                    if (!receive.receive(RecvFlags.NONE)) {
+                        throw new IllegalStateException("batch receive timed out");
+                    }
+                    recordReceived(parts, closeReceived);
+                }
+            });
+        }
+    }
+
+    private void recordReceived(Supplier<List<Message>> parts, Runnable closeReceived) {
+        long receivedAt = PerfUtil.nowNs();
+        try {
+            record(parts.get(), receivedAt);
+        } finally {
+            closeReceived.run();
+        }
     }
 }

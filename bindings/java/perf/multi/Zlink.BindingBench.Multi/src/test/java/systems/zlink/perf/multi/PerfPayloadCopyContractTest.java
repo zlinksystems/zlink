@@ -8,8 +8,8 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PerfPayloadCopyContractTest {
     private static final int MESSAGE_SIZE = 64;
@@ -55,23 +55,29 @@ class PerfPayloadCopyContractTest {
     }
 
     @Test
-    void malformedMeasurementFramesAreExcludedAndNextValidFrameDecodes() {
+    void malformedMeasurementFramesAreExcludedAndValidFramesAreCounted() {
+        var config = PerfUtil.parseSingleArgs(new String[] {"PAIR", "inproc", "64", "--duration", "1"});
+        var metrics = new PerfUtil.Metrics(config);
         byte[] prepared = PerfUtil.preparePayloadBuffer(MESSAGE_SIZE);
-        try (Message valid = PerfUtil.payload(prepared, MESSAGE_SIZE, PHASE, 1L, 10L);
-             Message badHeader = PerfUtil.payload(prepared, MESSAGE_SIZE, PHASE, 2L, 10L);
+        byte active = PerfUtil.PHASE_ACTIVE;
+        try (Message valid = PerfUtil.payload(prepared, MESSAGE_SIZE, active, 9L, 10L);
+             Message badHeader = PerfUtil.payload(prepared, MESSAGE_SIZE, active, 2L, 10L);
              Message shortPayload = new Message(MESSAGE_SIZE - 1);
              Message empty = PerfUtil.measurementTail();
              Message nonEmpty = new Message(1)) {
             badHeader.writeIntLe(0, 0);
             List<Message> wrongPartCount = PerfUtil.measurementPartCount() == 2
                 ? List.of(valid) : List.of(valid, empty);
-            assertNull(measurementHeader(wrongPartCount));
+            assertFalse(recordMeasurement(metrics, wrongPartCount));
             if (PerfUtil.measurementPartCount() == 2) {
-                assertNull(measurementHeader(List.of(valid, nonEmpty)));
+                assertFalse(recordMeasurement(metrics, List.of(valid, nonEmpty)));
             }
-            assertNull(measurementHeader(measurementParts(shortPayload, empty)));
-            assertNull(measurementHeader(measurementParts(badHeader, empty)));
-            assertNotNull(measurementHeader(measurementParts(valid, empty)));
+            assertFalse(recordMeasurement(metrics, measurementParts(shortPayload, empty)));
+            assertFalse(recordMeasurement(metrics, measurementParts(badHeader, empty)));
+            assertTrue(recordMeasurement(metrics, measurementParts(valid, empty)));
+            String result = metrics.finishSingle(config).toLine("current");
+            assertTrue(result.lines().anyMatch(
+                line -> line.equals("RESULT,current,PAIR,inproc,64,throughput,1.000")), result);
         }
     }
 
@@ -79,8 +85,9 @@ class PerfPayloadCopyContractTest {
         return PerfUtil.measurementPartCount() == 2 ? List.of(payload, empty) : List.of(payload);
     }
 
-    private static PerfUtil.Header measurementHeader(List<Message> parts) {
-        return PerfUtil.decodeHeader(PerfUtil.measurementPayload(parts), MESSAGE_SIZE, 20L);
+    private static boolean recordMeasurement(PerfUtil.Metrics metrics, List<Message> parts) {
+        return PerfUtil.recordActiveLatency(metrics, PerfUtil.measurementPayload(parts),
+            MESSAGE_SIZE, false, 20L);
     }
 
     private static void assertHeader(Message frame, long sequence,

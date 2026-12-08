@@ -12,6 +12,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.perf.PerfUtil;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -27,9 +28,26 @@ class PerfArgsRegressionTest {
     }
 
     @Test
-    void singleArgsDefaultIoThreadsIsOne() {
-        assertEquals(1, PerfUtil.parseSingleArgs(new String[] {
-            "PAIR", "tcp", "64"
+    void singleContextUsesOneIoThreadAndDisablesAutoHwm() {
+        var config = PerfUtil.parseSingleArgs(new String[] {"PAIR", "tcp", "64"});
+        assertEquals(1, config.ioThreads());
+        try (var context = PerfUtil.newContext(config)) {
+            assertEquals(1, context.options().ioThreads());
+            assertFalse(context.options().autoHwmEnabled());
+        }
+    }
+
+    @Test
+    void singleIoThreadsMustBePositive() {
+        for (String value : List.of("0", "-1")) {
+            var failure = assertThrows(IllegalArgumentException.class,
+                () -> PerfUtil.parseSingleArgs(new String[] {
+                    "PAIR", "tcp", "64", "--io-threads", value
+                }));
+            assertTrue(failure.getMessage().contains("must be >= 1"));
+        }
+        assertEquals(2, PerfUtil.parseSingleArgs(new String[] {
+            "PAIR", "tcp", "64", "--io-threads", "2"
         }).ioThreads());
     }
 
@@ -40,8 +58,10 @@ class PerfArgsRegressionTest {
         int[] reqRep = {1024, 1024, 1024, 466, 7, 1};
         for (int i = 0; i < sizes.length; i++) {
             String size = Integer.toString(sizes[i]);
-            assertEquals(oneWay[i], PerfUtil.parseSingleArgs(
-                new String[] {"PAIR", "tcp", size}).batchSize(), size);
+            var oneWayConfig = PerfUtil.parseSingleArgs(new String[] {"PAIR", "tcp", size});
+            assertEquals(oneWay[i], oneWayConfig.batchSize(), size);
+            assertEquals(0, oneWayConfig.sendHwm());
+            assertEquals(0, oneWayConfig.recvHwm());
             for (String pattern : new String[] {"DEALER_ROUTER_REQREP", "ROUTER_ROUTER_REQREP"}) {
                 assertEquals(reqRep[i], PerfUtil.parseSingleArgs(
                     new String[] {pattern, "tcp", size}).batchSize(), pattern + "/" + size);
@@ -52,9 +72,9 @@ class PerfArgsRegressionTest {
     @Test
     void singleReqRepRejectsUntabledSizeAndAcceptsExplicitBatchForTableSize() {
         assertThrows(IllegalArgumentException.class,
-            () -> PerfUtil.parseSingleArgs(new String[] {"DEALER_ROUTER_REQREP", "tcp", "512"}));
-        assertEquals(3, PerfUtil.parseSingleArgs(new String[] {
-            "ROUTER_ROUTER_REQREP", "inproc", "16384", "--batch", "3"
+            () -> PerfUtil.parseSingleArgs(new String[] {"DEALER_ROUTER_REQREP", "tcp", "512", "--batch", "1"}));
+        assertEquals(2048, PerfUtil.parseSingleArgs(new String[] {
+            "ROUTER_ROUTER_REQREP", "inproc", "16384", "--batch", "2048"
         }).batchSize());
     }
 

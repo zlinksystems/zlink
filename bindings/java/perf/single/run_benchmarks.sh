@@ -70,7 +70,10 @@ IO_THREADS="${PERF_IO_THREADS:-}"
 socket_args=()
 SNDTIMEO_MS="${PERF_SINGLE_SNDTIMEO_MS:-200}"
 RCVTIMEO_OPTION=""
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS.
 TRANSPORT_TRANSITION_MS="${PERF_TRANSPORT_TRANSITION_MS:-3000}"
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS.
+readonly SINGLE_WS_TO_INPROC_COOLDOWN_MS=30000
 
 usage() {
   cat <<'USAGE'
@@ -98,7 +101,7 @@ Options:
   --sndbuf SIZE          Debug-only send buffer override.
   --rcvbuf SIZE          Debug-only receive buffer override.
   --sndtimeo N           Send timeout ms.
-  --rcvtimeo N           Receive and REQREP completion-wait timeout ms.
+  --rcvtimeo N           Receive timeout for the remaining messages of a one-way batch (ms).
   --send-timeout-ms N    Alias of --sndtimeo.
   --recv-timeout-ms N    Alias of --rcvtimeo.
   --results-dir PATH     Results root override.
@@ -106,13 +109,9 @@ Options:
   --core-version VERSION Download and use the specified released Core version.
 
 Notes:
-  - Each process uses one application thread and warms up for 1,000 ms after ready.
-  - One-way batches default to min(1024, max(1, floor(4 MiB / size))).
-  - REQREP supports these payload sizes and default batch sizes:
-
-      Payload (B)     64    256   1024   4096   16384   65536
-      Batch (N_rr)   1024   1024  1024    466       7       1
-
+  - Each process uses one application thread.
+  - See doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 for warmup and batch defaults,
+    including supported REQREP sizes, and §7.1 for transport cooldowns.
   - Manual HWM and buffer overrides require PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1.
   - The runner uses the current workspace Core (core/build) by default.
     Pass --core-version to use a released Core runtime.
@@ -362,6 +361,7 @@ expected_result_lines=0
 actual_result_lines=0
 unsupported_count=0
 skip_count=0
+warmup_ms=""
 
 record_failure() {
   local pattern="$1"
@@ -410,7 +410,10 @@ while IFS=$'\t' read -r pattern current_transports; do
         status=0
         output="$("${cmd[@]}" </dev/null 2>"${tmp_stderr}")" || status=$?
         grep '^SOCKET_OPTIONS,' "${tmp_stderr}" >> "${tmp_socket_options}" || true
-        grep -v '^SOCKET_OPTIONS,' "${tmp_stderr}" >&2 || true
+        if [[ -z "${warmup_ms}" ]]; then
+          warmup_ms="$(sed -n 's/^WARMUP_MS,\([0-9][0-9]*\)$/\1/p' "${tmp_stderr}")"
+        fi
+        grep -vE '^(SOCKET_OPTIONS|WARMUP_MS),' "${tmp_stderr}" >&2 || true
         if (( RUNS > 1 )); then
           printf '      run %s/%s:\n' "${run}" "${RUNS}"
         fi
@@ -452,16 +455,18 @@ while IFS=$'\t' read -r pattern current_transports; do
       done
     done
     echo "    Testing ${transport}: Done"
-    if (( 10#${TRANSPORT_TRANSITION_MS} > 0 && transport_index + 1 < ${#transports[@]} )); then
+    if (( transport_index + 1 < ${#transports[@]} )); then
       cooldown_ms=$((10#${TRANSPORT_TRANSITION_MS}))
       next_transport="${transports[$((transport_index + 1))]}"
       if [[ "${next_transport}" == "inproc" && ( "${transport}" == "ws" || "${transport}" == "wss" ) ]] \
-        && (( cooldown_ms < 30000 )); then
-        cooldown_ms=30000
+        && (( cooldown_ms < SINGLE_WS_TO_INPROC_COOLDOWN_MS )); then
+        cooldown_ms="${SINGLE_WS_TO_INPROC_COOLDOWN_MS}"
       fi
-      printf '    [transport cooldown %sms]\n' "${cooldown_ms}"
-      sleep_ms "${cooldown_ms}"
-      printf '%s\t%s\t%s\n' "${pattern}" "${transport_index}" "${cooldown_ms}" >> "${tmp_cooldowns}"
+      if (( cooldown_ms > 0 )); then
+        printf '    [transport cooldown %sms]\n' "${cooldown_ms}"
+        sleep_ms "${cooldown_ms}"
+        printf '%s\t%s\t%s\n' "${pattern}" "${transport_index}" "${cooldown_ms}" >> "${tmp_cooldowns}"
+      fi
     fi
   done
 done < "${tmp_plan}"
@@ -475,7 +480,7 @@ python3 - "${ROOT_DIR}/report_common.py" "${tmp_metrics}" "${tmp_failures}" "${t
   "${unsupported_count}" "${skip_count}" "${IO_THREADS}" "${SNDTIMEO_MS}" "${RCVTIMEO_MS}" \
   "${PUBSUB_RCVTIMEO_MS}" "${BATCH_OPTION}" "${OUTPUT_PATH}" \
   "${PERF_FAIL_FAST:-0}" "${commit_sha}" "${ZLINK_CORE_SOURCE}" "${ZLINK_CORE_VERSION}" \
-  "${CORE_RUNTIME}" <<'PY' || python_status=$?
+  "${CORE_RUNTIME}" "${warmup_ms}" <<'PY' || python_status=$?
 import csv
 import math
 import os
@@ -488,7 +493,7 @@ from pathlib import Path
     report_path, msg_sizes_csv, runs, duration, timeout_seconds,
     pin_cpu, expected_result_lines, actual_result_lines, unsupported_count,
     skip_count, io_threads, sndtimeo_ms, rcvtimeo_ms, pubsub_rcvtimeo_ms, batch_option,
-    output_path, fail_fast, commit_sha, core_source, core_version, core_runtime,
+    output_path, fail_fast, commit_sha, core_source, core_version, core_runtime, warmup_ms,
 ) = sys.argv[1:]
 sys.path.insert(0, str(Path(helper_path).resolve().parent))
 from report_common import load_failures
@@ -606,7 +611,7 @@ def emit_options(label):
     emit("- suite: single")
     emit(f"- runs: {runs}")
     emit(f"- duration_seconds: {duration}")
-    emit("- warmup_ms: 1000")
+    emit(f"- warmup_ms: {warmup_ms or 'unavailable'}")
     batch = batch_option or os.environ.get("PERF_SINGLE_BATCH") or "pattern- and size-based default"
     emit(f"- batch: {batch}")
     emit(f"- part_count: {os.environ['PERF_PART_COUNT']}")

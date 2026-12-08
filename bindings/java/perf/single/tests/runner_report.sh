@@ -39,36 +39,30 @@ cat > "${launcher}" <<'LAUNCHER'
 set -euo pipefail
 pattern="$1" transport="$2" size="$3"
 shift 3
-batch_option="" recv_option="" send_hwm=0
+batch_option="" recv_option="" send_hwm_option=""
 while (( $# > 0 )); do
   case "$1" in
     --batch) batch_option="$2" ;;
     --rcvtimeo) recv_option="$2" ;;
-    --send-hwm) send_hwm="$2" ;;
+    --send-hwm) send_hwm_option="$2" ;;
   esac
   shift 2
 done
-printf '%s,%s,%s,%s,%s,%s\n' "${pattern}" "${transport}" "${size}" \
-  "${PERF_SINGLE_BATCH:-}" "${batch_option}" "${recv_option}" >> "${PERF_TEST_CASES}"
-if [[ "${send_hwm}" != 0 && "${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}" != 1 ]]; then
-  printf 'socket overrides require PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1\n' >&2
+printf '%s,%s,%s,%s,%s,%s,%s\n' "${pattern}" "${transport}" "${size}" \
+  "${PERF_SINGLE_BATCH:-}" "${batch_option}" "${recv_option}" "${send_hwm_option}" >> "${PERF_TEST_CASES}"
+# Fixed report fixtures. PerfArgsRegressionTest checks the real Java defaults.
+printf 'WARMUP_MS,1234\n' >&2
+if [[ "${PERF_TEST_FAIL:-0}" == 1 ]]; then
+  printf 'FAIL,current,%s,%s,%s,fixture_failure\n' "${pattern}" "${transport}" "${size}"
   exit 1
 fi
 case "${transport}:${size}" in
   wss:65536) printf 'UNSUPPORTED,current,%s,%s,%s\n' "${pattern}" "${transport}" "${size}"; exit 0 ;;
   tcp:65536) printf 'SKIP,current,%s,%s,%s\n' "${pattern}" "${transport}" "${size}"; exit 0 ;;
 esac
-default_batch=1024
-if [[ "${size}" == 65536 ]]; then
-  default_batch=64
-  if [[ "${pattern}" == *_REQREP ]]; then
-    default_batch=1
-  fi
-fi
-batch="${batch_option:-${PERF_SINGLE_BATCH:-${default_batch}}}"
 for socket in binder connector; do
-  printf 'SOCKET_OPTIONS,%s,%s,%s,%s,%s,%s,0\n' \
-    "${pattern}" "${transport}" "${size}" "${batch}" "${socket}" "${send_hwm}" >&2
+  printf 'SOCKET_OPTIONS,%s,%s,%s,17,%s,0,0\n' \
+    "${pattern}" "${transport}" "${size}" "${socket}" >&2
 done
 for metric in throughput bandwidth latency latency_p95 latency_p99; do
   printf 'RESULT,current,%s,%s,%s,%s,1\n' "${pattern}" "${transport}" "${size}" "${metric}"
@@ -117,30 +111,30 @@ assert_line '- actual_result_lines: 120'
 assert_line '- batch: pattern- and size-based default'
 assert_line '## Socket Options' "${scratch}/sockets"
 assert_line '| Pattern | Transport | Size(B) | Batch | Socket | SNDHWM | RCVHWM |' "${scratch}/sockets"
-assert_line '| PAIR | inproc | 65536 | 64 | binder | 0 | 0 |' "${scratch}/sockets"
-assert_line '| PAIR | inproc | 65536 | 64 | connector | 0 | 0 |' "${scratch}/sockets"
-assert_line '| DEALER_ROUTER_REQREP | inproc | 65536 | 1 | binder | 0 | 0 |' "${scratch}/sockets"
-assert_line '| DEALER_ROUTER_REQREP | inproc | 65536 | 1 | connector | 0 | 0 |' "${scratch}/sockets"
-# The table has 24 socket rows, one pair per successful combination across both runs.
+assert_line '- warmup_ms: 1234'
+assert_line 'PAIR,inproc,65536,,,,' "${PERF_TEST_CASES}"
+assert_line 'DEALER_ROUTER_REQREP,inproc,65536,,,,' "${PERF_TEST_CASES}"
+assert_line '| PAIR | inproc | 65536 | 17 | binder | 0 | 0 |' "${scratch}/sockets"
+assert_line '| PAIR | inproc | 65536 | 17 | connector | 0 | 0 |' "${scratch}/sockets"
+# The 12 distinct successful combinations each have two socket rows across both runs.
 diff -u <(printf '27\n') <(awk 'END { print NR }' "${scratch}/sockets")
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1, PERF_TRANSPORT_TRANSITION_MS.
 diff -u <(printf '3000\n30000\n3000\n3000\n30000\n3000\n') "${PERF_TEST_SLEEPS}"
 diff -u "${PERF_TEST_SLEEPS}" <(sed -n 's/^    \[transport cooldown \([0-9]*\)ms\]$/\1/p' "${report}")
 
 PERF_SINGLE_BATCH=31 PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1 \
   PERF_SINGLE_RCVTIMEO_MS=23 PERF_SINGLE_PUBSUB_RCVTIMEO_MS=37 \
   run_report env_override 0 --pattern PUBSUB --transports tcp --msg-sizes 64 --send-hwm 7
-assert_line 'PUBSUB,tcp,64,31,,' "${PERF_TEST_CASES}"
+assert_line 'PUBSUB,tcp,64,31,,,7' "${PERF_TEST_CASES}"
 assert_line '- batch: 31'
 assert_line '- rcvtimeo_ms: 23'
 assert_line '- pubsub_rcvtimeo_ms: 37'
-assert_line '| PUBSUB | tcp | 64 | 31 | binder | 7 | 0 |' "${scratch}/sockets"
 
 PERF_SINGLE_BATCH=31 PERF_SINGLE_PUBSUB_RCVTIMEO_MS=37 \
   run_report cli_override 0 --pattern PUBSUB --transports wss,inproc --msg-sizes 64 --batch 11 --rcvtimeo 13
-assert_line 'PUBSUB,wss,64,31,11,13' "${PERF_TEST_CASES}"
+assert_line 'PUBSUB,wss,64,31,11,13,' "${PERF_TEST_CASES}"
 assert_line '- batch: 11'
 assert_line '- pubsub_rcvtimeo_ms: 13'
-assert_line '| PUBSUB | wss | 64 | 11 | binder | 0 | 0 |' "${scratch}/sockets"
 diff -u <(printf '30000\n') "${PERF_TEST_SLEEPS}"
 assert_line '    [transport cooldown 30000ms]'
 
@@ -149,16 +143,22 @@ PERF_TRANSPORT_TRANSITION_MS=40000 \
 diff -u <(printf '40000\n') "${PERF_TEST_SLEEPS}"
 assert_line '    [transport cooldown 40000ms]'
 
-PERF_TRANSPORT_TRANSITION_MS=0 run_report no_cooldown 0 --pattern PAIR --transports ws,inproc --msg-sizes 64
+PERF_TRANSPORT_TRANSITION_MS=0 \
+  run_report minimum_cooldown 0 --pattern PAIR --transports ws,inproc --msg-sizes 64
+diff -u <(printf '30000\n') "${PERF_TEST_SLEEPS}"
+assert_line '    [transport cooldown 30000ms]'
+
+PERF_TRANSPORT_TRANSITION_MS=0 \
+  run_report no_cooldown 0 --pattern PAIR --transports tcp,inproc --msg-sizes 64
 diff -u /dev/null "${PERF_TEST_SLEEPS}"
 diff -u /dev/null <(sed -n '/^    \[transport cooldown /p' "${report}")
 
-PERF_FAIL_FAST=1 run_report fail_fast 1 --pattern PAIR,DEALER_ROUTER_REQREP \
-  --transports ws,inproc --msg-sizes 64,65536 --runs 2 --send-hwm 7
-assert_line 'socket overrides require PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1' "${scratch}/stderr"
+PERF_TEST_FAIL=1 PERF_FAIL_FAST=1 run_report fail_fast 1 --pattern PAIR,DEALER_ROUTER_REQREP \
+  --transports ws,inproc --msg-sizes 64,65536 --runs 2
+assert_line 'Failed PAIR ws 64B (run 1, exit 1) fixture_failure' "${scratch}/stderr"
 assert_line '- status: partial'
 assert_line '- fail: 1'
 assert_line '- expected_result_lines: 80'
 assert_line '- actual_result_lines: 0'
-diff -u <(printf 'PAIR,ws,64,,,\n') "${PERF_TEST_CASES}"
+diff -u <(printf 'PAIR,ws,64,,,,\n') "${PERF_TEST_CASES}"
 diff -u /dev/null "${PERF_TEST_SLEEPS}"
