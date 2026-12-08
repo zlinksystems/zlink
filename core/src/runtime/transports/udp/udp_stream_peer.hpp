@@ -24,6 +24,14 @@ class udp_stream_peer_t
             errno = ENOTCONN;
             return -1;
         }
+        if (size_ > max_unreliable_body) {
+            errno = EMSGSIZE;
+            return -1;
+        }
+        if (!body_ || size_ == 0 || header_length_ == 0 || header_length_ > size_) {
+            errno = EINVAL;
+            return -1;
+        }
         _outgoing.QueueUnreliable (channel_, generation_, header_length_,
                                    static_cast<const uint8_t *> (body_), size_);
         return 0;
