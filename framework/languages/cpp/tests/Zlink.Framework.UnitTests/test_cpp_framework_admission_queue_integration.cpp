@@ -301,7 +301,7 @@ int main (int argc, char **argv)
         await_serving (client, "Object Client did not reach Serving");
         auto client_services = client.app.advanced ().services ().build_provider ();
         auto &mesh = client_services.get_required<fw::route_mesh_runtime_t> ();
-        await ([&] { return mesh.snapshot (mesh_name).ready_peer_count == 1; },
+        await ([&] { return mesh.snapshot (mesh_name)->ready_peer_count == 1; },
                "Object Client cannot route to Object Server");
         if (!phase_one_only) {
             await (

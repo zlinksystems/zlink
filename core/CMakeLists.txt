@@ -245,6 +245,22 @@ set(pkg_config_defines "")
 # ASIO backend is mandatory in zlink - no option needed
 # WebSocket is always enabled - no option needed
 option(WITH_TLS "Build with TLS support (requires OpenSSL)" ON)
+option(WITH_UDP "Build STREAM UDP listener support (requires OpenSSL 3 Crypto)" ${WITH_TLS})
+if(WITH_UDP)
+  find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
+  include(udp/cmake/yojimbo.cmake)
+  set(UDP_YOJIMBO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/udp/external/yojimbo")
+  zlink_add_yojimbo(zlink-udp-objects OBJECT "${UDP_YOJIMBO_DIR}")
+  target_sources(zlink-udp-objects PRIVATE udp/crypto/openssl/crypto.c)
+  target_include_directories(zlink-udp-objects BEFORE PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/udp/crypto/openssl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/udp/external")
+  target_link_libraries(zlink-udp-objects PRIVATE OpenSSL::Crypto)
+  set_target_properties(zlink-udp-objects PROPERTIES POSITION_INDEPENDENT_CODE ON
+    C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden)
+  get_target_property(UDP_YOJIMBO_INCLUDE_DIRS zlink-udp-objects INTERFACE_INCLUDE_DIRECTORIES)
+  set(ZLINK_HAVE_UDP 1)
+endif()
 
 # ASIO backend is mandatory in zlink
 set(ZLINK_BOOST_INCLUDE_DIR "" CACHE PATH "Boost include directory (override bundled Boost)")
@@ -1092,6 +1108,11 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/src/version.rc.in ${CMAKE_CURRENT_BIN
 # Delete any src/platform.hpp left by configure
 file(REMOVE ${CMAKE_CURRENT_SOURCE_DIR}/src/platform.hpp)
 
+if(WITH_UDP)
+  list(APPEND sources src/runtime/transports/udp/asio_udp_listener.cpp)
+  include_directories(${UDP_YOJIMBO_INCLUDE_DIRS} "${CMAKE_CURRENT_SOURCE_DIR}/udp")
+endif()
+
 configure_file(${PROJECT_SOURCE_DIR}/builds/cmake/platform.hpp.in ${CMAKE_CURRENT_BINARY_DIR}/platform.hpp)
 list(APPEND sources ${CMAKE_CURRENT_BINARY_DIR}/platform.hpp)
 
@@ -1601,6 +1622,15 @@ if(BUILD_STATIC)
   endif()
 endif()
 
+if(WITH_UDP)
+  foreach(target libzlink libzlink-static)
+    if(TARGET ${target})
+      target_sources(${target} PRIVATE $<TARGET_OBJECTS:zlink-udp-objects>)
+      target_link_libraries(${target} OpenSSL::Crypto)
+    endif()
+  endforeach()
+endif()
+
 # -----------------------------------------------------------------------------
 # tests
 
@@ -1720,6 +1750,9 @@ if(ZLINK_BUILD_TESTS)
   target_link_libraries(test-core PUBLIC
     $<TARGET_PROPERTY:libzlink-static,INTERFACE_LINK_LIBRARIES>)
   enable_testing() # Enable testing only works in root scope
+  if(WITH_UDP)
+    target_sources(test-core PRIVATE $<TARGET_OBJECTS:zlink-udp-objects>)
+  endif()
   add_subdirectory(tests)
 endif()
 

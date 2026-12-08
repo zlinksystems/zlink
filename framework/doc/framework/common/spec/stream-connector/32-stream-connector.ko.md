@@ -419,6 +419,7 @@ application이 payload에 식별자를 넣어 구분하지 않는다.
 - **binding 세대**(UDP 비신뢰 경로용): slot마다 `binding_generation:u16`이 있다. 정하는 곳은 서버
   Framework의 bind 경로 한 곳이다. 한 session 안에서 slot이 처음 bind되면 1이고, 같은 slot이 unbound 뒤
   다시 bind될 때마다 1 늘며 65535 다음은 1이다(0은 쓰지 않는다). 세대 0은 "Actor slot이 없는 packet"을 뜻한다.
+  [Session과 Actor binding §4](../server/04-session/02-session-actor-binding.ko.md#4-binding이-잇는-값과-보관하는-정보)이 한 물리 session 안에서 끝난 binding의 slot을 다시 쓰지 않으므로(Actor slot 행), 0.36.0에서 세대는 늘 1이다. 재bind·순환 규칙은 slot 재사용을 허용할 때를 위해 둔다(PM 판정 2026-12-08 13:14).
   connector는 `$zlink.actor.generation`으로 받은 값만 쓰고 스스로 정하지 않으며, `$zlink.actor.unbound`를 받으면 그 slot의 세대를 지운다.
   `$zlink.actor.bound`와 `$zlink.actor.generation` 사이에 도착한 그 slot의 비신뢰 packet은 세대를 아직 받지 않은 경우라 버리고 센다. 세대는 크기 비교 없이
   **지금 값과 같은지만** 본다. 지금 세대와 다른 비신뢰 packet, 세대를 아직 받지 않은 slot의 비신뢰 packet,

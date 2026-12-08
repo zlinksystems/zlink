@@ -88,9 +88,9 @@ class channel_echo_only_scenario_t
               if (config.topology == "routemesh") {
                   const auto status = _role.mesh.load ()->snapshot (*config.mesh_name);
                   const auto channel = std::find_if (
-                    status.channels.begin (), status.channels.end (),
+                    status->channels.begin (), status->channels.end (),
                     [&] (const auto &item) { return item.channel_name == config.channel_name; });
-                  if (!status.is_ready || channel == status.channels.end () || !channel->is_ready
+                  if (!status->is_ready || channel == status->channels.end () || !channel->is_ready
                       || channel->ready_target_count == 0)
                       return false;
                   channel_target_status = {{"channelName", channel->channel_name},

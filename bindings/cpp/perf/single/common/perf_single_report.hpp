@@ -6,15 +6,6 @@
 #include <iostream>
 #include <string>
 
-void print_result (const std::string &lib_type,
-                   const std::string &pattern,
-                   const std::string &transport,
-                   size_t size,
-                   double throughput,
-                   double latency,
-                   double latency_p95,
-                   double latency_p99);
-
 inline void print_result (const std::string &lib_type,
                           const std::string &pattern,
                           const std::string &transport,
@@ -44,12 +35,4 @@ inline void print_result (const std::string &lib_type,
               << std::endl;
 }
 
-inline void print_fail_result (const std::string &lib_type,
-                               const std::string &pattern,
-                               const std::string &transport,
-                               size_t size)
-{
-    std::cerr << "FAIL," << lib_type << "," << pattern << "," << transport << "," << size
-              << std::endl;
-}
 #endif

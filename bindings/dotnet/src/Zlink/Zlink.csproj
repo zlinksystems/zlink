@@ -34,7 +34,8 @@
          DLL's own directory, so every bin/*.dll travels with zlink.dll — the same set the
          Node prebuild carries under prebuilds/win32-x64. -->
     <ItemGroup Condition="'$(ZLinkWindowsX64NativeRoot)' != ''">
-        <None Include="$(ZLinkWindowsX64NativeRoot)\*.dll">
+        <None Include="$(ZLinkWindowsX64NativeRoot)\*.dll"
+              Exclude="$(ZLinkWindowsX64NativeRoot)\zlink_udp_client.dll">
             <Pack>true</Pack>
             <PackagePath>runtimes\win-x64\native\%(Filename)%(Extension)</PackagePath>
             <Link>runtimes\win-x64\native\%(Filename)%(Extension)</Link>
