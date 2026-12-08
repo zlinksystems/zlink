@@ -26,6 +26,12 @@ namespace
 {
 using boost::asio::ip::udp;
 using clock_type = std::chrono::steady_clock;
+const auto test_start = clock_type::now ();
+
+double client_time ()
+{
+    return 100.0 + std::chrono::duration<double> (clock_type::now () - test_start).count ();
+}
 constexpr uint64_t protocol_id = 0x6533;
 using key_t = std::array<uint8_t, ZLINK_UDP_TOKEN_KEY_BYTES>;
 const key_t current_key = {1};
@@ -94,9 +100,19 @@ class loss_link_t
     size_t _packets = 0;
 };
 
+void set_failpoint (const char *name_, bool enabled_)
+{
+#if defined _WIN32
+    TEST_ASSERT_EQUAL_INT (0, _putenv_s (name_, enabled_ ? "1" : ""));
+#else
+    TEST_ASSERT_EQUAL_INT (0, enabled_ ? setenv (name_, "1", 1) : unsetenv (name_));
+#endif
+}
+
 struct fixture_t
 {
-    explicit fixture_t (loss_link_t *loss_ = nullptr) :
+    explicit fixture_t (loss_link_t *loss_ = nullptr,
+                        const char *failpoint_ = nullptr) :
         ctx (zlink_ctx_new ()), stream (zlink_socket (ctx, ZLINK_SOCKET_STREAM)),
         loss (loss_)
     {
@@ -140,7 +156,12 @@ struct fixture_t
                          | ZLINK_EVENT_DISCONNECTED | ZLINK_EVENT_HANDSHAKE_FAILED_AUTH;
         monitor = zlink_socket_monitor_open (stream, &options);
         TEST_ASSERT_NOT_NULL (monitor);
-        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (stream, "udp://127.0.0.1:*"));
+        if (failpoint_)
+            set_failpoint (failpoint_, true);
+        const auto bound = zlink_bind (stream, "udp://127.0.0.1:*");
+        if (failpoint_)
+            set_failpoint (failpoint_, false);
+        TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, bound);
         char actual[256] = {};
         size = sizeof actual;
         TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_get_option (
@@ -223,9 +244,7 @@ struct fixture_t
         const auto end = clock_type::now () + std::chrono::seconds (8);
         do {
             if (client_) {
-                const double now = 100.0
-                                   + std::chrono::duration<double> (clock_type::now () - start).count ();
-                TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update (client_, now));
+                TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update (client_, client_time ()));
             }
             if (loss)
                 loss->pump ();
@@ -236,7 +255,6 @@ struct fixture_t
         TEST_FAIL_MESSAGE ("timed out waiting for UDP STREAM progress");
     }
 
-    const clock_type::time_point start = clock_type::now ();
     void *const ctx;
     void *const stream;
     void *monitor = nullptr;
@@ -455,7 +473,7 @@ void test_auth_rejection_events_are_bounded ()
     std::vector<client_t> clients;
     for (uint64_t id = 1; id <= 12; ++id) {
         clients.push_back (connect (id, fixture.token (id, wrong_key)));
-        TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update (clients.back ().get (), 100.1));
+        TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_update (clients.back ().get (), client_time ()));
     }
 
     size_t auth_events = 0;
@@ -476,6 +494,41 @@ void test_auth_rejection_events_are_bounded ()
     std::this_thread::sleep_until (drain_until + std::chrono::seconds (1));
     auto client = connect (13, fixture.token (13, wrong_key));
     fixture.event (client.get (), ZLINK_EVENT_HANDSHAKE_FAILED_AUTH);
+}
+
+void test_udp_inbound_allocation_failure_is_peer_local ()
+{
+    fixture_t fixture (nullptr, "ZLINK_TEST_UDP_FAIL_INBOUND_ALLOCATION");
+    auto affected = connect (1, fixture.token (1, current_key));
+    const auto affected_ready = fixture.event (affected.get (), ZLINK_EVENT_CONNECTION_READY);
+    fixture.await_client_connected (affected.get ());
+
+    auto healthy = connect (2, fixture.token (2, current_key));
+    const auto healthy_ready = fixture.event (healthy.get (), ZLINK_EVENT_CONNECTION_READY);
+    fixture.await_client_connected (healthy.get ());
+
+    const uint8_t body[] = {'H', 'B'};
+    TEST_ASSERT_EQUAL_INT (0, zlink_udp_client_send (
+      affected.get (), 1, body, sizeof body));
+    const auto disconnected = fixture.event (affected.get (), ZLINK_EVENT_DISCONNECTED);
+    TEST_ASSERT_EQUAL_UINT64 (affected_ready.connection_id, disconnected.connection_id);
+
+    const auto frame = make_frame (17, 0x55);
+    send_reliable (fixture, healthy_ready.routing_id, frame);
+    fixture.while_until (healthy.get (), [&] {
+        zlink_udp_event event;
+        while (zlink_udp_client_poll (healthy.get (), &event, 1)) {
+            const bool received = event.type == ZLINK_UDP_MESSAGE;
+            if (received) {
+                TEST_ASSERT_EQUAL_UINT (frame.size (), event.len);
+                TEST_ASSERT_EQUAL_MEMORY (frame.data (), event.data, event.len);
+            }
+            zlink_udp_event_release (&event);
+            if (received)
+                return true;
+        }
+        return false;
+    });
 }
 
 void test_unreliable_packet_overflow_is_deferred ()
@@ -630,20 +683,28 @@ void test_unreliable_channels ()
 }
 }
 
+#define RUN_UDP_TEST(test)                          \
+    do {                                            \
+        Unity.CurrentTestName = #test;              \
+        if (UnityTestMatches ())                   \
+            RUN_TEST (test);                        \
+    } while (false)
+
 int main (int argc, char **argv)
 {
     if (UnityParseOptions (argc, argv) != 0)
         return 1;
     std::setvbuf (stdout, nullptr, _IONBF, 0);
     UNITY_BEGIN ();
-    RUN_TEST (test_reliable_frames_and_disconnect);
-    RUN_TEST (test_token_reject_and_replay);
-    RUN_TEST (test_token_lifetime_limit);
-    RUN_TEST (test_auth_rejection_events_are_bounded);
-    RUN_TEST (test_unbind_closes_peer_and_releases_port);
-    RUN_TEST (test_unreliable_channels);
-    RUN_TEST (test_unreliable_packet_overflow_is_deferred);
-    RUN_TEST (test_unreliable_loss_does_not_block_reliable);
-    RUN_TEST (test_reliable_frames_under_five_percent_loss);
+    RUN_UDP_TEST (test_reliable_frames_and_disconnect);
+    RUN_UDP_TEST (test_token_reject_and_replay);
+    RUN_UDP_TEST (test_token_lifetime_limit);
+    RUN_UDP_TEST (test_auth_rejection_events_are_bounded);
+    RUN_UDP_TEST (test_unbind_closes_peer_and_releases_port);
+    RUN_UDP_TEST (test_unreliable_channels);
+    RUN_UDP_TEST (test_unreliable_packet_overflow_is_deferred);
+    RUN_UDP_TEST (test_udp_inbound_allocation_failure_is_peer_local);
+    RUN_UDP_TEST (test_unreliable_loss_does_not_block_reliable);
+    RUN_UDP_TEST (test_reliable_frames_under_five_percent_loss);
     return UNITY_END ();
 }

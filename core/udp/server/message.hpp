@@ -10,6 +10,7 @@
 #include <utility>
 #include <cstring>
 #include <chrono>
+#include <new>
 
 namespace zlink_udp {
 static const uint32_t MaxWireBytes = MaxPayloadBytes + static_cast<uint32_t>(ChannelLayer::PrefixBytes);
@@ -68,7 +69,11 @@ struct PayloadMessage : yojimbo::Message, PendingReliableBytes {
         serialize_bits(stream, size, 32);
         if (Stream::IsReading) {
             if (size > MaxWireBytes) return false;
-            bytes.resize(size);
+            try {
+                bytes.resize(size);
+            } catch (const std::bad_alloc &) {
+                return false;
+            }
         }
         if (size) serialize_bytes(stream, bytes.data(), size);
         return true;
@@ -146,7 +151,10 @@ inline yojimbo::Message *CreatePayload(yojimbo::Server &server, int client, int 
     auto *message = static_cast<PayloadMessage *>(server.CreateMessage(client, PayloadMessageType));
     if (message && size) {
         try { message->bytes.assign(data, data + size); }
-        catch (...) { server.ReleaseMessage(client, message); throw; }
+        catch (const std::bad_alloc &) {
+            server.ReleaseMessage(client, message);
+            return nullptr;
+        }
     }
     return message;
 }

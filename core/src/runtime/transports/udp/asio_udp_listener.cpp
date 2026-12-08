@@ -112,7 +112,11 @@ class udp_stream_engine_t final : public i_engine
             return;
         }
         _session->set_peer_max_message_bytes (zlink_udp::MaxPayloadBytes);
-        _session->engine_ready ();
+        try {
+            _session->engine_ready ();
+        } catch (const std::bad_alloc &) {
+            fail_peer ();
+        }
     }
 
     void terminate () override
@@ -146,6 +150,22 @@ class udp_stream_engine_t final : public i_engine
     void restart_output () override {}
     const endpoint_uri_pair_t &get_endpoint () const override { return _endpoint; }
     std::shared_ptr<udp_stream_peer_t> udp_stream_peer () const override { return _peer; }
+
+    void service ()
+    {
+        try {
+            pump ();
+            send_packets ();
+        } catch (const std::bad_alloc &) {
+            fail_peer ();
+        }
+    }
+
+  private:
+    void fail_peer ()
+    {
+        _listener._server->DisconnectClient (_index);
+    }
 
     void pump ()
     {
@@ -191,7 +211,6 @@ class udp_stream_engine_t final : public i_engine
             server.SendPacket (_index);
     }
 
-  private:
     void emit_disconnected (uint64_t reason_)
     {
         if (!_session || !_session->try_claim_transport_disconnected_event (
@@ -214,8 +233,12 @@ class udp_stream_engine_t final : public i_engine
                 return;
             if (zlink_udp::IsPayloadMessage (message)) {
                 const auto bytes = zlink_udp::PayloadBytes (message);
-                const int rc = _pending_in.init_buffer (bytes.first, bytes.second);
-                errno_assert (rc == 0);
+                if (_pending_in.init_buffer (bytes.first, bytes.second) != 0) {
+                    // init_buffer leaves the output invalid on allocation failure.
+                    _pending_in.init ();
+                    server.ReleaseMessage (_index, message);
+                    throw std::bad_alloc ();
+                }
             }
             server.ReleaseMessage (_index, message);
         }
@@ -229,9 +252,14 @@ class udp_stream_engine_t final : public i_engine
             bool valid = false;
             if (zlink_udp::IsPayloadMessage (message)) {
                 const auto bytes = zlink_udp::PayloadBytes (message);
-                valid = bytes.second <= zlink_udp::InlinePayloadBytes
-                        && _incoming.ReceiveUnreliable (
-                          bytes.first, bytes.second, frame);
+                try {
+                    valid = bytes.second <= zlink_udp::InlinePayloadBytes
+                            && _incoming.ReceiveUnreliable (
+                              bytes.first, bytes.second, frame);
+                } catch (const std::bad_alloc &) {
+                    server.ReleaseMessage (_index, message);
+                    throw;
+                }
             }
             server.ReleaseMessage (_index, message);
             const int64_t limit = _listener.options.maxmsgsize;
@@ -239,8 +267,14 @@ class udp_stream_engine_t final : public i_engine
                 continue;
 
             msg_t packet;
-            const int rc = packet.init_size (6 + frame.body.size ());
-            errno_assert (rc == 0);
+#ifdef ZLINK_BUILD_TESTS
+            const bool fail_allocation =
+              std::exchange (_listener._test_fail_inbound_allocation, false);
+#else
+            constexpr bool fail_allocation = false;
+#endif
+            if (fail_allocation || packet.init_size (6 + frame.body.size ()) != 0)
+                throw std::bad_alloc ();
             auto *data = static_cast<unsigned char *> (packet.data ());
             put_uint16 (data, frame.header_length);
             put_uint32 (data + 2, static_cast<uint32_t> (frame.body.size () - frame.header_length));
@@ -274,7 +308,9 @@ class udp_stream_engine_t final : public i_engine
                     _pending_out.size ());
               },
               [&] (auto *message_) { server.SendMessage (_index, 0, message_); });
-            if (result != zlink_udp::ReliableSendBudget::Result::Sent)
+            if (result == zlink_udp::ReliableSendBudget::Result::Error)
+                throw std::bad_alloc ();
+            if (result == zlink_udp::ReliableSendBudget::Result::Busy)
                 return;
             _pending_out.close ();
             _pending_out.init ();
@@ -406,6 +442,9 @@ int asio_udp_listener_t::set_local_address (const char *address_)
         errno = EIO;
         return -1;
     }
+#ifdef ZLINK_BUILD_TESTS
+    _test_fail_inbound_allocation = debug_env_enabled ("ZLINK_TEST_UDP_FAIL_INBOUND_ALLOCATION");
+#endif
     _socket->event_listening (make_unconnected_bind_endpoint_pair (_endpoint),
                               _datagrams.native_handle ());
     return 0;
@@ -486,16 +525,13 @@ void asio_udp_listener_t::receive_datagrams ()
 
 void asio_udp_listener_t::tick ()
 {
-    if (std::chrono::steady_clock::now () >= _auth_window_end)
+    if (_auth_events != 0 && std::chrono::steady_clock::now () >= _auth_window_end)
         report_suppressed_token_rejections ();
     _server->AdvanceTime (zlink_udp::Now ());
     _server->ReceivePackets ();
     for (auto *peer : _peers)
         if (peer)
-            peer->pump ();
-    for (auto *peer : _peers)
-        if (peer)
-            peer->send_packets ();
+            peer->service ();
 }
 
 void asio_udp_listener_t::send_datagram (const yojimbo::Address &to_,
@@ -507,18 +543,24 @@ void asio_udp_listener_t::send_datagram (const yojimbo::Address &to_,
 
 void asio_udp_listener_t::connected (int index_)
 {
-    char address[NETCODE_MAX_ADDRESS_STRING_LENGTH];
-    const yojimbo::Address peer_address (netcode_address_to_string (
-      _server->GetClientAddress (index_), address));
-    const endpoint_uri_pair_t endpoint (_endpoint, uri (peer_address), endpoint_type_bind);
-    auto *engine = new udp_stream_engine_t (*this, index_, endpoint);
-    auto *session = session_base_t::create (_io_thread, false, _socket, options, nullptr);
-    errno_assert (session);
-    _peers[index_] = engine;
+    std::unique_ptr<udp_stream_engine_t> engine;
+    session_base_t *session;
+    try {
+        char address[NETCODE_MAX_ADDRESS_STRING_LENGTH];
+        const yojimbo::Address peer_address (netcode_address_to_string (
+          _server->GetClientAddress (index_), address));
+        const endpoint_uri_pair_t endpoint (_endpoint, uri (peer_address), endpoint_type_bind);
+        engine = std::make_unique<udp_stream_engine_t> (*this, index_, endpoint);
+        session = session_base_t::create (_io_thread, false, _socket, options, nullptr);
+    } catch (const std::bad_alloc &) {
+        _server->DisconnectClient (index_);
+        return;
+    }
+    _peers[index_] = engine.get ();
     session->inc_seqnum ();
     launch_child (session);
-    _socket->event_accepted (endpoint, _datagrams.native_handle ());
-    send_attach (session, engine, false);
+    send_attach (session, engine.release (), false);
+    _socket->event_accepted (_peers[index_]->get_endpoint (), _datagrams.native_handle ());
 }
 
 void asio_udp_listener_t::disconnected (int index_)

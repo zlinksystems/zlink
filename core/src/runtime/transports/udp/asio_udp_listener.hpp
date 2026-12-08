@@ -60,6 +60,9 @@ class asio_udp_listener_t final : public own_t
     std::chrono::steady_clock::time_point _auth_window_end{};
     size_t _auth_events = 0;
     uint64_t _auth_events_suppressed = 0;
+#ifdef ZLINK_BUILD_TESTS
+    bool _test_fail_inbound_allocation = false;
+#endif
     bool _stopped = false;
 };
 }
