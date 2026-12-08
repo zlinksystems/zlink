@@ -3,14 +3,10 @@ using System.Net.WebSockets;
 
 namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
-internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxReceivePayloadSize)
+internal sealed class WebSocketConnection(ClientWebSocket webSocket)
     : IZlinkStreamConnection
 {
     private const int ReceiveBufferSize = 8192;
-    private readonly long _maxReceiveFrameSize = ZlinkStreamFrameCodec.GetMaxReceiveFrameSize(
-        maxReceivePayloadSize
-    );
-
     private readonly byte[] _receiveBuffer = new byte[ReceiveBufferSize];
     private int _pendingLength;
     private byte[]? _pendingMessage;
@@ -42,16 +38,10 @@ internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxRece
                             "WebSocket text messages are not supported."
                         );
 
-                    var requiredCapacity = (long)messageLength + result.Count;
-                    if (requiredCapacity > _maxReceiveFrameSize)
-                        throw ZlinkStreamConnector.Error(
-                            ZlinkStreamErrorCode.FrameTooLarge,
-                            "WebSocket message exceeds MaxReceivePayloadSize."
-                        );
-
-                    EnsureCapacity(ref message, messageLength, (int)requiredCapacity);
+                    var requiredCapacity = checked(messageLength + result.Count);
+                    EnsureCapacity(ref message, messageLength, requiredCapacity);
                     _receiveBuffer.AsSpan(0, result.Count).CopyTo(message.AsSpan(messageLength));
-                    messageLength += result.Count;
+                    messageLength = requiredCapacity;
                 } while (!result.EndOfMessage);
             }
             catch
@@ -118,11 +108,7 @@ internal sealed class WebSocketConnection(ClientWebSocket webSocket, int maxRece
         if (buffer.Length >= requiredCapacity)
             return;
 
-        var newLength = buffer.Length;
-        while (newLength < requiredCapacity)
-            newLength = checked(newLength * 2);
-
-        var next = ArrayPool<byte>.Shared.Rent(newLength);
+        var next = ArrayPool<byte>.Shared.Rent(requiredCapacity);
         buffer.AsSpan(0, existingLength).CopyTo(next);
         ArrayPool<byte>.Shared.Return(buffer);
         buffer = next;

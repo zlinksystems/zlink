@@ -38,7 +38,7 @@ assembly Systems.Zlink.Stream.Connector
     property System.String ContentType { get; } [nullability=read:not-null,write:unknown]
   type interface Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamCompressionCodec
     method abstract System.ReadOnlyMemory<System.Byte> Compress(System.ReadOnlyMemory<System.Byte> payload [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
-    method abstract System.ReadOnlyMemory<System.Byte> Decompress(System.ReadOnlyMemory<System.Byte> payload [nullability=read:not-null,write:not-null], System.Int32 maxDecompressedPayloadSize [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method abstract System.ReadOnlyMemory<System.Byte> Decompress(System.ReadOnlyMemory<System.Byte> payload [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamConnector : System.IAsyncDisposable
     property System.Collections.Generic.IReadOnlyList<Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamActor> Actors { get; } [nullability=read:not-null,write:unknown]
     property Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamLifecycleCall Close { get; } [nullability=read:not-null,write:unknown]
@@ -149,8 +149,6 @@ assembly Systems.Zlink.Stream.Connector
     property required System.Uri Endpoint { get; init; } [nullability=read:not-null,write:not-null]
     property Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamHeartbeatOptions Heartbeat { get; init; } [nullability=read:not-null,write:not-null]
     property System.Nullable<System.TimeSpan> MaxAdmissionWait { get; init; } [nullability=read:nullable,write:nullable]
-    property System.Int32 MaxReceivePayloadSize { get; init; } [nullability=read:not-null,write:not-null]
-    property System.Int32 MaxSendPayloadSize { get; init; } [nullability=read:not-null,write:not-null]
     property Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamPacketNameResolver NameResolver { get; init; } [nullability=read:not-null,write:not-null]
     property Systems.Zlink.Stream.Connector.Contracts.IZlinkStreamPayloadCodec? PayloadCodec { get; init; } [nullability=read:nullable,write:nullable]
     property Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamReconnectOptions Reconnect { get; init; } [nullability=read:not-null,write:not-null]

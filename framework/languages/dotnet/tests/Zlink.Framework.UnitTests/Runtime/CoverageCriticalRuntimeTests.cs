@@ -362,10 +362,7 @@ public sealed class CoverageCriticalRuntimeTests
             return compressed;
         }
 
-        public ReadOnlyMemory<byte> Decompress(
-            ReadOnlyMemory<byte> payload,
-            int maxDecompressedPayloadSize
-        )
+        public ReadOnlyMemory<byte> Decompress(ReadOnlyMemory<byte> payload)
         {
             if (payload.Length == 0 || payload.Span[0] != Marker)
                 throw new InvalidOperationException("Unexpected custom compression marker.");
@@ -381,12 +378,9 @@ public sealed class CoverageCriticalRuntimeTests
             return payload;
         }
 
-        public ReadOnlyMemory<byte> Decompress(
-            ReadOnlyMemory<byte> payload,
-            int maxDecompressedPayloadSize
-        )
+        public ReadOnlyMemory<byte> Decompress(ReadOnlyMemory<byte> payload)
         {
-            return new byte[maxDecompressedPayloadSize + 1];
+            return new byte[(64 * 1024) + 1];
         }
     }
 }

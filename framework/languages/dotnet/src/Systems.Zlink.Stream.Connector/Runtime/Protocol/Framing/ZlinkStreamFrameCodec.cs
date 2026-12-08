@@ -99,18 +99,8 @@ internal static class ZlinkStreamFrameCodec
         payload.Span.CopyTo(destination[(PrefixSize + header.Length)..]);
     }
 
-    public static void ValidateSendPayload(int payloadLength, int maxPayloadSize)
-    {
-        if (payloadLength > maxPayloadSize)
-            throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.ValidationFailed,
-                "Payload exceeds MaxSendPayloadSize."
-            );
-    }
-
     public static async ValueTask<ZlinkStreamFrame> ReadAsync(
         IZlinkStreamConnection connection,
-        int maxPayloadSize,
         CancellationToken cancellationToken
     )
     {
@@ -120,7 +110,6 @@ internal static class ZlinkStreamFrameCodec
         var payloadSize = BinaryPrimitives.ReadUInt32BigEndian(
             prefix.AsSpan(sizeof(ushort), sizeof(uint))
         );
-        ValidateReceivePayload(payloadSize, maxPayloadSize);
         var bodySize = checked((long)headerSize + payloadSize);
         if (bodySize > int.MaxValue)
             throw ZlinkStreamConnector.Error(
@@ -133,20 +122,6 @@ internal static class ZlinkStreamFrameCodec
         await ReadExactAsync(connection, header, cancellationToken).ConfigureAwait(false);
         await ReadExactAsync(connection, payload, cancellationToken).ConfigureAwait(false);
         return new ZlinkStreamFrame(header, payload);
-    }
-
-    public static void ValidateReceivePayload(uint payloadLength, int maxPayloadSize)
-    {
-        if (payloadLength > (uint)maxPayloadSize)
-            throw ZlinkStreamConnector.Error(
-                ZlinkStreamErrorCode.FrameTooLarge,
-                "Payload exceeds MaxReceivePayloadSize."
-            );
-    }
-
-    public static long GetMaxReceiveFrameSize(int maxPayloadSize)
-    {
-        return PrefixSize + (long)ushort.MaxValue + maxPayloadSize;
     }
 
     private static async ValueTask ReadExactAsync(

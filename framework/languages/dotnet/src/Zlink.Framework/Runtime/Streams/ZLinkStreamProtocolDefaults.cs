@@ -4,7 +4,7 @@ namespace Zlink.Framework.Runtime.Streams;
 
 internal static class ZLinkStreamProtocolDefaults
 {
-    private const int DefaultMaxDecompressedPayloadSize = 64 * 1024;
+    internal const int MaxDecompressedPayloadSize = 64 * 1024;
 
     public static IZlinkStreamPacketNameResolver PacketNameResolver { get; } =
         new ZlinkStreamPacketNameResolver();
@@ -40,15 +40,14 @@ internal static class ZLinkStreamProtocolDefaults
 
     public static ReadOnlyMemory<byte> Decompress(
         IZlinkStreamCompressionCodec? compressionCodec,
-        ReadOnlyMemory<byte> payload,
-        int maxDecompressedPayloadSize = DefaultMaxDecompressedPayloadSize
+        ReadOnlyMemory<byte> payload
     )
     {
         if (compressionCodec is null)
             throw new InvalidOperationException("Compression codec is not configured.");
 
-        var decompressed = compressionCodec.Decompress(payload, maxDecompressedPayloadSize);
-        if (decompressed.Length > maxDecompressedPayloadSize)
+        var decompressed = compressionCodec.Decompress(payload);
+        if (decompressed.Length > MaxDecompressedPayloadSize)
             throw new InvalidOperationException(
                 "Decoded stream payload exceeds maximum stream payload size."
             );

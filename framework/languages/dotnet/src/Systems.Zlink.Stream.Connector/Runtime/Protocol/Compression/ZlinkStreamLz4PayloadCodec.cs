@@ -9,6 +9,11 @@ internal static class ZlinkStreamLz4PayloadCodec
         return LZ4Pickler.Pickle(payload.Span);
     }
 
+    public static ReadOnlyMemory<byte> Decompress(ReadOnlyMemory<byte> payload)
+    {
+        return LZ4Pickler.Unpickle(payload.Span);
+    }
+
     public static bool TryDecompress(
         ReadOnlyMemory<byte> payload,
         int maxDecompressedPayloadSize,
@@ -21,7 +26,7 @@ internal static class ZlinkStreamLz4PayloadCodec
             return false;
         }
 
-        decompressed = LZ4Pickler.Unpickle(payload.Span);
+        decompressed = Decompress(payload);
         return true;
     }
 }

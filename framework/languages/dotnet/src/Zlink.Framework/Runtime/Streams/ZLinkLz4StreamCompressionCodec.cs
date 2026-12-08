@@ -33,11 +33,8 @@ internal sealed class ZLinkLz4StreamCompressionCodec : IZlinkStreamCompressionCo
         return CompressPayload(payload);
     }
 
-    public ReadOnlyMemory<byte> Decompress(
-        ReadOnlyMemory<byte> payload,
-        int maxDecompressedPayloadSize
-    )
+    public ReadOnlyMemory<byte> Decompress(ReadOnlyMemory<byte> payload)
     {
-        return DecompressPayload(payload, maxDecompressedPayloadSize);
+        return DecompressPayload(payload, ZLinkStreamProtocolDefaults.MaxDecompressedPayloadSize);
     }
 }
