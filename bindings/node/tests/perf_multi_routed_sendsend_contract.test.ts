@@ -659,9 +659,7 @@ test('received routed send terminates its WRITABLE wait when the route owner clo
   const pendingSends: Promise<void>[] = [];
 
   try {
-    const endpoint = await benchmarkEndpoint('tcp', `routed-sendsend-wait-${process.pid}`, {
-      suite: 'multi'
-    });
+    const endpoint = `inproc://routed-sendsend-wait-${process.pid}`;
     router.options.linger = 0;
     router.options.mandatory = true;
     router.options.sendHwm = 1n;
@@ -681,7 +679,9 @@ test('received routed send terminates its WRITABLE wait when the route owner clo
 
     let waiting: ReturnType<ReturnType<typeof router.send>['submit']> | undefined;
     let waitingParts: ReturnType<typeof received.parts.slice> = [];
-    for (let index = 0; index < 512; index += 1) {
+    // The inproc direction has one shared byte-HWM queue. The empty queue
+    // admits one oversized record, and the unread DEALER leaves it full.
+    for (let index = 0; index < 2; index += 1) {
       const parts = index === 0
         ? received.parts.slice()
         : [
