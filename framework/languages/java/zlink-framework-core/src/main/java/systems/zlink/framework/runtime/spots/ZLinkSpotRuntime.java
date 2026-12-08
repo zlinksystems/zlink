@@ -2411,6 +2411,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return timerExecutor.schedule(task, Math.max(1L, delayNanos), TimeUnit.NANOSECONDS);
     }
 
+    Instant actorJoinPreparationTime() {
+        return instanceSpotActivationClock.instant();
+    }
+
     void scheduleRelocationCleanup(Instant deadline, Runnable task) {
         Objects.requireNonNull(deadline, "deadline");
         Objects.requireNonNull(task, "task");

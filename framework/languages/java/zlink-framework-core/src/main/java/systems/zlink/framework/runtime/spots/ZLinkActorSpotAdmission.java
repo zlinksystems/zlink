@@ -11,7 +11,7 @@ import systems.zlink.framework.runtime.actors.ZLinkSessionRelocationPeerClient;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 
-import java.time.Duration;
+import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -170,7 +170,7 @@ final class ZLinkActorSpotAdmission {
                                                                             joinedCallback,
                                                                             requestContentType,
                                                                             rawRequest,
-                                                                            Duration.ofMillis(
+                                                                            Instant.now().plusMillis(
                                                                                     Math.max(
                                                                                             1L,
                                                                                             request

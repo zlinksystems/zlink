@@ -37,6 +37,7 @@ import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -380,7 +381,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                 return CompletableFuture.completedFuture(null);
                             },
                             ZLinkMessage.empty(),
-                            Duration.ofSeconds(30));
+                            Instant.now().plusSeconds(30));
             targetJoin.admit(admission);
         }
 

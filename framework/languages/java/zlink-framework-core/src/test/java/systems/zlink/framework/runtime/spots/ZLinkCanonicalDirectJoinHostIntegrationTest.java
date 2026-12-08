@@ -682,8 +682,9 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                         }
 
                         @Override
-                        public CompletionStage<Void> endPrepare(UUID id) {
-                            return endpoint.endPrepare(id);
+                        public CompletionStage<Void> endPrepare(
+                                UUID id, CompletionStage<Void> terminal) {
+                            return endpoint.endPrepare(id, terminal);
                         }
 
                         @Override
@@ -846,7 +847,7 @@ final class ZLinkCanonicalDirectJoinHostIntegrationTest {
                             actor -> targetSpots.notifySpotActorLifecycle(targetSpot, actor, true),
                             "application/json",
                             new byte[0],
-                            latePrepare == null ? TIMEOUT : Duration.ofMillis(100));
+                            targetNow.get().plus(latePrepare == null ? TIMEOUT : Duration.ofMillis(100)));
             targetJoin.admitCanonical(admission);
             var expiry = scheduler == null ? null : scheduler.due.remove();
             var expired = new CompletableFuture<Void>();

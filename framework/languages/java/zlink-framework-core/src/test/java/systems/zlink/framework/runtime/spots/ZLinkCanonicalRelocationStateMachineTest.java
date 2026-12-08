@@ -877,7 +877,8 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         CountingEndpoint endpoint =
                 new CountingEndpoint() {
                     @Override
-                    public CompletionStage<Void> endPrepare(UUID relocationId) {
+                    public CompletionStage<Void> endPrepare(
+                            UUID relocationId, CompletionStage<Void> terminal) {
                         cleanupEntered.complete(null);
                         return cleanup;
                     }

@@ -288,7 +288,7 @@ final class ZLinkSpotRetireControl {
             return CompletableFuture.completedFuture(null);
         }
 
-        default CompletionStage<Void> endPrepare(UUID relocationId) {
+        default CompletionStage<Void> endPrepare(UUID relocationId, CompletionStage<Void> terminal) {
             return CompletableFuture.completedFuture(null);
         }
 

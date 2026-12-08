@@ -231,10 +231,10 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     @Override
-    public CompletionStage<Void> endPrepare(UUID relocationId) {
+    public CompletionStage<Void> endPrepare(UUID relocationId, CompletionStage<Void> terminal) {
         return actorJoin == null
                 ? CompletableFuture.completedFuture(null)
-                : actorJoin.endTarget(relocationId);
+                : actorJoin.endTarget(relocationId, terminal);
     }
 
     @Override

@@ -2033,7 +2033,7 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private void completeTargetTerminal(Fence fence, TargetAttempt attempt, Throwable failure) {
-        target.endPrepare(fence.id())
+        target.endPrepare(fence.id(), attempt.terminal())
                 .handle(
                         (ignored, cleanupFailure) -> {
                             Throwable cause = failure != null ? failure : cleanupFailure;

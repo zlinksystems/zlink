@@ -1,9 +1,12 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkTeardownExecutor;
 
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -206,14 +209,24 @@ final class ZLinkActorJoinPrewarmRegistry {
     }
 
     CompletionStage<Void> begin(
-            UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
+            UUID relocationId,
+            Instant arrivedAt,
+            Supplier<Instant> preparationDeadline,
+            CompletionStage<Void> terminal,
+            Runnable superseded) {
         return stateLane.runAsync(
                 () -> {
                     Attempt current = byRelocation.get(relocationId);
-                    if (current != null) {
-                        current.terminal = terminal;
-                        current.liveAbort = superseded;
+                    if (current != null && current.terminal == terminal) return (Void) null;
+                    Instant deadline = preparationDeadline.get();
+                    if (current == null && deadline == null) return (Void) null;
+                    if (current == null || deadline == null || !arrivedAt.isBefore(deadline)) {
+                        throw new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                "Actor Join preparation is unavailable at PREPARE arrival");
                     }
+                    current.terminal = terminal;
+                    current.liveAbort = superseded;
                     return (Void) null;
                 });
     }
@@ -307,10 +320,21 @@ final class ZLinkActorJoinPrewarmRegistry {
         failParkedOutsideLane(parked);
     }
 
-    CompletionStage<Void> releaseAsync(UUID relocationId) {
+    CompletionStage<Void> releaseAsync(UUID relocationId, CompletionStage<Void> terminal) {
         return stateLane
-                .runAsync(() -> releaseOnLane(relocationId))
-                .thenAccept(parked -> finishRelease(relocationId, parked));
+                .runAsync(
+                        () -> {
+                            Attempt current = byRelocation.get(relocationId);
+                            if (current == null) {
+                                // Supersession can remove the queue before its owner ends.
+                                return List.<ParkedMessage>of();
+                            }
+                            return current.terminal == terminal ? releaseOnLane(relocationId) : null;
+                        })
+                .thenAccept(
+                        parked -> {
+                            if (parked != null) finishRelease(relocationId, parked);
+                        });
     }
 
     private void finishRelease(Release release) {

@@ -418,7 +418,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                 throw failure;
             }
             spots.scheduleRelocationCleanup(
-                    Instant.now().plus(admission.timeout()),
+                    admission.preparationDeadline(),
                     () -> prewarm.expire(admission.relocationId()));
         }
     }
@@ -448,7 +448,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
             throw failure;
         }
         spots.scheduleRelocationCleanup(
-                Instant.now().plus(admission.timeout()),
+                admission.preparationDeadline(),
                 () -> prewarm.expire(admission.relocationId()));
     }
 
@@ -479,11 +479,22 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
 
     CompletionStage<Void> beginTarget(
             UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
-        return prewarm.begin(relocationId, terminal, superseded);
+        Instant arrivedAt = spots.actorJoinPreparationTime();
+        return prewarm.begin(
+                relocationId,
+                arrivedAt,
+                () -> {
+                    CanonicalAdmission canonical = canonicalAdmissions.get(relocationId);
+                    if (canonical != null) return canonical.preparationDeadline();
+                    Admission admission = admissions.get(relocationId);
+                    return admission == null ? null : admission.preparationDeadline();
+                },
+                terminal,
+                superseded);
     }
 
-    CompletionStage<Void> endTarget(UUID relocationId) {
-        return prewarm.releaseAsync(relocationId);
+    CompletionStage<Void> endTarget(UUID relocationId, CompletionStage<Void> terminal) {
+        return prewarm.releaseAsync(relocationId, terminal);
     }
 
     /**
@@ -606,7 +617,7 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
                         candidate.targetSpot(),
                         candidate.joined(),
                         reply,
-                        candidate.timeout());
+                        candidate.preparationDeadline());
         Admission previous = admissions.putIfAbsent(relocationId, claimed);
         if (previous != null
                 && (!previous.operationId().equals(claimed.operationId())
