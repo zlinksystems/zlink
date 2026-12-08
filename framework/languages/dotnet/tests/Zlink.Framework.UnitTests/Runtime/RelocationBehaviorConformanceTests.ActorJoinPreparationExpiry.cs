@@ -3,8 +3,8 @@ using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
-using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -81,7 +81,8 @@ public sealed partial class RelocationBehaviorConformanceTests
             store.AfterActorAuthorityWriteAsync = (snapshot, _, _) =>
             {
                 if (
-                    snapshot.Relocation is { Phase: ServiceWireCodec.RelocationPhase.Committed } commit
+                    snapshot.Relocation
+                        is { Phase: ServiceWireCodec.RelocationPhase.Committed } commit
                     && RoutingId.FromHex(commit.Target.NodeRid) == trace.TargetNodeRid
                 )
                     Interlocked.Increment(ref targetCommits);

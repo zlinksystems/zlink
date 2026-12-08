@@ -5575,6 +5575,11 @@ internal sealed class CanonicalRelocationTransportProbe
             ServiceWireCodec.ActorLeft29 command
         ) => inner.TrySubmitSourceMembershipLeave(sender, senderGeneration, command);
 
+        public ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
+            ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+            RoutingId authenticatedSourceNodeRid
+        ) => inner.ClaimJoinPreparationAsync(prepare, authenticatedSourceNodeRid);
+
         internal void FailNextNativeReply()
         {
             Interlocked.Exchange(ref probe._failTargetReadyOnce, 1);

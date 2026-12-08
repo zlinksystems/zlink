@@ -8320,6 +8320,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         // Same-identity requests share assembly and target preparation (spec
         // 28 §4.3), but each native request retains its own READY reply leg.
+        // Enter the admission lane on receipt, before scheduling the reply leg
+        // or processing chunks. The shared task makes exact retries join the same work.
+        _ = preparation.Ready.Value;
         TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Admitted, "prepare_accepted");
         RunInboundOperation(() =>
             ProcessRelocationPrepareAsync(
@@ -8346,25 +8349,47 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ZLinkCanonicalRelocationPreparationLease lease
     )
     {
-        using var assemblyDeadline = CancellationTokenSource.CreateLinkedTokenSource(
-            _stop?.Token ?? CancellationToken.None
-        );
-        assemblyDeadline.CancelAfter(RelocationStateAssemblyTimeout);
-        await assembler.Completed.WaitAsync(assemblyDeadline.Token).ConfigureAwait(false);
-        var envelope = assembler.VerifyAndDecode();
-        TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Received, "chunks_assembled");
-        TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Dispatched, "target_restore_begin");
-        var ready = await target
-            .PrepareAsync(
-                prepare,
-                envelope,
-                sourceNodeRid,
-                lease,
-                _stop?.Token ?? CancellationToken.None
-            )
+        var stop = _stop?.Token ?? CancellationToken.None;
+        var releasePreparation = await target
+            .ClaimJoinPreparationAsync(prepare, sourceNodeRid)
             .ConfigureAwait(false);
-        TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Admitted, "target_restore_end");
-        return ready;
+        try
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            var remaining = releasePreparation is null
+                ? RelocationStateAssemblyTimeout
+                : DateTimeOffset.FromUnixTimeMilliseconds(checked((long)prepare.DeadlineUnixMs))
+                    - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+                deadline.Cancel();
+            else
+                deadline.CancelAfter(remaining);
+            await assembler.Completed.WaitAsync(deadline.Token).ConfigureAwait(false);
+            var envelope = assembler.VerifyAndDecode();
+            TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Received, "chunks_assembled");
+            TraceRelocationStage(
+                prepare,
+                ZLinkMessageFlowOutcome.Dispatched,
+                "target_restore_begin"
+            );
+            var ready = await target
+                .PrepareAsync(
+                    prepare,
+                    envelope,
+                    sourceNodeRid,
+                    lease,
+                    releasePreparation is null ? stop : deadline.Token
+                )
+                .ConfigureAwait(false);
+            TraceRelocationStage(prepare, ZLinkMessageFlowOutcome.Admitted, "target_restore_end");
+            return ready;
+        }
+        catch
+        {
+            if (releasePreparation is not null && !lease.IsPrepared)
+                await releasePreparation().ConfigureAwait(false);
+            throw;
+        }
     }
 
     private async Task ProcessRelocationPrepareAsync(

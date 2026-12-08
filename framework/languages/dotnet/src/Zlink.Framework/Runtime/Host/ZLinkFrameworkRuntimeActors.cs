@@ -873,10 +873,15 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    internal ValueTask BeginCanonicalRoutedActorJoinRestoreAsync(
+    internal ValueTask<Func<ValueTask>?> ClaimCanonicalRoutedActorJoinRestoreAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare
+    ) => _actorHandoffAdmissions.ClaimRestoreAsync(prepare, ReleaseActorJoinPrewarm);
+
+    internal ValueTask ValidateCanonicalRoutedActorJoinRestoreAsync(
         string spotId,
-        ZLinkRemoteActorJoinRequest request
-    ) => _actorHandoffAdmissions.BeginRestoreAsync(request, spotId);
+        ZLinkRemoteActorJoinRequest request,
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare
+    ) => _actorHandoffAdmissions.ValidateRestoreAsync(request, spotId, prepare);
 
     internal async ValueTask PrepareCanonicalRoutedActorJoinTargetAsync(
         string spotId,
@@ -1220,6 +1225,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
         finally
         {
+            ReleaseActorJoinPrewarm(request.HandoffId);
             await _actorHandoffAdmissions
                 .AbortAsync(request.HandoffId, CancellationToken.None)
                 .ConfigureAwait(false);

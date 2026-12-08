@@ -514,6 +514,11 @@ internal interface ICanonicalRelocationTarget
         CancellationToken cancellationToken
     ) => null;
 
+    ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        RoutingId authenticatedSourceNodeRid
+    ) => ValueTask.FromResult<Func<ValueTask>?>(null);
+
     ValueTask<ZLinkServiceWireCodec.RelocationReadyRecord> PrepareAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
         ZLinkRelocationEnvelope envelope,
