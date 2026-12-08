@@ -63,12 +63,18 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
     internal const int TokenSize = 2048;
     private const int SendBusy = -2;
 
-    private enum SubmitResult
+    internal enum SubmitResult
     {
         Ok = 0,
         NotConnected = 2,
         InvalidArgument = 6,
         MessageTooLarge = 14,
+    }
+
+    internal sealed class SubmitException(SubmitResult result)
+        : IOException($"UDP client submit result: {result} ({(int)result}).")
+    {
+        internal SubmitResult Result { get; } = result;
     }
 
     private readonly long _maxReceiveFrameSize;
@@ -181,7 +187,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
             SubmitResult.MessageTooLarge => ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.ValidationFailed,
                 "The UDP unreliable body exceeds the native send limit.",
-                new IOException($"UDP client submit result: {code} ({(int)code}, EMSGSIZE).")
+                new SubmitException(code)
             ),
             SubmitResult.InvalidArgument => ZlinkStreamConnector.Error(
                 ZlinkStreamErrorCode.ValidationFailed,
