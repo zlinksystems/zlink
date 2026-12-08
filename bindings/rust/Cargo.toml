@@ -1,6 +1,6 @@
 [package]
 name = "zlink"
-version = "1.25.0"
+version = "1.29.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Rust bindings for the zlink messaging library"

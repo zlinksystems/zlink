@@ -26,6 +26,8 @@ public final class NativeMessage {
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS));
     private static final MethodHandle MH_MSG_MOVE = NativeSymbols.downcallCritical("zlink_msg_move",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+    private static final MethodHandle MH_MSG_ADOPT = NativeSymbols.downcallCritical("zlink_msg_adopt",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     private static final MethodHandle MH_MSG_COPY = NativeSymbols.downcallCritical("zlink_msg_copy",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     private static final MethodHandle MH_MSG_DATA = NativeSymbols.downcallCritical("zlink_msg_data",
@@ -38,7 +40,6 @@ public final class NativeMessage {
     private static final MethodHandle MH_MSGV_CLOSE = NativeSymbols.downcallAny(
             new String[] {"zlink_multipart_close", "zlink_msgv_close"},
             FunctionDescriptor.ofVoid(ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-    private static final MethodHandle MH_FREE = NativeSymbols.freeDowncall();
 
     private NativeMessage() {}
 
@@ -71,6 +72,14 @@ public final class NativeMessage {
             return (int) MH_MSG_MOVE.invokeExact(dest, src);
         } catch (Throwable t) {
             throw new RuntimeException("zlink_msg_move failed", t);
+        }
+    }
+
+    public static int messageAdopt(MemorySegment dest, MemorySegment src) {
+        try {
+            return (int) MH_MSG_ADOPT.invokeExact(dest, src);
+        } catch (Throwable t) {
+            throw new RuntimeException("zlink_msg_adopt failed", t);
         }
     }
 
@@ -112,17 +121,6 @@ public final class NativeMessage {
             throw ex;
         } catch (Throwable t) {
             throw new RuntimeException("zlink_msg_refcnt failed", t);
-        }
-    }
-
-    public static void messageVectorClose(MemorySegment parts, long count) {
-        try {
-            MH_MSGV_CLOSE.invokeExact(parts, count);
-            if (parts != null && parts.address() != 0) {
-                MH_FREE.invokeExact(parts);
-            }
-        } catch (Throwable t) {
-            throw new RuntimeException("zlink_multipart_close failed", t);
         }
     }
 

@@ -68,7 +68,7 @@ internal sealed partial class SocketKernel
                 flags,
                 mapNoWaitResult);
 
-        using var call = _handle.ReserveSubmit();
+        var handle = _handle.SubmitHandle(out var context);
         ZlinkMsg[]? rented = null;
         var nativeParts = parts.Length <= NativeMessageParts.StackPartLimit
             ? stackalloc ZlinkMsg[NativeMessageParts.StackPartLimit]
@@ -88,16 +88,16 @@ internal sealed partial class SocketKernel
             if (kind == MultipartSubmitKind.Publish)
                 fixed (byte* topicPtr = publishTopicUtf8)
                 {
-                    rc = NativeMethods.zlink_publish_utf8(call.Handle,
+                    rc = NativeMethods.zlink_publish_utf8(handle,
                         topicPtr, ref nativeParts[0], (nuint)built, flags);
                 }
             else
                 rc = kind switch
                 {
                     MultipartSubmitKind.Send => NativeMethods.zlink_send(
-                        call.Handle, ref nativeParts[0], (nuint)built, flags),
+                        handle, ref nativeParts[0], (nuint)built, flags),
                     MultipartSubmitKind.TargetedSend => NativeMethods.zlink_send_rid(
-                        call.Handle, ref routingId, ref nativeParts[0], (nuint)built, flags),
+                        handle, ref routingId, ref nativeParts[0], (nuint)built, flags),
                     _ => throw new InvalidOperationException()
                 };
 
@@ -120,6 +120,8 @@ internal sealed partial class SocketKernel
         {
             if (rented != null)
                 ArrayPool<ZlinkMsg>.Shared.Return(rented);
+            GC.KeepAlive(context);
+            GC.KeepAlive(_handle);
         }
     }
 

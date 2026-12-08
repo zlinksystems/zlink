@@ -19,12 +19,16 @@ import systems.zlink.framework.actors.ZLinkActorManager;
 import systems.zlink.framework.handlers.ZLinkPacket;
 import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.handlers.ZLinkSpotActorSend;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.internal.backend.*;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
+import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics.Metric;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
@@ -41,6 +45,7 @@ import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import systems.zlink.framework.testsupport.ZLinkStreamTestFrames;
 import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
 import java.io.InputStream;
@@ -61,7 +66,7 @@ final class StreamSessionTest {
     private static final int REPLACEMENT_ATTEMPTS = 1000;
     private static final int OVERLAPPING_CLOSE_ATTEMPTS = 200;
     private static final int PARALLEL_RELAYS = 64;
-    private static final int CLIENT_TIMEOUT_MILLIS = 3000;
+    static final int CLIENT_TIMEOUT_MILLIS = 3000;
     private static final String PARALLEL_SEND_PACKET = "StreamActorParallelSend";
     private static final String PARALLEL_REQUEST_PACKET = "StreamActorParallelRequest";
     private static final String HEARTBEAT_PING_PACKET = "$zlink.heartbeat.ping";
@@ -157,13 +162,12 @@ final class StreamSessionTest {
 
             client.getOutputStream().write(frame(requestHeader(11L, "MustFail"), bytes("bad")));
             client.getOutputStream().flush();
-            assertErrorReply(client.getInputStream(), 11L, "internal_failure", "public failure");
+            assertErrorReply(client, 11L, "internal_failure", "public failure");
 
             client.getOutputStream()
                     .write(frame(requestHeader(13L, "MustFailFramework"), bytes("bad")));
             client.getOutputStream().flush();
-            assertErrorReply(
-                    client.getInputStream(), 13L, "unavailable", "application framework failure");
+            assertErrorReply(client, 13L, "unavailable", "application framework failure");
 
             client.getOutputStream().write(frame(requestHeader(12L, "Ping"), bytes("again")));
             client.getOutputStream().flush();
@@ -223,6 +227,11 @@ final class StreamSessionTest {
                             Map.of());
             peer.getOutputStream().write(frame(ZLinkStreamHeaderCodec.encode(ping), new byte[0]));
             peer.getOutputStream().write(frame(ZLinkStreamHeaderCodec.encode(bound), boundBody));
+            var generation = new ZLinkStreamHeader(ZLinkStreamMessageKind.CONTROL,
+                    ZLinkStreamCodec.RAW, EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                    Optional.empty(), "$zlink.actor.generation", Map.of());
+            peer.getOutputStream().write(frame(ZLinkStreamHeaderCodec.encode(generation),
+                    new byte[] {1, 0, 1, 0, 1}));
             peer.getOutputStream().flush();
 
             assertBoundControl(client, "player-1");
@@ -402,8 +411,9 @@ final class StreamSessionTest {
                 var targetOptions =
                         retirementActorOptions(RETIREMENT_TARGET_NODE, locations, relocations);
                 try (var target =
-                        RuntimeTestSupport.startFixedRidFramework(
-                                targetOptions, new ZLinkJavaBackendAdapterFactory())) {
+                                RuntimeTestSupport.startFixedRidFramework(
+                                        targetOptions, new ZLinkJavaBackendAdapterFactory());
+                        var metrics = ZLinkRuntimeMetricProbe.install()) {
                     assertEventually(target::isReady);
                     assertMeshPeerReady(actorHost, RETIREMENT_TARGET_NODE);
                     target.actorManager()
@@ -436,12 +446,18 @@ final class StreamSessionTest {
                                     .RELOCATED,
                             relocation.outcome(),
                             relocation::toString);
+                    String targetResumeMetric = Metric.RELOCATION_TARGET_RESUME.metricName();
+                    var userSpotTags =
+                            ZLinkRuntimeMetrics.relocationUnitTags(
+                                    ZLinkPlacementObjectKind.USER_SPOT.value());
                     assertEventually(
-                            () -> actorHost.status().safeToShutdown(),
-                            actorOptions
-                                    .configureLocations()
-                                    .messageFollowDuration()
-                                    .plusMillis(CLIENT_TIMEOUT_MILLIS));
+                            () ->
+                                    metrics.samples.stream()
+                                            .anyMatch(
+                                                    sample ->
+                                                            sample.name().equals(targetResumeMetric)
+                                                                    && sample.tags()
+                                                                            .equals(userSpotTags)));
                     assertEquals(
                             "INVALID_OPERATION",
                             target.actorClient()
@@ -749,6 +765,10 @@ final class StreamSessionTest {
     }
 
     private static ZLinkFrameworkRuntime startActorRelayRuntime() {
+        return startActorRelayRuntime(ActorRelaySession.class);
+    }
+
+    static ZLinkFrameworkRuntime startActorRelayRuntime(Class<? extends ZLinkSession> sessionType) {
         Zlink.version();
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
         options.configureDispatch()
@@ -757,8 +777,7 @@ final class StreamSessionTest {
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         {
             var node = options.addRouteMesh("game");
-            node.listen("inproc://stream-play-" + System.nanoTime())
-                    .setRoutingId(RoutingId.from("play-node"));
+            node.listen("inproc://stream-play-" + System.nanoTime());
             node.objects().server().addEntrySpot(GameEntrySpot.class);
             node.objects()
                     .server()
@@ -772,11 +791,15 @@ final class StreamSessionTest {
             var stream = options.addStreamNode("gateway");
             stream.bind("tcp://127.0.0.1:0");
             stream.enableActorDispatch();
-            stream.registerSession(ActorRelaySession.class);
+            stream.registerSession(sessionType);
         }
-        ;
-
-        return RuntimeTestSupport.startFramework(options, new ZLinkJavaBackendAdapterFactory());
+        var runtime =
+                RuntimeTestSupport.startFramework(options, new ZLinkJavaBackendAdapterFactory());
+        if (!runtime.isReady()) {
+            runtime.close();
+            throw new AssertionError("Actor relay fixture must start in Serving");
+        }
+        return runtime;
     }
 
     public static final class GameSpot implements ZLinkSpot<ZLinkActor> {
@@ -1099,7 +1122,7 @@ final class StreamSessionTest {
         }
     }
 
-    public static final class ActorRelaySession implements ZLinkSession {
+    public static class ActorRelaySession implements ZLinkSession {
         static volatile ActorRelaySession lastConnected;
         static volatile CompletableFuture<Void> parallelRelayCompleted;
         final CompletableFuture<Void> disconnected = new CompletableFuture<>();
@@ -1185,12 +1208,12 @@ final class StreamSessionTest {
         }
     }
 
-    private static int streamPort(ZLinkFrameworkRuntime runtime) {
+    static int streamPort(ZLinkFrameworkRuntime runtime) {
         return URI.create(runtime.listenerStatus(ZLinkListenerKind.STREAM, "gateway").endpoint())
                 .getPort();
     }
 
-    private static byte[] requestHeader(long requestSeq, String packetName) {
+    static byte[] requestHeader(long requestSeq, String packetName) {
         return ZLinkStreamHeaderCodec.encode(
                 new ZLinkStreamHeader(
                         ZLinkStreamMessageKind.REQUEST,
@@ -1202,7 +1225,7 @@ final class StreamSessionTest {
                         Optional.empty()));
     }
 
-    private static byte[] frame(byte[] header, byte[] body) {
+    static byte[] frame(byte[] header, byte[] body) {
         ByteBuffer buffer = ByteBuffer.allocate(6 + header.length + body.length);
         buffer.putShort((short) header.length);
         buffer.putInt(body.length);
@@ -1217,125 +1240,74 @@ final class StreamSessionTest {
         return bytes;
     }
 
-    private static void assertReply(Socket client, long requestSeq, String expectedBody)
-            throws Exception {
-        InputStream input = client.getInputStream();
-        java.io.OutputStream output = client.getOutputStream();
-        while (true) {
-            byte[] prefix = input.readNBytes(6);
-            assertEquals(6, prefix.length);
-            ByteBuffer prefixBuffer = ByteBuffer.wrap(prefix);
-            int headerSize = Short.toUnsignedInt(prefixBuffer.getShort());
-            int bodySize = prefixBuffer.getInt();
-            byte[] header = readExact(input, headerSize);
-            byte[] body = readExact(input, bodySize);
-
-            ZLinkStreamHeader decoded = ZLinkStreamHeaderCodec.decodeOrPlain(header);
-            if (decoded.kind() == ZLinkStreamMessageKind.CONTROL
-                    && HEARTBEAT_PING_PACKET.equals(decoded.packetName())) {
-                assertEquals(0, body.length);
-                ZLinkStreamHeader pong =
-                        new ZLinkStreamHeader(
-                                ZLinkStreamMessageKind.CONTROL,
-                                ZLinkStreamCodec.RAW,
-                                EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
-                                Optional.empty(),
-                                HEARTBEAT_PONG_PACKET,
-                                Map.of());
-                output.write(frame(ZLinkStreamHeaderCodec.encode(pong), new byte[0]));
-                output.flush();
-                continue;
-            }
-            assertEquals(
-                    3,
-                    Byte.toUnsignedInt(header[1]),
-                    () ->
-                            "unexpected frame kind header="
-                                    + ZLinkStreamHeaderCodec.decodeOrPlain(header)
-                                    + " body="
-                                    + new String(body, StandardCharsets.UTF_8));
-            assertEquals(0xF2, Byte.toUnsignedInt(header[0]));
-            assertEquals(requestSeq, ByteBuffer.wrap(header, 4, Long.BYTES).getLong());
-            assertEquals(expectedBody, new String(body, StandardCharsets.UTF_8));
-            return;
-        }
+    static void assertReply(Socket client, long requestSeq, String expectedBody) throws Exception {
+        var frame = ZLinkStreamTestFrames.readSkippingHeartbeatPings(client);
+        byte[] header = frame.headerBytes();
+        byte[] body = frame.body();
+        assertEquals(
+                3,
+                Byte.toUnsignedInt(header[1]),
+                () ->
+                        "unexpected frame kind header="
+                                + frame.header()
+                                + " body="
+                                + new String(body, StandardCharsets.UTF_8));
+        assertEquals(0xF2, Byte.toUnsignedInt(header[0]));
+        assertEquals(requestSeq, ByteBuffer.wrap(header, 4, Long.BYTES).getLong());
+        assertEquals(expectedBody, new String(body, StandardCharsets.UTF_8));
     }
 
-    private static void assertBoundControl(Socket client, String actorId) throws Exception {
-        InputStream input = client.getInputStream();
-        java.io.OutputStream output = client.getOutputStream();
-        while (true) {
-            byte[] prefix = readExact(input, 6);
-            ByteBuffer sizes = ByteBuffer.wrap(prefix);
-            byte[] headerBytes = readExact(input, Short.toUnsignedInt(sizes.getShort()));
-            byte[] body = readExact(input, sizes.getInt());
-            ZLinkStreamHeader header = ZLinkStreamHeaderCodec.decodeOrPlain(headerBytes);
-            if (header.kind() == ZLinkStreamMessageKind.CONTROL
-                    && HEARTBEAT_PING_PACKET.equals(header.packetName())) {
-                assertEquals(0, body.length);
-                ZLinkStreamHeader pong =
-                        new ZLinkStreamHeader(
-                                ZLinkStreamMessageKind.CONTROL,
-                                ZLinkStreamCodec.RAW,
-                                EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
-                                Optional.empty(),
-                                HEARTBEAT_PONG_PACKET,
-                                Map.of());
-                output.write(frame(ZLinkStreamHeaderCodec.encode(pong), new byte[0]));
-                output.flush();
-                continue;
-            }
-            assertEquals(
-                    ZLinkStreamMessageKind.CONTROL,
-                    header.kind(),
-                    () ->
-                            "unexpected stream frame header="
-                                    + header
-                                    + " bodyUtf8="
-                                    + new String(body, StandardCharsets.UTF_8)
-                                    + " bodyHex="
-                                    + java.util.HexFormat.of().formatHex(body));
-            assertEquals(
-                    "$zlink.actor.bound",
-                    header.packetName(),
-                    () ->
-                            "unexpected control packet header="
-                                    + header
-                                    + " bodyUtf8="
-                                    + new String(body, StandardCharsets.UTF_8)
-                                    + " bodyHex="
-                                    + java.util.HexFormat.of().formatHex(body));
-            ByteBuffer payload = ByteBuffer.wrap(body);
-            assertEquals(1, Byte.toUnsignedInt(payload.get()));
-            assertTrue(Short.toUnsignedInt(payload.getShort()) > 0);
-            int idLength = Byte.toUnsignedInt(payload.get());
-            assertEquals(idLength, payload.remaining());
-            assertEquals(actorId, new String(body, 4, idLength, StandardCharsets.UTF_8));
-            return;
-        }
+    static void assertBoundControl(Socket client, String actorId) throws Exception {
+        var frame = ZLinkStreamTestFrames.readSkippingHeartbeatPings(client);
+        var header = frame.header();
+        byte[] body = frame.body();
+        assertEquals(
+                ZLinkStreamMessageKind.CONTROL,
+                header.kind(),
+                () ->
+                        "unexpected stream frame header="
+                                + header
+                                + " bodyUtf8="
+                                + new String(body, StandardCharsets.UTF_8)
+                                + " bodyHex="
+                                + java.util.HexFormat.of().formatHex(body));
+        assertEquals(
+                "$zlink.actor.bound",
+                header.packetName(),
+                () ->
+                        "unexpected control packet header="
+                                + header
+                                + " bodyUtf8="
+                                + new String(body, StandardCharsets.UTF_8)
+                                + " bodyHex="
+                                + java.util.HexFormat.of().formatHex(body));
+        ByteBuffer payload = ByteBuffer.wrap(body);
+        assertEquals(1, Byte.toUnsignedInt(payload.get()));
+        int slot = Short.toUnsignedInt(payload.getShort());
+        assertTrue(slot > 0);
+        int idLength = Byte.toUnsignedInt(payload.get());
+        assertEquals(idLength, payload.remaining());
+        assertEquals(actorId, new String(body, 4, idLength, StandardCharsets.UTF_8));
+        var generation = ZLinkStreamTestFrames.readSkippingHeartbeatPings(client);
+        assertEquals(ZLinkStreamMessageKind.CONTROL, generation.header().kind());
+        assertEquals("$zlink.actor.generation", generation.header().packetName());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(
+                ByteBuffer.allocate(5).put((byte) 1).putShort((short) slot)
+                        .putShort((short) 1).array(),
+                generation.body());
     }
 
     private static void assertErrorReply(
-            InputStream input, long requestSeq, String expectedCode, String expectedMessage)
+            Socket client, long requestSeq, String expectedCode, String expectedMessage)
             throws Exception {
-        byte[] prefix = input.readNBytes(6);
-        assertEquals(6, prefix.length);
-        ByteBuffer prefixBuffer = ByteBuffer.wrap(prefix);
-        int headerSize = Short.toUnsignedInt(prefixBuffer.getShort());
-        int bodySize = prefixBuffer.getInt();
-        byte[] header = readExact(input, headerSize);
-        byte[] body = readExact(input, bodySize);
-
-        if (Byte.toUnsignedInt(header[1]) == 5) {
-            assertErrorReply(input, requestSeq, expectedCode, expectedMessage);
-            return;
-        }
+        var frame = ZLinkStreamTestFrames.readSkippingHeartbeatPings(client);
+        byte[] header = frame.headerBytes();
         assertEquals(0xF2, Byte.toUnsignedInt(header[0]));
         assertEquals(4, Byte.toUnsignedInt(header[1]));
         assertEquals(1, Byte.toUnsignedInt(header[2]));
         assertEquals(requestSeq, ByteBuffer.wrap(header, 4, Long.BYTES).getLong());
         assertEquals(0, Byte.toUnsignedInt(header[12]));
-        var error = new ObjectMapper().readTree(body);
+        var error = new ObjectMapper().readTree(frame.body());
         assertEquals(expectedCode, error.get("code").asText());
         assertEquals(expectedMessage, error.get("message").asText());
     }
@@ -1361,12 +1333,7 @@ final class StreamSessionTest {
     }
 
     private static void assertEventually(BooleanSupplier condition) throws Exception {
-        assertEventually(condition, java.time.Duration.ofMillis(CLIENT_TIMEOUT_MILLIS));
-    }
-
-    private static void assertEventually(
-            BooleanSupplier condition, java.time.Duration observationWindow) throws Exception {
-        long deadline = System.nanoTime() + observationWindow.toNanos();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(CLIENT_TIMEOUT_MILLIS);
         while (System.nanoTime() < deadline) {
             if (condition.getAsBoolean()) {
                 return;
@@ -1376,7 +1343,7 @@ final class StreamSessionTest {
         assertTrue(condition.getAsBoolean());
     }
 
-    private static byte[] bytes(String value) {
+    static byte[] bytes(String value) {
         return value.getBytes(StandardCharsets.UTF_8);
     }
 }

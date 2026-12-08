@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.internal.relocation;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
 import java.util.ArrayList;
@@ -50,7 +51,8 @@ public final class ZLinkCompositeRelocationBarrier {
                             } else {
                                 finished.completeExceptionally(failure);
                             }
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     public CompletionStage<Optional<Seal>> trySeal(Map<String, ZLinkSerialExecutionQueue> lanes) {
@@ -336,7 +338,8 @@ public final class ZLinkCompositeRelocationBarrier {
                             }
                             return sealOutsideTurn(
                                     start.lanes(), boundaries, Map.of(), start.pending());
-                        });
+                        },
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     public CompletionStage<Boolean> abort(Seal seal) {
@@ -353,7 +356,9 @@ public final class ZLinkCompositeRelocationBarrier {
                             transition = pending;
                             return new AbortStart(seal, pending);
                         })
-                .thenComposeAsync(start -> abortStarted(seal, start));
+                .thenComposeAsync(
+                        start -> abortStarted(seal, start),
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<Boolean> abortStarted(Seal seal, AbortStart start) {
@@ -432,7 +437,9 @@ public final class ZLinkCompositeRelocationBarrier {
                             committing = true;
                             return new RetainStart(new LinkedHashMap<>(seal.lanes), null);
                         })
-                .thenComposeAsync(start -> retainCommitStarted(seal, start));
+                .thenComposeAsync(
+                        start -> retainCommitStarted(seal, start),
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<Optional<RelocationCommit>> retainCommitStarted(
@@ -509,7 +516,9 @@ public final class ZLinkCompositeRelocationBarrier {
                             transition = pending;
                             return new FreezeStart(seal, pending);
                         })
-                .thenComposeAsync(start -> freezeIngressStarted(seal, start));
+                .thenComposeAsync(
+                        start -> freezeIngressStarted(seal, start),
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<Optional<Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>>>>
@@ -583,7 +592,8 @@ public final class ZLinkCompositeRelocationBarrier {
                                 start.accepted()
                                         ? Objects.requireNonNull(capture.get(), "capture result")
                                         : awaitTransition(start.pending())
-                                                .thenCompose(ignored -> runCapture(seal, capture)));
+                                                .thenCompose(ignored -> runCapture(seal, capture)),
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     /** Returns the immutable accepted journal fixed by this active seal. */
@@ -607,7 +617,9 @@ public final class ZLinkCompositeRelocationBarrier {
                                             .toList(),
                                     null);
                         })
-                .thenComposeAsync(state -> capturedAfterState(seal, state));
+                .thenComposeAsync(
+                        state -> capturedAfterState(seal, state),
+                        ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<Optional<Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>>>>

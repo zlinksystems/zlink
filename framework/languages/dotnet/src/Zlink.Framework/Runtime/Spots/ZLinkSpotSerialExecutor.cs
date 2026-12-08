@@ -119,21 +119,38 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
     internal bool IsCurrentLifecycleTurn => _queue.IsCurrentLifecycleTurn;
 
-    internal bool IsTargetPreparing => Volatile.Read(ref _relocationBarrier)?.QueueSeal is not null;
+    // This observation selects the gate for publishing staging work. Only
+    // the queue's current lifecycle owner decides whether to accept it.
+    private bool IsTargetPreparing => Volatile.Read(ref _relocationBarrier)?.QueueSeal is not null;
 
-    internal ValueTask ExecuteTargetPreparationAsync(
+    internal async ValueTask ExecuteTargetPreparationAsync(
         Func<ZLinkSpotActivation, CancellationToken, ValueTask> operation,
         CancellationToken ct
     )
     {
-        var barrier =
-            Volatile.Read(ref _relocationBarrier)
-            ?? throw new InvalidOperationException("Target preparation has no staging seal.");
-        return _queue.RunTargetPreparationAsync(
-            barrier.QueueSeal!,
-            token => ExecuteLifecycleOperationAsync(operation, token),
-            ct
-        );
+        if (!await TryExecuteTargetPreparationAsync(operation, ct).ConfigureAwait(false))
+            throw new InvalidOperationException("Target preparation has no staging seal.");
+    }
+
+    // The barrier state lane defers submissions until the replay reservation
+    // callback settles. The queue selects the staging owner at publication.
+    internal async ValueTask<bool> TryExecuteTargetPreparationAsync(
+        Func<ZLinkSpotActivation, CancellationToken, ValueTask> operation,
+        CancellationToken ct
+    )
+    {
+        var item = await RunBarrierStateAsync(
+                () =>
+                    _queue.TryPostTargetPreparation(token =>
+                        ExecuteLifecycleOperationAsync(operation, token)
+                    ),
+                gateTurn: IsTargetPreparing
+            )
+            .ConfigureAwait(false);
+        if (item is null)
+            return false;
+        await item.Completion.WaitAsync(ct).ConfigureAwait(false);
+        return true;
     }
 
     internal async ValueTask PrepareActivationAsync(
@@ -197,6 +214,21 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         preparation.FirstTerminal.TrySetResult(null);
         preparation.Terminal.TrySetResult(null);
         return preparation.Execution;
+    }
+
+    internal async Task FinishPublishedUserPreparationAsync()
+    {
+        try
+        {
+            await FinishActivationPreparation().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException cancellation)
+            when (cancellation.CancellationToken == _stopToken && _stopToken.IsCancellationRequested
+            )
+        {
+            // Initialization and publication have committed. Shutdown owns
+            // the closing callback and finalization of the published Spot.
+        }
     }
 
     internal Task RecordActivationTerminalAsync(Func<CancellationToken, ValueTask> terminal)
@@ -355,7 +387,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             // is still pending.
             var execution = RunClaimedAsync(
                     lane,
-                    reservation.RunAsync,
+                    ct =>
+                        ExecuteActorOperationAsync(
+                            actorId,
+                            static (_, replay, token) => replay.RunAsync(token),
+                            reservation,
+                            ct
+                        ),
                     claim,
                     CancellationToken.None,
                     ready: _executionMode == ZLinkUserSpotExecutionMode.SpotWide
@@ -424,30 +462,84 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
     public async ValueTask ExecuteLifecycleAsync(
         Func<ZLinkSpotActivation, CancellationToken, ValueTask> operation,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Action<ZLinkSerialWorkItem>? initialize = null
     )
     {
         if (_isDisposed())
             return;
 
-        if (IsTargetPreparing)
-        {
-            await ExecuteTargetPreparationAsync(operation, cancellationToken).ConfigureAwait(false);
-            return;
-        }
-
-        cancellationToken.ThrowIfCancellationRequested();
         var callerFlow = ZLinkFlowContext.Current;
-        var admission = PostLifecycle(
-            _ => ExecuteLifecycleOperationAsync(operation, cancellationToken, callerFlow),
-            out var item
-        );
+        var transferred = ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation();
+        var (admission, item) = await RunBarrierStateAsync(
+                () =>
+                {
+                    if (
+                        _queue.TryPostTargetPreparation(ct =>
+                            ExecuteLifecycleOperationAsync(operation, ct, callerFlow)
+                        ) is
+                        { } staged
+                    )
+                        return (ZLinkAcceptedWorkAdmission.Accepted, staged);
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return PostLifecycleOnStateLane(
+                        _ =>
+                            ExecuteLifecycleOperationAsync(
+                                operation,
+                                cancellationToken,
+                                callerFlow
+                            ),
+                        transferred,
+                        onSkipped: null,
+                        _queue,
+                        initialize
+                    );
+                },
+                gateTurn: IsTargetPreparing
+            )
+            .ConfigureAwait(false);
         if (admission != ZLinkAcceptedWorkAdmission.Accepted)
             throw new ZLinkFrameworkException(
                 admission.ErrorKind(),
                 "SPOT lifecycle admission is sealed."
             );
-        await item.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await item!.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async ValueTask<T> ExecuteActorLifecycleAsync<T>(
+        string actorId,
+        Func<CancellationToken, ValueTask<T>> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var lane = RunBarrierState(() =>
+            GetLaneOnStateLane(
+                _actorLanes,
+                ZLinkActorId.FromBoundary(actorId, nameof(actorId)),
+                _actorLanePolicy
+            )
+        );
+        T result = default!;
+        var admission = PostLifecycle(
+            _ =>
+                ExecuteActorOperationAsync(
+                    actorId,
+                    async (_, _, ct) => result = await operation(ct).ConfigureAwait(false),
+                    0,
+                    cancellationToken
+                ),
+            out var item,
+            lane: lane
+        );
+        if (admission != ZLinkAcceptedWorkAdmission.Accepted)
+            throw new ZLinkFrameworkException(
+                admission.ErrorKind(),
+                "Actor lifecycle admission is sealed."
+            );
+        await item.Completion.ConfigureAwait(false);
+        return result;
     }
 
     // Lifecycle admission is decided with the seal in one state-lane turn: a
@@ -456,43 +548,55 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     private ZLinkAcceptedWorkAdmission PostLifecycle(
         Func<CancellationToken, ValueTask> callback,
         out ZLinkSerialWorkItem item,
-        Action? onSkipped = null
+        Action? onSkipped = null,
+        ZLinkSerialExecutionQueue? lane = null
     )
     {
         var transferred = ZLinkApplicationJobQueueInvocation.HasTransferableOwnerReservation();
         var result = RunBarrierState(() =>
-        {
-            var admission = LifecycleAdmission;
-            if (admission != ZLinkAcceptedWorkAdmission.Accepted)
-                return (admission, (ZLinkSerialWorkItem?)null);
-            var posted = _queue.TryPostNextWithAdmission(
-                ct =>
-                {
-                    if (LifecycleAdmission != ZLinkAcceptedWorkAdmission.Closing)
-                        return callback(ct);
-                    if (onSkipped is not null)
-                    {
-                        onSkipped();
-                        return ValueTask.CompletedTask;
-                    }
-                    return ValueTask.FromException(
-                        new ZLinkFrameworkException(
-                            ZLinkAcceptedWorkAdmission.Closing.ErrorKind(),
-                            "SPOT lifecycle admission is sealed."
-                        )
-                    );
-                },
-                payloadBytes: 0,
-                metadataBytes: 0,
-                transferred,
-                out var postedItem
-            );
-            return posted == ZLinkSerialPostAdmission.Accepted
-                ? (ZLinkAcceptedWorkAdmission.Accepted, postedItem)
-                : (ZLinkAcceptedWorkAdmission.Closed, null);
-        });
+            PostLifecycleOnStateLane(callback, transferred, onSkipped, lane ?? _queue)
+        );
         item = result.Item2!;
         return result.Item1;
+    }
+
+    private (ZLinkAcceptedWorkAdmission, ZLinkSerialWorkItem?) PostLifecycleOnStateLane(
+        Func<CancellationToken, ValueTask> callback,
+        bool transferred,
+        Action? onSkipped,
+        ZLinkSerialExecutionQueue lane,
+        Action<ZLinkSerialWorkItem>? initialize = null
+    )
+    {
+        var admission = LifecycleAdmission;
+        if (admission != ZLinkAcceptedWorkAdmission.Accepted)
+            return (admission, (ZLinkSerialWorkItem?)null);
+        var posted = lane.TryPostNextWithAdmission(
+            ct =>
+            {
+                if (LifecycleAdmission != ZLinkAcceptedWorkAdmission.Closing)
+                    return callback(ct);
+                if (onSkipped is not null)
+                {
+                    onSkipped();
+                    return ValueTask.CompletedTask;
+                }
+                return ValueTask.FromException(
+                    new ZLinkFrameworkException(
+                        ZLinkAcceptedWorkAdmission.Closing.ErrorKind(),
+                        "SPOT lifecycle admission is sealed."
+                    )
+                );
+            },
+            payloadBytes: 0,
+            metadataBytes: 0,
+            transferred,
+            out var postedItem,
+            initialize
+        );
+        return posted == ZLinkSerialPostAdmission.Accepted
+            ? (ZLinkAcceptedWorkAdmission.Accepted, postedItem)
+            : (ZLinkAcceptedWorkAdmission.Closed, null);
     }
 
     private ZLinkAcceptedWorkAdmission LifecycleAdmission =>
@@ -570,7 +674,10 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
             await ExecuteLifecycleAsync(
                     async (activation, ct) =>
                         result = await operation(activation, ct).ConfigureAwait(false),
-                    cancellationToken
+                    cancellationToken,
+                    closeReason == ZLinkSpotCloseReason.HostShutdown
+                        ? ZLinkSpotClosingInvocation.PrepareWorkItem
+                        : null
                 )
                 .ConfigureAwait(false);
             if (!result)
@@ -643,9 +750,6 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     // records behind Close while started continuations retain their turn.
     internal async ValueTask BeginCloseBoundaryAsync(CancellationToken cancellationToken)
     {
-        // A later lifecycle record may join the same incarnation's Close transaction.
-        if (Volatile.Read(ref _relocationBarrier) is { Kind: ZLinkExecutionSealKind.Close })
-            return;
         var barrier = await TryBeginRelocationBarrierAsync(
                 ZLinkExecutionSealKind.Close,
                 allowActorClaims: false
@@ -703,7 +807,7 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
     internal void AbortCloseBoundary()
     {
-        // Closing authority is irreversible; a joining record cannot reopen it.
+        // Closing authority is irreversible.
         if (_activation is { HasCommittedClose: true })
             return;
         if (Volatile.Read(ref _relocationBarrier) is { Kind: ZLinkExecutionSealKind.Close } barrier)
@@ -1139,6 +1243,33 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         return (admission, Task.CompletedTask);
     }
 
+    internal ValueTask<Task> ImportAcceptedRelocationAsync(
+        ZLinkSpotExecutionRelocationSeal seal,
+        ReadOnlyMemory<byte> acceptedJournalRecord,
+        Func<ZLinkSpotActivation, CancellationToken, ValueTask> operation,
+        Action relocationRelease
+    ) =>
+        RunBarrierStateAsync(
+            () =>
+            {
+                if (
+                    _relocationBarrier?.Generation != seal.Generation
+                    || _queue.TryImportAcceptedRelocation(
+                        seal.QueueSeal,
+                        acceptedJournalRecord,
+                        CreateAcceptedOperation(operation, relocationRelease),
+                        relocationRelease,
+                        out var admitted
+                    ) != ZLinkAcceptedWorkAdmission.Accepted
+                )
+                    throw new ZLinkRelocationDataLostException(
+                        "Target Spot cannot admit its captured work."
+                    );
+                return admitted.Completion;
+            },
+            gateTurn: true
+        );
+
     private Func<CancellationToken, ValueTask> CreateAcceptedOperation(
         Func<ZLinkSpotActivation, CancellationToken, ValueTask> operation,
         Action relocationRelease
@@ -1339,11 +1470,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
 
     internal async ValueTask<bool> TryOpenRelocationAfterMessageFollowAsync(
         ZLinkSpotExecutionRelocationSeal seal,
-        Action reserveBeforeApplicationAdmission
+        Action reserveBeforeApplicationAdmission,
+        Func<ValueTask> recordDispatchOpening
     )
     {
         ArgumentNullException.ThrowIfNull(seal);
         ArgumentNullException.ThrowIfNull(reserveBeforeApplicationAdmission);
+        ArgumentNullException.ThrowIfNull(recordDispatchOpening);
         var opening = await RunBarrierStateAsync(
                 () =>
                 {
@@ -1369,10 +1502,13 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
         if (opening is null)
             return false;
 
-        using var scope = EnterRelocationAdmissionOpening(opening);
         try
         {
-            reserveBeforeApplicationAdmission();
+            using (EnterRelocationAdmissionOpening(opening))
+                reserveBeforeApplicationAdmission();
+            // The queue has switched to the target and trailing work has been
+            // reserved. Publish the boundary before releasing ordinary ingress.
+            await recordDispatchOpening().ConfigureAwait(false);
         }
         catch
         {
@@ -1392,27 +1528,26 @@ internal sealed class ZLinkSpotSerialExecutor : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(seal);
         ArgumentNullException.ThrowIfNull(operation);
-        await RunBarrierStateAsync(() =>
-            {
-                if (
-                    _relocationBarrier?.Generation != seal.Generation
-                    || !_relocationBarrier.BoundaryReached
-                    || !_relocationBarrier.Quiescent.Task.IsCompleted
-                )
-                    throw new InvalidOperationException(
-                        "SPOT relocation lifecycle requires the current quiescent seal."
+        var staged = await RunBarrierStateAsync(
+                () =>
+                {
+                    if (
+                        _relocationBarrier?.Generation != seal.Generation
+                        || !_relocationBarrier.BoundaryReached
+                        || !_relocationBarrier.Quiescent.Task.IsCompleted
+                    )
+                        throw new InvalidOperationException(
+                            "SPOT relocation lifecycle requires the current quiescent seal."
+                        );
+                    return _queue.TryPostTargetPreparation(ct =>
+                        ExecuteLifecycleOperationAsync(operation, ct)
                     );
-                return true;
-            })
+                },
+                gateTurn: IsTargetPreparing
+            )
             .ConfigureAwait(false);
-        if (IsTargetPreparing)
-            await _queue
-                .RunTargetPreparationAsync(
-                    seal.QueueSeal,
-                    ct => ExecuteLifecycleOperationAsync(operation, ct),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
+        if (staged is not null)
+            await staged.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
         else
             await ExecuteLifecycleOperationAsync(operation, cancellationToken)
                 .ConfigureAwait(false);

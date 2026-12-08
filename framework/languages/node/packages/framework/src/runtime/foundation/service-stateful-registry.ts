@@ -97,9 +97,10 @@ export interface ServiceMembershipTransition {
 export class ServiceStaleGenerationError extends Error {
   constructor(
     readonly objectKind: 'actor' | 'spot' | 'binding',
-    readonly key: string
+    readonly key: string,
+    message = `${objectKind} '${key}' generation is stale.`
   ) {
-    super(`${objectKind} '${key}' generation is stale.`);
+    super(message);
     this.name = 'ServiceStaleGenerationError';
   }
 }
@@ -127,21 +128,18 @@ export class ServiceStatefulRegistry {
 
   constructor(
     readonly nodeRid: string,
-    readonly nodeGeneration: bigint
+    readonly nodeGeneration: bigint,
+    private readonly entrySpotId: string = nodeRid
   ) {
     requireText(nodeRid, 'nodeRid');
     requirePositive(nodeGeneration, 'nodeGeneration');
   }
 
-  createEntrySpot(spotId = this.nodeRid): ServiceSpotState {
-    return this.createEntrySpotCore(spotId);
-  }
-
-  private createEntrySpotCore(spotId = this.nodeRid): ServiceSpotState {
-    const current = this.spots.get(spotId);
+  createEntrySpot(): ServiceSpotState {
+    const current = this.spots.get(this.entrySpotId);
     if (current !== undefined) return current;
     return this.restoreSpotCore(
-      { spotId, generation: this.nodeGeneration },
+      { spotId: this.entrySpotId, generation: this.nodeGeneration },
       'entry',
       'entry',
       this.nodeGeneration
@@ -186,6 +184,10 @@ export class ServiceStatefulRegistry {
     return this.spots.get(spotId);
   }
 
+  isRetiredInstanceSpot(spotId: string): boolean {
+    return !this.spots.has(spotId) && this.spotTypes.get(spotId)?.kind === 'instance';
+  }
+
   restoreSpot(
     ref: ServiceSpotRef,
     kind: ServiceSpotKind,
@@ -207,7 +209,7 @@ export class ServiceStatefulRegistry {
     requirePositive(authorityOwnerGeneration, 'authorityOwnerGeneration');
     if (
       kind === 'entry' &&
-      (ref.spotId !== this.nodeRid ||
+      (ref.spotId !== this.entrySpotId ||
         ref.generation !== this.nodeGeneration ||
         stableType !== 'entry')
     ) {
@@ -271,7 +273,7 @@ export class ServiceStatefulRegistry {
   private createActorCore(
     actorId: string,
     stableType = 'actor',
-    initialSpot = this.createEntrySpotCore().ref
+    initialSpot = this.createEntrySpot().ref
   ): ServiceActorState {
     requireText(actorId, 'actorId');
     requireText(stableType, 'stableType');
@@ -360,21 +362,20 @@ export class ServiceStatefulRegistry {
   }
 
   joinActor(actor: ServiceActorRef, target: ServiceSpotRef): ServiceMembershipTransition {
-    return this.joinActorCore(actor, target);
+    return this.joinActorCore(this.requireActorCore(actor), target);
   }
 
   private joinActorCore(
-    actor: ServiceActorRef,
+    current: ServiceActorState,
     target: ServiceSpotRef
   ): ServiceMembershipTransition {
-    const current = this.requireActorCore(actor);
     this.requireSpotCore(target);
     const next: ServiceActorState = Object.freeze({
       ...current,
       spot: Object.freeze({ ...target }),
       membershipEpoch: current.membershipEpoch + 1n
     });
-    this.actors.set(actor.actorId, next);
+    this.actors.set(current.ref.actorId, next);
     this.updateBindingMembership(next);
     return {
       actor: next,
@@ -385,13 +386,23 @@ export class ServiceStatefulRegistry {
     };
   }
 
-  leaveActor(actor: ServiceActorRef, expectedMembershipEpoch: bigint): ServiceMembershipTransition {
-    const entry = this.createEntrySpotCore().ref;
+  leaveActor(
+    actor: ServiceActorRef,
+    expectedMembershipEpoch: bigint,
+    expectedAuthorityOwnerGeneration: bigint
+  ): ServiceMembershipTransition {
     const current = this.requireActorCore(actor);
+    if (current.authorityOwnerGeneration !== expectedAuthorityOwnerGeneration) {
+      throw new ServiceStaleGenerationError(
+        'actor',
+        actor.actorId,
+        `Actor '${actor.actorId}' owner tenure is not current.`
+      );
+    }
     if (current.membershipEpoch !== expectedMembershipEpoch) {
       throw new ServiceStaleGenerationError('actor', actor.actorId);
     }
-    return this.joinActorCore(actor, entry);
+    return this.joinActorCore(current, this.createEntrySpot().ref);
   }
 
   destroyActor(actor: ServiceActorRef): ServiceActorState {
@@ -432,11 +443,15 @@ export class ServiceStatefulRegistry {
     return accepted;
   }
 
-  binding(actor: ServiceActorRef): ServiceSessionBinding | undefined {
+  binding(
+    actor: Pick<ServiceActorRef, 'actorId' | 'generation'>
+  ): ServiceSessionBinding | undefined {
     return this.bindingCore(actor);
   }
 
-  private bindingCore(actor: ServiceActorRef): ServiceSessionBinding | undefined {
+  private bindingCore(
+    actor: Pick<ServiceActorRef, 'actorId' | 'generation'>
+  ): ServiceSessionBinding | undefined {
     const binding = this.bindings.get(actorKey(actor))?.binding;
     return binding?.actor.generation === actor.generation ? binding : undefined;
   }
@@ -639,8 +654,6 @@ function createSpotState(
   }
 }
 
-export const RELOCATION_REPLY_RETENTION_MS = 24 * 60 * 60 * 1_000;
-
 export class ServiceTerminalOperationRegistry<T, Context = unknown> {
   private readonly operations: OperationRegistry<T, Context>;
 
@@ -664,8 +677,8 @@ export class ServiceTerminalOperationRegistry<T, Context = unknown> {
     this.operations.setContext(id, context);
   }
 
-  reply(id: bigint, value: T, terminalContextRetentionMs = 0): boolean {
-    return this.operations.reply(id, value, terminalContextRetentionMs);
+  reply(id: bigint, value: T): boolean {
+    return this.operations.reply(id, value);
   }
 
   fail(id: bigint, error: unknown): boolean {
@@ -705,7 +718,7 @@ export class ServiceTerminalOperationRegistry<T, Context = unknown> {
   }
 }
 
-function actorKey(actor: ServiceActorRef): string {
+function actorKey(actor: Pick<ServiceActorRef, 'actorId' | 'generation'>): string {
   return `${actor.actorId}\0${actor.generation}`;
 }
 

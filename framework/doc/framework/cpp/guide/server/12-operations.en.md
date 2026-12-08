@@ -10,7 +10,7 @@ title: "12. Operations — Runtime Metrics · Graceful Drain · Readiness · C++
 # 12. Operations — Runtime Metrics · Graceful Drain · Readiness
 
 <!-- framework-adapter-nav:start -->
-[Guide Home](README.en.md) | [Previous: How Session Binding Works](39-session-binding.en.md) | [Next: Options and Defaults](16-options.en.md)
+[Guide Home](README.en.md) | [Previous: How Session Binding Works](39-session-binding.en.md) | [Next: Choosing Login Admission Limits for Bursts](40-login-admission.en.md)
 <!-- framework-adapter-nav:end -->
 
 <!-- language-switch:start -->
@@ -372,8 +372,8 @@ component event stream for one mesh. Host termination is owned by the framework 
 
 ```cpp
 // The immutable current status of nodes/peers/channels
-auto snapshot = mesh_runtime.snapshot ("game.room");
-const bool ready = mesh_runtime.is_ready ("game.room");
+const auto snapshot = mesh_runtime.snapshot ("game.room");
+const bool ready = snapshot->is_ready;
 
 // State/peer transitions arrive in order. A slow observer is skipped past once it exceeds capacity.
 auto observation = mesh_runtime.observe (
@@ -418,6 +418,19 @@ Observe the host lifecycle states as-is (preparing, serving, relocating, relocat
 draining, stopped, error). The notation follows the language. The status's relocation/
 termination results must match that operation's terminal result. To view it as numbers, use
 the `zlink.host.*` instruments in [Runtime Metrics](#2-runtime-metrics).
+
+#### 8.1.1 Waiting for Serving before accepting requests {#wait-for-serving}
+
+Subscribe to runtime status and confirm `Serving` before accepting application requests. The first
+status reflects the state at subscription time, so a runtime already in `Serving` requires no further
+transition. A newer snapshot can supersede that first status. Check the readiness of any components
+your application requires as described in [Wiring Operational Calls and Readiness](#5-wiring-operational-calls-and-readiness).
+
+Finish the startup wait and end the observation once you confirm `Serving`. Keep request intake
+disabled if you first see `Error` or `Stopped`, or if observation fails, is canceled, or ends before
+you confirm readiness. Canceling observation leaves the runtime and other subscriptions running.
+
+In the callback passed to `observe(capacity, observer)`, compare `status.state` with `framework_runtime_state_t::serving`. Release the returned observation handle when the wait ends.
 
 ### 8.2 Restarting with the same RoutingId
 

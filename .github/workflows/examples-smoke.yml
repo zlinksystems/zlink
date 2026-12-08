@@ -19,7 +19,7 @@ name: Examples smoke
 # - `workflow_dispatch` (`inputs.ref`, 기본값 `main`) — 수동 실행. **release가 아닌 ref는
 #   package pin이 아직 게시되지 않았을 수 있다** — 이 경우 레지스트리 조회 단계에서 실패하는
 #   것이 정상이며 tree 자체의 결함이 아니다.
-# - `schedule` (매일 UTC 02:30) — 가장 최근 framework 태그를 다시 검증한다(미러 `main`이
+# - `schedule` (매일 UTC 02:30) — 언어별 최신 framework 태그를 다시 검증한다(각 미러 `main`이
 #   가리키는 tree와 같다). Maven Central 동기화 지연(release 직후 30분 이상) 같은 레지스트리
 #   쪽 일시적 문제를 다음 날 다시 잡아낸다 — 이 워크플로 자체에는 재시도 루프를 두지 않는다
 #   (AGENTS.md §3, 실패 지점 우회 금지).
@@ -34,7 +34,6 @@ on:
       languages:
         description: 'JSON 배열. 이 언어의 lane만 돈다(미러가 push하는 언어; 다른 언어의 패키지는 아직 없을 수 있다)'
         required: false
-        default: '["cpp","dotnet","java","kotlin","node"]'
         type: string
   workflow_dispatch:
     inputs:
@@ -46,7 +45,6 @@ on:
       languages:
         description: 'JSON 배열. 돌릴 언어의 lane'
         required: false
-        default: '["cpp","dotnet","java","kotlin","node"]'
         type: string
   schedule:
     - cron: '30 2 * * *'
@@ -70,19 +68,16 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       ref: ${{ steps.pick.outputs.ref }}
+      refs: ${{ steps.pick.outputs.refs }}
+      languages: ${{ steps.pick.outputs.languages }}
       # The JVM lanes are one matrix job; a job-level `if` cannot see `matrix`,
       # so the matrix itself is the requested subset of java/kotlin.
-      jvm_languages: ${{ steps.jvm.outputs.languages }}
+      jvm_languages: ${{ steps.pick.outputs.jvm_languages }}
     steps:
-      - name: Pick the JVM lanes to run
-        id: jvm
-        env:
-          LANGUAGES: ${{ inputs.languages || '["cpp","dotnet","java","kotlin","node"]' }}
-        run: |
-          set -euo pipefail
-          jvm="$(printf '%s' "${LANGUAGES}" | python3 -c 'import json,sys; print(json.dumps([l for l in json.load(sys.stdin) if l in ("java","kotlin")]))')"
-          echo "languages=${jvm}" >> "$GITHUB_OUTPUT"
-          echo "jvm lanes: ${jvm}"
+      - uses: actions/checkout@v5
+
+      - name: Test the latest-tag picker
+        run: python3 scripts/tutorial/test_latest_framework_tags.py
 
       - name: Pick the ref for this trigger
         id: pick
@@ -90,27 +85,38 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           INPUT_REF: ${{ inputs.ref }}
+          LANGUAGES: ${{ inputs.languages }}
         run: |
           set -euo pipefail
+          export SUPPORTED_LANGUAGES="$(python3 scripts/tutorial/export_examples.py --list-langs)"
+          LANGUAGES="${LANGUAGES:-$SUPPORTED_LANGUAGES}"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/tags" --jq '.[].name' > "${RUNNER_TEMP}/framework-tags"
+          refs="$(python3 scripts/tutorial/latest_framework_tags.py < "${RUNNER_TEMP}/framework-tags")"
+          REFS="${refs}" python3 -c 'import json,os; [print(f"{k} -> {v}") for k,v in json.loads(os.environ["REFS"]).items()]'
+          if [ "${EVENT_NAME}" = "schedule" ]; then
+            chosen="$(REFS="${refs}" LANGUAGES="${LANGUAGES}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); ls=json.loads(os.environ["LANGUAGES"]); print(json.dumps([l for l in ls if l in json.loads(os.environ["SUPPORTED_LANGUAGES"]) and l in r]))')"
+            REFS="${refs}" LANGUAGES="${LANGUAGES}" python3 -c 'import json,os; r=json.loads(os.environ["REFS"]); ls=json.loads(os.environ["LANGUAGES"]); [print(f"no framework-{l}/v* tag: {l} lane skipped") for l in ls if l in json.loads(os.environ["SUPPORTED_LANGUAGES"]) and l not in r]'
+            ref=""
+          else
+            chosen="$(printf '%s' "${LANGUAGES}" | python3 -c 'import json,os,sys; print(json.dumps([l for l in json.load(sys.stdin) if l in json.loads(os.environ["SUPPORTED_LANGUAGES"])]))')"
+            ref="${INPUT_REF}"
+          fi
           # In a called workflow github.event_name is the caller's event (push for a
           # tag, …), never "workflow_call" — so a non-empty input decides first.
-          if [ -n "${INPUT_REF}" ]; then
-            ref="${INPUT_REF}"
-          elif [ "${EVENT_NAME}" = "schedule" ]; then
-            # The newest framework tag: what the mirrors' `main` holds. The tags API
-            # lists newest first.
-            ref="$(gh api "repos/${GITHUB_REPOSITORY}/tags?per_page=100" \
-              --jq '[.[] | select(.name | startswith("framework")) | .name][0]')"
-          else
+          if [ -z "${ref}" ] && [ "${EVENT_NAME}" != "schedule" ]; then
             echo "::error::unsupported trigger ${EVENT_NAME}"
             exit 1
           fi
-          if [ -z "${ref}" ]; then
+          if [ "${EVENT_NAME}" != "schedule" ] && [ -z "${ref}" ]; then
             echo "::error::could not resolve a ref to export for trigger ${EVENT_NAME}"
             exit 1
           fi
           echo "resolved ref: ${ref} (trigger: ${EVENT_NAME})"
           echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "refs=${refs}" >> "$GITHUB_OUTPUT"
+          echo "languages=${chosen}" >> "$GITHUB_OUTPUT"
+          jvm="$(printf '%s' "${chosen}" | python3 -c 'import json,sys; print(json.dumps([l for l in json.load(sys.stdin) if l in ("java","kotlin")]))')"
+          echo "jvm_languages=${jvm}" >> "$GITHUB_OUTPUT"
 
   export:
     name: Export examples trees
@@ -128,21 +134,49 @@ jobs:
           python-version: '3.x'
 
       - name: Export the examples trees at this ref
-        run: python3 scripts/tutorial/export_examples.py .artifacts/examples "${{ needs.resolve.outputs.ref }}"
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          LANGUAGES: ${{ needs.resolve.outputs.languages }}
+          REFS: ${{ needs.resolve.outputs.refs }}
+          REF: ${{ needs.resolve.outputs.ref }}
+        run: |
+          set -euo pipefail
+          mkdir -p .artifacts/examples
+          if [ "${EVENT_NAME}" = schedule ]; then
+            while IFS= read -r lang; do
+              [ -n "${lang}" ] || continue
+              ref="$(REFS="${REFS}" EXAMPLE_LANG="${lang}" python3 -c 'import json,os; print(json.loads(os.environ["REFS"])[os.environ["EXAMPLE_LANG"]])')"
+              python3 scripts/tutorial/export_examples.py .artifacts/examples "${ref}" --lang "${lang}"
+            done < <(printf '%s' "${LANGUAGES}" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)))')
+            # Engine examples build on the C++ connector, so their tree comes from the cpp lane's tag (HEAD if there is none).
+            engine_ref="$(REFS="${REFS}" python3 -c 'import json,os; print(json.loads(os.environ["REFS"]).get("cpp", "HEAD"))')"
+          else
+            python3 scripts/tutorial/export_examples.py .artifacts/examples "${REF}"
+            engine_ref="${REF}"
+          fi
+          if [ "${EVENT_NAME}" = schedule ]; then
+            python3 scripts/tutorial/export_examples.py .artifacts/examples "${engine_ref}" --engines-only
+          fi
 
       - name: Stage Axmol's public connector headers for its source check
         run: |
-          mkdir -p .artifacts/examples/cpp/connector/engines/axmol/include \
-            .artifacts/examples/cpp/connector/core/include/zlink/stream_connector/contracts
-          cp framework/languages/cpp/connector/engines/axmol/include/zlink_axmol_stream_connector.hpp \
-            .artifacts/examples/cpp/connector/engines/axmol/include/
-          cp framework/languages/cpp/connector/core/include/zlink/stream_connector/contracts/zlink_stream_enums.hpp \
-            .artifacts/examples/cpp/connector/core/include/zlink/stream_connector/contracts/
+          if [ -d .artifacts/examples/zlink-cpp-examples ]; then
+            mkdir -p .artifacts/examples/cpp/connector/engines/axmol/include \
+              .artifacts/examples/cpp/connector/core/include/zlink/stream_connector/contracts
+            cp framework/languages/cpp/connector/engines/axmol/include/zlink_axmol_stream_connector.hpp \
+              .artifacts/examples/cpp/connector/engines/axmol/include/
+            cp framework/languages/cpp/connector/core/include/zlink/stream_connector/contracts/zlink_stream_enums.hpp \
+              .artifacts/examples/cpp/connector/core/include/zlink/stream_connector/contracts/
+          fi
 
       - name: Verify language and engine trees and no repo-only file leaked in
+        env:
+          LANGUAGES: ${{ needs.resolve.outputs.languages }}
         run: |
           python3 - <<'PY'
           import pathlib
+          import json
+          import os
           import sys
 
           sys.path.insert(0, "scripts/tutorial")
@@ -150,7 +184,7 @@ jobs:
 
           out = pathlib.Path(".artifacts/examples")
           bad = []
-          for lang in LANGUAGES:
+          for lang in json.loads(os.environ["LANGUAGES"]):
               root = out / f"zlink-{lang}-examples"
               for name in ("README.md", "README.ko.md", ".gitignore", ".gitattributes"):
                   if not (root / name).is_file():
@@ -340,8 +374,8 @@ jobs:
 
   dotnet-linux:
     name: dotnet / ubuntu-24.04 (no checkout)
-    needs: export
-    if: contains(fromJSON(inputs.languages || '["cpp","dotnet","java","node"]'), 'dotnet')
+    needs: [resolve, export]
+    if: contains(fromJSON(needs.resolve.outputs.languages), 'dotnet')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -381,7 +415,7 @@ jobs:
       - name: Start Redis for the tutorial (README — docker run -p 6379:6379 redis)
         run: |
           set -euo pipefail
-          redis_name="zlink-redis-$$"
+          redis_name="zlink-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-$$"
           docker run -d --rm --name "${redis_name}" -p 6379:6379 redis:7
           printf '%s\n' "${redis_name}" > examples/zlink-dotnet-examples/tutorial/redis.container
 
@@ -409,7 +443,7 @@ jobs:
           if [ -f redis.container ]; then
             redis_name="$(cat redis.container)"
             case "${redis_name}" in
-              zlink-redis-[0-9]*) docker rm -f "${redis_name}" 2>/dev/null || true ;;
+              zlink-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-[0-9]*) docker rm -f "${redis_name}" 2>/dev/null || true ;;
             esac
           fi
       - name: Samples root solution build (Samples.sln)
@@ -434,8 +468,8 @@ jobs:
 
   dotnet-windows:
     name: dotnet / windows-2022 (no checkout)
-    needs: export
-    if: contains(fromJSON(inputs.languages || '["cpp","dotnet","java","node"]'), 'dotnet')
+    needs: [resolve, export]
+    if: contains(fromJSON(needs.resolve.outputs.languages), 'dotnet')
     runs-on: windows-2022
     steps:
       - uses: actions/download-artifact@v4
@@ -563,8 +597,8 @@ jobs:
 
   node-linux:
     name: node / ubuntu-24.04 (no checkout)
-    needs: export
-    if: contains(fromJSON(inputs.languages || '["cpp","dotnet","java","node"]'), 'node')
+    needs: [resolve, export]
+    if: contains(fromJSON(needs.resolve.outputs.languages), 'node')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -824,7 +858,7 @@ jobs:
       - name: Start Redis for the tutorial (README — docker run -p 6379:6379 redis)
         run: |
           set -euo pipefail
-          redis_name="zlink-redis-$$"
+          redis_name="zlink-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-$$"
           docker run -d --rm --name "${redis_name}" -p 6379:6379 redis:7
           printf '%s\n' "${redis_name}" > examples/zlink-${{ matrix.lang }}-examples/tutorial/redis.container
 
@@ -852,7 +886,7 @@ jobs:
           if [ -f redis.container ]; then
             redis_name="$(cat redis.container)"
             case "${redis_name}" in
-              zlink-redis-[0-9]*) docker rm -f "${redis_name}" 2>/dev/null || true ;;
+              zlink-redis-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}-[0-9]*) docker rm -f "${redis_name}" 2>/dev/null || true ;;
             esac
           fi
       - name: Sample install (README's own 내려받기와 설치/linux block)
@@ -1027,8 +1061,8 @@ jobs:
 
   cpp-linux:
     name: cpp / ubuntu-24.04 (no checkout)
-    needs: export
-    if: contains(fromJSON(inputs.languages || '["cpp","dotnet","java","node"]'), 'cpp')
+    needs: [resolve, export]
+    if: contains(fromJSON(needs.resolve.outputs.languages), 'cpp')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4

@@ -125,10 +125,15 @@ final class PerfMultiDealerRouter {
         systems.zlink.contracts.messaging.Received replyBuffer = new systems.zlink.contracts.messaging.Received();
         try (PerfSocketPollSet pollSet = PerfSocketPollSet.fromSockets(socketsAsBase, PollEventFlags.POLLIN,
                 PollEventFlags.POLLCOMPLETION)) {
+            byte[][] payloadBuffers = new byte[n][];
+            for (int index = 0; index < n; index++) {
+                payloadBuffers[index] = PerfUtil.preparePayloadBuffer(msgSize);
+            }
             long activeEnd = System.nanoTime()
                 + (long) config.durationSeconds() * 1_000_000_000L;
             PerfMultiRoutedSendCoordinator.run(n, activeEnd, pollSet,
-                index -> sendPayload(clients.get(index), msgSize, activeEnd),
+                index -> sendPayload(clients.get(index), msgSize,
+                    payloadBuffers[index], activeEnd),
                 index -> drainReplies(clients.get(index), msgSize, metrics,
                     replyBuffer, activeEnd),
                 index -> drainRepliesForTeardown(clients.get(index),
@@ -150,9 +155,11 @@ final class PerfMultiDealerRouter {
 
     private static SendSubmission sendPayload(DealerSocket client,
                                               int msgSize,
+                                              byte[] payloadBuffer,
                                               long activeEnd) {
-        try (Message payload = PerfUtil.payload(msgSize,
-                 (byte) PerfUtil.PHASE_ACTIVE, System.nanoTime());
+        try (Message payload = PerfUtil.payload(payloadBuffer, msgSize,
+                 (byte) PerfUtil.PHASE_ACTIVE, PerfUtil.nextSequence(),
+                 System.nanoTime());
              Message tail = PerfUtil.measurementPartCount() == 2
                  ? PerfUtil.measurementTail() : null) {
             if (PerfUtil.measurementPartCount() == 2) {

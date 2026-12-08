@@ -29,8 +29,11 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.spots.SpotHandle;
 import systems.zlink.framework.spots.SpotHandleResolver;
 import systems.zlink.framework.spots.ZLinkSpot;
@@ -56,8 +59,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
     private final Services services;
     private final String internalRouteChannel;
     private final RoutingId internalTargetNode;
-    private final RoutingId explicitTargetNode;
-    private final String explicitRouterChannelId;
+    private final Function<Duration, CompletionStage<SpotTransportAddress>> explicitTarget;
     private final boolean entryTarget;
     private AtomicBoolean deferred = new AtomicBoolean();
     //  Set only on the bounded call executing a deferred Join: the handle to
@@ -77,8 +79,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         this.services = services;
         this.internalRouteChannel = null;
         this.internalTargetNode = null;
-        this.explicitTargetNode = null;
-        this.explicitRouterChannelId = null;
+        this.explicitTarget = null;
         this.entryTarget = false;
     }
 
@@ -96,8 +97,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         this.services = services;
         this.internalRouteChannel = null;
         this.internalTargetNode = null;
-        this.explicitTargetNode = null;
-        this.explicitRouterChannelId = null;
+        this.explicitTarget = null;
         this.entryTarget = entryTarget;
     }
 
@@ -117,8 +117,33 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         this.services = services;
         this.internalRouteChannel = null;
         this.internalTargetNode = null;
-        this.explicitTargetNode = targetNode;
-        this.explicitRouterChannelId = routerChannelId;
+        this.explicitTarget =
+                ignored -> {
+                    if (routerChannelId != null && !routerChannelId.isBlank())
+                        return CompletableFuture.completedFuture(
+                                new SpotTransportAddress(
+                                        routerChannelId,
+                                        targetNode,
+                                        spotId,
+                                        0L,
+                                        entryTarget ? ZLinkSpotKind.ENTRY : ZLinkSpotKind.USER));
+                    return resolveRemoteAddress(spotId)
+                            .thenApply(
+                                    address ->
+                                            new SpotTransportAddress(
+                                                    address.routerChannelId(),
+                                                    targetNode,
+                                                    spotId,
+                                                    address.spotGeneration(),
+                                                    address.targetNodeGeneration(),
+                                                    address.authorityOwnerGeneration(),
+                                                    address.ownerLeaseGeneration(),
+                                                    address.spotKind(),
+                                                    address.stableType(),
+                                                    address.ownerId(),
+                                                    address.storeVersion(),
+                                                    address.authorityState()));
+                };
         this.entryTarget = entryTarget;
     }
 
@@ -136,9 +161,26 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         this.services = services;
         this.internalRouteChannel = routeChannel;
         this.internalTargetNode = targetNode;
-        this.explicitTargetNode = targetNode;
-        this.explicitRouterChannelId = routeChannel;
+        this.explicitTarget = null;
         this.entryTarget = true;
+    }
+
+    ZLinkActorSpotJoinCall(
+            ZLinkActorRuntime.DefaultActorContext context,
+            Function<Duration, CompletionStage<SpotTransportAddress>> target,
+            Message request,
+            Duration timeout,
+            Services services,
+            boolean entryTarget) {
+        this.context = context;
+        this.spotId = "";
+        this.request = request;
+        this.timeout = timeout;
+        this.services = services;
+        this.internalRouteChannel = null;
+        this.internalTargetNode = null;
+        this.explicitTarget = target;
+        this.entryTarget = entryTarget;
     }
 
     @Override
@@ -147,26 +189,24 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
             throw new ZLinkConfigurationException("timeout must be positive");
         }
         ZLinkActorSpotJoinCall configured =
-                internalRouteChannel == null
-                        ? explicitTargetNode == null
-                                ? new ZLinkActorSpotJoinCall(
-                                        context, spotId, request, timeout, services, entryTarget)
-                                : new ZLinkActorSpotJoinCall(
-                                        context,
-                                        spotId,
-                                        explicitTargetNode,
-                                        explicitRouterChannelId,
-                                        request,
-                                        timeout,
-                                        services,
-                                        entryTarget)
-                        : new ZLinkActorSpotJoinCall(
+                internalRouteChannel != null
+                        ? new ZLinkActorSpotJoinCall(
                                 context,
                                 internalRouteChannel,
                                 internalTargetNode,
                                 request,
                                 timeout,
-                                services);
+                                services)
+                        : explicitTarget != null
+                                ? new ZLinkActorSpotJoinCall(
+                                        context,
+                                        explicitTarget,
+                                        request,
+                                        timeout,
+                                        services,
+                                        entryTarget)
+                                : new ZLinkActorSpotJoinCall(
+                                        context, spotId, request, timeout, services, entryTarget);
         configured.deferred = deferred;
         return configured;
     }
@@ -226,7 +266,9 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
                             "Actor join deadline elapsed before admission"));
         }
-        return executeAfterPredecessor(operationId, deadlineNanos);
+        return services.actors()
+                .awaitActorTargetPublication(context.actorRef(), deadlineNanos)
+                .thenCompose(ignored -> executeAfterPredecessor(operationId, deadlineNanos));
     }
 
     private CompletionStage<ZLinkActorJoinOutcome> executeAfterPredecessor(
@@ -240,16 +282,20 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         }
         traceJoinSent();
         Message requestPart = Message.from(request);
-        return manage(
-                resolveJoinTarget()
+        CompletionStage<ZLinkActorJoinOutcome> joined =
+                resolveJoinTarget(remaining)
                         .thenCompose(
                                 target -> {
+                                    if (target.authorityState()
+                                            == ZLinkServiceAuthorityPayloadCodec.State.CLOSING) {
+                                        throw ZLinkFrameworkErrorOrigin.closingSpot();
+                                    }
                                     if (target.targetNodeRid()
                                             .equals(context.actorRef().nodeRid())) {
                                         return services.actors()
                                                 .joinLocalActor(
                                                         context.actor(),
-                                                        spotId,
+                                                        target.spotId(),
                                                         requestPart,
                                                         deadlineNanos)
                                                 .thenApply(
@@ -259,32 +305,32 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                                                                         context.actorRef(),
                                                                         context.meshName()));
                                     }
-                                    if ((services.routedTransport() != null
-                                                    || services.transferTransport() != null)
-                                            && (internalRouteChannel != null
-                                                    || services.remoteAddressResolver() != null)) {
-                                        return joinRemoteRoutedSpot(
-                                                target, requestPart, operationId, deadlineNanos);
-                                    }
-                                    return services.spotNode()
-                                            .joinActor(
-                                                    context.actorRef(),
-                                                    target.targetNodeRid(),
-                                                    spotId,
-                                                    target.spotGeneration(),
-                                                    List.of(requestPart),
-                                                    remaining)
+                                    return services.actors()
+                                            .isActorRelocationDisabled(context.actorRef().actorId())
                                             .thenCompose(
-                                                    result ->
-                                                            applyRemoteActorMigration(result)
-                                                                    .thenCompose(
-                                                                            ignored ->
-                                                                                    decodeJoinResultAsync(
-                                                                                            result,
-                                                                                            deadlineNanos)));
+                                                    disabled -> {
+                                                        if (disabled) {
+                                                            throw new ZLinkFrameworkException(
+                                                                    ZLinkFrameworkErrorKind
+                                                                            .REJECTED,
+                                                                    "Actor relocation policy"
+                                                                            + " forbids cross-node"
+                                                                            + " relocation");
+                                                        }
+                                                        return joinRemoteSpot(
+                                                                target,
+                                                                requestPart,
+                                                                operationId,
+                                                                deadlineNanos,
+                                                                remaining);
+                                                    });
                                 })
                         .whenComplete((result, failure) -> requestPart.close())
-                        .whenComplete((result, failure) -> traceJoinReplyReceived(failure)));
+                        .whenComplete((result, failure) -> traceJoinReplyReceived(failure));
+        return manage(
+                services.remoteAddressResolver() == null
+                        ? joined
+                        : services.remoteAddressResolver().observeTerminal(spotId, joined));
     }
 
     private CompletionStage<Void> executeDeferred(
@@ -316,14 +362,8 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                             (result, error) -> {
                                 if (error != null) {
                                     Throwable cause = unwrap(error);
-                                    ZLinkFrameworkErrorKind kind = completionFailureKind(cause);
-                                    //  A deferred Join that ends in `Failed` reports only
-                                    //  an error kind to the application. Trace the cause on
-                                    //  the message flow so the failure carries the same
-                                    //  flow identity as the Join that produced it.
-                                    traceJoinFailed(kind, cause);
-                                    return (ZLinkActorJoinCompletion)
-                                            new ZLinkActorJoinCompletion.Failed(operationId, kind);
+                                    return failedCompletion(
+                                            operationId, completionFailureKind(cause), cause);
                                 }
                                 if (result instanceof ZLinkActorJoinOutcome.Relayed) return result;
                                 if (result instanceof ZLinkActorJoinOutcome.Accepted accepted) {
@@ -338,11 +378,31 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                     .thenCompose(
                             terminal ->
                                     terminal instanceof ZLinkActorJoinOutcome.Relayed relayed
-                                            ? ZLinkSerialExecutionQueue.yieldCurrent(
-                                                    relayed.sourceCleanup())
+                                            ? finishRelayedCompletion(operationId, relayed)
                                             : notifyCompletion(
                                                     (ZLinkActorJoinCompletion) terminal));
         }
+    }
+
+    private CompletionStage<Void> finishRelayedCompletion(
+            ZLinkActorJoinOperationId operationId, ZLinkActorJoinOutcome.Relayed relayed) {
+        return ZLinkSerialExecutionQueue.yieldCurrent(relayed.sourceCleanup())
+                .exceptionallyCompose(
+                        failure -> {
+                            if (unwrap(failure)
+                                    instanceof ZLinkAuthorityUnsettledAtStopException unsettled) {
+                                return notifyCompletion(
+                                        new ZLinkActorJoinCompletion.Failed(
+                                                operationId, unsettled.kind()));
+                            }
+                            return CompletableFuture.failedFuture(failure);
+                        });
+    }
+
+    private ZLinkActorJoinCompletion.Failed failedCompletion(
+            ZLinkActorJoinOperationId operationId, ZLinkFrameworkErrorKind kind, Throwable cause) {
+        traceJoinFailed(kind, cause);
+        return new ZLinkActorJoinCompletion.Failed(operationId, kind);
     }
 
     static Duration remainingTimeout(long deadlineNanos) {
@@ -357,14 +417,7 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
     }
 
     private CompletionStage<Void> notifyCompletion(ZLinkActorJoinCompletion completion) {
-        try {
-            CompletionStage<Void> stage = context.actor().onJoinCompleted(completion);
-            CompletionStage<Void> normalized =
-                    stage == null ? CompletableFuture.completedFuture(null) : stage;
-            return normalized;
-        } catch (RuntimeException error) {
-            return CompletableFuture.failedFuture(error);
-        }
+        return services.actors().deliverActorJoinCompletion(context, completion);
     }
 
     static ZLinkActorJoinOperationId newOperationId() {
@@ -569,19 +622,8 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
         return joinedSpotId == null || joinedSpotId.toString().isBlank() ? spotId : joinedSpotId;
     }
 
-    private CompletionStage<SpotTransportAddress> resolveJoinTarget() {
-        if (internalRouteChannel == null
-                && explicitRouterChannelId != null
-                && !explicitRouterChannelId.isBlank()) {
-            return CompletableFuture.completedFuture(
-                    new SpotTransportAddress(
-                            explicitRouterChannelId,
-                            explicitTargetNode,
-                            spotId,
-                            0L,
-                            0L,
-                            ZLinkSpotKind.ENTRY));
-        }
+    private CompletionStage<SpotTransportAddress> resolveJoinTarget(Duration remaining) {
+        if (explicitTarget != null) return explicitTarget.apply(remaining);
         return resolveRemoteAddress(spotId)
                 .thenApply(
                         address -> {
@@ -599,19 +641,45 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
                                         address.targetNodeGeneration(),
                                         address.authorityOwnerGeneration(),
                                         address.ownerLeaseGeneration(),
-                                        address.spotKind());
+                                        address.spotKind(),
+                                        address.stableType(),
+                                        address.ownerId(),
+                                        address.storeVersion(),
+                                        address.authorityState());
                             }
-                            if (explicitTargetNode == null) return address;
-                            return new SpotTransportAddress(
-                                    address.routerChannelId(),
-                                    explicitTargetNode,
-                                    spotId,
-                                    address.spotGeneration(),
-                                    address.targetNodeGeneration(),
-                                    address.authorityOwnerGeneration(),
-                                    address.ownerLeaseGeneration(),
-                                    address.spotKind());
+                            return address;
                         });
+    }
+
+    private CompletionStage<ZLinkActorJoinOutcome> joinRemoteSpot(
+            SpotTransportAddress target,
+            Message requestPart,
+            ZLinkActorJoinOperationId operationId,
+            long deadlineNanos,
+            Duration remaining) {
+        if ((services.canonicalMeshNode() != null
+                        || services.routedTransport() != null
+                        || services.transferTransport() != null)
+                && (explicitTarget != null
+                        || internalRouteChannel != null
+                        || services.remoteAddressResolver() != null)) {
+            return joinRemoteRoutedSpot(target, requestPart, operationId, deadlineNanos);
+        }
+        return services.spotNode()
+                .joinActor(
+                        context.actorRef(),
+                        target.targetNodeRid(),
+                        spotId,
+                        target.spotGeneration(),
+                        List.of(requestPart),
+                        remaining)
+                .thenCompose(
+                        result ->
+                                applyRemoteActorMigration(result)
+                                        .thenCompose(
+                                                ignored ->
+                                                        decodeJoinResultAsync(
+                                                                result, deadlineNanos)));
     }
 
     private CompletionStage<ZLinkActorJoinOutcome> joinRemoteRoutedSpot(
@@ -898,7 +966,6 @@ final class ZLinkActorSpotJoinCall implements ZLinkActorJoinCall {
             ZLinkChannelRuntime routedTransport,
             TransferTransport transferTransport,
             ZLinkInternalMeshNode canonicalMeshNode,
-            Function<String, String> actorTypes,
             ZLinkMessageSerializer serializer,
             ZLinkMessageFlowTracer flow,
             ZLinkActorRuntime actors,

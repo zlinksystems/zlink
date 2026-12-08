@@ -132,7 +132,6 @@ final class ZLinkChannelCallRuntimeTest {
                                 authority,
                                 lease,
                                 parts,
-                                timeout,
                                 owner,
                                 identity,
                                 requestAdmission) -> {
@@ -177,8 +176,7 @@ final class ZLinkChannelCallRuntimeTest {
                                         .ZLinkServiceOperationRegistry
                                         .<ZLinkBackendReceived>prepareOperation(identity)),
                         calls.requestToSpot(
-                                "missing", target, "spot", 1, 0L, 1, 1, List.of(), timeout,
-                                identity, null));
+                                "missing", target, "spot", 1, 0L, 1, 1, List.of(), timeout, null));
         for (var request : requests) {
             CompletionException failure =
                     assertThrows(

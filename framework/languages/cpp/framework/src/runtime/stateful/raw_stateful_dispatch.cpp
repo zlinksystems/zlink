@@ -1,16 +1,18 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
+#include "runtime/mesh/mesh_metadata_codec.hpp"
+
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 
 #include <runtime/locations/location_repository.hpp>
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
-#include "runtime/locations/sha256.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 
@@ -130,26 +132,9 @@ bool valid_relocation_object (const protocol::relocation_object_t &value) noexce
         case protocol::relocation_object_kind_t::user_spot:
             return value.expected_authority_owner_generation != 0;
         case protocol::relocation_object_kind_t::instance_spot:
-            return !value.stable_type.empty () && value.expected_authority_owner_generation == 0;
+            return !value.stable_type.empty ();
     }
     return false;
-}
-
-protocol::relocation_object_t
-canonical_relocation_object_identity (protocol::relocation_object_t value)
-{
-    if (value.kind != protocol::relocation_object_kind_t::instance_spot)
-        value.stable_type.clear ();
-    return value;
-}
-
-std::array<std::byte, 32> digest_bytes (const std::vector<std::uint8_t> &bytes)
-{
-    std::vector<std::byte> public_bytes;
-    public_bytes.reserve (bytes.size ());
-    for (const auto value : bytes)
-        public_bytes.push_back (static_cast<std::byte> (value));
-    return runtime::sha256 (public_bytes);
 }
 
 std::size_t retained_bytes (const raw_relocation_terminal_target_registration_t &registration)
@@ -162,20 +147,26 @@ std::size_t retained_bytes (const raw_relocation_terminal_target_registration_t 
     return total;
 }
 
-bool frozen_matches_registration (const protocol::frozen_record_t &frozen,
-                                  const raw_relocation_target_registration_t &registration)
+}
+
+bool frozen_matches_relocation_participant (const protocol::frozen_record_t &frozen,
+                                            const protocol::relocation_object_t &participant)
 {
     if (!frozen.target)
         return false;
     const auto &target = *frozen.target;
-    return target.kind == registration.object.kind
-           && target.object_id == registration.object.object_id
-           && target.object_generation == registration.object.object_generation
-           && target.authority_owner_generation
-                == registration.object.expected_authority_owner_generation;
+    // Direct Spot records carry a common Spot fence for both kinds of Spot.
+    const bool direct_spot = frozen.kind == protocol::frozen_record_kind_t::spot_send
+                             || frozen.kind == protocol::frozen_record_kind_t::spot_request;
+    const auto expected_kind =
+      participant.kind == protocol::relocation_object_kind_t::instance_spot && direct_spot
+        ? protocol::relocation_object_kind_t::user_spot
+        : participant.kind;
+    return target.kind == expected_kind && target.object_id == participant.object_id
+           && target.object_generation == participant.object_generation
+           && target.authority_owner_generation == participant.expected_authority_owner_generation;
 }
 
-}
 
 namespace
 {
@@ -298,24 +289,29 @@ auto raw_stateful_dispatch_t::admit_accepted_ingress (const object_ref_t &owner,
 }
 
 template <class Take>
-task_t<stateful_error_t>
-raw_stateful_dispatch_t::commit_accepted_ingress (const object_ref_t &owner,
-                                                  turn_record_t turn,
-                                                  pending_delivery_t pending,
-                                                  Take take,
-                                                  stateful_error_t collision_error,
-                                                  ingress_admission_t &admission)
+task_t<stateful_error_t> raw_stateful_dispatch_t::commit_accepted_ingress (
+  const object_ref_t &owner,
+  turn_record_t turn,
+  pending_delivery_t pending,
+  Take take,
+  stateful_error_t collision_error,
+  ingress_admission_t &admission,
+  const committed_target_ingress_t *committed_target)
 {
+    const auto &accepted_owner = committed_target ? committed_target->target : owner;
+    if (committed_target)
+        pending.owner = accepted_owner;
     stateful_object_runtime_t::enqueue_outcome_t outcome;
     try {
         outcome = co_await _objects->enqueue_admitted (
-          owner, admit_accepted_ingress (owner, turn, pending, take, collision_error, admission),
-          false);
+          owner,
+          admit_accepted_ingress (accepted_owner, turn, pending, take, collision_error, admission),
+          false, committed_target);
     }
     catch (...) {
         outcome.error = stateful_error_t::backpressured;
     }
-    co_return finish_accepted_ingress (owner, std::move (outcome), admission);
+    co_return finish_accepted_ingress (accepted_owner, std::move (outcome), admission);
 }
 
 stateful_error_t
@@ -362,7 +358,7 @@ raw_stateful_dispatch_t::register_accepted_ingress (const object_ref_t &owner,
     }
     if (admission.trace_admitted)
         admission.admitted_application = std::move (pending.frozen.application);
-    admission.admitted_kind = pending.frozen.kind;
+    admission.admitted_request = pending.request;
     admission.admitted_operation = pending.frozen.operation;
     // Pending owns terminal identity and reply routing; the native turn owns body bytes.
     pending.frozen.application.reset ();
@@ -422,9 +418,7 @@ stateful_error_t raw_stateful_dispatch_t::finish_accepted_ingress (
                 message_flow_event_t event{};
                 event.outcome = message_flow_outcome_t::admitted;
                 const bool actor = owner.kind == object_kind_t::actor;
-                const bool request =
-                  admission.admitted_kind == protocol::frozen_record_kind_t::actor_request
-                  || admission.admitted_kind == protocol::frozen_record_kind_t::spot_request;
+                const auto request = admission.admitted_request;
                 event.surface = actor ? dispatch_error_surface_t::spot_actor
                                       : dispatch_error_surface_t::spot_route;
                 event.message_kind = actor ? (request ? dispatch_message_kind_t::actor_request
@@ -479,6 +473,29 @@ stateful_error_t raw_stateful_dispatch_t::finish_accepted_ingress (
     return stateful_error_t::none;
 }
 
+void report_instance_spot_follow_drop (mesh::raw_mesh_node_owner_t &transport,
+                                       const protocol::instance_spot_activation_header_t &header,
+                                       const zlink::message_t &wire_payload)
+{
+    detail::dispatch_error_reporter_t (transport.dispatch_options ()).report_lazy ([&] {
+        const auto payload = protocol::decode_application_payload (
+          protocol::message_bytes (wire_payload),
+          detail::message_flow_tracer_t (transport.dispatch_options ()).capture_enabled ());
+        return message_dispatch_error_event_t{
+          .surface = dispatch_error_surface_t::instance_spot,
+          .message_kind = dispatch_message_kind_t::send,
+          .reason = dispatch_error_reason_t::stale_target,
+          .action = dispatch_error_action_t::drop,
+          .packet_name = payload.packet_name (),
+          .spot_id = header.target.spot_id,
+          .source_rid = zlink::routing_id_t::from (header.source_node_routing_id).to_string (),
+          .exception = std::make_exception_ptr (framework_exception_t (
+            framework_error_kind_t::unavailable, "Instance Spot Follow route is unavailable")),
+          .flow_id = payload.flow_id,
+          .flow_origin = payload.flow_origin};
+    });
+}
+
 task_t<bool>
 raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
                                            turn_record_t turn,
@@ -489,21 +506,70 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
                                            std::optional<std::uint64_t> target_authority_generation)
 {
     auto application =
-      turn.application_record
+      turn.instance_follow ? protocol::frozen_record_t{}
+      : turn.application_record
         ? protocol::summarize_frozen_application_record (std::move (*turn.application_record))
       : turn.frozen_record ? std::move (*turn.frozen_record)
                            : protocol::decode_frozen_record (turn.payload, capture_flow ());
+    const auto previous_hop = turn.instance_follow
+                                ? turn.instance_follow->header.message_follow_hop_count
+                                : application.message_follow_hop_count;
+    const bool advances = target_authority_generation
+                          && *target_authority_generation > owner.authority_owner_generation;
+    const auto hop = previous_hop + (advances ? 1 : 0);
+    const bool can_forward = target_authority_generation
+                             && *target_authority_generation >= owner.authority_owner_generation
+                             && hop <= protocol::messageFollowHopCount;
+    if (turn.instance_follow) {
+        const auto &send = *turn.instance_follow;
+        if (can_forward && advances) {
+            const protocol::spot_route_fence_t target{
+              owner.key,         owner.object_generation,      target_routing_id,
+              target_generation, *target_authority_generation, target_lease_generation};
+            const auto submitted =
+              co_await runtime::await_result (_transport->send_instance_spot_follow (
+                send.header, target, hop, send.metadata, send.payload.copy ()));
+            if (submitted && submitted.value ())
+                co_return true;
+        }
+        report_instance_spot_follow_drop (*_transport, send.header, send.payload);
+        co_return false;
+    }
+
     if (!application.application)
         co_return false;
+    if (application.kind == protocol::frozen_record_kind_t::instance_spot_activation) {
+        if (!can_forward || application.reply_route_id || !application.instance_route)
+            co_return false;
+
+        std::map<std::string, std::string> entries;
+        for (auto &entry : application.instance_metadata)
+            entries.emplace (std::move (entry.key), std::move (entry.value));
+        std::optional<std::vector<std::uint8_t>> metadata;
+        if (!entries.empty ())
+            metadata = detail::mesh_metadata_codec_t::encode (entries);
+        protocol::instance_spot_activation_header_t header{
+          .target = std::move (application.instance_route->target),
+          .source_node_generation = application.instance_route->source_node_generation,
+          .source_node_routing_id = std::move (application.source.node_routing_id),
+          .source_spot_id = std::move (application.source_spot_id),
+          .operation = application.operation,
+          .has_metadata = metadata.has_value ()};
+        if (advances) {
+            const protocol::spot_route_fence_t target{
+              owner.key,         owner.object_generation,      target_routing_id,
+              target_generation, *target_authority_generation, target_lease_generation};
+            co_return co_await _transport->send_instance_spot_follow (
+              header, target, hop, std::move (metadata),
+              protocol::encode_application_payload_message (*application.application));
+        }
+        header.target.target_node_routing_id = std::move (target_routing_id);
+        header.target.target_node_generation = target_generation;
+        co_return co_await _transport->relay_instance_spot_send (
+          std::move (header), std::move (metadata), std::move (*application.application));
+    }
     const auto sequence = turn.sequence;
-    const auto hop = application.message_follow_hop_count
-                     + (target_authority_generation
-                            && *target_authority_generation > owner.authority_owner_generation
-                          ? 1
-                          : 0);
-    if (!target_authority_generation
-        || *target_authority_generation < owner.authority_owner_generation
-        || hop > protocol::messageFollowHopCount) {
+    if (!can_forward) {
         if (!application.reply_route_id) {
             co_return discard_pending (owner, sequence) == stateful_error_t::none;
         }
@@ -639,7 +705,8 @@ task_t<stateful_error_t>
 raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                                          ingress_original_t original,
                                          std::optional<retained_relocation_source_t> retained,
-                                         std::optional<claimed_ingress_t> prepared)
+                                         std::optional<claimed_ingress_t> prepared,
+                                         object_ref_t *accepted_owner)
 {
     // Only immutable header/source values and shared frames survive authority suspension.
     // The original stays in the canonical mailbox slot until the handoff wins its take.
@@ -839,9 +906,12 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
     const auto enqueued = co_await commit_accepted_ingress (
       owner, turn_record_t{0, {}, application_payload_bytes, std::move (frozen)},
       pending_delivery_t{owner, std::move (accepted_frozen), {}, request, {}, {}}, take,
-      stateful_error_t::conflict, admission);
-    if (enqueued == stateful_error_t::none)
+      stateful_error_t::conflict, admission, accepted_authority->committed_target.get ());
+    if (enqueued == stateful_error_t::none) {
+        if (accepted_owner && accepted_authority->committed_target)
+            *accepted_owner = accepted_authority->committed_target->target;
         co_return enqueued;
+    }
     // A turn the owner did not accept is answered once by whoever holds its original: the
     // admission that took it, or this ingress when the owner refused before the take.
     std::optional<mesh::service_mailbox_record_t> rejected;
@@ -959,7 +1029,8 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::accept_local (
   std::shared_ptr<runtime::serial_application_record_t> application_record,
   ingress_original_t original,
   std::optional<mesh::service_mailbox_record_t> &taken,
-  std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal)
+  std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
+  const committed_target_ingress_t *committed_target)
 {
     if (!application_record || !application_record->payload ()
         || !application_record->payload ()->application_record)
@@ -1002,7 +1073,7 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::accept_local (
     const auto accepted = co_await commit_accepted_ingress (
       owner, std::move (turn),
       pending_delivery_t{owner, std::move (frozen), {}, request, std::move (terminal), {}}, take,
-      stateful_error_t::conflict, admission);
+      stateful_error_t::conflict, admission, committed_target);
     // An owner that refused before the take leaves the original for its caller's reply.
     if (accepted != stateful_error_t::none && !taken) {
         if (slot)
@@ -1039,6 +1110,7 @@ raw_stateful_dispatch_t::accepted_actor_authority (
     query.target = std::move (owner);
     query.requested_authority_owner_generation = actor.target.authority_owner_generation;
     query.requested_object_generation = actor.target.object_generation;
+    query.direct_actor_message = !actor.bound_session_source && actor.message_follow_hop_count == 0;
     query.source_node_routing_id = std::move (source_node_routing_id);
     query.source_node_generation = source_node_generation;
     query.source_original = std::move (source_original);
@@ -1098,15 +1170,12 @@ raw_stateful_dispatch_t::resolve_accepted_authority (
     if (retained) {
         // Location §7.3: the retained source owns the target Follow fence.
         // This newly received request still records its sender once (§9.3).
-        if (query.requested_object_generation != retained->owner.object_generation
-            || query.requested_authority_owner_generation
-                 != retained->owner.authority_owner_generation)
-            co_return std::pair{stateful_error_t::generation_stale, std::nullopt};
-        if (query.target_node_routing_id != retained->fence.node_routing_id
-            || query.target_node_generation != retained->fence.node_generation
-            || (target_owner_lease_generation != 0
-                && target_owner_lease_generation != retained->fence.lease_generation))
-            co_return std::pair{stateful_error_t::conflict, std::nullopt};
+        const auto matching = match_relocation_follow_source (
+          retained->owner, retained->fence, query.requested_object_generation,
+          query.requested_authority_owner_generation, query.target_node_routing_id,
+          query.target_node_generation, target_owner_lease_generation);
+        if (matching != stateful_error_t::none)
+            co_return std::pair{matching, std::nullopt};
     }
     if (!_authority_resolver)
         co_return std::pair{stateful_error_t::invalid, std::nullopt};
@@ -1222,14 +1291,19 @@ stateful_error_t raw_stateful_dispatch_t::complete_with_claim (
 task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
   const object_ref_t &owner,
   turn_record_t turn,
-  std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal)
+  std::function<bool (const std::optional<protocol::application_payload_t> &)> terminal,
+  const relocation_restore_identity_t *temporary)
 {
     turn.accepted_owner.reset ();
     protocol::frozen_record_t frozen;
     try {
         /* flow-correlation §4: the frozen application flow pair is
          * observation-only — skip validation/materialization at Off. */
-        frozen = protocol::decode_frozen_record (turn.payload, capture_flow ());
+        frozen =
+          turn.application_record
+            ? protocol::summarize_frozen_application_record (std::move (*turn.application_record))
+            : protocol::decode_frozen_record (turn.payload, capture_flow ());
+        turn.application_record.reset ();
         if (!frozen.application)
             co_return stateful_error_t::invalid;
         turn.application_payload_bytes =
@@ -1254,7 +1328,7 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
           owner,
           admit_accepted_ingress (owner, turn, pending, take, stateful_error_t::already_exists,
                                   admission),
-          true);
+          !temporary, nullptr, temporary);
         co_return finish_accepted_ingress (owner, std::move (outcome), admission);
     }
     catch (...) {
@@ -1354,15 +1428,7 @@ void raw_stateful_dispatch_t::release_relocated_payloads (
                 pending.transport.application_permit
                   ? std::move (*pending.transport.application_permit)
                   : application_job_queue_t::permit_t{}));
-            if (!pending.request) {
-                _pending.erase (entry);
-                continue;
-            }
-            // Completion needs the original reply token and operation, not
-            // the source's already committed application payload.
-            pending.frozen.application.reset ();
-            pending.frozen.canonical_bytes.clear ();
-            pending.transport.replace_parts ({});
+            _pending.erase (entry);
         }
     }
     for (auto &[claim, initial_reservation] : reservations) {
@@ -1498,27 +1564,18 @@ raw_stateful_dispatch_t::delivery_key (const object_ref_t &owner, std::uint64_t 
 
 
 raw_relocation_replay_coordinator_t::raw_relocation_replay_coordinator_t (
-  mesh::raw_mesh_node_owner_t &transport,
-  std::chrono::milliseconds relay_retry_interval,
-  std::chrono::milliseconds terminal_tombstone_retention) :
-    _transport (&transport),
-    _relay_retry_interval (relay_retry_interval),
-    _terminal_tombstone_retention (terminal_tombstone_retention)
+  mesh::raw_mesh_node_owner_t &transport, std::chrono::milliseconds relay_retry_interval) :
+    _transport (&transport), _relay_retry_interval (relay_retry_interval)
 {
-    if (_relay_retry_interval <= std::chrono::milliseconds::zero ()
-        || _terminal_tombstone_retention <= std::chrono::milliseconds::zero ())
-        throw std::invalid_argument ("relocation replay limits must be positive");
+    if (_relay_retry_interval <= std::chrono::milliseconds::zero ())
+        throw std::invalid_argument ("relocation relay interval must be positive");
 }
 
 bool raw_relocation_replay_coordinator_t::key_t::operator< (const key_t &other) const noexcept
 {
-    return std::tie (relocation.high, relocation.low, target_attempt_generation, object.kind,
-                     object.stable_type, object.object_id, object.object_generation,
-                     object.expected_authority_owner_generation)
+    return std::tie (relocation.high, relocation.low, target_attempt_generation, object)
            < std::tie (other.relocation.high, other.relocation.low, other.target_attempt_generation,
-                       other.object.kind, other.object.stable_type, other.object.object_id,
-                       other.object.object_generation,
-                       other.object.expected_authority_owner_generation);
+                       other.object);
 }
 
 bool raw_relocation_replay_coordinator_t::terminal_key_t::operator< (
@@ -1534,7 +1591,7 @@ raw_relocation_replay_coordinator_t::key (const protocol::relocation_id_t &reloc
                                           std::uint64_t target_attempt_generation,
                                           const protocol::relocation_object_t &object)
 {
-    return {relocation, target_attempt_generation, canonical_relocation_object_identity (object)};
+    return {relocation, target_attempt_generation, object};
 }
 
 raw_relocation_replay_coordinator_t::target_activity_guard_t::target_activity_guard_t (
@@ -1573,6 +1630,22 @@ raw_relocation_replay_coordinator_t::terminal_key (const protocol::relocation_id
     return {relocation, operation};
 }
 
+bool raw_relocation_replay_coordinator_t::terminal_target_key_t::operator< (
+  const terminal_target_key_t &other) const noexcept
+{
+    return std::tie (request, source.owner_id, source.lease_generation, source.node_routing_id,
+                     source.node_generation)
+           < std::tie (other.request, other.source.owner_id, other.source.lease_generation,
+                       other.source.node_routing_id, other.source.node_generation);
+}
+
+void raw_relocation_replay_coordinator_t::erase_terminal_target_on_lane (
+  terminal_targets_t::iterator target)
+{
+    _terminal_retained_bytes -= target->second.retained_bytes;
+    _terminal_targets.erase (target);
+}
+
 std::string
 raw_relocation_replay_coordinator_t::mailbox_owner (const std::vector<std::uint8_t> &rid)
 {
@@ -1590,15 +1663,17 @@ bool raw_relocation_replay_coordinator_t::register_target (
         || !valid_coordinator (registration.coordinator)
         || registration.relocation_source_node_routing_id.empty ()
         || registration.relocation_source_node_generation == 0
+        || registration.object.expected_authority_owner_generation == 0
         || !valid_relocation_object (registration.object) || !registration.stage)
         return false;
     try {
         return _lane
           .run ([this, registration = std::move (registration)] () mutable {
-              const auto target_key =
-                key (registration.relocation, registration.target_attempt_generation,
-                     registration.object);
-              return _targets.emplace (target_key, target_state_t{std::move (registration)}).second;
+              auto target_key = key (registration.relocation,
+                                     registration.target_attempt_generation, registration.object);
+              return _targets
+                .emplace (std::move (target_key), target_state_t{std::move (registration)})
+                .second;
           })
           .get ();
     }
@@ -1695,7 +1770,7 @@ raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_r
     if (record.parts ().size () != 1 || !nonzero (data.relocation)
         || data.target_attempt_generation == 0 || !valid_coordinator (data.coordinator)
         || data.sender_role != protocol::relocation_role_t::source
-        || !valid_relocation_object (data.object) || !nonzero (data.record.operation))
+        || !valid_relocation_object (data.object))
         return raw_relocation_replay_result_t::invalid;
 
     const auto state_key = key (data.relocation, data.target_attempt_generation, data.object);
@@ -1717,13 +1792,10 @@ raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_r
             }
             auto &state = found->second;
             const auto &registration = state.registration;
-            if (registration.relocation != data.relocation
-                || registration.target_attempt_generation != data.target_attempt_generation
-                || registration.coordinator != data.coordinator
-                || registration.object != data.object
+            if (registration.coordinator != data.coordinator
                 || record.source_routing_id != registration.relocation_source_node_routing_id
                 || record.source_node_generation != registration.relocation_source_node_generation
-                || !frozen_matches_registration (data.record, registration)) {
+                || !frozen_matches_relocation_participant (data.record, registration.object)) {
                 work.result = raw_relocation_replay_result_t::stale_fence;
                 return work;
             }
@@ -1768,52 +1840,6 @@ raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_r
     return raw_relocation_replay_result_t::applied;
 }
 
-task_t<void> raw_relocation_replay_coordinator_t::unregister_terminal_sources (
-  const protocol::relocation_id_t &relocation)
-{
-    co_await _lane.run_task ([this, &relocation] {
-        std::erase_if (_terminal_sources,
-                       [&] (const auto &entry) { return entry.first.relocation == relocation; });
-        publish_next_due_on_lane ();
-    });
-}
-
-bool raw_relocation_replay_coordinator_t::register_terminal_source (
-  raw_relocation_terminal_source_registration_t registration)
-{
-    if (!nonzero (registration.relocation) || !valid_coordinator (registration.coordinator)
-        || !nonzero (registration.operation) || !valid_source (registration.request_source)
-        || registration.target_node_routing_id.empty () || registration.target_node_generation == 0
-        || registration.target_attempt_generation == 0 || registration.participant_id == 0
-        || registration.sequence == 0 || registration.reply_route_id == 0 || !registration.complete)
-        return false;
-    return _lane
-      .run ([this, registration = std::move (registration)] () mutable {
-          return _terminal_sources
-            .emplace (terminal_key (registration.relocation, registration.operation),
-                      terminal_source_state_t{std::move (registration)})
-            .second;
-      })
-      .get ();
-}
-
-bool raw_relocation_replay_coordinator_t::owns_request_source (
-  const protocol::request_source_fence_t &source) const
-{
-    return mesh::raw_mesh_node_owner_t::owns_request_source (
-      source, _transport->topology ().local_descriptor ());
-}
-
-bool raw_relocation_replay_coordinator_t::unregister_terminal_source (
-  const protocol::relocation_id_t &relocation, const protocol::wire_operation_id_t &operation)
-{
-    return _lane
-      .run ([this, &relocation, &operation] {
-          return _terminal_sources.erase (terminal_key (relocation, operation)) != 0;
-      })
-      .get ();
-}
-
 bool raw_relocation_replay_coordinator_t::register_terminal_target (
   raw_relocation_terminal_target_registration_t registration)
 {
@@ -1831,8 +1857,9 @@ bool raw_relocation_replay_coordinator_t::register_terminal_target (
     const auto registered =
       _lane
         .run ([this, registration = std::move (registration), bytes] () mutable {
-            const auto item_key =
-              terminal_key (registration.relay.relocation, registration.relay.operation);
+            const terminal_target_key_t item_key{
+              terminal_key (registration.relay.relocation, registration.relay.operation),
+              registration.request_source};
             const auto existing = _terminal_targets.find (item_key);
             if (existing != _terminal_targets.end ())
                 return existing->second.registration.relay == registration.relay
@@ -1868,30 +1895,63 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
 {
     struct pending_send_t
     {
-        terminal_key_t key;
-        std::vector<std::uint8_t> target;
+        terminal_target_key_t key;
         protocol::reply_relay_t relay;
         std::optional<protocol::application_payload_t> reply;
+        decltype (raw_relocation_terminal_target_registration_t::prepare_delivery) prepare;
     };
-    auto pending = _lane
-                     .run ([this, now] {
-                         std::vector<pending_send_t> pending;
-                         for (auto &[item_key, state] : _terminal_targets) {
-                             if (state.acknowledging || state.next_retry > now)
-                                 continue;
-                             pending.push_back (
-                               {item_key, state.registration.request_source.node_routing_id,
-                                state.registration.relay, state.registration.application_reply});
-                             state.next_retry = now + _relay_retry_interval;
-                         }
-                         publish_next_due_on_lane ();
-                         return pending;
-                     })
-                     .get ();
+    auto pending =
+      _lane
+        .run ([this, now] {
+            std::vector<pending_send_t> pending;
+            for (auto &[item_key, state] : _terminal_targets) {
+                if (state.acknowledging || state.next_retry > now)
+                    continue;
+                const auto &registered = state.registration;
+                pending.push_back ({item_key, registered.relay, registered.application_reply,
+                                    registered.prepare_delivery});
+                state.next_retry = now + _relay_retry_interval;
+            }
+            publish_next_due_on_lane ();
+            return pending;
+        })
+        .get ();
     std::size_t sent = 0;
     for (auto &item : pending) {
+        if (item.prepare) {
+            const auto retire = [&] {
+                _lane
+                  .run ([this, &item] {
+                      const auto found = _terminal_targets.find (item.key);
+                      if (found != _terminal_targets.end () && !found->second.acknowledging) {
+                          erase_terminal_target_on_lane (found);
+                          publish_next_due_on_lane ();
+                      }
+                  })
+                  .get ();
+            };
+            raw_relocation_delivery_t delivery;
+            try {
+                delivery = item.prepare (item.relay, item.reply);
+            }
+            catch (...) {
+                retire ();
+                throw;
+            }
+            if (delivery == raw_relocation_delivery_t::source_lease_expired) {
+                (void) confirm_terminal_source_lease_expired (
+                  item.relay.relocation, item.relay.operation, item.key.source);
+                continue;
+            }
+            if (delivery == raw_relocation_delivery_t::already_confirmed) {
+                retire ();
+                continue;
+            }
+            if (delivery == raw_relocation_delivery_t::retry)
+                continue;
+        }
         try {
-            if (co_await _transport->send_reply_relay (item.target, item.relay,
+            if (co_await _transport->send_reply_relay (item.key.source.node_routing_id, item.relay,
                                                        std::move (item.reply)))
                 ++sent;
         }
@@ -1905,7 +1965,8 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
 task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::process_reply_relay (
   const mesh::service_mailbox_record_t &record, const protocol::reply_relay_t &relay)
 {
-    const auto item_key = terminal_key (relay.relocation, relay.operation);
+    if (!_transport->authenticates_relocation_reply (record, relay.coordinator))
+        co_return raw_relocation_replay_result_t::stale_fence;
     std::optional<protocol::application_payload_t> reply;
     if (record.parts ().size () == 2) {
         try {
@@ -1920,121 +1981,23 @@ task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::proc
     } else if (record.parts ().size () != 1) {
         co_return raw_relocation_replay_result_t::invalid;
     }
-    if ((relay.terminal_result != 0 && reply)
+    if ((relay.terminal_result == 0) != reply.has_value ()
         || (relay.terminal_result != 0
             && relay.failure_code == protocol::framework_error_code::none))
         co_return raw_relocation_replay_result_t::invalid;
 
-    // The original requester owns its pending operation. The previous execution
-    // owner cannot register this terminal on the requester's behalf.
-    if (auto source =
-          _transport->relocated_request_source (relay.operation, relay.reply_route_id)) {
-        (void) register_terminal_source (
-          {relay.relocation, relay.coordinator, relay.operation, std::move (*source),
-           record.source_routing_id, record.source_node_generation, relay.target_attempt_generation,
-           relay.participant_id, relay.sequence, relay.reply_route_id,
-           [transport = _transport] (const auto &terminal, const auto &payload) {
-               return transport->complete_relocated_request (terminal, payload);
-           }});
-    }
-
-    std::vector<std::uint8_t> fingerprint = protocol::encode_reply_relay (relay);
-    if (reply) {
-        const auto encoded = protocol::encode_application_payload (*reply);
-        fingerprint.insert (fingerprint.end (), encoded.begin (), encoded.end ());
-    }
-    const auto digest = digest_bytes (fingerprint);
-    struct completion_work_t
-    {
-        raw_relocation_replay_result_t failure = raw_relocation_replay_result_t::not_registered;
-        std::function<bool (const protocol::reply_relay_t &,
-                            const std::optional<protocol::application_payload_t> &)>
-          complete;
-        protocol::request_source_fence_t request_source;
-        bool duplicate = false;
-        bool proceed = false;
-    };
-    auto work =
-      _lane
-        .run ([this, &item_key, &relay, &record, &digest] {
-            completion_work_t work;
-            const auto found = _terminal_sources.find (item_key);
-            if (found == _terminal_sources.end ())
-                return work;
-            auto &state = found->second;
-            const auto &registration = state.registration;
-            if (relay.relocation != registration.relocation
-                || relay.coordinator != registration.coordinator
-                || relay.operation != registration.operation
-                || relay.target_attempt_generation != registration.target_attempt_generation
-                || relay.participant_id != registration.participant_id
-                || relay.sequence != registration.sequence
-                || relay.reply_route_id != registration.reply_route_id
-                || record.source_routing_id != registration.target_node_routing_id
-                || record.source_node_generation != registration.target_node_generation) {
-                work.failure = raw_relocation_replay_result_t::stale_fence;
-                return work;
-            }
-            if (state.completed) {
-                if (state.digest != digest) {
-                    work.failure = raw_relocation_replay_result_t::conflicting_duplicate;
-                    return work;
-                }
-                work.duplicate = true;
-            } else if (state.completing) {
-                work.failure = raw_relocation_replay_result_t::sequence_gap;
-                return work;
-            } else {
-                state.completing = true;
-                work.complete = std::move (state.registration.complete);
-            }
-            work.request_source = registration.request_source;
-            work.proceed = true;
-            return work;
-        })
-        .get ();
-    if (!work.proceed)
-        co_return work.failure;
-
-    if (!work.duplicate) {
-        bool persisted = false;
-        try {
-            persisted = work.complete (relay, reply);
-        }
-        catch (...) {
-            persisted = false;
-        }
-        const auto completed = _lane
-                                 .run ([this, &item_key, persisted, &digest, &work] {
-                                     const auto found = _terminal_sources.find (item_key);
-                                     if (found == _terminal_sources.end ())
-                                         return raw_relocation_replay_result_t::not_registered;
-                                     found->second.completing = false;
-                                     if (!persisted) {
-                                         found->second.registration.complete =
-                                           std::move (work.complete);
-                                         return raw_relocation_replay_result_t::persistence_failed;
-                                     }
-                                     found->second.completed = true;
-                                     found->second.digest = digest;
-                                     found->second.completed_at = clock_t::now ();
-                                     _next_due.store (due_now, std::memory_order_release);
-                                     return raw_relocation_replay_result_t::terminal_received;
-                                 })
-                                 .get ();
-        if (completed != raw_relocation_replay_result_t::terminal_received)
-            co_return completed;
-        _transport->signal_activity ();
-    }
-
-    const protocol::reply_relay_ack_t ack{
-      relay.relocation,
-      relay.coordinator,
-      relay.operation,
-      relay.reply_route_id,
-      work.request_source,
-      work.duplicate ? protocol::reply_relay_ack_status_t::already_terminal
-                     : protocol::reply_relay_ack_status_t::terminal_received};
+    const auto source = _transport->local_relocation_reply_source ();
+    if (!source)
+        co_return raw_relocation_replay_result_t::stale_fence;
+    const auto completed = _transport->complete_relocated_request (relay, reply);
+    const protocol::reply_relay_ack_t ack{relay.relocation,
+                                          relay.coordinator,
+                                          relay.operation,
+                                          relay.reply_route_id,
+                                          *source,
+                                          completed
+                                            ? protocol::reply_relay_ack_status_t::terminal_received
+                                            : protocol::reply_relay_ack_status_t::already_terminal};
     try {
         if (!(co_await _transport->send_reply_relay_ack (record.source_routing_id, ack)))
             co_return raw_relocation_replay_result_t::transport_failed;
@@ -2042,8 +2005,26 @@ task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::proc
     catch (...) {
         co_return raw_relocation_replay_result_t::transport_failed;
     }
-    co_return work.duplicate ? raw_relocation_replay_result_t::terminal_duplicate
-                             : raw_relocation_replay_result_t::terminal_received;
+    co_return completed ? raw_relocation_replay_result_t::terminal_received
+                        : raw_relocation_replay_result_t::terminal_duplicate;
+}
+
+namespace
+{
+template <typename Persist> std::pair<bool, std::exception_ptr> persist_terminal (Persist persist)
+{
+    try {
+        return {persist (), {}};
+    }
+    catch (const framework_exception_t &error) {
+        if (detail::is_transient_error (error.kind ()))
+            return {false, {}};
+        return {false, std::current_exception ()};
+    }
+    catch (...) {
+        return {false, std::current_exception ()};
+    }
+}
 }
 
 task_t<raw_relocation_replay_result_t>
@@ -2052,7 +2033,8 @@ raw_relocation_replay_coordinator_t::process_reply_relay_ack (
 {
     if (record.parts ().size () != 1)
         co_return raw_relocation_replay_result_t::invalid;
-    const auto item_key = terminal_key (ack.relocation, ack.operation);
+    const terminal_target_key_t item_key{terminal_key (ack.relocation, ack.operation),
+                                         ack.request_source};
     struct ack_work_t
     {
         raw_relocation_replay_result_t failure = raw_relocation_replay_result_t::not_registered;
@@ -2091,29 +2073,24 @@ raw_relocation_replay_coordinator_t::process_reply_relay_ack (
     if (!work.proceed)
         co_return work.failure;
 
-    bool persisted = false;
-    try {
-        persisted = work.persist (ack.status);
-    }
-    catch (...) {
-        persisted = false;
-    }
+    const auto [persisted, failure] = persist_terminal ([&] { return work.persist (ack.status); });
     const auto result = _lane
-                          .run ([this, &item_key, persisted, &work] {
+                          .run ([this, &item_key, persisted, &failure, &work] {
                               const auto found = _terminal_targets.find (item_key);
                               if (found == _terminal_targets.end ())
                                   return raw_relocation_replay_result_t::not_registered;
                               found->second.acknowledging = false;
                               _next_due.store (due_now, std::memory_order_release);
-                              if (!persisted) {
+                              if (!persisted && !failure) {
                                   found->second.registration.persist_ack = std::move (work.persist);
                                   return raw_relocation_replay_result_t::persistence_failed;
                               }
-                              _terminal_retained_bytes -= found->second.retained_bytes;
-                              _terminal_targets.erase (found);
+                              erase_terminal_target_on_lane (found);
                               return raw_relocation_replay_result_t::relay_acknowledged;
                           })
                           .get ();
+    if (failure)
+        std::rethrow_exception (failure);
     if (result == raw_relocation_replay_result_t::persistence_failed)
         _transport->signal_activity ();
     co_return result;
@@ -2124,7 +2101,7 @@ bool raw_relocation_replay_coordinator_t::confirm_terminal_source_lease_expired 
   const protocol::wire_operation_id_t &operation,
   const protocol::request_source_fence_t &exact_source)
 {
-    const auto item_key = terminal_key (relocation, operation);
+    const terminal_target_key_t item_key{terminal_key (relocation, operation), exact_source};
     struct expiry_work_t
     {
         std::function<bool ()> persist;
@@ -2147,32 +2124,27 @@ bool raw_relocation_replay_coordinator_t::confirm_terminal_source_lease_expired 
                   .get ();
     if (!work.proceed)
         return false;
-    bool persisted = false;
-    try {
-        persisted = work.persist ();
-    }
-    catch (...) {
-        persisted = false;
-    }
+    const auto [persisted, failure] = persist_terminal ([&] { return work.persist (); });
     bool retry_reactivated = false;
-    const auto confirmed = _lane
-                             .run ([this, &item_key, persisted, &work, &retry_reactivated] {
-                                 const auto found = _terminal_targets.find (item_key);
-                                 if (found == _terminal_targets.end ())
-                                     return false;
-                                 found->second.acknowledging = false;
-                                 _next_due.store (due_now, std::memory_order_release);
-                                 if (!persisted) {
-                                     found->second.registration.persist_source_lease_expiry =
-                                       std::move (work.persist);
-                                     retry_reactivated = true;
-                                     return false;
-                                 }
-                                 _terminal_retained_bytes -= found->second.retained_bytes;
-                                 _terminal_targets.erase (found);
-                                 return true;
-                             })
-                             .get ();
+    const auto confirmed =
+      _lane
+        .run ([this, &item_key, persisted, &failure, &work, &retry_reactivated] {
+            const auto found = _terminal_targets.find (item_key);
+            if (found == _terminal_targets.end ())
+                return false;
+            found->second.acknowledging = false;
+            _next_due.store (due_now, std::memory_order_release);
+            if (!persisted && !failure) {
+                found->second.registration.persist_source_lease_expiry = std::move (work.persist);
+                retry_reactivated = true;
+                return false;
+            }
+            erase_terminal_target_on_lane (found);
+            return true;
+        })
+        .get ();
+    if (failure)
+        std::rethrow_exception (failure);
     if (retry_reactivated)
         _transport->signal_activity ();
     return confirmed;
@@ -2190,35 +2162,7 @@ void raw_relocation_replay_coordinator_t::publish_next_due_on_lane () const
         if (!state.acknowledging)
             next = std::min (next, state.next_retry.time_since_epoch ().count ());
     }
-    for (const auto &[key, state] : _terminal_sources) {
-        if (state.completed)
-            next = std::min (
-              next,
-              (state.completed_at + _terminal_tombstone_retention).time_since_epoch ().count ());
-    }
     _next_due.store (next, std::memory_order_release);
-}
-
-std::size_t raw_relocation_replay_coordinator_t::reap_terminal_tombstones (clock_t::time_point now)
-{
-    if (!due (now))
-        return 0;
-    return _lane
-      .run ([this, now] {
-          std::size_t removed = 0;
-          for (auto iterator = _terminal_sources.begin (); iterator != _terminal_sources.end ();) {
-              if (iterator->second.completed
-                  && iterator->second.completed_at + _terminal_tombstone_retention <= now) {
-                  iterator = _terminal_sources.erase (iterator);
-                  ++removed;
-              } else {
-                  ++iterator;
-              }
-          }
-          publish_next_due_on_lane ();
-          return removed;
-      })
-      .get ();
 }
 
 std::optional<raw_relocation_replay_coordinator_t::clock_t::time_point>

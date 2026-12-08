@@ -59,26 +59,29 @@ public sealed class ChannelEchoOnlyScenario(
                 (ulong)Interlocked.Increment(ref sequences[0]),
                 probe: true
             );
-            var reply = await client
-                .RequestToChannel(config.channelName!, request)
-                .Timeout(measurement.CallTimeout())
-                .Async<PerfEchoReply>(timeout.Token);
-            PayloadPattern.ValidateIdentity(request, reply);
-            measurement.Pattern.Validate(reply.payload);
-            measurement.SetupEvidence =
-            [
-                new
-                {
-                    kind = "typedProbeEcho",
-                    source = "IZLinkRouteClient.RequestToChannel.Async<PerfEchoReply>",
-                    observedValue = new
+            if (config.scenario == "stream-clientserver-comparison" && config.mode == "send")
+            {
+                await client.SendToChannel(config.channelName!, request).Async().AsTask().WaitAsync(timeout.Token);
+                measurement.SetupEvidence = [new { kind = "sendAdmission", source = "IZLinkRouteClient.SendToChannel.Async", observedValue = request.correlationId }];
+            }
+            else
+            {
+                var reply = await client
+                    .RequestToChannel(config.channelName!, request)
+                    .Timeout(measurement.CallTimeout())
+                    .Async<PerfEchoReply>(timeout.Token);
+                PayloadPattern.ValidateIdentity(request, reply);
+                measurement.Pattern.Validate(reply.payload);
+                measurement.SetupEvidence =
+                [
+                    new
                     {
-                        request.correlationId,
-                        reply.receivedTicks,
-                        reply.clockDomainId,
+                        kind = "typedProbeEcho",
+                        source = "IZLinkRouteClient.RequestToChannel.Async<PerfEchoReply>",
+                        observedValue = new { request.correlationId, reply.receivedTicks, reply.clockDomainId },
                     },
-                },
-            ];
+                ];
+            }
             readiness.Set(
                 true,
                 "",
@@ -109,7 +112,7 @@ public sealed class ChannelEchoOnlyScenario(
 
     private async Task LoopAsync(int stream)
     {
-        if (!measurement.BeginOperation(out var started))
+        if (!measurement.BeginOperation(out var started, config.mode == "send" ? "send" : "request"))
             return;
         var request = measurement.Request(
             stream,
@@ -120,10 +123,35 @@ public sealed class ChannelEchoOnlyScenario(
         };
         try
         {
-            var reply = await client
-                .RequestToChannel(config.channelName!, request)
-                .Timeout(measurement.CallTimeout())
-                .Async<PerfEchoReply>();
+            if (config.scenario == "stream-clientserver-comparison" && config.mode == "send")
+                await client.SendToChannel(config.channelName!, request).Async();
+            else
+            {
+                var pending = client
+                    .RequestToChannel(config.channelName!, request)
+                    .Timeout(measurement.CallTimeout())
+                    .Async<PerfEchoReply>();
+                var completion = CompleteRequestAsync(pending, request, started);
+                await ServerDrivenStreams.AwaitAdmissionAsync(pending.Admitted, completion);
+                return;
+            }
+            measurement.CompleteOperation(started);
+        }
+        catch (Exception error)
+        {
+            measurement.CompleteOperation(started, error);
+        }
+    }
+
+    private async Task CompleteRequestAsync(
+        ZLinkRequest<PerfEchoReply> pending,
+        PerfEchoRequest request,
+        long started
+    )
+    {
+        try
+        {
+            var reply = await pending.ConfigureAwait(false);
             PayloadPattern.ValidateIdentity(request, reply);
             measurement.Pattern.Validate(reply.payload);
             measurement.CompleteOperation(started);
@@ -132,6 +160,26 @@ public sealed class ChannelEchoOnlyScenario(
         {
             measurement.CompleteOperation(started, error);
         }
+    }
+}
+
+public sealed class ChannelSendHandler(Measurement measurement) : IZLinkSendHandler<PerfEchoRequest>
+{
+    public ValueTask HandleAsync(PerfEchoRequest request, IZLinkMessageContext context, CancellationToken cancellationToken)
+    {
+        measurement.HandlerEnter();
+        try
+        {
+            measurement.ValidateRequest(request);
+            measurement.RecordFirstSendProbe(request.correlationId);
+            return ValueTask.CompletedTask;
+        }
+        catch (Exception error)
+        {
+            measurement.RecordDiagnostic(error);
+            throw;
+        }
+        finally { measurement.HandlerExit(); }
     }
 }
 

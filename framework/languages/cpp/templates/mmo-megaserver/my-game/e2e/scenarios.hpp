@@ -127,30 +127,30 @@ inline void movement (const std::string &endpoint)
 
 inline void dungeon (const std::string &endpoint)
 {
-    Client client (endpoint, "p1");
+    Client client (endpoint, "dungeon-player-" + unique_id ());
     client.join ("forest");
     const auto id = "dungeon-" + unique_id ();
     const auto opened = client.dungeon (id);
     require (opened.DungeonId == id && opened.NodeId == "instance",
-             "Dungeon placed outside Instance node");
+             "Dungeon placed outside play node (dungeon)");
     client.close ();
 }
 
 inline void reconnect (const std::string &endpoint)
 {
+    const auto player_id = "reconnect-player-" + unique_id ();
     RegionView before;
     SessionInfo identity;
     {
-        Client client (endpoint, "p1");
+        Client client (endpoint, player_id);
         client.join ("forest");
         client.move (Names::max_step, 1);
-        before = client.wait_view ([&] (const auto &view) {
-            return at (view, "p1", Names::max_step, 1);
-        });
+        before = client.wait_view (
+          [&] (const auto &view) { return at (view, player_id, Names::max_step, 1); });
         identity = client.info ();
         client.close ();
     }
-    Client client (endpoint, "p1");
+    Client client (endpoint, player_id);
     const auto after = client.join ("forest");
     const auto rebound = client.info ();
     same_actor (identity, rebound);
@@ -200,7 +200,7 @@ inline void update (const std::string &endpoint, World &world)
     Client fresh (endpoint, "fresh");
     const auto created = fresh.join ("desert");
     require (created.NodeId == before.NodeId,
-             "New Region was not accepted by the replacement Region node");
+             "New Region was not accepted by the replacement play node (region)");
     require (created.Players.size () == 1 && created.Players.front ().PlayerId == "fresh",
              "New Region membership mismatch");
     fresh.close ();

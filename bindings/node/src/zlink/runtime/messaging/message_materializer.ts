@@ -9,14 +9,13 @@ import {
   type MessageLike
 } from '../../contracts';
 import type { SendSubmission } from '../../contracts/messaging/operations';
-import { hasObservedManagedReceiveData } from '../../contracts/messaging/message';
+import { hasReadReceivePart } from '../../contracts/messaging/message';
 import { normalizeRoutingId, routingIdFromOwnedBuffer } from '../core/routing_id';
 import {
   createReplyToken,
 } from '../../contracts/messaging/received';
 import {
   messageFromOwnedBuffer,
-  messageFromOwnedRoutedBuffer,
   messageFromNativeFrame,
   messageFromSnapshot,
   type MessageSnapshot
@@ -37,6 +36,7 @@ import {
 
 export interface NativeReceivedEnvelope {
   parts?: MessageSnapshot[];
+  nativeFrames?: unknown[];
   data?: Buffer;
   nativeMessage?: unknown;
   routingId?: Buffer | null;
@@ -91,10 +91,9 @@ const routedReceiveContexts = new WeakMap<Received, RoutedReceiveContext>();
 
 export function routedReceivedPrefersManagedBuffer(target: Received): boolean {
   const parts = target.parts;
-  // HOT PATH: a reusable Received reveals its stable consumer role. A data
-  // reader should avoid per-part addon calls on the next receive, while a
-  // relay consumes the native frames and therefore stays on the movable path.
-  return parts.length > 0 && parts.every(hasObservedManagedReceiveData);
+  // A size check fully reads an empty part. A nonempty part that was only
+  // sized stays eligible for native forwarding, just like an unread part.
+  return parts.length > 0 && parts.every(hasReadReceivePart);
 }
 
 export function routedReceivedRoutingBytes(target: Received): Buffer | null {
@@ -105,6 +104,7 @@ function envelopeOf(raw: NativeReceivedRaw): NativeReceivedEnvelope | null {
   const candidate = raw as NativeReceivedEnvelope;
   return candidate.data !== undefined
       || candidate.nativeMessage !== undefined
+      || candidate.nativeFrames !== undefined
       || candidate.parts !== undefined
       || candidate.routingId !== undefined
       || candidate.replyToken !== undefined
@@ -136,12 +136,9 @@ function materializeParts(parts: MessageSnapshot[]): Message[] {
 
 function materializeReceivedParts(raw: NativeReceivedRaw): Message[] {
   if (isNativeReceivedBufferParts(raw)) {
-    const routingId = (raw as NativeReceivedEnvelope).routingId;
     const messages = new Array<Message>(raw.length);
     for (let i = 0; i < raw.length; i += 1) {
-      messages[i] = routingId && routingId.length > 0
-        ? messageFromOwnedRoutedBuffer(raw[i], routingId)
-        : messageFromOwnedBuffer(raw[i]);
+      messages[i] = messageFromOwnedBuffer(raw[i]);
     }
     return messages;
   }
@@ -153,19 +150,18 @@ function materializeReceivedParts(raw: NativeReceivedRaw): Message[] {
     return [messageFromNativeFrame(raw)];
   }
   if (envelope.data !== undefined) {
-    return envelope.routingId && envelope.routingId.length > 0
-      ? [messageFromOwnedRoutedBuffer(envelope.data, envelope.routingId, envelope.nativeMessage)]
-      : [messageFromOwnedBuffer(envelope.data, envelope.nativeMessage)];
+    return [messageFromOwnedBuffer(envelope.data, envelope.nativeMessage)];
   }
   if (envelope.nativeMessage !== undefined) {
-    const identity = envelope.routingId && envelope.routingId.length > 0
-      ? envelope.routingId.toString()
-      : undefined;
-    return [messageFromNativeFrame(
-      envelope.nativeMessage,
-      identity === undefined ? undefined : { 'Routing-Id': identity, Identity: identity },
-      true
-    )];
+    return [messageFromNativeFrame(envelope.nativeMessage, true)];
+  }
+  if (envelope.nativeFrames !== undefined) {
+    const frames = envelope.nativeFrames;
+    const messages = new Array<Message>(frames.length);
+    for (let i = 0; i < frames.length; i += 1) {
+      messages[i] = messageFromNativeFrame(frames[i], true);
+    }
+    return messages;
   }
   return materializeParts(envelope.parts ?? []);
 }
@@ -291,10 +287,11 @@ export function materializeRoutedReceivedInto(
   context.replyToken = rawReplyToken === 0n
     ? null
     : createReplyToken(operations.replyOwner, rawReplyToken);
+  const previousRoutingBytes = routedReceivedRoutingBytes(target);
   const routingId = context.routingId === null
     ? null
-    : target.routingId !== null
-      && normalizeRoutingId(target.routingId).equals(context.routingId)
+    : previousRoutingBytes !== null
+      && (previousRoutingBytes === context.routingId || previousRoutingBytes.equals(context.routingId))
       ? target.routingId
       : wrapNativeRoutingId(context.routingId);
   replaceReceived(

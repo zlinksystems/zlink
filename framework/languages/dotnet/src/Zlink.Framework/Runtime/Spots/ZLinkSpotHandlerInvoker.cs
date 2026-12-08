@@ -23,38 +23,11 @@ internal sealed class ZLinkSpotHandlerInvoker(
     )
         : this(handlerInstances, spot, "test-mesh", codecs, compressionCodec) { }
 
-    public async ValueTask InvokePacketAsync(
+    public async ValueTask<object?> InvokeMessageAsync(
         ZLinkSpotDescriptor descriptor,
         object? message,
-        CancellationToken cancellationToken
-    )
-    {
-        using var joins = ZLinkDeferredActorJoinHandlerScope.Open(spot is not IZLinkInstanceSpot);
-        using var relocationReady = ZLinkSpotRelocationReadyHandlerScope.Open(activation);
-        var invocation = descriptor.IsAttributed
-            ? descriptor.PassCancellationToken
-                ? InvokeAsync(
-                    descriptor.HandlerType,
-                    descriptor.Invoker,
-                    message,
-                    cancellationToken
-                )
-                : InvokeAsync(descriptor.HandlerType, descriptor.Invoker, message)
-            : InvokeAsync(
-                descriptor.HandlerType,
-                descriptor.Invoker,
-                spot,
-                message,
-                cancellationToken
-            );
-        await invocation.ConfigureAwait(false);
-        joins.Complete();
-        relocationReady.Complete();
-    }
-
-    public async ValueTask<object?> InvokeRequestAsync(
-        ZLinkSpotDescriptor descriptor,
-        object? message,
+        ZLinkEnvelopeHeader header,
+        ZLinkBackendRouteReceived received,
         CancellationToken cancellationToken
     )
     {
@@ -74,6 +47,15 @@ internal sealed class ZLinkSpotHandlerInvoker(
                     descriptor.HandlerType,
                     descriptor.Invoker,
                     spot,
+                    new ZLinkMessageContext(
+                        meshName,
+                        received.ChannelName,
+                        header.MessageName,
+                        header.ContentType,
+                        received.Metadata,
+                        header.CorrelationId,
+                        received.ReceivedAt
+                    ),
                     message,
                     cancellationToken
                 )
@@ -329,7 +311,8 @@ internal sealed class ZLinkSpotHandlerInvoker(
         ZLinkSpotActorLifecycleDescriptor descriptor,
         IZLinkActor actor,
         ZLinkMessage? request,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool useSpotScope = false
     )
     {
         EnsureActorType(
@@ -340,12 +323,14 @@ internal sealed class ZLinkSpotHandlerInvoker(
         );
 
         using var relocationReady = ZLinkSpotRelocationReadyHandlerScope.Open(activation);
+        var handler = useSpotScope
+            ? ResolveHandler(descriptor.HandlerType)
+            : await ResolveActorHandlerAsync(descriptor.HandlerType, actor).ConfigureAwait(false);
         if (descriptor.PassRequestArgument)
         {
             await ZLinkHandlerInvocationEngine
                 .InvokeAsync(
-                    await ResolveActorHandlerAsync(descriptor.HandlerType, actor)
-                        .ConfigureAwait(false),
+                    handler,
                     descriptor.Invoker,
                     actor,
                     request ?? ZLinkMessage.Empty,
@@ -356,26 +341,13 @@ internal sealed class ZLinkSpotHandlerInvoker(
         else if (descriptor.PassSpotArgument)
         {
             await ZLinkHandlerInvocationEngine
-                .InvokeAsync(
-                    await ResolveActorHandlerAsync(descriptor.HandlerType, actor)
-                        .ConfigureAwait(false),
-                    descriptor.Invoker,
-                    spot,
-                    actor,
-                    cancellationToken
-                )
+                .InvokeAsync(handler, descriptor.Invoker, spot, actor, cancellationToken)
                 .ConfigureAwait(false);
         }
         else
         {
             await ZLinkHandlerInvocationEngine
-                .InvokeAsync(
-                    await ResolveActorHandlerAsync(descriptor.HandlerType, actor)
-                        .ConfigureAwait(false),
-                    descriptor.Invoker,
-                    actor,
-                    cancellationToken
-                )
+                .InvokeAsync(handler, descriptor.Invoker, actor, cancellationToken)
                 .ConfigureAwait(false);
         }
         relocationReady.Complete();

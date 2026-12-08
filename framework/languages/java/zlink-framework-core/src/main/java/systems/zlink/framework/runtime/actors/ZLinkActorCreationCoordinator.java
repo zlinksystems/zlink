@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
+import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.ZLinkEncodedPayload;
@@ -10,35 +12,33 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.messaging.ZLinkMessage;
-import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
-import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
-import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
-import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
-import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
-import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactoryRegistration.RelocationPolicy;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.internal.messaging.ZLinkEncodedPayloadAccess;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.spots.ZLinkSpotKind;
 
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -46,9 +46,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -62,12 +60,12 @@ public final class ZLinkActorCreationCoordinator
 
     private final String meshName;
     private final ZLinkInternalMeshNode node;
+    private final ZLinkServiceOperationRegistry operations;
     private final ZLinkLocationRepository locations;
     private final ZLinkStoreLocationResolvers locationResolvers;
     private final ZLinkActorRuntime actors;
     private final ZLinkMessageSerializer serializer;
     private final ZLinkActivationAdmission activationAdmission;
-    private final Function<String, RelocationPolicy> actorRelocationPolicy;
     private final Predicate<String> acceptsNewActor;
     private final ZLinkActorAuthorityPayloadCodec authorities =
             new ZLinkActorAuthorityPayloadCodec();
@@ -79,23 +77,22 @@ public final class ZLinkActorCreationCoordinator
     public ZLinkActorCreationCoordinator(
             String meshName,
             ZLinkInternalMeshNode node,
+            ZLinkServiceOperationRegistry operations,
             ZLinkLocationRepository locations,
             ZLinkStoreLocationResolvers locationResolvers,
             ZLinkActorRuntime actors,
             ZLinkMessageSerializer serializer,
             ZLinkActivationAdmission activationAdmission,
-            Function<String, RelocationPolicy> actorRelocationPolicy,
             Predicate<String> acceptsNewActor) {
         this.meshName = Objects.requireNonNull(meshName, "meshName");
         this.node = Objects.requireNonNull(node, "node");
+        this.operations = Objects.requireNonNull(operations, "operations");
         this.locations = Objects.requireNonNull(locations, "locations");
         this.locationResolvers = Objects.requireNonNull(locationResolvers, "locationResolvers");
         this.actors = Objects.requireNonNull(actors, "actors");
         this.serializer = Objects.requireNonNull(serializer, "serializer");
         this.activationAdmission =
                 Objects.requireNonNull(activationAdmission, "activationAdmission");
-        this.actorRelocationPolicy =
-                Objects.requireNonNull(actorRelocationPolicy, "actorRelocationPolicy");
         this.acceptsNewActor = Objects.requireNonNull(acceptsNewActor, "acceptsNewActor");
     }
 
@@ -109,8 +106,25 @@ public final class ZLinkActorCreationCoordinator
         var operation = newOperation();
         long deadline = Math.addExact(System.currentTimeMillis(), timeout.toMillis());
         byte[] requestEnvelope = encodeCreateRequest(createRequest);
-        return resumeOrCreate(
-                operation, actorId, actorType, requestEnvelope, getOrCreate, deadline, Set.of());
+        var caller =
+                ZLinkServiceOperationRegistry.<ZLinkActorCreateResult>prepareOperation(
+                        ZLinkServiceOperationIds.next());
+        return operations.submit(
+                caller,
+                timeout,
+                () ->
+                        ZLinkObjectCreationDeadline.classify(
+                                resumeOrCreate(
+                                        operation,
+                                        actorId,
+                                        actorType,
+                                        requestEnvelope,
+                                        getOrCreate,
+                                        deadline,
+                                        Set.of(),
+                                        caller.completion()),
+                                deadline),
+                ignored -> {});
     }
 
     private ZLinkCreationOperationIdentity newOperation() {
@@ -131,7 +145,8 @@ public final class ZLinkActorCreationCoordinator
             byte[] requestEnvelope,
             boolean getOrCreate,
             long deadline,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets) {
+            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            CompletableFuture<?> terminal) {
         return locations
                 .readCreationTerminal(operation, OPEN)
                 .thenCompose(
@@ -140,7 +155,8 @@ public final class ZLinkActorCreationCoordinator
                                 return completedResult(found.terminalEnvelope(), actorId);
                             }
                             if (System.currentTimeMillis() >= deadline) {
-                                return admissionUnavailable("Actor create deadline expired");
+                                return CompletableFuture.failedFuture(
+                                        ZLinkObjectCreationDeadline.exceeded(null));
                             }
                             if (!getOrCreate) {
                                 return createOnNewTarget(
@@ -150,37 +166,68 @@ public final class ZLinkActorCreationCoordinator
                                         requestEnvelope,
                                         false,
                                         deadline,
-                                        excludedTargets);
+                                        excludedTargets,
+                                        terminal);
                             }
-                            // A live Ready Actor is found without the new-Actor candidate
-                            // condition (Actor model section 6.3; Location runtime section 7).
                             return locations
                                     .read(ZLinkAuthorityKeyCodec.actor(actorId), OPEN)
                                     .thenCompose(
-                                            current ->
-                                                    current
-                                                                    instanceof
-                                                                    ZLinkAuthoritySnapshot snapshot
-                                                            ? isReady(snapshot, actorId, actorType)
-                                                                    .thenApply(
-                                                                            ready ->
-                                                                                    ready
-                                                                                            ? snapshot
-                                                                                            : null)
-                                                            : CompletableFuture.completedFuture(
-                                                                    null))
-                                    .thenCompose(
-                                            snapshot ->
-                                                    snapshot != null
-                                                            ? existing(snapshot, actorId, actorType)
-                                                            : createOnNewTarget(
-                                                                    operation,
-                                                                    actorId,
-                                                                    actorType,
-                                                                    requestEnvelope,
-                                                                    true,
-                                                                    deadline,
-                                                                    excludedTargets));
+                                            current -> {
+                                                if (current
+                                                        instanceof
+                                                        ZLinkAuthoritySnapshot snapshot) {
+                                                    var authority =
+                                                            authorities
+                                                                    .decode(snapshot.payload())
+                                                                    .orElse(null);
+                                                    if (authority != null
+                                                            && authority.actorId().equals(actorId)
+                                                            && authority
+                                                                    .stableType()
+                                                                    .equals(actorType)
+                                                            && authority.state()
+                                                                    != ZLinkActorAuthorityPayloadCodec
+                                                                            .State.CREATING) {
+                                                        return hasLiveOwner(snapshot)
+                                                                .thenCompose(
+                                                                        live ->
+                                                                                live
+                                                                                        ? existing(
+                                                                                                snapshot,
+                                                                                                actorId,
+                                                                                                actorType,
+                                                                                                true,
+                                                                                                () ->
+                                                                                                        resumeOrCreate(
+                                                                                                                operation,
+                                                                                                                actorId,
+                                                                                                                actorType,
+                                                                                                                requestEnvelope,
+                                                                                                                true,
+                                                                                                                deadline,
+                                                                                                                excludedTargets,
+                                                                                                                terminal))
+                                                                                        : createOnNewTarget(
+                                                                                                operation,
+                                                                                                actorId,
+                                                                                                actorType,
+                                                                                                requestEnvelope,
+                                                                                                true,
+                                                                                                deadline,
+                                                                                                excludedTargets,
+                                                                                                terminal));
+                                                    }
+                                                }
+                                                return createOnNewTarget(
+                                                        operation,
+                                                        actorId,
+                                                        actorType,
+                                                        requestEnvelope,
+                                                        true,
+                                                        deadline,
+                                                        excludedTargets,
+                                                        terminal);
+                                            });
                         });
     }
 
@@ -191,23 +238,23 @@ public final class ZLinkActorCreationCoordinator
             byte[] requestEnvelope,
             boolean getOrCreate,
             long deadline,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets) {
-        return selectTarget(actorType, deadline, excludedTargets, true)
+            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            CompletableFuture<?> terminal) {
+        return selectTarget(actorType, excludedTargets, terminal)
                 .thenCompose(
                         target ->
-                                resolveEntrySpot(target)
-                                        .thenCompose(
-                                                entry ->
-                                                        reserveAndSubmit(
-                                                                operation,
-                                                                actorId,
-                                                                actorType,
-                                                                requestEnvelope,
-                                                                getOrCreate,
-                                                                deadline,
-                                                                target,
-                                                                entry,
-                                                                excludedTargets)));
+                                reserveAndSubmit(
+                                        operation,
+                                        actorId,
+                                        actorType,
+                                        requestEnvelope,
+                                        getOrCreate,
+                                        deadline,
+                                        target,
+                                        resolveEntrySpot(
+                                                target, ZLinkFrameworkErrorKind.UNAVAILABLE),
+                                        excludedTargets,
+                                        terminal));
     }
 
     private CompletionStage<ZLinkActorCreateResult> reserveAndSubmit(
@@ -219,7 +266,8 @@ public final class ZLinkActorCreationCoordinator
             long deadline,
             ZLinkMeshNodeDescriptor target,
             EntrySpot entry,
-            Set<ZLinkMeshNodeDescriptorKey> excludedTargets) {
+            Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
+            CompletableFuture<?> terminal) {
         String key = ZLinkAuthorityKeyCodec.actor(actorId);
         byte[] creating =
                 authorities.encode(
@@ -246,19 +294,27 @@ public final class ZLinkActorCreationCoordinator
                         target.lifecycleGeneration(),
                         new ZLinkLocationOwnerToken(target.ownerId(), target.leaseGeneration()),
                         creating,
-                        ZLinkPlacementCapacityBundle.actor(1),
-                        actorRelocationPolicy.apply(actorType));
+                        ZLinkPlacementCapacityBundle.actor(1));
         return locations
                 .reserve(request, () -> System.currentTimeMillis() >= deadline)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkObjectAlreadyExists exists) {
-                                if (!getOrCreate)
-                                    return CompletableFuture.failedFuture(
-                                            frameworkFailure(
-                                                    ZLinkFrameworkErrorKind.ALREADY_EXISTS,
-                                                    "Actor already exists"));
-                                return existing(exists.current(), actorId, actorType);
+                                return existing(
+                                        exists.current(),
+                                        actorId,
+                                        actorType,
+                                        getOrCreate,
+                                        () ->
+                                                resumeOrCreate(
+                                                        operation,
+                                                        actorId,
+                                                        actorType,
+                                                        requestEnvelope,
+                                                        true,
+                                                        deadline,
+                                                        excludedTargets,
+                                                        terminal));
                             }
                             if (result instanceof ZLinkObjectTypeMismatch) {
                                 return CompletableFuture.failedFuture(
@@ -281,7 +337,8 @@ public final class ZLinkActorCreationCoordinator
                                                                 requestEnvelope,
                                                                 getOrCreate,
                                                                 deadline,
-                                                                retryTargets));
+                                                                retryTargets,
+                                                                terminal));
                             }
                             if (result instanceof ZLinkPlacementCapacityExhausted) {
                                 return resumeOrCreate(
@@ -291,7 +348,8 @@ public final class ZLinkActorCreationCoordinator
                                         requestEnvelope,
                                         getOrCreate,
                                         deadline,
-                                        excluding(excludedTargets, target));
+                                        excluding(excludedTargets, target),
+                                        terminal);
                             }
                             if (!(result instanceof ZLinkObjectReserved reserved)) {
                                 return failed(
@@ -299,6 +357,15 @@ public final class ZLinkActorCreationCoordinator
                                                 + result.getClass().getSimpleName());
                             }
                             ZLinkObjectReservation reservation = reserved.reservation();
+                            if (terminal.isDone()) {
+                                return locations
+                                        .abort(reservation, OPEN)
+                                        .thenCompose(
+                                                ignored ->
+                                                        CompletableFuture.failedFuture(
+                                                                ZLinkObjectCreationDeadline
+                                                                        .exceeded(null)));
+                            }
                             var fence = reservationFence(reservation);
                             var intent =
                                     new ZLinkInternalMeshNode.ActorCreateIntent(
@@ -325,7 +392,8 @@ public final class ZLinkActorCreationCoordinator
                                                                             deadline,
                                                                             excluding(
                                                                                     excludedTargets,
-                                                                                    target))))
+                                                                                    target),
+                                                                            terminal)))
                                     .exceptionallyCompose(
                                             failure -> {
                                                 return locations
@@ -350,7 +418,8 @@ public final class ZLinkActorCreationCoordinator
                                                                                                         deadline,
                                                                                                         excluding(
                                                                                                                 excludedTargets,
-                                                                                                                target)))
+                                                                                                                target),
+                                                                                                        terminal))
                                                                                 : CompletableFuture
                                                                                         .failedFuture(
                                                                                                 unwrap(
@@ -390,36 +459,28 @@ public final class ZLinkActorCreationCoordinator
         return Duration.ofMillis(remainingMillis);
     }
 
-    private CompletionStage<Boolean> isReady(
-            ZLinkAuthoritySnapshot snapshot, String actorId, String actorType) {
-        if (authorities
-                .decode(snapshot.payload())
-                .filter(authority -> isReady(authority, actorId, actorType))
-                .isEmpty()) {
-            return CompletableFuture.completedFuture(false);
-        }
+    private CompletionStage<Boolean> hasLiveOwner(ZLinkAuthoritySnapshot snapshot) {
         return locations
                 .readOwnerLease(snapshot.ownerId())
                 .thenApply(
                         owner ->
                                 owner instanceof ZLinkOwnerLeaseFound found
-                                        && found.token().ownerId().equals(snapshot.ownerId())
-                                        && found.token().leaseGeneration()
-                                                == snapshot.ownerLeaseGeneration()
-                                        && found.leaseExpiresAt().isAfter(found.storeNow()));
-    }
-
-    private static boolean isReady(
-            ZLinkActorAuthorityPayloadCodec.ActorAuthority authority,
-            String actorId,
-            String actorType) {
-        return authority.state() == ZLinkActorAuthorityPayloadCodec.State.READY
-                && authority.actorId().equals(actorId)
-                && authority.stableType().equals(actorType);
+                                        && found.isLiveFor(
+                                                snapshot.ownerId(),
+                                                snapshot.ownerLeaseGeneration()));
     }
 
     private CompletionStage<ZLinkActorCreateResult> existing(
-            ZLinkAuthoritySnapshot snapshot, String actorId, String actorType) {
+            ZLinkAuthoritySnapshot snapshot,
+            String actorId,
+            String actorType,
+            boolean getOrCreate,
+            Supplier<CompletionStage<ZLinkActorCreateResult>> observe) {
+        if (!getOrCreate) {
+            return CompletableFuture.failedFuture(
+                    frameworkFailure(
+                            ZLinkFrameworkErrorKind.ALREADY_EXISTS, "Actor already exists"));
+        }
         var authority =
                 authorities
                         .decode(snapshot.payload())
@@ -428,7 +489,13 @@ public final class ZLinkActorCreationCoordinator
                                         frameworkFailure(
                                                 ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                                                 "Actor authority payload is invalid"));
-        if (!isReady(authority, actorId, actorType)) {
+        if (!authority.actorId().equals(actorId) || !authority.stableType().equals(actorType)) {
+            return failed("Actor authority identity does not match");
+        }
+        if (authority.state() == ZLinkActorAuthorityPayloadCodec.State.CLOSING) {
+            return awaitConflict().thenCompose(ignored -> observe.get());
+        }
+        if (authority.state() != ZLinkActorAuthorityPayloadCodec.State.READY) {
             return failed("Actor authority is not Ready");
         }
         return CompletableFuture.completedFuture(
@@ -473,66 +540,90 @@ public final class ZLinkActorCreationCoordinator
                             if (read instanceof ZLinkCreationTerminalFound found) {
                                 return verifiedResponse(found.terminalEnvelope());
                             }
-                            if (System.currentTimeMillis() >= request.intent().deadlineUnixMs()) {
-                                return failReserved(
-                                        request, operation, "Actor create deadline expired");
+                            var intent = request.intent();
+                            if (System.currentTimeMillis() >= intent.deadlineUnixMs()) {
+                                return executeReserved(request, operation, null);
                             }
-                            return executeReserved(request, operation);
+                            return actors.awaitReservedActorRetirement(
+                                            intent.actorId(),
+                                            intent.reservation().objectGeneration())
+                                    .handle((ignored, failure) -> failure)
+                                    .thenCompose(
+                                            failure ->
+                                                    executeReserved(request, operation, failure));
                         });
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> executeReserved(
             ZLinkInternalMeshNode.ActorCreateRequest request,
-            ZLinkCreationOperationIdentity operation) {
+            ZLinkCreationOperationIdentity operation,
+            Throwable retirementFailure) {
         String key = ZLinkAuthorityKeyCodec.actor(request.intent().actorId());
         return locations
                 .read(key, OPEN)
                 .thenCompose(
                         read -> {
+                            ZLinkFrameworkException expired =
+                                    System.currentTimeMillis() >= request.intent().deadlineUnixMs()
+                                            ? ZLinkObjectCreationDeadline.exceeded(null)
+                                            : null;
                             if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
                                 return replayAfterConflict(
-                                        operation, "Actor reservation is missing");
+                                        operation,
+                                        expired != null
+                                                ? expired
+                                                : unavailable("Actor reservation is missing"));
                             }
                             ZLinkObjectReservation reservation;
                             try {
                                 reservation = validateReservation(request, key, snapshot);
-                            } catch (RuntimeException stale) {
+                            } catch (ZLinkFrameworkException invalid) {
                                 return replayAfterConflict(
-                                        operation,
-                                        stale.getMessage() == null
-                                                ? "Actor reservation is stale"
-                                                : stale.getMessage());
+                                        operation, expired != null ? expired : invalid);
+                            }
+                            if (expired != null) {
+                                return failReserved(request, operation, reservation, expired);
+                            }
+                            if (retirementFailure != null) {
+                                return failReserved(
+                                        request, operation, reservation, retirementFailure);
                             }
                             if (!acceptsNewActor.test(request.intent().stableType())) {
                                 return failReserved(
                                         request,
                                         operation,
                                         reservation,
-                                        RequestResult.INTERNAL_ERROR.value(),
-                                        (int)
-                                                ServiceWireConstants
-                                                        .FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED);
+                                        ZLinkRequestFailureMapping.receivedFailure(
+                                                ZLinkFrameworkErrorKind.UNAVAILABLE,
+                                                "Target has no Entry Spot that accepts this Actor type",
+                                                (int)
+                                                        ServiceWireConstants
+                                                                .FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
+                                                Map.of()));
                             }
                             var pending = snapshot.pendingCreation().orElseThrow();
-                            byte[] stored;
+                            ZLinkMessage createRequest;
                             try {
-                                stored =
+                                byte[] stored =
                                         ZLinkInlineCreationContentCodec.decode(
                                                 pending.requestContentReference(),
                                                 pending.requestSha256(),
                                                 pending.requestEncodedSize());
-                            } catch (RuntimeException invalid) {
+                                var application = payloads.decodeApplicationPayload(stored);
+                                createRequest =
+                                        ZLinkMessage.fromEncoded(
+                                                ZLinkEncodedPayload.from(application.payload()),
+                                                serializer);
+                            } catch (IllegalArgumentException invalid) {
                                 return failReserved(
                                         request,
                                         operation,
                                         reservation,
-                                        "Actor create payload failed integrity validation");
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                                                "Actor create payload is invalid",
+                                                invalid));
                             }
-                            var application = payloads.decodeApplicationPayload(stored);
-                            ZLinkMessage createRequest =
-                                    ZLinkMessage.fromEncoded(
-                                            ZLinkEncodedPayload.from(application.payload()),
-                                            serializer);
                             return actors.createReservedActor(
                                             request.intent().actorId(),
                                             request.intent().stableType(),
@@ -553,9 +644,7 @@ public final class ZLinkActorCreationCoordinator
                                                             request,
                                                             operation,
                                                             reservation,
-                                                            failure.getMessage() == null
-                                                                    ? "Actor create callback failed"
-                                                                    : failure.getMessage()));
+                                                            failure));
                         });
     }
 
@@ -591,7 +680,8 @@ public final class ZLinkActorCreationCoordinator
                                             ? response(envelope)
                                             : replayAfterConflict(
                                                     operation,
-                                                    "Actor rejection lost its reservation"));
+                                                    unavailable(
+                                                            "Actor rejection lost its reservation")));
         }
         ActorRef actor =
                 result instanceof ZLinkActorCreateResult.Created created
@@ -652,13 +742,14 @@ public final class ZLinkActorCreationCoordinator
                                                 ignored -> actors.confirmReady(actor.actorId()))
                                         .thenCompose(ignored -> response(envelope));
                             }
-                            return actors.discardReservedActor(actor.actorId())
+                            return actors.discardReservedActor(
+                                            actor.actorId(), reservation.objectGeneration())
                                     .thenCompose(
                                             ignored ->
                                                     replayAfterConflict(
                                                             operation,
-                                                            "Actor Ready commit lost its"
-                                                                    + " reservation"));
+                                                            unavailable(
+                                                                    "Actor Ready commit lost its reservation")));
                         });
     }
 
@@ -670,12 +761,12 @@ public final class ZLinkActorCreationCoordinator
         var allocation = snapshot.allocation();
         var pending =
                 snapshot.pendingCreation()
-                        .orElseThrow(() -> stale("Actor creation projection is missing"));
+                        .orElseThrow(() -> unavailable("Actor creation projection is missing"));
         var authority =
                 authorities
                         .decode(snapshot.payload())
                         .orElseThrow(() -> stale("invalid Actor authority"));
-        require(
+        boolean current =
                 authority.state() == ZLinkActorAuthorityPayloadCodec.State.CREATING
                         && authority.actorId().equals(request.intent().actorId())
                         && authority.stableType().equals(request.intent().stableType())
@@ -697,8 +788,10 @@ public final class ZLinkActorCreationCoordinator
                                 .capacityBundle()
                                 .equals(
                                         ZLinkPlacementCapacityBundle.actor(
-                                                Math.toIntExact(fence.pendingCapacityDelta()))),
-                "stale Actor create reservation");
+                                                Math.toIntExact(fence.pendingCapacityDelta())));
+        if (!current) {
+            throw unavailable("stale Actor create reservation");
+        }
         return new ZLinkObjectReservation(
                 key,
                 snapshot.storeVersion(),
@@ -713,43 +806,12 @@ public final class ZLinkActorCreationCoordinator
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> failReserved(
             ZLinkInternalMeshNode.ActorCreateRequest request,
             ZLinkCreationOperationIdentity operation,
-            String message) {
-        String key = ZLinkAuthorityKeyCodec.actor(request.intent().actorId());
-        return locations
-                .read(key, OPEN)
-                .thenCompose(
-                        read -> {
-                            if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
-                                return replayAfterConflict(operation, message);
-                            }
-                            return failReserved(
-                                    request,
-                                    operation,
-                                    validateReservation(request, key, snapshot),
-                                    message);
-                        });
-    }
-
-    private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> failReserved(
-            ZLinkInternalMeshNode.ActorCreateRequest request,
-            ZLinkCreationOperationIdentity operation,
             ZLinkObjectReservation reservation,
-            String message) {
-        return failReserved(
-                request,
-                operation,
-                reservation,
-                RequestResult.INTERNAL_ERROR.value(),
-                (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_CREATE_FAILED);
-    }
-
-    private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> failReserved(
-            ZLinkInternalMeshNode.ActorCreateRequest request,
-            ZLinkCreationOperationIdentity operation,
-            ZLinkObjectReservation reservation,
-            int terminalResult,
-            int failureCode) {
-        byte[] envelope = terminalEnvelope(null, null, terminalResult, failureCode);
+            Throwable failure) {
+        int[] result =
+                node.actorCreateFailure(
+                        request.intent().actorId(), request.sourceNodeRid(), failure);
+        byte[] envelope = terminalEnvelope(null, null, result[0], result[1]);
         ZLinkCreationOperationTerminal terminal =
                 terminal(
                         operation,
@@ -757,20 +819,21 @@ public final class ZLinkActorCreationCoordinator
                         ZLinkCreationTerminalState.FAILED,
                         envelope,
                         request.intent().deadlineUnixMs());
-        return actors.discardReservedActor(request.intent().actorId())
+        return actors.discardReservedActor(
+                        request.intent().actorId(), reservation.objectGeneration())
                 .thenCompose(ignored -> locations.abort(reservation, terminal, OPEN))
                 .thenCompose(ignored -> response(envelope));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> replayAfterConflict(
-            ZLinkCreationOperationIdentity operation, String message) {
+            ZLinkCreationOperationIdentity operation, Throwable failure) {
         return locations
                 .readCreationTerminal(operation, OPEN)
                 .thenCompose(
                         read ->
                                 read instanceof ZLinkCreationTerminalFound found
                                         ? verifiedResponse(found.terminalEnvelope())
-                                        : CompletableFuture.failedFuture(stale(message)));
+                                        : CompletableFuture.failedFuture(failure));
     }
 
     private byte[] terminalEnvelope(
@@ -784,7 +847,7 @@ public final class ZLinkActorCreationCoordinator
                         : payloads.encodeApplicationPayload(
                                 new ZLinkServiceM6AWireCodec.ApplicationPayload(
                                         "zlink.actor-create-reply",
-                                        "application/zlink-framework-json-v1",
+                                        LEGACY_JSON_CONTENT_TYPE,
                                         ZLinkEncodedPayloadAccess.borrow(
                                                 reply.toEncodedPayload(serializer))));
         return wire.encodeCreationOperationTerminal(
@@ -877,137 +940,17 @@ public final class ZLinkActorCreationCoordinator
         return ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(payload.payload()), serializer);
     }
 
-    private CompletionStage<ZLinkMeshNodeDescriptor> selectTarget(
+    CompletionStage<ZLinkMeshNodeDescriptor> selectTarget(
             String actorType,
-            long deadline,
             Set<ZLinkMeshNodeDescriptorKey> excludedTargets,
-            boolean newActor) {
-        Predicate<ZLinkObjectCapability> placesActor =
-                capability ->
-                        capability.objectKind() == ZLinkPlacementObjectKind.ACTOR
-                                && capability.stableType().equals(actorType)
-                                && (!newActor || capability.entryAccepted());
-        return locationResolvers
-                .listLiveMeshNodes(meshName)
-                .toCompletableFuture()
-                .orTimeout(
-                        Math.max(1L, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS)
-                .thenCompose(
-                        descriptors -> {
-                            MeshNodeStatus localStatus = node.status();
-                            List<MeshPeerEntry> peerSnapshot = node.peers();
-                            List<ZLinkMeshNodeDescriptor> candidates =
-                                    descriptors.stream()
-                                            .filter(
-                                                    candidate ->
-                                                            candidate.state()
-                                                                            == ZLinkFrameworkRuntimeState
-                                                                                    .SERVING
-                                                                    && candidate.objectRole()
-                                                                            == ZLinkMeshNodeObjectRole
-                                                                                    .SERVER
-                                                                    && candidate.placementWeight()
-                                                                            > 0
-                                                                    && !excludedTargets.contains(
-                                                                            descriptorKey(
-                                                                                    candidate))
-                                                                    && candidate
-                                                                            .objectCapabilities()
-                                                                            .stream()
-                                                                            .anyMatch(placesActor)
-                                                                    && isExactReadyTarget(
-                                                                            candidate,
-                                                                            localStatus,
-                                                                            peerSnapshot))
-                                            .toList();
-                            if (candidates.isEmpty()) {
-                                boolean capacityKnown =
-                                        descriptors.stream()
-                                                .filter(
-                                                        candidate ->
-                                                                candidate.state()
-                                                                                == ZLinkFrameworkRuntimeState
-                                                                                        .SERVING
-                                                                        && candidate.objectRole()
-                                                                                == ZLinkMeshNodeObjectRole
-                                                                                        .SERVER
-                                                                        && candidate
-                                                                                        .placementWeight()
-                                                                                > 0
-                                                                        && isExactReadyTarget(
-                                                                                candidate,
-                                                                                localStatus,
-                                                                                peerSnapshot))
-                                                .flatMap(
-                                                        candidate ->
-                                                                candidate
-                                                                        .objectCapabilities()
-                                                                        .stream())
-                                                .anyMatch(placesActor);
-                                if (capacityKnown) {
-                                    return CompletableFuture.failedFuture(
-                                            frameworkFailure(
-                                                    ZLinkFrameworkErrorKind.UNAVAILABLE,
-                                                    "Actor placement is unavailable"));
-                                }
-                                if (System.currentTimeMillis() >= deadline) {
-                                    return admissionUnavailable("No Ready Actor placement target");
-                                }
-                                return awaitConflict()
-                                        .thenCompose(
-                                                ignored ->
-                                                        selectTarget(
-                                                                actorType,
-                                                                deadline,
-                                                                excludedTargets,
-                                                                newActor));
-                            }
-                            Optional<ZLinkMeshNodeDescriptor> localTarget =
-                                    localCandidate(candidates, node.status().routingId());
-                            if (localTarget.isPresent()) {
-                                return CompletableFuture.completedFuture(localTarget.get());
-                            }
-                            long total =
-                                    candidates.stream()
-                                            .mapToLong(ZLinkMeshNodeDescriptor::placementWeight)
-                                            .sum();
-                            long selected = ThreadLocalRandom.current().nextLong(total);
-                            for (var candidate : candidates) {
-                                selected -= candidate.placementWeight();
-                                if (selected < 0) {
-                                    return CompletableFuture.completedFuture(candidate);
-                                }
-                            }
-                            return CompletableFuture.completedFuture(candidates.getLast());
-                        });
-    }
-
-    static Optional<ZLinkMeshNodeDescriptor> localCandidate(
-            List<ZLinkMeshNodeDescriptor> candidates, RoutingId localRoutingId) {
-        return candidates.stream()
-                .filter(candidate -> candidate.rid().equals(localRoutingId))
-                .findFirst();
-    }
-
-    static boolean isExactReadyTarget(
-            ZLinkMeshNodeDescriptor candidate,
-            MeshNodeStatus localStatus,
-            List<MeshPeerEntry> peers) {
-        Objects.requireNonNull(candidate, "candidate");
-        Objects.requireNonNull(localStatus, "localStatus");
-        Objects.requireNonNull(peers, "peers");
-        if (candidate.rid().equals(localStatus.routingId())) {
-            return candidate.meshName().equals(localStatus.meshName())
-                    && localStatus.state() == MeshNodeState.READY
-                    && candidate.lifecycleGeneration() == localStatus.lifecycleGeneration();
-        }
-        return peers.stream()
-                .anyMatch(
-                        peer ->
-                                peer.routingId().equals(candidate.rid())
-                                        && peer.lifecycleGeneration()
-                                                == candidate.lifecycleGeneration()
-                                        && peer.state() == MeshPeerState.ADMITTED);
+            CompletableFuture<?> terminal) {
+        return locationResolvers.selectPlacement(
+                meshName,
+                ZLinkPlacementObjectKind.ACTOR,
+                actorType,
+                node,
+                excludedTargets,
+                terminal);
     }
 
     public CompletionStage<ZLinkActorRuntime.EntrySpotTarget> selectEntrySpotTarget(
@@ -1018,27 +961,33 @@ public final class ZLinkActorCreationCoordinator
         if (timeout == null || timeout.isZero() || timeout.isNegative()) {
             return failed("Entry Spot selection timeout must be positive");
         }
-        long deadline;
-        try {
-            deadline = Math.addExact(System.currentTimeMillis(), timeout.toMillis());
-        } catch (ArithmeticException overflow) {
-            deadline = Long.MAX_VALUE;
-        }
-        return selectTarget(actorType, deadline, Set.of(), false)
-                .thenCompose(
-                        target ->
-                                target.entrySpotId()
-                                        .<CompletionStage<ZLinkActorRuntime.EntrySpotTarget>>map(
-                                                spotId ->
-                                                        CompletableFuture.completedFuture(
-                                                                new ZLinkActorRuntime
-                                                                        .EntrySpotTarget(
-                                                                        target.rid(), spotId)))
-                                        .orElseGet(
-                                                () ->
-                                                        failed(
-                                                                "Target descriptor has no Entry"
-                                                                        + " Spot identity")));
+        var caller =
+                ZLinkServiceOperationRegistry.<ZLinkActorRuntime.EntrySpotTarget>prepareOperation(
+                        ZLinkServiceOperationIds.next());
+        return operations.submit(
+                caller,
+                timeout,
+                () ->
+                        selectTarget(actorType, Set.of(), caller.completion())
+                                .thenApply(
+                                        target -> {
+                                            var entry =
+                                                    resolveEntrySpot(
+                                                            target,
+                                                            ZLinkFrameworkErrorKind
+                                                                    .INTERNAL_FAILURE);
+                                            return new ZLinkActorRuntime.EntrySpotTarget(
+                                                    new SpotTransportAddress(
+                                                            target.meshName(),
+                                                            target.rid(),
+                                                            entry.spotId(),
+                                                            entry.spotGeneration(),
+                                                            target.lifecycleGeneration(),
+                                                            target.lifecycleGeneration(),
+                                                            target.leaseGeneration(),
+                                                            ZLinkSpotKind.ENTRY));
+                                        }),
+                ignored -> {});
     }
 
     private static ZLinkMeshNodeDescriptorKey descriptorKey(ZLinkMeshNodeDescriptor descriptor) {
@@ -1052,13 +1001,16 @@ public final class ZLinkActorCreationCoordinator
         return Set.copyOf(result);
     }
 
-    private CompletionStage<EntrySpot> resolveEntrySpot(ZLinkMeshNodeDescriptor target) {
-        return target.entrySpotId()
-                .<CompletionStage<EntrySpot>>map(
-                        spotId ->
-                                CompletableFuture.completedFuture(
-                                        new EntrySpot(spotId, target.lifecycleGeneration())))
-                .orElseGet(() -> failed("Target descriptor has no Entry Spot identity"));
+    private static EntrySpot resolveEntrySpot(
+            ZLinkMeshNodeDescriptor target, ZLinkFrameworkErrorKind missingIdentityKind) {
+        var spotId =
+                target.entrySpotId()
+                        .orElseThrow(
+                                () ->
+                                        frameworkFailure(
+                                                missingIdentityKind,
+                                                "Target descriptor has no Entry Spot identity"));
+        return new EntrySpot(spotId, target.lifecycleGeneration());
     }
 
     private record EntrySpot(String spotId, long spotGeneration) {}
@@ -1081,7 +1033,7 @@ public final class ZLinkActorCreationCoordinator
         byte[] encoded = ZLinkEncodedPayloadAccess.borrow(request.toEncodedPayload(serializer));
         return payloads.encodeApplicationPayload(
                 new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                        "zlink.actor-create", "application/zlink-framework-json-v1", encoded));
+                        "zlink.actor-create", LEGACY_JSON_CONTENT_TYPE, encoded));
     }
 
     private CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> response(byte[] envelope) {
@@ -1094,9 +1046,12 @@ public final class ZLinkActorCreationCoordinator
         try {
             wire.decodeCreationOperationTerminal(envelope, meshName, node.status().routingId());
             return response(envelope);
-        } catch (RuntimeException invalid) {
+        } catch (IllegalArgumentException invalid) {
             return CompletableFuture.failedFuture(
-                    stale("Actor creation terminal failed integrity validation"));
+                    new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                            "Actor creation terminal failed integrity validation",
+                            invalid));
         }
     }
 
@@ -1119,10 +1074,10 @@ public final class ZLinkActorCreationCoordinator
         return result;
     }
 
-    private static CompletionStage<Void> awaitConflict() {
+    static CompletionStage<Void> awaitConflict() {
         return CompletableFuture.supplyAsync(
                 () -> null,
-                CompletableFuture.delayedExecutor(
+                ZLinkExecutionSubmission.delayedExecutor(
                         CONFLICT_RETRY_DELAY_MILLIS, TimeUnit.MILLISECONDS));
     }
 
@@ -1134,10 +1089,8 @@ public final class ZLinkActorCreationCoordinator
         }
     }
 
-    private static void require(boolean value, String message) {
-        if (!value) {
-            throw stale(message);
-        }
+    private static ZLinkFrameworkException unavailable(String message) {
+        return frameworkFailure(ZLinkFrameworkErrorKind.UNAVAILABLE, message);
     }
 
     private static ZLinkFrameworkException stale(String message) {
@@ -1151,15 +1104,6 @@ public final class ZLinkActorCreationCoordinator
 
     private static <T> CompletionStage<T> failed(String message) {
         return CompletableFuture.failedFuture(stale(message));
-    }
-
-    private static <T> CompletionStage<T> failed(ZLinkFrameworkErrorKind kind, String message) {
-        return CompletableFuture.failedFuture(frameworkFailure(kind, message));
-    }
-
-    private static <T> CompletionStage<T> admissionUnavailable(String message) {
-        return CompletableFuture.failedFuture(
-                frameworkFailure(ZLinkFrameworkErrorKind.UNAVAILABLE, message));
     }
 
     private static Throwable unwrap(Throwable failure) {

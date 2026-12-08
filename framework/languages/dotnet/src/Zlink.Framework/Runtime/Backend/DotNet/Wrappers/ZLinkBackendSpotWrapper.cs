@@ -91,6 +91,30 @@ internal sealed class ZLinkBackendSpotWrapper
 
     internal ISpot NativeSpot => _spot;
 
+    internal void SetAuthorityOwnerGeneration(ulong authorityOwnerGeneration) =>
+        ((ZLinkManagedSpot)_spot).AuthorityOwnerGeneration = authorityOwnerGeneration;
+
+    internal void SetInstanceSpotFollowRoute(
+        Func<ZLinkServiceWireCodec.StatefulRecord, ZLinkSpotMessageFollow?> lookup
+    ) => ((ZLinkManagedSpot)_spot).SetInstanceSpotFollowRoute(lookup);
+
+    internal bool TryForwardInstanceSpot(
+        ZLinkBackendRouteReceived received,
+        RoutingId sourceRid,
+        ZLinkSpotMessageFollow route
+    ) =>
+        RequireManagedNode()
+            .TryForwardInstanceSpot(
+                sourceRid,
+                received.SourceNodeGeneration,
+                received.SpotId,
+                SpotId,
+                received.MessageFollowHopCount,
+                ZLinkMeshMetadataCodec.Encode(received.Metadata).Span,
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(received.Parts),
+                route
+            );
+
     // Entry Spot identity is assigned after the MeshNode creates its reserved
     // node-rid key. The managed ISpot owns the catalog rekey, so the backend
     // wrapper must forward this lifecycle operation instead of dropping it.

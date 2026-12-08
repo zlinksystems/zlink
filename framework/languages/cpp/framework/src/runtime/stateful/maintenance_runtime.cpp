@@ -6,13 +6,16 @@
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/locations/sha256.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <charconv>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <set>
@@ -22,6 +25,12 @@
 
 namespace zlink::framework::runtime::stateful
 {
+authority_key_t relocation_authority_key (const object_ref_t &object)
+{
+    return object.kind == object_kind_t::actor ? actor_authority_key (object.key)
+                                               : spot_authority_key (object.key);
+}
+
 namespace
 {
 
@@ -41,7 +50,6 @@ canonical_participants (const std::vector<frozen_object_state_t> &participants)
 }
 
 constexpr std::array<std::uint8_t, 4> session_journal_magic{'Z', 'L', 'S', 'J'};
-constexpr std::chrono::hours relocation_retention{24};
 constexpr std::size_t max_envelope_bytes = 256u * 1024u * 1024u;
 constexpr std::size_t max_application_state_bytes = 64u * 1024u * 1024u;
 constexpr std::uint32_t max_pending_records = 4096;
@@ -273,11 +281,10 @@ class maintenance_runtime_t::relocation_metric_operation_t
                     outcome = "completed";
                     break;
                 case relocation_authority_t::source_preserved:
+                case relocation_authority_t::closed_before_relocation:
                     outcome = "aborted";
                     break;
-                // Only the host-stop deadline return at maintenance_runtime.cpp:687 reaches
-                // this case; ordinary unsettled observations stay in settle_relocation.
-                // Host stop installs that deadline at host/app.cpp:3959,4261.
+                // A stop deadline ends settlement without a confirmed owner.
                 case relocation_authority_t::unsettled:
                     outcome = "shutdown";
                     break;
@@ -363,6 +370,7 @@ struct maintenance_runtime_t::relocation_terminal_state_t
      * of the route_convergence window (25 §"zlink.relocation"), which ends
      * at S4 (Message Follow route removable). */
     std::chrono::steady_clock::time_point cutover_terminal_at{};
+    std::chrono::steady_clock::time_point follow_deadline{};
     std::optional<relocation_metric_operation_t> metric;
 };
 
@@ -380,7 +388,8 @@ durable_session_journal_store_t::prepare (const durable_session_journal_record_t
 {
     const auto payload = encode_session_journal (record);
     const auto checksum = maintenance_runtime_t::crc32c (payload);
-    const auto stored = _store->put (payload, relocation_retention, operation_deadline);
+    const auto stored =
+      _store->put (payload, relocation_repository_t::default_retention, operation_deadline);
     if (stored.reference.empty () || stored.checksum_crc32c != checksum)
         throw std::runtime_error ("durable Session journal store write failed");
     return {stored.reference, checksum};
@@ -435,14 +444,6 @@ maintenance_runtime_t::maintenance_runtime_t (stateful_object_runtime_t &objects
         throw std::invalid_argument ("maintenance provider set is incomplete");
 }
 
-void maintenance_runtime_t::attach_relocation_wire (
-  raw_relocation_replay_coordinator_t &wire,
-  std::function<raw_stateful_dispatch_t *()> dispatch) noexcept
-{
-    _relocation_wire = &wire;
-    _relocation_dispatch = std::move (dispatch);
-}
-
 void maintenance_runtime_t::attach_committed_terminal (committed_terminal_t terminal) noexcept
 {
     _committed_terminal = std::move (terminal);
@@ -484,7 +485,6 @@ maintenance_runtime_t::build_boundary_records (
         || !context.send_cutover || !context.abort_target_before_cutover)
         return std::nullopt;
 
-    const auto ordered = canonical_participants (participants);
     std::vector<protocol::relocation_data_t> records;
     try {
         for (const auto &batch_participant : batch.participants) {
@@ -497,14 +497,8 @@ maintenance_runtime_t::build_boundary_records (
             const protocol::relocation_object_t object{
               to_wire_object_kind (frozen->owner.kind), frozen->stable_type, frozen->owner.key,
               frozen->owner.object_generation, frozen->owner.authority_owner_generation};
-            const auto participant_id =
-              static_cast<std::uint64_t> (std::find (ordered.begin (), ordered.end (), &*frozen)
-                                          - ordered.begin ())
-              + 1;
             for (const auto &turn : batch_participant.records) {
                 if (!turn.application_record)
-                    return std::nullopt;
-                if (!register_terminal_source (context, frozen->owner, participant_id, turn))
                     return std::nullopt;
                 auto record = protocol::encode_frozen_application_record (*turn.application_record);
                 records.push_back ({context.relocation, context.target_attempt_generation,
@@ -537,75 +531,57 @@ protocol::reply_relay_t maintenance_runtime_t::terminal_identity (
             protocol::framework_error_code::none};
 }
 
-bool maintenance_runtime_t::register_terminal_source (
-  const eligible_relocation_unit_t::canonical_wire_context_t &context,
-  const object_ref_t &owner,
-  std::uint64_t participant_id,
-  const turn_record_t &turn) const
+task_t<stateful_error_t> maintenance_runtime_t::abort_relocation_before_cutover (
+  std::shared_ptr<relocation_terminal_state_t> state,
+  bool before_ready,
+  std::span<const object_ref_t> before_capture)
 {
-    const auto dispatch = _relocation_dispatch ? _relocation_dispatch () : nullptr;
-    if (!_relocation_wire || !dispatch)
-        return true;
-    std::optional<protocol::frozen_record_t> decoded_record;
-    const protocol::frozen_record_t *record = nullptr;
-    if (turn.application_record) {
-        decoded_record.emplace (
-          protocol::summarize_frozen_application_record (*turn.application_record));
-        record = &*decoded_record;
-    } else if (turn.frozen_record) {
-        record = &*turn.frozen_record;
-    } else {
-        decoded_record.emplace (protocol::decode_frozen_record (turn.payload));
-        record = &*decoded_record;
+    auto resumed = stateful_error_t::none;
+    // §9.4 allows dispatch to reopen before clearing progress on an exact
+    // pre-ready cancellation. After Ready, Preserve still fences the target.
+    if (before_ready) {
+        resumed =
+          co_await _objects.abort_relocation_before_cutover (state->seal_attempt.seal.token);
+        if (state->context.abort_session_routes)
+            co_await state->context.abort_session_routes ();
     }
-    if (!record->application || !record->reply_route_id)
-        return true;
-    if (!_relocation_wire->owns_request_source (record->source))
-        return true;
-    auto terminal = terminal_identity (context.relocation, context.target_attempt_generation,
-                                       context.coordinator, participant_id, *record);
-    return _relocation_wire->register_terminal_source (
-      {terminal.relocation, std::move (terminal.coordinator), terminal.operation, record->source,
-       context.target_node_routing_id, context.target_node_generation,
-       terminal.target_attempt_generation, terminal.participant_id, terminal.sequence,
-       terminal.reply_route_id,
-       [dispatch, owner,
-        sequence = turn.sequence] (const protocol::reply_relay_t &relay,
-                                   const std::optional<protocol::application_payload_t> &reply) {
-           return dispatch->complete_relocated_source_async (owner, sequence, relay, reply)
-             .result ()
-             .value ();
-       }});
+    if (!co_await _authority->cancel_source_capture (source_fence (*state))) {
+        std::vector<object_ref_t> participants (before_capture.begin (), before_capture.end ());
+        for (const auto &sealed : state->seal_attempt.seal.participants)
+            participants.push_back (sealed.owner);
+        const auto settlement = co_await settle_relocation (state, std::move (participants), true);
+        if (settlement.outcome != relocation_authority_t::source_preserved) {
+            state->metric->complete (settlement.outcome);
+            co_return stateful_error_t::generation_stale;
+        }
+    }
+    if (!before_ready)
+        co_return co_await resume_preserved_source (state);
+    if (resumed == stateful_error_t::none)
+        state->metric->complete (relocation_authority_t::source_preserved);
+    co_return resumed;
 }
 
-task_t<stateful_error_t> maintenance_runtime_t::abort_relocation_before_cutover (
-  std::shared_ptr<relocation_terminal_state_t> state)
+task_t<stateful_error_t> maintenance_runtime_t::resume_preserved_source (
+  const std::shared_ptr<relocation_terminal_state_t> &state)
 {
     const auto aborted =
       co_await _objects.abort_relocation_before_cutover (state->seal_attempt.seal.token);
-    if (aborted == stateful_error_t::none) {
+    if (aborted == stateful_error_t::none)
         state->metric->complete (relocation_authority_t::source_preserved);
-        if (_relocation_wire)
-            co_await _relocation_wire->unregister_terminal_sources (state->context.relocation);
-    }
     co_return aborted;
 }
 
-task_t<relocation_reason_t> maintenance_runtime_t::prepare_target (
+task_t<relocation_prepare_result_t> maintenance_runtime_t::prepare_target (
   const eligible_relocation_unit_t::canonical_wire_context_t &context,
   const std::vector<frozen_object_state_t> &participants,
   const relocation_payload_manifest_t &manifest)
 {
     try {
-        const auto ordered = canonical_participants (participants);
-        for (std::size_t index = 0; index != ordered.size (); ++index)
-            for (const auto &turn : ordered[index]->pending_application)
-                if (!register_terminal_source (context, ordered[index]->owner, index + 1, turn))
-                    co_return relocation_reason_t::restore_failed;
         co_return co_await context.prepare_target (participants, manifest);
     }
     catch (...) {
-        co_return relocation_reason_t::restore_failed;
+        co_return relocation_prepare_result_t{relocation_reason_t::restore_failed};
     }
 }
 
@@ -740,22 +716,6 @@ bool maintenance_runtime_t::abort_target_before_cutover (
     }
 }
 
-namespace
-{
-/* CRC-32C over the concatenated canonical wire bytes of the pre-boundary
- * relay batch, in send order. The target accumulates the same value over
- * the relocationData records it stages and compares it at cutover. */
-std::uint32_t boundary_batch_checksum (const std::vector<protocol::relocation_data_t> &records)
-{
-    relocation_crc32c_accumulator_t accumulator;
-    for (const auto &record : records) {
-        const auto bytes = protocol::encode_relocation_control (record);
-        accumulator.update (bytes);
-    }
-    return accumulator.value ();
-}
-} // namespace
-
 std::shared_ptr<void> maintenance_runtime_t::begin_pending_relocation_unit () noexcept
 {
     auto tracking = _shutdown_tracking;
@@ -774,7 +734,7 @@ void maintenance_runtime_t::retain_message_follow (
     /* Confirmed target commit (28 §4.4, §10): the source releases its payload
      * and boundary copies and keeps only the Message Follow route. S4, the
      * route becoming removable (18 §2.4), is MessageFollowDuration after the
-     * cutover submit terminal; route_convergence and the SafeToShutdown
+     * confirmed commit; route_convergence and the SafeToShutdown
      * pending-unit token both end there. */
     state->payload.clear ();
     state->payload.shrink_to_fit ();
@@ -783,7 +743,7 @@ void maintenance_runtime_t::retain_message_follow (
     auto tracking = _shutdown_tracking;
     const auto cutover_terminal_at = state->cutover_terminal_at;
     auto token = std::move (state->pending_unit_token);
-    const auto deadline = cutover_terminal_at + _limits.message_follow_duration;
+    const auto deadline = state->follow_deadline;
     const auto now = std::chrono::steady_clock::now ();
     auto retention = std::make_shared<task_t<void>> (
       deadline > now
@@ -810,33 +770,44 @@ void maintenance_runtime_t::retain_message_follow (
       });
 }
 
+relocation_authority_fence_t
+maintenance_runtime_t::source_fence (const relocation_terminal_state_t &state)
+{
+    const auto &coordinator = state.context.coordinator;
+    return {state.source.kind,
+            state.source.key,
+            coordinator.expected_authority_store_version,
+            {coordinator.owner_id, static_cast<std::int64_t> (coordinator.lease_generation)},
+            state.target_owner,
+            state.context.relocation,
+            coordinator.node_routing_id,
+            coordinator.node_generation,
+            state.context.target_attempt_generation,
+            state.context.target_node_routing_id,
+            state.context.target_node_generation};
+}
+
 task_t<source_relocation_settlement_t>
 maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_state_t> state,
-                                          std::vector<object_ref_t> participants)
+                                          std::vector<object_ref_t> participants,
+                                          bool before_cutover)
 {
     /* Source authority settlement (28 §4.4, 01 §6.1/§10), the only place that
      * ends a unit after relay-ready: the cutover submit terminal is neither
      * success nor failure. Before the Restore deadline the source reads the
-     * primary authority row; from it on, it runs the Preserve fence. An
-     * indeterminate result repeats under the Store-failure policy. */
-    const auto &primary = relocation_primary (participants);
-    const auto &coordinator = state->context.coordinator;
-    const relocation_authority_fence_t fence{
-      primary.kind,
-      primary.key,
-      coordinator.expected_authority_store_version,
-      location_owner_token_t{coordinator.owner_id,
-                             static_cast<std::int64_t> (coordinator.lease_generation)},
-      state->target_owner,
-      state->context.relocation};
+     * primary authority row. Restore expiry or the start of host drain
+     * permits the Preserve fence until the stop deadline. */
+    const auto fence = source_fence (*state);
     for (;;) {
-        const auto preserve = std::chrono::steady_clock::now () >= state->context.restore_deadline;
+        const auto stop_at = _delay_owner ? _delay_owner->stop_deadline () : std::nullopt;
+        const auto now = std::chrono::steady_clock::now ();
+        if (stop_at && now >= *stop_at)
+            co_return source_relocation_settlement_t{};
+        const auto preserve =
+          before_cutover || stop_at.has_value () || now >= state->context.restore_deadline;
         const auto settled = _authority->settle_source_relocation (fence, participants, preserve);
         if (settled.outcome != relocation_authority_t::unsettled)
             co_return settled;
-        const auto stop_at = _delay_owner ? _delay_owner->stop_deadline () : std::nullopt;
-        if (stop_at && std::chrono::steady_clock::now () >= *stop_at)
-            co_return source_relocation_settlement_t{};
         // Relocation flow §4.4: only a different selected route can
         // require another complete boundary batch. Wait for its admission.
         const auto route = state->context.target_route ? state->context.target_route ()
@@ -853,10 +824,22 @@ maintenance_runtime_t::settle_relocation (std::shared_ptr<relocation_terminal_st
         catch (const framework_exception_t &error) {
             if (error.kind () != framework_error_kind_t::shutting_down)
                 throw;
-            // A cancelled management delay does not decide authority. Read it
-            // again before the existing host teardown deadline can end the unit.
+            // Host drain wakes the management wait. The authority decision
+            // remains with the Store until the stop deadline.
         }
     }
+}
+
+std::optional<std::uint64_t> maintenance_runtime_t::committed_message_follow_target (
+  const decltype (source_relocation_settlement_t::follow_generations) &routes,
+  const object_ref_t &source,
+  std::chrono::steady_clock::time_point deadline)
+{
+    // Heterogeneous lookup avoids allocating a key on each message.
+    const auto target = routes.find (std::pair{source.kind, std::string_view{source.key}});
+    if (target == routes.end () || std::chrono::steady_clock::now () >= deadline)
+        return std::nullopt;
+    return target->second;
 }
 
 task_t<std::pair<relocation_terminal_t, relocation_reason_t>>
@@ -866,36 +849,57 @@ maintenance_runtime_t::apply_relocation_settlement (
   const source_relocation_settlement_t &settled)
 {
     const auto token = state->seal_attempt.seal.token;
-    const auto deliver = [forward = state->context.send_application,
-                          follows = std::make_shared<const decltype (settled.follow_generations)> (
-                            settled.follow_generations)] (const object_ref_t &owner,
-                                                          const turn_record_t &record) {
-        if (!forward)
-            return;
-        // Heterogeneous lookup avoids allocating a key on each message.
-        const auto found = follows->find (std::pair{owner.kind, std::string_view{owner.key}});
-        forward (owner, record,
-                 found == follows->end () ? std::nullopt
-                                          : std::optional<std::uint64_t>{found->second});
-    };
+    if (settled.outcome == relocation_authority_t::target_committed)
+        state->follow_deadline =
+          std::chrono::steady_clock::now () + _limits.message_follow_duration;
+    const auto deliver =
+      [forward = state->context.send_application, deadline = state->follow_deadline,
+       follows = std::make_shared<const decltype (settled.follow_generations)> (
+         settled.follow_generations)] (const object_ref_t &owner, const turn_record_t &record) {
+          if (!forward)
+              return;
+          forward (owner, record, committed_message_follow_target (*follows, owner, deadline));
+      };
     switch (settled.outcome) {
         case relocation_authority_t::target_committed: {
             state->metric->complete (settled.outcome);
-            relocation_ingress_batch_t committed;
-            (void) co_await _objects.finalize_relocation_cutover (token, deliver, &committed);
-            if (_committed_terminal)
-                for (const auto &participant : committed.participants)
-                    _committed_terminal (participant.owner, participant.records);
+            const auto finalized = co_await _objects.finalize_relocation_cutover (token, deliver);
+            if (finalized == stateful_error_t::none && _committed_terminal) {
+                auto &captured_participants = state->seal_attempt.seal.participants;
+                auto &boundary_participants = state->batch.participants;
+                assert (captured_participants.size () == boundary_participants.size ());
+                for (std::size_t index = 0; index != captured_participants.size (); ++index) {
+                    auto &captured = captured_participants[index];
+                    auto &boundary = boundary_participants[index];
+                    assert (captured.owner == boundary.owner);
+                    auto committed = std::move (captured.pending_application);
+                    committed.insert (committed.end (),
+                                      std::make_move_iterator (boundary.records.begin ()),
+                                      std::make_move_iterator (boundary.records.end ()));
+                    _committed_terminal (captured.owner, committed);
+                }
+            }
             co_return std::pair{relocation_terminal_t::completed, relocation_reason_t::none};
         }
         case relocation_authority_t::source_preserved:
             /* The captured queue and timers, then the retained boundary and
              * post-boundary records, return to the source queue in original
              * acceptance order and dispatch reopens. */
-            (void) co_await abort_relocation_before_cutover (state);
+            (void) co_await resume_preserved_source (state);
             co_return std::pair{relocation_terminal_t::blocked,
                                 relocation_reason_t::restore_failed};
-        default:
+        case relocation_authority_t::closed_before_relocation:
+            state->metric->complete (settled.outcome);
+            (void) co_await resume_preserved_source (state);
+            co_return std::pair{relocation_terminal_t::closed_before_relocation,
+                                relocation_reason_t::none};
+        case relocation_authority_t::unsettled:
+            state->metric->complete (settled.outcome);
+            // Keep the source sealed. The next owner lookup decides authority.
+            co_return std::pair{relocation_terminal_t::blocked,
+                                relocation_reason_t::authority_unsettled_at_stop};
+        case relocation_authority_t::source_lease_expired:
+        case relocation_authority_t::data_lost:
             state->metric->complete (settled.outcome);
             /* Expired-owner terminal: dispatch and Store changes stop for
              * good; each pending request gets Unavailable once. */
@@ -912,7 +916,8 @@ maintenance_runtime_t::apply_relocation_settlement (
             co_return settled.outcome == relocation_authority_t::data_lost
               ? std::pair{relocation_terminal_t::data_lost, relocation_reason_t::authority_conflict}
               : std::pair{relocation_terminal_t::recovery_required,
-                          relocation_reason_t::owner_lease_expired};
+                          settled.authority_missing ? relocation_reason_t::authority_missing
+                                                    : relocation_reason_t::owner_lease_expired};
     }
 }
 
@@ -985,11 +990,8 @@ maintenance_runtime_t::relocate_prepare_ready (std::shared_ptr<relocation_termin
             state->budget_reserved = 0;
         }
     };
-    if (!co_await relocate_seal (state)) {
-        release_reservation ();
-        co_return relocation_preparation_t{std::move (*state->result)};
-    }
-    if (!co_await relocate_encode (state)) {
+    const std::vector<object_ref_t> participants{state->source};
+    if (!co_await relocate_capture (state, participants)) {
         release_reservation ();
         co_return relocation_preparation_t{std::move (*state->result)};
     }
@@ -1015,7 +1017,7 @@ maintenance_runtime_t::relocate_prepare_ready (std::shared_ptr<relocation_termin
         /* The target replied ready without every chunk — treat it as an
          * exact target failure before cutover. */
         if (abort_target_before_cutover (state->context))
-            (void) co_await abort_relocation_before_cutover (state);
+            (void) co_await abort_relocation_before_cutover (state, false);
         state->result.emplace (finish (
           {relocation_terminal_t::blocked, relocation_reason_t::restore_failed, std::nullopt}));
         co_return relocation_preparation_t{std::move (*state->result)};
@@ -1046,19 +1048,39 @@ task_t<bool> maintenance_runtime_t::capture_relocation_session_bindings (
 }
 
 task_t<bool>
-maintenance_runtime_t::relocate_seal (std::shared_ptr<relocation_terminal_state_t> state)
+maintenance_runtime_t::relocate_capture (std::shared_ptr<relocation_terminal_state_t> state,
+                                         const std::vector<object_ref_t> &participants)
 {
-    std::vector<object_ref_t> participants{state->source};
-    std::function<task_t<bool> ()> before_capture = [this, state] {
+    const auto seal_sessions = [this, state] {
         return capture_relocation_session_bindings (state->context);
     };
-    auto seal_task =
-      _objects.try_seal_relocation_aggregate (participants, state->cancellation, before_capture);
-    auto seal_attempt = co_await seal_task;
-    state->seal_attempt = std::move (seal_attempt);
-    if (state->seal_attempt.error != stateful_error_t::none
-        || state->seal_attempt.seal.participants.size () != 1) {
-        state->metric->complete (std::nullopt);
+    std::optional<std::string> preparing_version;
+    const auto begin_capture = [] (maintenance_runtime_t &runtime,
+                                   relocation_terminal_state_t &source_state,
+                                   const std::vector<object_ref_t> &sealed,
+                                   std::optional<std::string> &version) -> task_t<bool> {
+        source_state.sealed_at = std::chrono::steady_clock::now ();
+        source_state.pending_unit_token = runtime.begin_pending_relocation_unit ();
+        version = co_await runtime._authority->begin_source_capture (
+          sealed, source_fence (source_state), source_state.context.application_version);
+        co_return version.has_value ();
+    };
+    state->seal_attempt = co_await _objects.try_seal_relocation_aggregate (
+      participants, state->cancellation, seal_sessions, [&, this] (const auto &sealed) {
+          return begin_capture (*this, *state, sealed, preparing_version);
+      });
+    if (state->seal_attempt.error != stateful_error_t::none) {
+        const bool preparing_attempted = state->seal_attempt.seal.token != 0;
+        if (preparing_attempted)
+            (void) co_await abort_relocation_before_cutover (state, true, participants);
+        else
+            state->metric->complete (std::nullopt);
+        if (preparing_attempted && !preparing_version) {
+            state->result.emplace (
+              finish ({relocation_terminal_t::store_failed, relocation_reason_t::store_write_failed,
+                       std::nullopt}));
+            co_return false;
+        }
         state->result.emplace (finish ({relocation_terminal_t::blocked,
                                         state->seal_attempt.error == stateful_error_t::backpressured
                                           ? relocation_reason_t::turn_active
@@ -1066,13 +1088,12 @@ maintenance_runtime_t::relocate_seal (std::shared_ptr<relocation_terminal_state_
                                         std::nullopt}));
         co_return false;
     }
-    state->sealed_at = std::chrono::steady_clock::now ();
-    state->pending_unit_token = begin_pending_relocation_unit ();
-    co_return true;
+    co_return co_await relocate_encode (state, *preparing_version);
 }
 
 task_t<bool>
-maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_state_t> state)
+maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_state_t> state,
+                                        const std::string &preparing_version)
 {
     /* The captured payload stays only in source memory: it is chunked onto
      * the wire and retained until authority settles. Nothing is
@@ -1102,10 +1123,14 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
         failed.emplace (relocation_terminal_t::blocked,
                         relocation_reason_t::payload_bound_exceeded);
     if (!failed) {
-        state->metric->record_bytes (state->payload.size ());
-        co_return true;
+        if (co_await _authority->capture_source (state->source, preparing_version)) {
+            state->metric->record_bytes (state->payload.size ());
+            co_return true;
+        }
+        failed.emplace (relocation_terminal_t::store_failed,
+                        relocation_reason_t::store_write_failed);
     }
-    (void) co_await abort_relocation_before_cutover (state);
+    (void) co_await abort_relocation_before_cutover (state, true);
     state->result.emplace (finish ({failed->first, failed->second, std::nullopt}));
     co_return false;
 }
@@ -1125,10 +1150,13 @@ maintenance_runtime_t::relocate_prepare_target (std::shared_ptr<relocation_termi
     if (!prepared)
         co_return detail::propagate_failure<bool> (prepared,
                                                    "relocation target preparation failed");
-    if (prepared.value () != relocation_reason_t::none) {
-        (void) co_await abort_relocation_before_cutover (state);
-        state->result.emplace (
-          finish ({relocation_terminal_t::blocked, prepared.value (), std::nullopt}));
+    if (prepared.value ().reason != relocation_reason_t::none) {
+        (void) co_await abort_relocation_before_cutover (
+          state, prepared.value ().failure_code.has_value ());
+        auto result =
+          finish ({relocation_terminal_t::blocked, prepared.value ().reason, std::nullopt});
+        result.target_failure_code = prepared.value ().failure_code;
+        state->result.emplace (std::move (result));
         co_return false;
     }
     co_return true;
@@ -1150,7 +1178,7 @@ task_t<bool> maintenance_runtime_t::relocate_boundary_and_send (
     state->batch = boundary.second;
     if (boundary_error != stateful_error_t::none) {
         (void) abort_target_before_cutover (state->context);
-        (void) co_await abort_relocation_before_cutover (state);
+        (void) co_await abort_relocation_before_cutover (state, false);
         state->result.emplace (finish (
           {relocation_terminal_t::blocked, relocation_reason_t::restore_failed, std::nullopt}));
         co_return false;
@@ -1167,7 +1195,7 @@ task_t<bool> maintenance_runtime_t::relocate_boundary_and_send (
           co_await send_boundary_records (state->context, *state->records, state->batch);
     if (!records_sent) {
         if (abort_target_before_cutover (state->context))
-            (void) co_await abort_relocation_before_cutover (state);
+            (void) co_await abort_relocation_before_cutover (state, false);
         state->result.emplace (finish (
           {relocation_terminal_t::recovery_required, state->failure, std::nullopt,
            state->records.value_or (std::vector<protocol::relocation_data_t>{}), state->handoff}));
@@ -1187,7 +1215,7 @@ maintenance_runtime_t::relocate_cutover (std::shared_ptr<relocation_terminal_sta
       state->context.relocation, state->context.target_attempt_generation,
       state->context.coordinator, protocol::relocation_role_t::source, object};
     cutover.boundary_record_count = state->records->size ();
-    cutover.boundary_checksum_crc32c = boundary_batch_checksum (*state->records);
+    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (*state->records);
     const auto cutover_result = co_await await_result (submit_cutover (state->context, cutover));
     const auto terminal_now = std::chrono::steady_clock::now ();
     state->cutover_terminal_at = terminal_now;
@@ -1283,13 +1311,7 @@ maintenance_runtime_t::recover_aggregate (const std::vector<object_ref_t> &sourc
 
     const auto &root = authority.front ();
     for (const auto &current : authority) {
-        if (current.relocation_reference != root.relocation_reference
-            || current.checksum_crc32c != root.checksum_crc32c
-            || current.inventory_digest != root.inventory_digest
-            || current.target.node_id != root.target.node_id
-            || current.target.mesh_name != root.target.mesh_name
-            || current.target_owner.owner_id != root.target_owner.owner_id
-            || current.target_owner.lease_generation != root.target_owner.lease_generation) {
+        if (!authority_relocation_payload_codec_t::same_settlement_identity (current, root)) {
             return {relocation_terminal_t::data_lost, relocation_reason_t::inventory_mismatch,
                     authority};
         }
@@ -1317,7 +1339,6 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
         co_return aggregate_relocation_result_t{
           relocation_terminal_t::blocked, relocation_reason_t::restore_failed, {}};
     }
-    auto persisted_context = *canonical_wire;
     auto permit = std::make_shared<permit_t> (try_acquire ());
     if (!*permit) {
         co_return aggregate_relocation_result_t{
@@ -1325,18 +1346,12 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
     }
     auto state = std::make_shared<relocation_terminal_state_t> ();
     state->source = relocation_primary (sources);
-    state->metric.emplace (persisted_context, state->source.kind, state->source.key);
-    const auto seal_attempt = co_await _objects.try_seal_relocation_aggregate (
-      sources, cancellation, [this, &persisted_context] {
-          return capture_relocation_session_bindings (persisted_context);
-      });
-    const auto seal_error = seal_attempt.error;
-    const auto &seal = seal_attempt.seal;
-    if (seal_error != stateful_error_t::none) {
-        co_return aggregate_relocation_result_t{
-          relocation_terminal_t::blocked, relocation_reason_t::restore_failed, {}};
-    }
-    state->context = persisted_context;
+    state->target_node_id = target_node_id;
+    state->target_owner = target_owner;
+    state->encoded_upper_bound = encoded_upper_bound;
+    state->context = *canonical_wire;
+    state->cancellation = cancellation;
+    state->metric.emplace (state->context, state->source.kind, state->source.key);
     state->advertised_receive_chunk_limit_bytes = advertised_receive_chunk_limit_bytes;
     state->effective_chunk_limit =
       std::min<std::uint64_t> (_limits.payload_chunk_limit_bytes ? _limits.payload_chunk_limit_bytes
@@ -1344,54 +1359,34 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
                                protocol::relocationChunkBytes);
     state->effective_chunk_limit = apply_advertised_receive_chunk_limit (
       state->effective_chunk_limit, state->advertised_receive_chunk_limit_bytes);
-    state->seal_attempt = seal_attempt;
-    state->sealed_at = std::chrono::steady_clock::now ();
-    state->pending_unit_token = begin_pending_relocation_unit ();
-    try {
-        if (persisted_context.augment_frozen
-            && !persisted_context.augment_frozen (state->seal_attempt.seal.participants)) {
-            (void) co_await abort_relocation_before_cutover (state);
-            co_return aggregate_relocation_result_t{
-              relocation_terminal_t::blocked, relocation_reason_t::restore_failed, {}};
-        }
-        state->payload = encode_envelope (
-          state->seal_attempt.seal.participants, persisted_context.relocation,
-          persisted_context.application_version, persisted_context.session_bindings);
-        state->manifest = plan_relocation_payload (state->payload, state->effective_chunk_limit);
-        state->metric->record_bytes (state->payload.size ());
-    }
-    catch (...) {
-    }
-    if (state->payload.empty () || state->payload.size () > encoded_upper_bound
-        || state->manifest.chunk_count > protocol::relocationChunkCount) {
-        (void) co_await abort_relocation_before_cutover (state);
-        co_return aggregate_relocation_result_t{
-          relocation_terminal_t::blocked, relocation_reason_t::payload_bound_exceeded, {}};
-    }
+    if (!co_await relocate_capture (state, sources))
+        co_return aggregate_relocation_result_t{state->result->terminal, state->result->reason, {}};
+    const auto &seal = state->seal_attempt.seal;
     state->budget_reserved = std::min (state->effective_chunk_limit, effective_in_flight_budget ());
     co_await acquire_transfer_budget (state->budget_reserved);
-    auto prepared = std::make_shared<task_t<relocation_reason_t>> (
-      prepare_target (persisted_context, state->seal_attempt.seal.participants, state->manifest));
+    auto prepared = std::make_shared<task_t<relocation_prepare_result_t>> (
+      prepare_target (state->context, state->seal_attempt.seal.participants, state->manifest));
     const auto chunks_sent = co_await relocate_send_state_chunks (state, [prepared] {
         if (!prepared->await_ready ())
             return false;
         const auto &result = detail::task_result_access_t::read (*prepared);
-        return !result || result.value () != relocation_reason_t::none;
+        return !result || result.value ().reason != relocation_reason_t::none;
     });
     release_transfer_budget (state->budget_reserved);
     state->budget_reserved = 0;
-    auto target_prepare_reason = relocation_reason_t::restore_failed;
+    auto target_prepare = relocation_prepare_result_t{relocation_reason_t::restore_failed};
     try {
-        target_prepare_reason = co_await *prepared;
+        target_prepare = co_await *prepared;
     }
     catch (...) {
-        target_prepare_reason = relocation_reason_t::restore_failed;
+        target_prepare.reason = relocation_reason_t::restore_failed;
     }
-    if (target_prepare_reason != relocation_reason_t::none || !chunks_sent) {
-        (void) co_await abort_relocation_before_cutover (state);
+    if (target_prepare.reason != relocation_reason_t::none || !chunks_sent) {
+        (void) co_await abort_relocation_before_cutover (state,
+                                                         target_prepare.failure_code.has_value ());
         co_return aggregate_relocation_result_t{relocation_terminal_t::blocked,
-                                                target_prepare_reason != relocation_reason_t::none
-                                                  ? target_prepare_reason
+                                                target_prepare.reason != relocation_reason_t::none
+                                                  ? target_prepare.reason
                                                   : relocation_reason_t::restore_failed,
                                                 {}};
     }
@@ -1399,8 +1394,8 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
                                     state->manifest};
     const auto [boundary_error, batch] = _objects.begin_relocation_boundary (
       seal.token,
-      [forward = canonical_wire->send_application] (const object_ref_t &owner,
-                                                    const turn_record_t &record) {
+      [forward = state->context.send_application] (const object_ref_t &owner,
+                                                   const turn_record_t &record) {
           if (forward)
               forward (owner, record, owner.authority_owner_generation);
       },
@@ -1409,18 +1404,18 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
     auto failure = relocation_reason_t::restore_failed;
     const auto records =
       boundary_error == stateful_error_t::none
-        ? build_boundary_records (seal.participants, *canonical_wire, batch, failure)
+        ? build_boundary_records (seal.participants, state->context, batch, failure)
         : std::nullopt;
-    if (canonical_wire->target_route) {
-        const auto route = canonical_wire->target_route ();
+    if (state->context.target_route) {
+        const auto route = state->context.target_route ();
         state->submitted_route_generation = route.second ? route.first : 0;
     }
     bool records_sent = false;
     if (records)
-        records_sent = co_await send_boundary_records (*canonical_wire, *records, batch);
+        records_sent = co_await send_boundary_records (state->context, *records, batch);
     if (!records_sent) {
-        if (abort_target_before_cutover (*canonical_wire))
-            (void) co_await abort_relocation_before_cutover (state);
+        if (abort_target_before_cutover (state->context))
+            (void) co_await abort_relocation_before_cutover (state, false);
         co_return aggregate_relocation_result_t{
           relocation_terminal_t::recovery_required,
           failure,
@@ -1451,15 +1446,15 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
     const auto &root =
       principal != seal.participants.end () ? *principal : seal.participants.front ();
     auto cutover = protocol::relocation_cutover_t{
-      canonical_wire->relocation,
-      canonical_wire->target_attempt_generation,
-      canonical_wire->coordinator,
+      state->context.relocation,
+      state->context.target_attempt_generation,
+      state->context.coordinator,
       protocol::relocation_role_t::source,
       {to_wire_object_kind (root.owner.kind), root.stable_type, root.owner.key,
        root.owner.object_generation, root.owner.authority_owner_generation}};
     cutover.boundary_record_count = records->size ();
-    cutover.boundary_checksum_crc32c = boundary_batch_checksum (*records);
-    const auto cutover_result = co_await await_result (submit_cutover (*canonical_wire, cutover));
+    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (*records);
+    const auto cutover_result = co_await await_result (submit_cutover (state->context, cutover));
     state->cutover_terminal_at = std::chrono::steady_clock::now ();
     if (_metrics)
         _metrics->interruption (
@@ -2026,8 +2021,6 @@ void public_host_runtime_t::attach_relocation_terminals (
 {
     if (_delay_owner)
         maintenance.bind_delay_owner (*_delay_owner);
-    maintenance.attach_relocation_wire (*_relocation_wire,
-                                        [this] { return _stateful_dispatch.get (); });
     maintenance.attach_committed_terminal (
       [this] (const stateful::object_ref_t &owner,
               const std::vector<stateful::turn_record_t> &committed) {

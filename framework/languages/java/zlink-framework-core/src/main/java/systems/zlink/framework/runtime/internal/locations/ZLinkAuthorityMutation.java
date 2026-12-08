@@ -4,6 +4,7 @@ public sealed interface ZLinkAuthorityMutation
         permits ZLinkAuthorityPut,
                 ZLinkAuthorityRestore,
                 ZLinkAuthorityDelete,
+                ZLinkAuthorityNewOwner,
                 ZLinkAuthorityReincarnate {
     static ZLinkAuthorityMutation reincarnate(byte[] payload) {
         return new ZLinkAuthorityReincarnate(payload);

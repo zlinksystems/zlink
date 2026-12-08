@@ -8,7 +8,7 @@ namespace Zlink.Framework.UnitTests;
 
 //  service-wire-v1.schema.json actor-join-reply-tail (reply(20),
 //  originalOperationKind actorJoin): golden vectors shared across the four
-//  language runtimes at framework/runtime/protocol/golden/actor-join-reply-v1.json.
+//  language runtimes at framework/runtime/wire/golden/actor-join-reply-v1.json.
 public sealed class ServiceWireActorJoinReplyCodecTests
 {
     [Fact]
@@ -486,11 +486,7 @@ public sealed class ServiceWireActorJoinReplyCodecTests
 
     private static string RequestGoldenPath()
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
-        return Path.GetFullPath(
-            "../../runtime/protocol/golden/actor-join-request-v1.json",
-            frameworkRoot
-        );
+        return Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-request-v1.json");
     }
 
     private static ServiceWirePilotCodec.ActorJoin28 ReadGeneratedRequest(JsonElement input)
@@ -525,11 +521,7 @@ public sealed class ServiceWireActorJoinReplyCodecTests
 
     private static byte[] ReadGolden(string section, string name)
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
-        var fixturePath = Path.GetFullPath(
-            "../../runtime/protocol/golden/actor-join-reply-v1.json",
-            frameworkRoot
-        );
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/actor-join-reply-v1.json");
         using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
         var fixture = document
             .RootElement.GetProperty(section)

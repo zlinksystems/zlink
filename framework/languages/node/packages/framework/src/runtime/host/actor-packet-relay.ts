@@ -4,7 +4,9 @@ import { mapZLinkRequestReply } from '../messaging/request-result';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
-  internalFrameworkErrorKind
+  internalFrameworkErrorKind,
+  internalFrameworkErrorKindFromWireFailureCode,
+  internalFrameworkWireReply
 } from '../framework-errors-internal';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
 import type {
@@ -433,7 +435,10 @@ export class ZLinkActorPacketRelay {
         error: error instanceof Error ? error.message : String(error),
         errorKind:
           error instanceof ZLinkFrameworkException
-            ? internalFrameworkErrorKind(error)
+            ? (internalFrameworkErrorKind(error) ??
+              internalFrameworkErrorKindFromWireFailureCode(
+                internalFrameworkWireReply(error).failureCode
+              ))
             : ZLinkFrameworkInternalErrorKind.RequestFailed
       };
     } finally {
@@ -896,9 +901,10 @@ export class ZLinkActorPacketRelay {
     ) {
       return false;
     }
-    const responseTarget = await this.options
-      .streamBindingRuntime()
-      .captureBoundSessionResponseTarget(actor);
+    const responseTarget =
+      frameHeader.kind === ZLinkStreamMessageKind.Send
+        ? undefined
+        : await this.options.streamBindingRuntime().captureBoundSessionResponseTarget(actor);
     const encodedHeader = encodeStreamHeader(frameHeader);
     //  encodeStreamHeader returns a fresh, unaliased array; view it without re-copying.
     const header = RuntimeMessage.fromOwned(
@@ -908,28 +914,43 @@ export class ZLinkActorPacketRelay {
     const returnResponse =
       frameHeader.kind === ZLinkStreamMessageKind.Request && frameHeader.requestSeq !== undefined;
     try {
+      const runtime = this.requireSpotNodeRuntime();
+      if (frameHeader.kind === ZLinkStreamMessageKind.Send) {
+        this.options.admission
+          ?.claim(actor.ref.meshName, 'Local session Actor SEND', ReceiveKind.ActorSend)
+          .close();
+        // Returned without await: submitLocalActorSend owns header/body from here and
+        // closes them once in its own finally, so the catch below must not see its errors.
+        return this.submitLocalActorSend(runtime, actor, header, body);
+      }
+      let responseSubmission: Promise<boolean> | undefined;
+      const dispatch = runtime.dispatchEntryActorPacket(
+        'local',
+        actor.actorId,
+        [header, body],
+        returnResponse,
+        undefined,
+        actor.ref,
+        returnResponse
+          ? (response) => {
+              // Register egress before dispatch exposes its terminal. Observe transport outside the turn.
+              responseSubmission = this.sendCapturedOrCurrentBoundSessionResponse(
+                responseTarget,
+                actor.actorId,
+                frameHeader.name,
+                frameHeader.requestSeq!,
+                response,
+                streamMetadataMap(frameHeader.metadata)
+              );
+              void responseSubmission.catch(() => undefined);
+            }
+          : undefined
+      );
+
       this.options.detachedTaskRunner.runDetached('local actor packet relay', async () => {
         try {
-          const response = await this.requireSpotNodeRuntime().dispatchEntryActorPacket(
-            'local',
-            actor.actorId,
-            [header, body],
-            returnResponse,
-            undefined,
-            actor.ref
-          );
-          if (!returnResponse) {
-            return;
-          }
-          const sent = await this.sendCapturedOrCurrentBoundSessionResponse(
-            responseTarget,
-            actor.actorId,
-            frameHeader.name,
-            frameHeader.requestSeq,
-            response,
-            streamMetadataMap(frameHeader.metadata)
-          );
-          if (!sent) {
+          await dispatch;
+          if (responseSubmission !== undefined && !(await responseSubmission)) {
             throw new Error(
               `Actor '${actor.actorId}' local bound session response route is not ready.`
             );
@@ -960,6 +981,47 @@ export class ZLinkActorPacketRelay {
       body.close();
       throw error;
     }
+  }
+
+  private async submitLocalActorSend(
+    runtime: ZLinkSpotNodeRuntimeManager,
+    actor: ZLinkSessionActor,
+    header: Message,
+    body: Message
+  ): Promise<boolean> {
+    let onAdmitted!: () => void;
+    let rejectAdmission!: (error: unknown) => void;
+    const admission = new Promise<void>((resolve, reject) => {
+      onAdmitted = resolve;
+      rejectAdmission = reject;
+    });
+    const dispatch = (async () => {
+      try {
+        await runtime.dispatchEntryActorPacket(
+          'local',
+          actor.actorId,
+          [header, body],
+          false,
+          undefined,
+          actor.ref,
+          undefined,
+          undefined,
+          undefined,
+          onAdmitted
+        );
+      } finally {
+        header.close();
+        body.close();
+      }
+    })();
+    // Entry preparation and enqueue rejection settle the same submission.
+    // Once admitted, only the detached terminal observes execution failures.
+    // A dispatch that ends without passing a FIFO admission point also settles it,
+    // so the caller never waits on a signal that will not come.
+    void dispatch.then(() => onAdmitted(), rejectAdmission);
+    await admission;
+    this.options.detachedTaskRunner.runDetached('local actor packet relay', () => dispatch);
+    return true;
   }
 
   private async sendCapturedOrCurrentBoundSessionResponse(

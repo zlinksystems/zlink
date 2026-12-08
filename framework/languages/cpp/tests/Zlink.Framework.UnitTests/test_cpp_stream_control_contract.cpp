@@ -1,7 +1,14 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
 #include <future>
-#include <thread>
+#if defined(__linux__)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <zlink/framework.hpp>
 #include "runtime/streams/stream_host_service.hpp"
 #include "runtime/streams/stream_runtime.hpp"
@@ -16,6 +23,53 @@
 
 namespace fw = zlink::framework;
 namespace wire = control_contract;
+using namespace std::chrono_literals;
+
+#if defined(__linux__)
+class fifo_sink_t
+{
+  public:
+    fifo_sink_t ()
+    {
+        char directory[] = "f5994-stream-XXXXXX";
+        if (!::mkdtemp (directory))
+            throw std::runtime_error ("could not create log test directory");
+        _path = std::filesystem::path (directory) / "diagnostic.fifo";
+        if (::mkfifo (_path.c_str (), 0600) != 0) {
+            std::filesystem::remove (_path.parent_path ());
+            throw std::runtime_error ("could not create log test FIFO");
+        }
+    }
+
+    ~fifo_sink_t ()
+    {
+        if (_reader >= 0)
+            ::close (_reader);
+        std::error_code ignored;
+        std::filesystem::remove_all (_path.parent_path (), ignored);
+    }
+
+    std::string path () const { return _path.string (); }
+
+    bool open_reader ()
+    {
+        // The write end keeps this nonblocking reader open across file sink writes.
+        _reader = ::open (_path.c_str (), O_RDWR | O_NONBLOCK);
+        return _reader >= 0;
+    }
+
+    std::string read_line () const
+    {
+        char bytes[4096];
+        const auto count = ::read (_reader, bytes, sizeof (bytes));
+        return count > 0 ? std::string (bytes, static_cast<std::size_t> (count)) : std::string{};
+    }
+
+  private:
+    std::filesystem::path _path;
+    int _reader = -1;
+};
+#endif
 
 class session_t final : public fw::packet_stream_session_t
 {
@@ -47,7 +101,17 @@ class session_t final : public fw::packet_stream_session_t
     }
 };
 
-int server_cases (bool debug, bool core, std::string_view closing_control = {})
+enum class slow_sink_t
+{
+    none,
+    callback,
+    file
+};
+
+int server_cases (bool debug,
+                  bool core,
+                  std::string_view closing_control = {},
+                  slow_sink_t slow_sink = slow_sink_t::none)
 {
     int failures = 0;
     auto check = [&] (bool ok, const char *label) {
@@ -56,8 +120,23 @@ int server_cases (bool debug, bool core, std::string_view closing_control = {})
     };
     auto observed = std::make_shared<fw::test::telemetry_observations_t<fw::log_record_t>> ();
     fw::logging_builder_t logs;
+#if defined(__linux__)
+    std::optional<fifo_sink_t> file;
+    if (slow_sink == slow_sink_t::file) {
+        file.emplace ();
+        logs.use_rotating_file (file->path (), {.max_file_size = 0});
+    }
+#endif
+    std::promise<void> release_callback;
+    std::shared_future<void> callback_gate;
+    if (slow_sink == slow_sink_t::callback)
+        callback_gate = release_callback.get_future ().share ();
     logs.disable_record_capture ().use_callback_sink (
-      [observed] (const auto &record) { observed->record (record); });
+      [observed, callback_gate] (const auto &record) {
+          if (callback_gate.valid ())
+              callback_gate.wait ();
+          observed->record (record);
+      });
     if (debug)
         logs.set_min_level (fw::log_level_t::debug);
     auto builder = fw::test::runtime_failure_builder ();
@@ -117,6 +196,44 @@ int server_cases (bool debug, bool core, std::string_view closing_control = {})
     wire::asio::io_context io;
     const wire::tcp::endpoint address (wire::asio::ip::address_v4::loopback (),
                                        fw::tests::endpoint_port (endpoint));
+    if (slow_sink != slow_sink_t::none) {
+        // Destroying this promise also releases the callback before host teardown.
+        auto release = std::move (release_callback);
+        wire::tcp::socket peer (io);
+        peer.connect (address);
+        const auto ping = wire::frame ("$zlink.heartbeat.ping", {255, 1, 2});
+        wire::asio::write (peer, wire::asio::buffer (ping));
+        const auto pong = wire::read_server_frame (peer);
+        if (pong.first)
+            std::cout << "pong read error=" << pong.first.message () << '\n';
+        check (!pong.first && pong.second == wire::frame ("$zlink.heartbeat.pong"),
+               "diagnostic ping receives an empty pong before the sink is released");
+        check (observed->snapshot ().empty (), "sink delivery is still pending before release");
+        // Release the sink after the read attempt so a missing pong also allows teardown.
+        release.set_value ();
+#if defined(__linux__)
+        if (file)
+            check (file->open_reader (), "test opens the FIFO reader after the pong read");
+#endif
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        {
+            std::unique_lock lock (observed->mutex);
+            check (observed->changed.wait_until (lock, deadline,
+                                                 [&] { return !observed->events.empty (); }),
+                   "sink delivers the diagnostic after release");
+        }
+        fw::test::acknowledge_delivery (deadline);
+        const auto records = observed->snapshot ();
+        check (records.size () == 1 && records.front ().message == "Ignored STREAM control",
+               "sink delivers exactly one Ignored STREAM control diagnostic");
+#if defined(__linux__)
+        if (file)
+            check (file->read_line ().find ("Ignored STREAM control") != std::string::npos,
+                   "file sink writes the STREAM diagnostic");
+#endif
+        host.stop ();
+        return failures;
+    }
     if (!closing_control.empty ()) {
         wire::tcp::socket peer (io);
         auto entered = session.entered.get_future ();
@@ -183,6 +300,8 @@ int server_cases (bool debug, bool core, std::string_view closing_control = {})
         const auto response = wire::read_server_frame (peer);
         check (!response.first && response.second == wire::barrier (),
                "server unknown ping produces exactly one pong");
+        if (debug)
+            fw::test::acknowledge_delivery (std::chrono::steady_clock::now () + 5s);
         const auto records = observed->snapshot ();
         if (records.size () != (debug ? 1002u : 0u)) {
             std::cout << "server captured records=" << records.size () << '\n';
@@ -218,8 +337,7 @@ int server_cases (bool debug, bool core, std::string_view closing_control = {})
         held.codec = wire::sc::codec_t::raw;
         held.name = "control.hold";
         const auto bytes = wire::sc::detail::frame_codec_t::encode (
-                             wire::sc::detail::header_codec_t{}.encode (held).value (), {},
-                             wire::sc::connector_options_t{})
+                             wire::sc::detail::header_codec_t{}.encode (held).value (), {})
                              .value ();
         auto entered = session.entered.get_future ();
         wire::asio::write (peer, wire::asio::buffer (bytes));
@@ -277,6 +395,14 @@ int main (int argc, char **argv)
         return 1;
     }
     const std::string mode = argc > 1 ? argv[1] : "server";
+    if (mode == "debug")
+        return server_cases (true, false) != 0;
+    if (mode == "slow-callback")
+        return server_cases (true, false, {}, slow_sink_t::callback) != 0;
+#if defined(__linux__)
+    if (mode == "slow-file")
+        return server_cases (true, false, {}, slow_sink_t::file) != 0;
+#endif
     if (mode.starts_with ("closing:"))
         return server_cases (false, true, std::string_view (mode).substr (8)) ? 1 : 0;
     if (mode == "connector")
@@ -286,5 +412,5 @@ int main (int argc, char **argv)
         })
                  ? 1
                  : 0;
-    return server_cases (mode == "debug", mode == "server-core") ? 1 : 0;
+    return server_cases (false, mode == "server-core") ? 1 : 0;
 }

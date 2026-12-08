@@ -1,20 +1,22 @@
-import { ZlinkStreamControlPacket } from '@zlink-systems/stream-wire';
+import {
+  ZLINK_STREAM_FRAME_PREFIX_BYTES,
+  ZlinkStreamControlPacket
+} from '@zlink-systems/stream-wire';
 import {
   type RequiredZlinkStreamConnectorOptions,
   type ZlinkStreamEncodedPayload,
   type ZlinkStreamMetadata,
   ZlinkStreamCodec,
-  ZlinkStreamErrorCode,
   ZlinkStreamMessageKind,
   ZlinkStreamMetadataMap
 } from '../../Contracts';
 
 import { ZlinkStreamHeaderFlags } from '../../Contracts/ZlinkStreamEnums';
 import type { ZlinkStreamHeader } from '../../Contracts/ZlinkStreamModels';
-import { connectorError } from '../ZlinkStreamSupport';
 import { compressPayload, decompressIfNeeded } from './Compression/ZlinkStreamCompressionCodec';
 import { splitZlinkStreamFrames, ZlinkStreamFrameCodec } from './ZlinkStreamFrameCodec';
 import { buildHeader, ZlinkStreamHeaderCodec } from './ZlinkStreamHeaderCodec';
+import { ADMISSION_TICKET } from './ZlinkStreamAdmissionQueue';
 
 export const ZLINK_STREAM_HEARTBEAT_PING = ZlinkStreamControlPacket.HeartbeatPing;
 export const ZLINK_STREAM_HEARTBEAT_PONG = ZlinkStreamControlPacket.HeartbeatPong;
@@ -48,6 +50,31 @@ export class ZlinkStreamFrameProtocol {
     return this.encodeFrame(header, payloadBytes);
   }
 
+  reencodeRequest(frame: Uint8Array, requestSeq: bigint, ticket?: string): Uint8Array {
+    // The first write already encoded the header and compressed the payload if requested.
+    // Use views of this locally encoded frame so the payload is copied only into the new frame.
+    const headerLength = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint16(
+      0
+    );
+    const payloadOffset = ZLINK_STREAM_FRAME_PREFIX_BYTES + headerLength;
+    const original = frame.subarray(ZLINK_STREAM_FRAME_PREFIX_BYTES, payloadOffset);
+    const header =
+      ticket === undefined
+        ? ZlinkStreamHeaderCodec.encodeRetryHeader(original, requestSeq)
+        : this.encodeTicketHeader(original, requestSeq, ticket);
+    return ZlinkStreamFrameCodec.encode(header, frame.subarray(payloadOffset));
+  }
+
+  private encodeTicketHeader(original: Uint8Array, requestSeq: bigint, ticket: string): Uint8Array {
+    const header = ZlinkStreamHeaderCodec.decode(original);
+    return ZlinkStreamHeaderCodec.encode({
+      ...header,
+      requestSeq,
+      flags: header.flags | ZlinkStreamHeaderFlags.HasMetadata,
+      metadata: header.metadata.with(ADMISSION_TICKET, ticket)
+    });
+  }
+
   encodeControl(name: string, payload = new Uint8Array()): Uint8Array {
     return this.encodeFrame(
       {
@@ -76,16 +103,7 @@ export class ZlinkStreamFrameProtocol {
     readonly header: ZlinkStreamHeader;
     readonly payload: Uint8Array;
   }[] {
-    return splitZlinkStreamFrames(chunk).map((frame) => {
-      const decoded = this.decode(frame);
-      if (decoded.payload.length > this.options.maxReceivePayloadSize) {
-        throw connectorError(
-          ZlinkStreamErrorCode.FrameTooLarge,
-          'Payload exceeds MaxReceivePayloadSize.'
-        );
-      }
-      return decoded;
-    });
+    return splitZlinkStreamFrames(chunk).map((frame) => this.decode(frame));
   }
 
   decodePayload(header: ZlinkStreamHeader, payload: Uint8Array): Uint8Array {
@@ -93,16 +111,11 @@ export class ZlinkStreamFrameProtocol {
       header,
       payload,
       this.options.compression,
-      this.options.compressionCodec,
-      this.options.maxReceivePayloadSize
+      this.options.compressionCodec
     );
   }
 
   private encodeFrame(header: ZlinkStreamHeader, payload: Uint8Array): Uint8Array {
-    return ZlinkStreamFrameCodec.encode(
-      ZlinkStreamHeaderCodec.encode(header),
-      payload,
-      this.options.maxSendPayloadSize
-    );
+    return ZlinkStreamFrameCodec.encode(ZlinkStreamHeaderCodec.encode(header), payload);
   }
 }

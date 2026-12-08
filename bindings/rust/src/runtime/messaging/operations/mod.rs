@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! Generic multipart operation storage for the raw Core 0.17.0 socket surface.
+//! Generic multipart operation storage for the raw Core socket surface.
 //!
 //! The operation builders keep message and completion ownership in this module.
 //! Socket contracts only select a raw operation kind; they do not carry routing
@@ -8,15 +8,6 @@
 
 mod reply_ops;
 mod send_ops;
-
-pub(crate) use reply_ops::{router_reply_op, submit_reply};
-pub(crate) use routed_async::{
-    dealer_request_op, router_request_op, submit_routed_request, submit_routed_request_sync,
-};
-pub(crate) use send_ops::{
-    dealer_send_op, routed_send_op, socket_publish_op, socket_send_op, stream_send_to_op,
-    submit_publish, submit_send, submit_send_blocking,
-};
 
 mod routed_async;
 

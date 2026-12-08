@@ -74,19 +74,19 @@ storage.
 | `reply_token()` | `Option<ReplyToken>`, an opaque socket-owned one-shot capability present when replyable |
 | `parts()` | `&[Message]`, every message part this envelope holds |
 | `first_part() -> Result<&Message, RecvError>` | the first part, without transferring ownership |
-| `single_part()` / `single_part_or_error()` | equivalent — both consume `self` and return `Result<Message, RecvError>`, erroring unless exactly one part |
+| `single_part_or_throw()` | consumes `self` and returns `Result<Message, RecvError>`; an `InvalidState` error unless there is exactly one part (including an empty result) |
 | `into_parts() -> Vec<Message>` | consumes `self`, transferring ownership of every part |
 | `close(self) -> Result<(), CloseError>` | consumes `self`, closes every owned part |
 | `reply()` | starts the shared `ReplyOp<Empty>` builder; valid only when an opaque reply token is present |
-| `send()` | starts the shared `SendOp<Empty>` builder, addressed to this envelope's captured source route |
+| `send() -> SendOp<Empty, Targeted>` | starts a send builder addressed to this envelope's source route |
 
-**Completion result.** All members are synchronous. Several methods (`single_part`, `into_parts`,
+**Completion result.** All members are synchronous. Several methods (`single_part_or_throw`, `into_parts`,
 `close`) take `self` by value, consuming the envelope — Rust's ownership system enforces at compile
 time that a consumed `Received` cannot be reused, unlike languages where reuse-after-consume is
 only a runtime contract.
 
 **When to use.** Reuse one `Received` across a receive loop (via `&mut`) rather than constructing a
-new one per message. Use `first_part()` for a non-consuming peek, `single_part()`/`into_parts()`
+new one per message. Use `first_part()` for a non-consuming peek, `single_part_or_throw()`/`into_parts()`
 when the envelope itself is no longer needed and its parts should be moved out.
 
 ---
@@ -112,7 +112,7 @@ if sub.subscribe(&mut published, RecvFlags::NONE)? {
 | `topic() -> &str` | the topic this publish was sent on |
 | `routing_id()` | `Option<&RoutingId>`, the publisher's routing id, present when the receive path provides one |
 | `parts()` | `&[Message]`, every message part this publish holds |
-| `first_part()` / `single_part()` / `single_part_or_error()` / `into_parts()` / `close(self)` | same shape as `Received` |
+| `first_part()` / `single_part_or_throw()` / `into_parts()` / `close(self)` | same shape as `Received` |
 
 **Completion result.** Synchronous; the same consuming-vs-non-consuming member split as `Received`.
 
@@ -168,22 +168,23 @@ Sockets category for whether any lower-level entry point returns this type.
 
 ## Send / request / reply operation-builder shape
 
-The **typestate-based** fluent builder every socket type's `send`/`publish`/`request`/`reply`
-entry point (Sockets category) returns to accumulate parts and reach a terminal submit. Unlike
-every other language covered so far — which use distinct interface/class types per builder stage
-(`SendOperation`/`SendSubmitOperation`, etc.) — Rust expresses the stage transitions as a single
-generic type (`SendOp<State>`, `RequestOp<State>`, `ReplyOp<State>`) parameterized by a
-zero-sized marker type (`Empty`, `Ready`) that the compiler tracks statically; each
-`impl SendOp<Empty> { ... }`/`impl SendOp<Ready> { ... }` block exposes only the methods valid at
-that stage.
+Socket methods `send`, `publish`, `request`, and `reply` return builders for adding and submitting
+message parts. The zero-sized types `Empty` and `Ready` represent the builder's stages. The first
+`.message()` call moves the builder from `Empty` to `Ready`, where the submit methods are available.
+
+In `SendOp<State, Target>`, `Target` determines how the builder stores its destination. PAIR and
+DEALER use the default type `Untargeted` and return `SendOp<Empty>`. ROUTER, STREAM, and
+`Received::send()` return `SendOp<Empty, Targeted>`, which stores a `RoutingId`.
+Calling `.message()` preserves `Target`. `Untargeted` and `Targeted` are the only
+`SendTarget` types: the trait is sealed and the markers have no public constructor.
 
 ```rust
-dealer.send().message(part1).message(part2).submit().await?;
+dealer.send().message(part1).message(part2).submit()?.admitted.await?;
 
 let reply = dealer.request()
     .message(Message::try_from("payload")?)
     .timeout(Duration::from_secs(5))
-    .submit().await?;
+    .submit()?.reply.await?;
 
 received.reply().message(Message::try_from("ok")?).submit()?;
 ```
@@ -192,14 +193,15 @@ received.reply().message(Message::try_from("ok")?).submit()?;
 
 | Stage | Member | Meaning |
 | --- | --- | --- |
-| `SendOp<Empty>` | `.message(self, Message) -> SendOp<Ready>` | starts the chain, consumes `self`, returns the next-stage type |
-| `SendOp<Ready>` | `.message(...)` / `.submit() -> impl Future<Output = Result<(), SubmitError>>` / `.submit_sync()` | add parts, then choose async or blocking Core-completion terminal; there is no flags stage |
+| `SendOp<Empty, Target>` | `.message(self, Message) -> SendOp<Ready, Target>` | adds the first part and returns the next-stage builder |
+| `SendOp<Ready, Target>` | `.message(...)` / `.submit() -> Result<SendSubmission, SubmitError>` / `.submit_sync() -> Result<(), SubmitError>` | adds more parts or submits asynchronously or synchronously |
 | `PublishOp<Empty>` → `PublishOp<Ready>` | `.message(...)` / `.flags(self, SendFlags) -> Self` / `.submit(self) -> Result<(), SubmitError>` | PUB/XPUB only; synchronous because PUB is lossy and never waits at a HWM |
 | `RequestOp<Empty>` → `RequestOp<Ready>` | `.message(...)` / `.timeout(...)` / `.submit()` / `.submit_sync()` | awaitable or blocking terminal returning caller-owned reply messages |
 | `ReplyOp<Empty>` → `ReplyOp<Ready>` | `.message(...)` / `.submit(self) -> Result<(), SubmitError>` | synchronous flag-free reply terminal |
 
-**Completion result.** `SendOp::submit()` returns a runtime-independent `Future` resolving to
-`Result<(), SubmitError>`; `submit_sync()` blocks for the same Core terminal result.
+**Completion result.** `SendOp::submit()` returns a `SendSubmission` containing the initial submit
+result and an `admitted` future that resolves to `Result<(), SubmitError>`. `submit_sync()` blocks
+the calling thread until Core returns the send admission result.
 `RequestOp::submit()` returns a Future and `submit_sync()` blocks, both yielding caller-owned reply
 messages or `ZlinkError`. `PublishOp::submit()` and `ReplyOp::submit()` are synchronous. Dropping an
 in-flight Future detaches that waiter; it does not cancel an operation already accepted by Core,

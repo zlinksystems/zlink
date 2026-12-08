@@ -13,6 +13,7 @@ import {
   DefaultZLinkActorClient,
   ZLinkActorNativeJoinCoordinator,
   type ZLinkActorTransferRegistry,
+  type ZLinkActorNativeJoinCoordinatorOptions,
   type ZLinkActorManagerOptions
 } from '../actors';
 import type { ZLinkActorHandoffCoordinator } from '../actors';
@@ -25,7 +26,8 @@ import type {
 import { ZLinkNativeFallbackBoundSession } from '../streams/native-fallback-bound-session';
 import type { ZLinkActorTransferRuntime } from './actor-transfer-runtime';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
-import type { ZLinkRemoteActorPacketTarget } from '../actors';
+import type { ZLinkRemoteActorPacketTarget, ZLinkRemoteBoundSessionTarget } from '../actors';
+import type { ServiceSessionBinding } from '../foundation/service-stateful-registry';
 import type { ZLinkActorJoinRelocation } from '../actors/actor-join-relocation';
 
 export interface ZLinkActorRuntimeOptionsFactoryOptions {
@@ -34,10 +36,9 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
     typeof DefaultZLinkActorClient
   >[0]['transportDeliveryGate'];
   readonly discardActorActivation?: (actor: ZLinkActor, error: unknown) => void;
-  readonly terminateActorActivation: (
-    actor: ZLinkActor,
-    terminal: () => Promise<void>
-  ) => Promise<void>;
+  readonly terminateActorActivation: NonNullable<
+    ZLinkActorManagerOptions['terminateActorActivation']
+  >;
   readonly registration: ZLinkFrameworkRegistration;
   /** Message flow tracer, so a failed deferred Join records its cause on the flow. */
   readonly messageFlow?: () =>
@@ -51,6 +52,10 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   readonly primaryMeshNodeOrUndefined: () => ZLinkBackendMeshNode | undefined;
   readonly primaryMeshCompletions: () => ZLinkMeshCompletionTable | undefined;
   readonly meshNode: (meshName: string) => ZLinkBackendMeshNode | undefined;
+  readonly boundSessionRoute: (
+    sessionNodeRid: RoutingId,
+    previousRoute?: ZLinkRemoteBoundSessionTarget
+  ) => ZLinkRemoteBoundSessionTarget | undefined;
   readonly meshCompletions: (meshName: string) => ZLinkMeshCompletionTable | undefined;
   readonly notifyEntrySpotActorCreated: (
     nodeRid: RoutingId,
@@ -62,6 +67,7 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   readonly notifyEntrySpotActorLeft: (actor: ZLinkActor, signal?: AbortSignal) => Promise<void>;
   readonly locationLifecycle: () => ZLinkLocationLifecycle | undefined;
   readonly primaryMeshName: () => string | undefined;
+  readonly selectEntrySpot: NonNullable<ZLinkActorNativeJoinCoordinatorOptions['selectEntrySpot']>;
   readonly actorMeshName: (actorType: string) => string | undefined;
   readonly createLocationSpotRouteResolver: () => ZLinkSpotRouteResolver | undefined;
   readonly createActorLocationResolver: () => ZLinkStoreLocationResolvers | undefined;
@@ -99,6 +105,7 @@ export class ZLinkActorRuntimeOptionsFactory {
     | 'messageSerializers'
     | 'nativeActorNode'
     | 'nativeActorNodeProvider'
+    | 'projectBoundSession'
     | 'nativeActorCompletionTableProvider'
     | 'actorCreatedNodeRidProvider'
     | 'actorRefResolver'
@@ -115,6 +122,14 @@ export class ZLinkActorRuntimeOptionsFactory {
     | 'admission'
   > {
     const actorTransferRegistry = this.options.actorTransferRegistry;
+    const spotRouteResolver = this.options.createLocationSpotRouteResolver();
+    const boundSessionProjections = new WeakMap<
+      ServiceSessionBinding,
+      {
+        readonly route: ZLinkRemoteBoundSessionTarget;
+        readonly projection: ZLinkRemoteBoundSessionTarget;
+      }
+    >();
     return {
       terminateActorActivation: this.options.terminateActorActivation,
       actorMeshNameProvider: this.options.actorMeshName,
@@ -129,7 +144,8 @@ export class ZLinkActorRuntimeOptionsFactory {
         messageFlow: () => this.options.messageFlow?.(),
         node: this.options.primaryMeshNode,
         completionTableProvider: this.options.primaryMeshCompletions,
-        spotRouteResolver: this.options.createLocationSpotRouteResolver(),
+        spotRouteResolver,
+        selectEntrySpot: spotRouteResolver === undefined ? undefined : this.options.selectEntrySpot,
         locationLifecycle: this.options.locationLifecycle(),
         localSpotJoin: (spotId, actor, request, commit, signal, leaveSource, contentType) => {
           const manager = this.options.spotManager();
@@ -155,6 +171,12 @@ export class ZLinkActorRuntimeOptionsFactory {
           return manager.notifyActorLeftAfterTransfer(spotId, actor, signal);
         },
         postCommitErrorReporter: this.options.reportPostCommitError,
+        onAcceptedJoinCompletionFailure: (actor, error) => {
+          const manager = this.options.spotManager();
+          if (manager === undefined)
+            throw new Error('Actor Spot membership runtime is not started.');
+          manager.onAcceptedJoinCompletionFailure(actor, error);
+        },
         sourceTransfer: this.options.actorTransferRuntime,
         actorJoinRelocation: this.options.actorJoinRelocation,
         entrySpotIdProvider: (meshName) => {
@@ -175,13 +197,38 @@ export class ZLinkActorRuntimeOptionsFactory {
       metrics: this.options.metrics,
       admission: this.options.admission,
       nativeActorNodeProvider: this.options.primaryMeshNodeOrUndefined,
+      projectBoundSession: (actor, meshName) => {
+        const node =
+          meshName === undefined
+            ? this.options.primaryMeshNodeOrUndefined()
+            : this.options.meshNode(meshName);
+        // An absent port identifies a backend without the native Session registry.
+        if (node?.actorSessionBinding === undefined) return undefined;
+        const binding = node.actorSessionBinding(actor);
+        if (binding === undefined) return null;
+        const previous = boundSessionProjections.get(binding);
+        const route = this.options.boundSessionRoute(binding.sessionOwnerNodeRid, previous?.route);
+        if (route === undefined) return null;
+        if (route === previous?.route) return previous.projection;
+        const projection = Object.freeze({
+          ...route,
+          sessionNodeRid: binding.sessionOwnerNodeRid,
+          sessionRid: binding.sessionRid,
+          sessionOwnerNodeGeneration: binding.sessionOwnerNodeGeneration,
+          sessionOwnerId: binding.sessionOwnerId,
+          sessionOwnerLeaseGeneration: binding.sessionOwnerLeaseGeneration,
+          bindingGeneration: binding.bindingGeneration
+        });
+        boundSessionProjections.set(binding, { route, projection });
+        return projection;
+      },
       nativeActorCompletionTableProvider: this.options.primaryMeshCompletions,
       locationLifecycle: this.options.locationLifecycle(),
       boundSessionFactory: (actorId) =>
         new ZLinkNativeFallbackBoundSession({
           runtime: this.options.streamBindingRuntime,
           routedTransport: this.options.routeTransport,
-          actorRefProvider: () => {
+          targetProvider: () => {
             const state = this.options.actorManager()?.getState(actorId);
             const actorRef = state?.nativeActorRef;
             const meshName =
@@ -193,18 +240,23 @@ export class ZLinkActorRuntimeOptionsFactory {
               actorRef?.generation ??
               (actorRef as unknown as { readonly objectGeneration?: bigint } | undefined)
                 ?.objectGeneration;
-            return actorRef === undefined || objectGeneration === undefined
-              ? undefined
-              : ({
-                  actorId: actorRef.actorId,
-                  objectGeneration,
-                  meshName: meshName ?? this.options.primaryMeshName() ?? '',
-                  nodeRid: actorRef.nodeRid,
-                  ownershipGeneration: state?.locationGeneration,
-                  ownerLeaseGeneration:
-                    this.options.locationLifecycle()?.currentOwnerToken?.leaseGeneration,
-                  bindingGeneration: state?.boundSessionBindingGeneration
-                } as ActorRef);
+            const binding = state?.boundSession;
+            return {
+              remoteTarget: state?.remoteBoundSessionTargetFor(binding),
+              actorRef:
+                actorRef === undefined || objectGeneration === undefined
+                  ? undefined
+                  : ({
+                      actorId: actorRef.actorId,
+                      objectGeneration,
+                      meshName: meshName ?? this.options.primaryMeshName() ?? '',
+                      nodeRid: actorRef.nodeRid,
+                      ownershipGeneration: state?.locationGeneration,
+                      ownerLeaseGeneration:
+                        this.options.locationLifecycle()?.currentOwnerToken?.leaseGeneration,
+                      bindingGeneration: binding?.bindingGeneration ?? 0n
+                    } as ActorRef)
+            };
           },
           nativeActorNodeProvider: () => {
             const state = this.options.actorManager()?.getState(actorId);
@@ -225,8 +277,6 @@ export class ZLinkActorRuntimeOptionsFactory {
           },
           localActorProvider: () =>
             this.options.actorManager()?.getState(actorId)?.actor !== undefined,
-          remoteBoundSessionTargetProvider: () =>
-            this.options.actorManager()?.getState(actorId)?.remoteBoundSessionTarget,
           remoteActorPacketTargetProvider: () => this.options.actorPacketTargetForState(actorId),
           requestTimeoutMs: this.options.registration.requestTimeoutMs,
           actorId,
@@ -247,18 +297,14 @@ export class ZLinkActorRuntimeOptionsFactory {
         return this.options.notifyEntrySpotActorCreated(nodeRid, actor, createRequest, signal);
       },
       discardActorActivation: this.options.discardActorActivation,
-      actorDestroyedCleanup: (actorId) => {
+      actorDestroyedCleanup: async (actorId) => {
         this.options.invalidateActorRoute(actorId);
         const actorRef = this.options.actorManager()?.getState(actorId)?.nativeActorRef as
           ActorRef | undefined;
         if (actorRef !== undefined) {
           this.options.rememberDestroyedActorRef(actorId, actorRef);
         }
-        // Destroy is already committed; an unbound control that fails on a closed connection is a
-        // post-commit infrastructure failure, reported once instead of left unobserved.
-        void this.options.streamBindingRuntime
-          .unbindActor(actorId)
-          .catch((error: unknown) => this.options.reportPostCommitError(error));
+        await this.options.streamBindingRuntime.unbindActor(actorId);
       },
       publishActorAuthority: this.options.publishActorAuthority
     };

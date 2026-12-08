@@ -145,10 +145,10 @@ public final class SocketOptions {
 
     public static final SocketOptionKey<String> XPUB_WELCOME_MSG =
       SocketOptionKey.string("XPUB_WELCOME_MSG", SocketOption.XPUB_WELCOME_MSG,
-        false, true, 0);
+        true, true, 0);
     public static final SocketOptionKey<byte[]> XPUB_WELCOME_MSG_BYTES =
       SocketOptionKey.bytes("XPUB_WELCOME_MSG_BYTES", SocketOption.XPUB_WELCOME_MSG,
-        false, true, 0);
+        true, true, 0);
     public static final SocketOptionKey<byte[]> PUB_APPROVE_SUBSCRIBE_BYTES =
       SocketOptionKey.bytes("PUB_APPROVE_SUBSCRIBE_BYTES",
         SocketOption.PUB_APPROVE_SUBSCRIBE, false, true, 0);

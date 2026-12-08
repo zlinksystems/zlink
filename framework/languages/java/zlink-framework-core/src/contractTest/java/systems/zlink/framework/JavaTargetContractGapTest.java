@@ -216,10 +216,17 @@ final class JavaTargetContractGapTest {
 
         Class<?> streamError = Class.forName("systems.zlink.framework.streams.ZLinkStreamError");
         assertEquals(
-                List.of("error", "message"),
+                List.of("error", "message", "disconnectReason"),
                 Arrays.stream(streamError.getRecordComponents())
                         .map(component -> component.getName())
                         .toList());
+        assertEquals(
+                "java.util.Optional<systems.zlink.framework.streams.ZLinkDisconnectReason>",
+                streamError.getMethod("disconnectReason").getGenericReturnType().getTypeName());
+        Class<?> streamSessionError =
+                Class.forName("systems.zlink.framework.streams.ZLinkStreamSessionError");
+        assertNotNull(streamError.getConstructor(streamSessionError, String.class));
+        assertNotNull(streamError.getConstructor(streamSessionError, String.class, Optional.class));
         assertClassAbsent("systems.zlink.framework.streams.ZLinkStreamDiagnostic");
     }
 
@@ -277,14 +284,17 @@ final class JavaTargetContractGapTest {
         assertInternalRuntimeSpi(
                 "systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter");
 
+        assertClassAbsent(
+                "systems.zlink.framework.runtime.internal.binding.spot.ActorTransferControl");
+        assertClassAbsent(
+                "systems.zlink.framework.runtime.internal.binding.spot.ActorTransferPhase");
+
         assertNotPublic(
                 "systems.zlink.framework.runtime.internal.service.ZLinkCanonicalRelocationControlCodec");
         assertNotPublic(
                 "systems.zlink.framework.runtime.internal.service.ZLinkInMemoryLocationAuthority");
         for (String type :
                 new String[] {
-                    "ActorTransferControl",
-                    "ActorTransferPhase",
                     "FrameworkReadyBatch",
                     "FrameworkReceiveBatch",
                     "MeshRecordPayload",

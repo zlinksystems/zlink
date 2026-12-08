@@ -217,8 +217,12 @@ bool service_mailbox_t::try_enqueue (service_mailbox_record_t &&record,
     if (_state->closed) {
         return false;
     }
-    if (!record.received_at)
-        record.received_at = _utc_clock ();
+    if (std::holds_alternative<std::monostate> (record.received_at)) {
+        if (record.domain == service_mailbox_domain_t::infrastructure)
+            record.received_at = std::chrono::steady_clock::now ();
+        else
+            record.received_at = _utc_clock ();
+    }
     const auto owner = record.owner;
     auto &queue = target.owners
                     .try_emplace (owner, record.domain == service_mailbox_domain_t::application
@@ -310,7 +314,6 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
         const auto limit =
           queue.independent () ? 1 : std::min (message_budget, queue.records.size ());
         claim->records.reserve (limit);
-        claim->record_bytes.reserve (limit);
         // Claims append to the claimed prefix; list iterators survive enqueue and other claims.
         auto unclaimed = queue.unclaimed;
         for (; unclaimed != queue.records.end (); ++unclaimed) {
@@ -327,12 +330,10 @@ service_mailbox_t::claim_owner_locked (domain_t &source,
                 break;
             }
             claim->claimed_bytes += next_bytes;
-            claim->record_bytes.push_back (next_bytes);
-            claim->records.push_back (unclaimed);
+            claim->records.emplace_back (unclaimed, next_bytes);
         }
         claim->claimed_messages = claim->records.size ();
         claim->_mailbox = _state;
-        claim->_settled = std::make_unique<std::atomic_bool[]> (claim->claimed_messages);
         claim->_remaining.store (claim->claimed_messages, std::memory_order_relaxed);
         // Each slot holds its own credit; whichever take moves the original out holds it.
         for (std::size_t index = 0; index != claim->claimed_messages; ++index)
@@ -509,7 +510,7 @@ bool service_mailbox_t::release (service_mailbox_claim_t &claim)
 bool service_mailbox_t::settle_once (service_mailbox_claim_t &claim, std::size_t index) noexcept
 {
     // The single settlement decision: each slot credit settles once.
-    return !claim._settled[index].exchange (true, std::memory_order_acq_rel);
+    return !claim.records[index]._settled.exchange (true, std::memory_order_acq_rel);
 }
 
 bool service_mailbox_t::settles_last (service_mailbox_claim_t &claim, std::size_t count) noexcept
@@ -545,8 +546,8 @@ bool service_mailbox_t::finish_locked (state_t &state, const service_mailbox_cla
         return false;
     auto &queue = found->second;
     // A younger claim may settle first. Only this claim's own slots leave the FIFO.
-    for (const auto slot : claim.records)
-        queue.records.erase (slot);
+    for (const auto &slot : claim.records)
+        queue.records.erase (slot._position);
     refresh_ready_locked (state, target, claim.owner);
     return &target == &state.application && !state.application_receive_turn;
 }
@@ -656,6 +657,19 @@ void service_mailbox_t::close ()
 {
     std::lock_guard lock (_state->mutex);
     _state->closed = true;
+}
+
+bool service_mailbox_t::any_pending_infrastructure (
+  const std::function<bool (const service_mailbox_record_t &)> &matches) const
+{
+    std::lock_guard lock (_state->mutex);
+    for (const auto &entry : _state->infrastructure.owners) {
+        for (const auto &record : entry.second.records) {
+            if (has_original (record) && matches (record))
+                return true;
+        }
+    }
+    return false;
 }
 
 std::size_t service_mailbox_t::pending_messages (service_mailbox_domain_t domain_value) const

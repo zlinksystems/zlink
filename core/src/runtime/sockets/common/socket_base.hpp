@@ -315,12 +315,15 @@ class socket_base_t : public own_t,
                                     uint32_t kind_ = 0,
                                     uint32_t disconnect_reason_ = 0,
                                     uint64_t connection_id_ = 0);
-    int get_events_internal (int events_, uint32_t *out_,
-                             bool consume_primary_signaler_ = true);
+    int get_events_internal (int events_,
+                             uint32_t *out_,
+                             bool consume_primary_signaler_ = true,
+                             bool transport_output_ = false,
+                             bool drain_primary_signaler_ = false);
     void set_all_pipes_nodelay ();
     int bind (const char *endpoint_uri_);
     int connect (const char *endpoint_uri_);
-    int term_endpoint (const char *endpoint_uri_);
+    int term_endpoint (const char *endpoint_uri_, endpoint_type_t endpoint_filter_);
     int term_peer_rid (const zlink_routing_id_t *peer_rid_);
     int send (zlink::msg_t *msg_, int flags_);
     int send_complete_record (zlink::msg_t *msg_, int flags_,
@@ -571,22 +574,22 @@ class socket_base_t : public own_t,
       zlink_completion_id_t *completion_id_out_,
       socket_completion::request_writable_wait_t *request_wait_ = NULL);
     bool has_send_writable_wait () const;
+    // Both request submits start under the caller's complete-send scope.
+    // Admission releases it before consuming caller parts; a failed attempt
+    // leaves it held for the caller's cleanup, and a blocking request
+    // releases it before its first wait.
     int request_admission_submit (
       zlink_msg_t *parts_, size_t part_count_,
       const zlink_routing_id_t *target_rid_or_null_,
       pipe_write_observer_fn admission_observer_,
-      void *admission_observer_userdata_);
-    int request_admission_submit_scoped (
-      zlink_msg_t *parts_, size_t part_count_,
-      const zlink_routing_id_t *target_rid_or_null_,
-      pipe_write_observer_fn admission_observer_,
       void *admission_observer_userdata_,
-      socket_public_send_scope_t &send_scope_);
+      std::optional<socket_public_send_scope_t> &send_scope_);
     int request_admission_submit_blocking (
       zlink_msg_t *parts_, size_t part_count_,
       const zlink_routing_id_t *target_rid_or_null_,
       pipe_write_observer_fn admission_observer_,
-      void *admission_observer_userdata_);
+      void *admission_observer_userdata_,
+      std::optional<socket_public_send_scope_t> &send_scope_);
     void clear_public_send_recovery_state ();
     socket_completion::queue_state_t &completion_runtime ()
     {
@@ -1315,7 +1318,8 @@ class socket_base_t : public own_t,
                           bool throttle_,
                           bool force_if_command_pending_ = false,
                           const uint64_t *observed_command_wait_epoch_ = NULL,
-                          bool primary_poller_drain_ = false);
+                          bool primary_poller_drain_ = false,
+                          bool defer_to_async_executor_ = false);
     enum submit_command_progress_mode_t
     {
         submit_command_progress_failed = -1,
@@ -1414,8 +1418,7 @@ class socket_base_t : public own_t,
       pipe_write_observer_fn admission_observer_,
       void *admission_observer_userdata_,
       request_submit_selection_t *selection_out_,
-      socket_public_send_scope_t *send_scope_ = NULL,
-      bool consume_multipart_on_success_ = true);
+      std::optional<socket_public_send_scope_t> &send_scope_);
     int prepare_request_submit_target (
       const zlink_routing_id_t *target_rid_or_null_,
       request_admission_fast_result_t fast_result_,

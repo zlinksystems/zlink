@@ -240,9 +240,9 @@ CMAKE_BUILD_PARALLEL_LEVEL=1 \
 .NET adapter 산출물·설정·로그의 출력 경로다. Node와 Java는 각 workspace의 표준 build 경로를
 사용한다. Build 출력은 log directory의 `*-build.log`, 실행 출력은 `conformance.log`에 저장한다.
 `ZLINK_ETCD_TEST_LOG_DIR`로 로그 위치를 지정할 수 있다. 나머지 인자는 공통 실행기에 전달한다.
-Host clock VM이 없을 때의 `--allow-unverified`는 기존 미검증 항목 세 개만 허용한다.
+`--allow-unverified`는 현재 host 시계 case의 VM 준비 실패를 허용하지 않는다.
 매일 밤 `nightly-stress.yml`의 C++ worker 1개 job이 GitHub-hosted runner에서 자기 build directory로
-이 script를 `--allow-unverified`와 함께 실행하고, log directory를 artifact `etcd-4x4-conformance-logs`로 올린다.
+QEMU guest를 준비한 뒤 이 script를 실행하고, log directory를 artifact `etcd-4x4-conformance-logs`로 올린다.
 
 C++ target `zlink_location_store_provider_adapter`는 `WITH_ETCD=ON`에서만 생성하며 ctest에
 등록하지 않는다. 별도 adapter 설정을 사용할 때는 `cpp.command`에 이 실행 파일의 절대 경로,
@@ -275,7 +275,7 @@ companion package인 Framework·stream-wire 산출물과 그 의존성도 함께
 
 Docker 안에서 실행할 때는 runner의 저장소 절대 경로가 host Docker daemon에서도 같은 bind mount
 경로를 가리켜야 한다. Docker socket과 host network를 연결하고, SDK·JDK·Node·Docker CLI를 준비한다.
-시계 VM이 없는 환경에서는 기존 host 시계 case 세 개를 언어마다 `unverified`로 남긴다.
+시계 VM을 준비하지 못하면 host 시계 case는 실패한다.
 
 `grpc-proxy.mjs`는 공용 etcd proto의 KV·Auth unary RPC를 실제 etcd로 전달한다. 실행기는
 `startProxy({target})`로 proxy를 만들고 `arm({boundary, key|prefix})`로 경계를 선택한다.
@@ -291,15 +291,34 @@ Docker 안에서 실행할 때는 runner의 저장소 절대 경로가 host Dock
 | `cleanup-before`    | Delete를 포함한 정리 Txn의 upstream 전달 전                     |
 | `clock-next`        | 선택한 clock Range 응답을 전달한 뒤 같은 key의 다음 RPC 전달 전 |
 
-Host clock VM이 없으면 해당 3개 항목은 이유와 함께 `unverified`다. 기본 실행은 실패하며
-`--allow-unverified`로만 허용한다. 미검증은 통과 수에 포함하지 않는다. Node test 진입점은
-`ZLINK_ETCD_CONFORMANCE=1`일 때 실행되며, 미검증 허용은 `ZLINK_ETCD_ALLOW_UNVERIFIED=1`로 지정한다.
-Snapshot 유효기간 검사는 같은 instance에서 실제 5분을 기다린다.
+세 host 시계 case는 기존 provider adapter와 단일 Node 관리 CLI를 공통 QEMU guest에서 실행한다.
+etcd와 관찰자는 guest 밖에 둔다. VM 설정 누락·시작 실패·시계 변경 미적용은 `--allow-unverified`와
+관계없이 실패한다. Snapshot 유효기간 검사는 같은 instance에서 실제 5분을 기다린다.
+
+Linux에서 같은 버전의 kernel·module tree, static BusyBox와 Dropbear·공유 library prefix를 준비한다.
+호스트 package를 설치하지 않고 다음 명령으로 initramfs를 만든다.
+
+```sh
+bash scripts/etcd/prepare-clock-vm.sh OUTPUT KERNEL MODULES_ROOT KERNEL_VERSION STATIC_BUSYBOX DROPBEAR_PREFIX
+export ZLINK_CLOCK_VM_CONFIG=/absolute/OUTPUT/config.json
+node --test scripts/etcd/clock-vm-self-test.mjs
+ZLINK_ETCD_ADAPTER_CONFIG=/absolute/adapters.json node scripts/etcd/clock-vm-test.mjs
+```
+
+생성한 config에는 `kernel`, `initrd`, `privateKey` 경로가 있다. 선택 항목 `qemu`, `accel`(기본 `kvm`),
+`args`, `env`로 QEMU 설치 위치와 실행 환경을 지정한다. `hostRoot`는 QEMU process에서
+읽기 전용으로 내보낼 호스트 root의 경로이며 기본값은 `/`다. KVM 권한이 없으면 `tcg`로 실행할 수 있다.
+Guest는 호스트 tree를 읽기 전용으로 연결하고 `/tmp`, `/run`, `/root`에는 guest 전용 tmpfs를 쓴다.
+호스트 시각과 시각 동기 도구는 변경하지 않는다. Adapter 명령과 산출물은 guest에서도 같은 절대 경로로
+접근할 수 있어야 한다. User-mode network에서 호스트 loopback endpoint는 `10.0.2.2`로 연결한다.
+반복 시험은 설정한 언어마다 세 항목을 40회 실행하며 adapter 설정을 생략하면 Node만 실행한다.
+시계 근거에는 guest boot ID, realtime·monotonic 관측 쌍, provider 관측 결과와 case 완료 기록을 남긴다.
+일반 conformance 실행기도 같은 executor를 사용한다.
 
 Node 전용 `location-etcd-host-clock.test.js`는 `ZLINK_ETCD_INTEGRATION=1`일 때 provider와
 관리 CLI process에만 `Date.now` preloader를 적용한다. 일 단위 시계 변경의 live·expired read,
-조건 write, snapshot page와 관리 시각 증가 상한을 검사한다. 이 보조 시험은 3단계 VM 검사가
-제공되면 제거하며 공통 실행기의 미검증 판정을 통과로 바꾸지 않는다.
+조건 write, snapshot page와 관리 시각 증가 상한을 검사한다. 이 보조 시험은 process 시각을 대체하므로
+OS 시계 격리의 실행 근거로 쓰지 않는다.
 
 `ZLINK_ETCD_TEST_LOG_DIR`는 결과·명령 출력·manager log·proxy 관찰·member log의 저장 위치다.
 기본값은 `scripts/etcd/.conformance-logs/`다. `unverified.json`은 미검증 목록이며
@@ -309,40 +328,60 @@ Node 전용 `location-etcd-host-clock.test.js`는 `ZLINK_ETCD_INTEGRATION=1`일 
 
 2026-11-15에 코드와 GitHub Actions 원본 로그를 대조했다. Client 선택·버전·lockfile·license의 소유 문서는 [C++](../../framework/languages/cpp/extensions/framework-locations-etcd/README.ko.md#etcd-client), [.NET](../../framework/languages/dotnet/src/Zlink.Framework.Locations.Etcd/README.ko.md#etcd-client), [Java](../../framework/languages/java/zlink-framework-locations-etcd/README.ko.md#etcd-client), [Node](../../framework/languages/node/packages/framework-locations-etcd/README.ko.md#etcd-client)의 `etcd client` 절이다.
 
-표의 F·C·N은 아래 명령과 결과 원본을 가리킨다. 명령은 준비된 build에서 관련 시험을 선택하는 재현 명령이며, 이 문서 작업에서는 실행하지 않았다. `없음`은 해당 capability 시험을 찾지 못했다는 뜻이다. `실행 근거 없음`은 시험 코드는 있지만 확인한 CI 로그에 그 시험의 실행 결과가 없다는 뜻이다.
+표의 F·C·N·D·J·K는 아래 명령과 결과 원본을 가리킨다. 명령은 준비된 build에서 관련 시험을 선택하는 재현 명령이며, 이 문서 작업에서는 실행하지 않았다. `없음`은 해당 capability 시험을 찾지 못했다는 뜻이다. `실행 근거 없음`은 시험 코드는 있지만 확인한 CI 로그에 그 시험의 실행 결과가 없다는 뜻이다.
 
 - **F** — [run 43650235394, job 132616840063](https://github.com/zlink-systems/zlink/actions/runs/43650235394/job/132616840063), `Run the etcd 4x4 cross-language conformance`: 성공. 명령: `bash scripts/etcd/build-and-run-4x4.sh framework/languages/cpp/build/linux-ninja-release "$RUNNER_TEMP/etcd-4x4" --allow-unverified`. 표의 이름은 [공통 case 구현](conformance-cases.cjs)의 ID다. 원본 job 로그는 합계만 출력한다. F의 개별 case 통과는 성공한 실행과 현재 case·coverage 코드로부터의 간접 확인이며, per-case artifact를 직접 읽은 결과가 아니다.
 - **C** — 같은 run·job의 `test_cpp_framework_locations_etcd`: ctest에서 `Passed`. 선택 명령: `ctest --test-dir framework/languages/cpp/build/linux-ninja-release -R '^test_cpp_framework_locations_etcd$' --output-on-failure`. 표의 `EtcdProvider.*`·`EtcdTls.*`는 [suite의 gtest 이름](../../framework/languages/cpp/extensions/framework-locations-etcd/tests/test_etcd.cpp)이다. 성공한 suite에 포함되지만 원본 로그에는 개별 gtest 결과가 없다. 환경 변수가 필요한 `EtcdLive`는 이 근거에 포함하지 않는다.
 - **N** — [run 43650235394, job 132616839962](https://github.com/zlink-systems/zlink/actions/runs/43650235394/job/132616839962), `Run Node framework release gate`: 성공. 원본 TAP 로그에 아래 시험 이름의 `ok`가 있다. Node workspace에서 `node --test test/contract/location-etcd-admin.test.js test/contract/location-etcd-client.test.js test/contract/location-etcd-provider.test.js`로 선택한다.
+- **D** — [run 44695707953, job 136153120822](https://github.com/zlink-systems/zlink/actions/runs/44695707953/job/136153120822), `linux-x64`: `Zlink.Framework.Locations.Etcd.Tests.dll` net8.0·net10.0 모두 `Passed!`. 이 시험은 channel이 service config를 받지 않고 송신 16 MiB·수신 8 MiB 설정값을 쓰는지 확인하며, 경계값 전송은 하지 않는다.
+- **J** — [run 44695703519, job 136151823591](https://github.com/zlink-systems/zlink/actions/runs/44695703519/job/136151823591), `linux-x64 / Java 25`: 표의 `ZLinkEtcdTransportLimitTest` 두 시험 `PASSED`.
+- **K** — [run 44695712497, job 136151854029](https://github.com/zlink-systems/zlink/actions/runs/44695712497/job/136151854029), `linux-x64 / node22`: 표의 두 시험 이름의 `ok`.
+- D·J·K는 2026-11-20 `fix/etcd-sizes` 브랜치(#4077 크기 경계 시험)의 Framework .NET·Java·Node run이다.
 
 위 nightly run 전체의 결론은 `failure`다. C++ 시험 job과 Node 시험 job은 성공했으며, 별도 sanitizer job이 실패했다. F는 plaintext etcd harness다. C와 N의 TLS·auth는 fake gRPC server 시험이며 보안 설정을 켠 실제 etcd harness의 결과가 아니다.
+
+L은 아래 실제 mTLS·인증 etcd 실행 결과를 가리킨다.
 
 | Capability | C++ | .NET | Java | Node |
 |---|---|---|---|---|
 | Txn Compare VALUE LESS | F: `etcd.expiry-before-apply` | F: `etcd.expiry-before-apply` | F: `etcd.expiry-before-apply` | F: `etcd.expiry-before-apply` |
 | Txn Compare CREATE | F: `spi.atomic-conflict` | F: `spi.atomic-conflict` | F: `spi.atomic-conflict` | F: `spi.atomic-conflict` |
 | Txn Compare MOD | F: `etcd.condition-change-before-apply` | F: `etcd.condition-change-before-apply` | F: `etcd.condition-change-before-apply` | F: `etcd.condition-change-before-apply` |
-| Revision-pinned Range | F: `etcd.snapshot-stability` | F: `etcd.snapshot-stability` | F: `etcd.snapshot-stability` | F: `etcd.snapshot-stability` |
+| Revision-pinned Range | F: `etcd.snapshot-stability`, L | F: `etcd.snapshot-stability`, L | F: `etcd.snapshot-stability`, L | F: `etcd.snapshot-stability`, L |
 | Linearizable reads | F: `etcd.minority-isolation` | F: `etcd.minority-isolation` | F: `etcd.minority-isolation` | F: `etcd.minority-isolation` |
 | Header cluster_id / revision | F: `etcd.cross-language-record`; `etcd.cross-language-version-condition` | F: `etcd.cross-language-record`; `etcd.cross-language-version-condition` | F: `etcd.cross-language-record`; `etcd.cross-language-version-condition` | F: `etcd.cross-language-record`; `etcd.cross-language-version-condition` |
 | ErrCompacted | F: `etcd.compacted-snapshot` | F: `etcd.compacted-snapshot` | F: `etcd.compacted-snapshot` | F: `etcd.compacted-snapshot` |
 | NOSPACE | F: `etcd.quota-exhaustion` | F: `etcd.quota-exhaustion` | F: `etcd.quota-exhaustion` | F: `etcd.quota-exhaustion` |
 | Transport errors | F: `etcd.leader-loss-before-result` | F: `etcd.leader-loss-before-result` | F: `etcd.leader-loss-before-result` | F: `etcd.leader-loss-before-result` |
 | Lost Txn reply: no hidden retry | F: `etcd.leader-loss-before-result`; `spi.unknown-commit-reconstruction` | F: `etcd.leader-loss-before-result`; `spi.unknown-commit-reconstruction` | F: `etcd.leader-loss-before-result`; `spi.unknown-commit-reconstruction` | F: `etcd.leader-loss-before-result`; `spi.unknown-commit-reconstruction` |
-| `keys_only=true` | 없음 | 없음 | 없음 | 없음 |
-| TLS | C: `EtcdTls.MutualTlsCustomCaAndIdentityHostNameAndTrustValidation` | 실행 근거 없음: `EtcdTlsTests.Custom_trusted_CA_and_client_certificate_chain_complete_mutual_TLS`, `Untrusted_server_certificate_fails_before_the_RPC_is_received` | 실행 근거 없음: `ZLinkEtcdTlsTest.customCaAndClientIdentityEstablishMutualTlsAndUntrustedCaFails` | N: `etcd TLS uses normalized HTTPS URLs and supports trusted CA plus client identity` |
-| Auth | C: `EtcdProvider.AuthenticationRefreshesOnlyOnceForRecognizedDescriptions`; `EtcdProvider.AuthenticationAndAllWriteCallsShareAbsoluteDeadline` | 실행 근거 없음: `Authentication_rejection_reauthenticates_once_with_the_same_deadline`, `A_second_authentication_rejection_is_not_retried` | 실행 근거 없음: `authenticationErrorReauthenticatesAndResendsOnlyOnce`, `authenticationAndAllWriteRpcsShareOneAbsoluteDeadline` | N: `only a rejected authentication RPC is replayed once, within the original deadline` |
-| 16 MiB send boundary | C: `EtcdProvider.MaximumSendLimitUsesStoreFailureBeforeServerDispatch` | 없음 | 없음 | 없음 |
-| 8 MiB receive boundary | C: `EtcdProvider.ReceiveLimitAcceptsFiveMiBAndRejectsNineMiBAuthenticationResponses` | 없음 | 없음 | 없음 |
+| `keys_only=true` | L | L, fake gRPC 요청 필드(Debug net8.0·Release net10.0, 2026-11-27 로컬) | L | L |
+| TLS | L, C: `EtcdTls.MutualTlsCustomCaAndIdentityHostNameAndTrustValidation` | L, fake 실행 근거 없음: `EtcdTlsTests.Custom_trusted_CA_and_client_certificate_chain_complete_mutual_TLS`, `Untrusted_server_certificate_fails_before_the_RPC_is_received` | L, fake 실행 근거 없음: `ZLinkEtcdTlsTest.customCaAndClientIdentityEstablishMutualTlsAndUntrustedCaFails` | L, N: `etcd TLS uses normalized HTTPS URLs and supports trusted CA plus client identity` |
+| Auth | L, C: `EtcdProvider.AuthenticationRefreshesOnlyOnceForRecognizedDescriptions`; `EtcdProvider.AuthenticationAndAllWriteCallsShareAbsoluteDeadline` | L, fake 실행 근거 없음: `Authentication_rejection_reauthenticates_once_with_the_same_deadline`, `A_second_authentication_rejection_is_not_retried` | L, fake 실행 근거 없음: `authenticationErrorReauthenticatesAndResendsOnlyOnce`, `authenticationAndAllWriteRpcsShareOneAbsoluteDeadline` | L, N: `only a rejected authentication RPC is replayed once, within the original deadline` |
+| 16 MiB send boundary | C: `EtcdProvider.MaximumSendLimitUsesStoreFailureBeforeServerDispatch` | D: `EtcdTransportLimitTests.Channels_take_no_service_config_and_use_the_spec_bounds` (channel 설정값) | J: `ZLinkEtcdTransportLimitTest.sendLimitAcceptsExactly16MiBAndFailsOneByteMoreBeforeDispatch` | K: `location-etcd-client.test.js` 'etcd send limit accepts exactly 16 MiB and fails one byte more before dispatch' |
+| 8 MiB receive boundary | C: `EtcdProvider.ReceiveLimitAcceptsFiveMiBAndRejectsNineMiBAuthenticationResponses` | D: `EtcdTransportLimitTests.Channels_take_no_service_config_and_use_the_spec_bounds` (channel 설정값) | J: `ZLinkEtcdTransportLimitTest.receiveLimitAcceptsExactly8MiBAndFailsOneByteMore` | K: `location-etcd-client.test.js` 'etcd receive limit accepts exactly 8 MiB and fails one byte more' |
 | Cancellation | 없음 (physical RPC 취소); C의 `EtcdProvider.ConsumerWaitCancellationDoesNotCancelOrRetirePhysicalOperation`은 wait 취소 뒤 RPC 유지를 검사한다. | F: `spi.unknown-commit-reconstruction` | F: `spi.unknown-commit-reconstruction` | N: `etcd cancellation cancels a pending RPC; dispose drains and rejects new operations`; F: `spi.unknown-commit-reconstruction` |
 
 .NET·Java의 단위시험 선택 명령은 각각 `dotnet test framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/Zlink.Framework.Locations.Etcd.Tests.csproj`와 Java workspace의 `./gradlew :zlink-framework-locations-etcd:test`다. 확인한 nightly의 .NET job은 다른 test project를, Java job은 core·integration·Spring starter task를 실행하므로 provider 단위시험 결과로 쓰지 않는다. 시험 코드는 [.NET provider](../../framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/EtcdProviderTests.cs), [.NET TLS](../../framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/EtcdTlsTests.cs), [Java provider](../../framework/languages/java/zlink-framework-locations-etcd/src/test/java/systems/zlink/framework/locations/etcd/ZLinkEtcdProviderTest.java), [Java TLS](../../framework/languages/java/zlink-framework-locations-etcd/src/test/java/systems/zlink/framework/locations/etcd/ZLinkEtcdTlsTest.java)에 있다.
 
 F의 cancellation case는 .NET·Java·Node에서 전송 후 abort와 unknown commit을 확인한다. C++에서는 [conformance-cases.cjs:635](conformance-cases.cjs)의 `proxy.disconnect()`를 쓰므로 RPC 취소 capability의 근거가 아니다. 크기 설정과 최대 SPI batch 통과는 client 송수신 제한의 양쪽 경계 시험을 대체하지 않는다. C의 send 시험은 15 MiB 수락·17 MiB 거부, receive 시험은 5 MiB 수락·9 MiB 거부를 검사한다. 정확히 16 MiB·8 MiB의 직전/직후 경계 실측과는 구분한다.
 
+### 실제 mTLS·인증 etcd 실행 결과
+
+L은 2026-11-27 ws2(`ulalax-ws2`)의 Docker etcd 3.6.16에서 실행한 결과다. 저장소가 고정한 이미지에
+`--client-cert-auth`를 지정하고 `etcdctl auth enable`로 비밀번호 인증을 켰다. 비밀번호 또는 client 인증서를
+제거한 읽기 요청은 각각 인증 및 TLS 단계에서 거절됐다. 아래 성공 시험은 이전 revision에 기록된 값을
+읽고, 같은 revision에서 `keys_only=true`가 value만 생략하는지 확인했다.
+
+| 언어 | 실제 etcd 시험 | 통과 |
+|---|---|---|
+| C++ | `EtcdLive.KeysOnlyRevisionAndAuthenticatedMutualTls`. 잘못된 비밀번호·CA·hostname과 누락된 client 인증서의 거부 포함 | 1건 |
+| .NET | `EtcdIntegrationTests.Authenticated_mutual_tls_preserves_revision_and_keys_only_omits_values` | Release net8.0·net10.0 각 1건 |
+| Java | `ZLinkEtcdClientLiveTest`. `authenticatedMutualTlsPreservesRevisionAndKeysOnlyOmitsValues`와 잘못된 비밀번호·CA·hostname, 누락된 client 인증서의 거부 | 5건 |
+| Node | `location-etcd-security.test.js`. `etcd live mTLS and user authentication support provider reads and revision-pinned keys_only`와 잘못된 비밀번호·CA·hostname, 누락된 자격 증명·client 인증서의 거부 | 6건 |
+
 ### 남은 작업
 
-- 항목 3: 네 언어의 `keys_only=true`, .NET·Java·Node의 송수신 크기 양쪽 경계, C++의 직접 RPC 취소 시험을 추가한다. 기존 .NET·Java TLS·auth 단위시험의 실행 결과도 기록한다. 실제 TLS·auth-enabled etcd harness 결과와 fake server 결과를 구분한다.
+- 항목 3: .NET·Java·Node의 송수신 크기 양쪽 경계와 C++의 직접 RPC 취소 시험을 확인한다. 기존 .NET·Java TLS·auth 단위시험의 실행 결과도 기록한다.
 - 항목 5·6: 고정한 resolved 그래프와 capability 실행을 연결하고, .NET·Java lockfile 및 C++·.NET·Java의 전이 의존성 license 목록을 기록한다. .NET의 retry·hedging 비활성화는 관찰된 lost-reply 비재전송 결과와 별도로 선택 transport의 설정·계약 근거가 필요하다.
 - C++ pinning: Conan의 etcd-enabled gRPC lock entry와 vcpkg baseline·실제 gRPC/protobuf 해석 버전이 없다. 버전 고정은 별도 결정이며 이 작업에서 build·lockfile을 바꾸지 않는다.
-- 공통 실행기의 host clock 세 ID(`etcd.provider-clock-independent`, `etcd.manager-wall-clock-jumps`, `spi.snapshot-clock`)는 `unverified`다. [실행기](conformance-runner.mjs)가 실행 전에 차단하며 성공한 F step도 이 범위를 검증하지 않는다.
+- 과거 F 실행은 host clock 세 ID를 검증하지 않았다. 현재 실행은 위 QEMU 설정을 요구하며 guest 시계 관측 근거를 보존한다.

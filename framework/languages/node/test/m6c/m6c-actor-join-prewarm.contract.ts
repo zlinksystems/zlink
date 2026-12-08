@@ -18,18 +18,11 @@ import {
   wireReplyFailureException
 } from '../../packages/framework/src/runtime/framework-errors-internal';
 import { ZLinkSpotSerialTurnExecutor } from '../../packages/framework/src/runtime/spots/spot-serial-turn-executor';
-import { ZLinkSpotSerialExecutor } from '../../packages/framework/src/runtime/spots/spot-serial-executor';
 import {
   ZLinkFormalRemoteActorAdmissionRegistry,
   type ZLinkParkedActorArrival
 } from '../../packages/framework/src/runtime/spots/formal-remote-actor-admission-registry';
-import { ZLinkFormalRemoteActorTransferRegistry } from '../../packages/framework/src/runtime/spots/formal-remote-actor-transfer-registry';
 import { ZLinkPostCommitActorBinder } from '../../packages/framework/src/runtime/actors/post-commit-actor-binder';
-import {
-  actorMessageFollowPayloadChecksum,
-  messageFollowOwnerFenceKey,
-  ownerFence
-} from '../../packages/framework/src/runtime/actors/actor-message-follow-context';
 import {
   ZLinkSpotActorPacketDispatch,
   type ZLinkActorRequestTerminal
@@ -151,6 +144,9 @@ test('canonical Join rejects missing targets as Unavailable and closing targets 
           resolve: () =>
             state === 'closing-user' ? closingActivations.resolve(MESH_NAME, SPOT_ID) : undefined
         },
+        isSpotClosing: (meshName: string, spotId: string) =>
+          state === 'closing-user' && closingManager.isSpotClosing(meshName, spotId),
+        requireActorJoinTarget: DefaultZLinkSpotManager.prototype.requireActorJoinTarget,
         async dispatchMeshActorJoinCore() {
           dispatched = true;
         },
@@ -206,203 +202,6 @@ test('canonical Join rejects missing targets as Unavailable and closing targets 
     await closing;
   }
   assert.equal(closeFinished, true);
-});
-
-test('Entry Join commit failure after accepted reply reaches completion without another wire reply', async () => {
-  for (const stage of ['entry-commit', 'handoff-backlog'] as const) {
-    const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
-    const transfers = new ZLinkFormalRemoteActorTransferRegistry();
-    const actor = { context: { actorId: ACTOR_ID } };
-    const replies: number[] = [];
-    const completions: Array<{ status: string; kind?: ZLinkFrameworkErrorKind }> = [];
-    const detached: Array<() => Promise<void>> = [];
-    const events: string[] = [];
-    const actorGate = new ZLinkSpotSerialExecutor(
-      new ZLinkSpotSerialTurnExecutor(false),
-      ZLinkUserSpotExecutionMode.PerActor,
-      SPOT_ID
-    );
-    const sourceActorRef = {
-      actorId: ACTOR_ID,
-      generation: OBJECT_GENERATION,
-      nodeRid: NODE_RID
-    };
-    const handoffParts = [
-      Message.from(Buffer.from('header')),
-      Message.from(Buffer.from('payload'))
-    ];
-    const handoffChecksum = actorMessageFollowPayloadChecksum(handoffParts);
-    handoffParts.forEach((part) => part.close());
-    const handoffOwner = ownerFence({
-      ownerId: 'source-owner',
-      ownerLeaseGeneration: 1n,
-      nodeRid: String(NODE_RID),
-      nodeGeneration: 1n,
-      authorityOwnerGeneration: 1n
-    });
-    const transfer = {
-      packetName: '__zlink.actor.join_spot.request',
-      actorId: ACTOR_ID,
-      actorType: 'Player',
-      actorNodeRid: String(NODE_RID),
-      actorGeneration: String(OBJECT_GENERATION),
-      routerChannelId: MESH_NAME,
-      transferId: `entry-${stage}-fails-after-reply`,
-      request: Buffer.from('join').toString('base64'),
-      handoffBacklog:
-        stage === 'handoff-backlog'
-          ? [
-              {
-                index: 0,
-                header: Buffer.from('header').toString('base64'),
-                payload: Buffer.from('payload').toString('base64'),
-                returnResponse: false,
-                messageFollowContext: {
-                  operationId: '11111111111111111111111111111111',
-                  objectGeneration: String(OBJECT_GENERATION),
-                  sourceOwner: handoffOwner,
-                  targetOwner: handoffOwner,
-                  request: false,
-                  hopCount: 0,
-                  visitedOwners: [messageFollowOwnerFenceKey(handoffOwner)],
-                  payloadChecksumSha256: handoffChecksum
-                }
-              }
-            ]
-          : [],
-      completionOperationHigh: '7',
-      completionOperationLow: '9'
-    };
-    const manager = {
-      activations: { resolve: () => undefined },
-      formalRemoteActorAdmissions: admissions,
-      formalRemoteTransfers: transfers,
-      dispatchMeshActorJoinCore: (
-        DefaultZLinkSpotManager.prototype as unknown as { dispatchMeshActorJoinCore: unknown }
-      ).dispatchMeshActorJoinCore,
-      options: {
-        entryNodeRid: SPOT_ID,
-        actorResolver: () => undefined,
-        dispatchEntryActorJoin: async () => {
-          events.push('entry-commit');
-          if (stage === 'entry-commit') throw new Error('target Entry commit failed');
-        },
-        dispatchEntryActorPacket: async () => {
-          events.push('handoff-replay');
-          throw new Error('target Entry handoff failed');
-        },
-        executeEntryActor: async (
-          _meshName: string,
-          _actorId: string,
-          operation: () => Promise<void>
-        ) => {
-          return await actorGate.executeActor(ACTOR_ID, async () => {
-            events.push('target-actor-gate');
-            return await operation();
-          });
-        },
-        actorTransferRuntime: {
-          prepareDeferredJoinAccepted: () => ({
-            status: 'accepted',
-            operationId: { high: 7n, low: 9n },
-            actor: fallbackRef(),
-            rawReply: Buffer.alloc(0)
-          }),
-          materializeRoutedActor: async () => ({ actor }),
-          commitRoutedActorAuthority: async () => {},
-          rollbackRoutedActor: async () => {},
-          deliverDeferredJoinCompletion: async (
-            completion: { status: string; kind?: ZLinkFrameworkErrorKind },
-            _actor: unknown,
-            _ref: unknown,
-            submitMailbox: (operation: () => Promise<void>) => Promise<void>
-          ) => {
-            await submitMailbox(async () => {
-              events.push(`completion-${completion.status}`);
-              completions.push({ status: completion.status, kind: completion.kind });
-            });
-          }
-        },
-        detachedTaskRunner: {
-          runDetached: (_name: string, callback: () => Promise<void>) => detached.push(callback)
-        }
-      }
-    };
-    const dispatch = async (phase: 'admission' | 'commit'): Promise<void> => {
-      const message = Message.from(
-        Buffer.from(
-          JSON.stringify({
-            ...transfer,
-            phase,
-            ...(phase === 'commit'
-              ? { transferState: Buffer.from('state').toString('base64') }
-              : {})
-          })
-        )
-      );
-      try {
-        await DefaultZLinkSpotManager.prototype.dispatchMeshActorJoin.call(
-          manager as never,
-          MESH_NAME,
-          { spotId: SPOT_ID } as never,
-          {
-            kindData: {
-              kind: 'actorControl',
-              currentActor: sourceActorRef,
-              currentSpotGeneration: 1n,
-              currentMembershipEpoch: 1n
-            },
-            parts: [message],
-            isPending: () => true,
-            replyActorJoin(result: number) {
-              replies.push(result);
-              return 0;
-            },
-            replyFailure() {
-              throw new Error('second wire reply');
-            }
-          } as never
-        );
-      } finally {
-        message.close();
-      }
-    };
-
-    await dispatch('admission');
-    await dispatch('commit');
-    assert.deepEqual(replies, [0, 0]);
-    assert.equal(detached.length, 1);
-    let releaseGate!: () => void;
-    const held = new Promise<void>((resolve) => {
-      releaseGate = resolve;
-    });
-    const earlierActorTurn = actorGate.executeActor(ACTOR_ID, async () => await held);
-    const terminal = detached[0]!();
-    if (stage === 'handoff-backlog') {
-      assert.equal(
-        await transfers.completeSourceLeaveTerminal(ACTOR_ID, transfer.transferId, true),
-        true
-      );
-    }
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(completions, []);
-    releaseGate();
-    await earlierActorTurn;
-    await assert.rejects(
-      terminal,
-      stage === 'entry-commit' ? /target Entry commit failed/ : /saved Entry handoff packet/
-    );
-    assert.deepEqual(completions, [
-      { status: 'failed', kind: ZLinkFrameworkErrorKind.InternalFailure }
-    ]);
-    assert.deepEqual(replies, [0, 0]);
-    assert.deepEqual(
-      events,
-      stage === 'entry-commit'
-        ? ['entry-commit', 'target-actor-gate', 'completion-failed']
-        : ['entry-commit', 'handoff-replay', 'target-actor-gate', 'completion-failed']
-    );
-  }
 });
 
 function fallbackRef(objectGeneration = OBJECT_GENERATION): ActorRef {
@@ -485,6 +284,49 @@ test('committed Join replay retention starts at the attempt terminal', (t) => {
   assert.equal(registry.get('commit-retention'), undefined);
 });
 
+test('admission retention uses the target default request timeout', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const Registry = ZLinkFormalRemoteActorAdmissionRegistry as unknown as new (
+    defaultRequestTimeoutMs: number
+  ) => ZLinkFormalRemoteActorAdmissionRegistry;
+  const registry = new Registry(7);
+  registry.begin(admission('configured-retention'));
+  t.mock.timers.tick(6);
+  assert.ok(registry.get('configured-retention'));
+  registry.complete('configured-retention', { accepted: true, actorRef: fallbackRef() });
+  t.mock.timers.tick(6);
+  assert.ok(registry.get('configured-retention'));
+  t.mock.timers.tick(1);
+  assert.equal(registry.get('configured-retention'), undefined);
+});
+
+test('pending admission without a terminal is released after the default request timeout', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const Registry = ZLinkFormalRemoteActorAdmissionRegistry as unknown as new (
+    defaultRequestTimeoutMs: number
+  ) => ZLinkFormalRemoteActorAdmissionRegistry;
+  const registry = new Registry(7);
+  registry.begin(admission('pending-retention'));
+  t.mock.timers.tick(6);
+  assert.ok(registry.get('pending-retention'));
+  t.mock.timers.tick(1);
+  assert.equal(registry.get('pending-retention'), undefined);
+});
+
+test('aborted admission retention starts at the terminal', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const Registry = ZLinkFormalRemoteActorAdmissionRegistry as unknown as new (
+    defaultRequestTimeoutMs: number
+  ) => ZLinkFormalRemoteActorAdmissionRegistry;
+  const registry = new Registry(7);
+  registry.begin(admission('aborted-retention'));
+  registry.abort('aborted-retention');
+  t.mock.timers.tick(6);
+  assert.ok(registry.get('aborted-retention'));
+  t.mock.timers.tick(1);
+  assert.equal(registry.get('aborted-retention'), undefined);
+});
+
 /**
  * `dispatch()` yields at least one microtask tick before reaching the
  * missing-actor/park branch (its production code awaits an optional
@@ -498,23 +340,6 @@ test('committed Join replay retention starts at the attempt terminal', (t) => {
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
-
-test('formal transfer rechecks its exact entry after target lifecycle await', async () => {
-  const registry = new ZLinkFormalRemoteActorTransferRegistry();
-  const transferId = 'await-exact-transfer';
-  registry.begin({
-    actor: { context: { actorId: ACTOR_ID } } as never,
-    spotId: SPOT_ID,
-    transferId,
-    handoffBacklog: []
-  });
-
-  const terminal = registry.completeSourceLeaveTerminal(ACTOR_ID, transferId, true);
-  assert.equal(registry.completeTargetLifecycle(ACTOR_ID, transferId), true);
-  registry.delete(ACTOR_ID);
-
-  assert.equal(await terminal, false);
-});
 
 test('post-commit binder retains a newer desired ref across bind await', async () => {
   let releaseFirstBind!: () => void;
@@ -551,6 +376,7 @@ function pendingCanonicalJoinHarness() {
     formalRemoteActorAdmissions: registry,
     formalRemoteTransfers: { has: () => false, delete() {} },
     activations: { resolve: () => undefined },
+    requireActorJoinTarget: DefaultZLinkSpotManager.prototype.requireActorJoinTarget,
     // The User Spot lifecycle-lane wrapper delegates to this body.
     dispatchMeshActorJoinCore: (
       DefaultZLinkSpotManager.prototype as unknown as { dispatchMeshActorJoinCore: unknown }

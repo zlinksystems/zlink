@@ -21,6 +21,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationReg
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTesting;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
@@ -258,21 +259,11 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
     }
 
     private static byte[] command(int command) throws Exception {
-        for (Path current = Path.of("").toAbsolutePath();
-                current != null;
-                current = current.getParent()) {
-            for (String relative :
-                    List.of(
-                            "framework/runtime/protocol/golden/relocation-control-v1.json",
-                            "runtime/protocol/golden/relocation-control-v1.json")) {
-                var file = current.resolve(relative);
-                if (!Files.isRegularFile(file)) continue;
-                for (var entry :
-                        new ObjectMapper().readTree(Files.readString(file)).path("canonical")) {
-                    if (entry.path("command").asInt() == command)
-                        return HexFormat.of().parseHex(entry.path("hex").asText());
-                }
-            }
+        var file = ZLinkWireFiles.golden("relocation-control-v1.json");
+        for (var entry :
+                new ObjectMapper().readTree(Files.readString(file)).path("canonical")) {
+            if (entry.path("command").asInt() == command)
+                return HexFormat.of().parseHex(entry.path("hex").asText());
         }
         throw new IllegalStateException("canonical relocation command was not found: " + command);
     }

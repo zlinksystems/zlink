@@ -20,7 +20,6 @@ import systems.zlink.runtime.nativeapi.NativeErrno;
 import systems.zlink.runtime.nativeapi.NativeLayouts;
 import systems.zlink.runtime.nativeapi.NativeMessage;
 import systems.zlink.runtime.nativeapi.NativeRoutingIds;
-import systems.zlink.runtime.nativeapi.NativeSubmitErrors;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -100,18 +99,15 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     SendSubmission submitSend(RoutingId target, List<Message> parts) {
+        MemorySegment handle = core.submitHandle();
         boolean hasPublicOwner = hasPublicOwner();
         long token = nextSendContextToken();
         SubmitAttempt attempt;
         List<Message> retained;
         try {
-            try {
-                attempt = submitPartsAttempt(target, parts,
-                    SendFlags.DONT_WAIT.value(), 0,
-                    MemorySegment.ofAddress(token), true, false, 0L);
-            } finally {
-                core.releaseNativeCall();
-            }
+            attempt = submitPartsAttempt(handle, target, parts,
+                SendFlags.DONT_WAIT.value(), 0,
+                MemorySegment.ofAddress(token), true, false, 0L);
             if (attempt.result() == SubmitResult.OK) {
                 if (attempt.completionId() != 0L) {
                     throw new ZlinkSubmitException(
@@ -158,15 +154,16 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     void submitSendBlocking(RoutingId target, List<Message> parts) {
-        SubmitAttempt attempt = core.withNativeCall(() ->
-            submitPartsAttempt(target, parts, SendFlags.NONE.value(), 0,
-                MemorySegment.NULL, false, false, 0L));
+        MemorySegment handle = core.submitHandle();
+        SubmitAttempt attempt = submitPartsAttempt(handle, target, parts,
+            SendFlags.NONE.value(), 0, MemorySegment.NULL, false, false, 0L);
         requireSuccess(attempt);
         closeParts(parts);
     }
 
     RequestSubmission submitRequest(RoutingId target, List<Message> parts,
                                     Duration timeout) {
+        MemorySegment handle = core.submitHandle();
         ensurePublicOwner();
         int timeoutMs = timeoutMillis(timeout);
         Pending<List<Message>> state = register(PendingKind.REQUEST, target,
@@ -174,13 +171,9 @@ final class CompletionOwner implements AutoCloseable {
         SubmitAttempt attempt;
         List<Message> retained;
         try {
-            try {
-                attempt = submitPartsAttempt(target, parts,
-                    SendFlags.DONT_WAIT.value(), timeoutMs, state.context(),
-                    true, true, 0L);
-            } finally {
-                core.releaseNativeCall();
-            }
+            attempt = submitPartsAttempt(handle, target, parts,
+                SendFlags.DONT_WAIT.value(), timeoutMs, state.context(),
+                true, true, 0L);
             if (attempt.result() == SubmitResult.OK) {
                 if (attempt.completionId() == 0L) {
                     throw new ZlinkSubmitException(
@@ -216,8 +209,9 @@ final class CompletionOwner implements AutoCloseable {
     List<Message> submitRequestBlocking(RoutingId target,
                                         List<Message> parts,
                                         Duration timeout) {
+        MemorySegment handle = core.submitHandle();
         try {
-            Pending<List<Message>> state = submitRequestWithFlags(target, parts,
+            Pending<List<Message>> state = submitRequestWithFlags(handle, target, parts,
                 timeout, SendFlags.NONE.value());
             drainInline(state);
             return state.future.join();
@@ -230,18 +224,15 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     private Pending<List<Message>> submitRequestWithFlags(
-            RoutingId target, List<Message> parts, Duration timeout, int flags) {
+            MemorySegment handle, RoutingId target, List<Message> parts,
+            Duration timeout, int flags) {
         Pending<List<Message>> state = null;
         try {
             state = register(PendingKind.REQUEST, null, List.of(), 0);
             SubmitAttempt attempt;
-            try {
-                attempt = submitPartsAttempt(target, parts,
-                    flags, timeoutMillis(timeout), state.context(), true,
-                    true, 0L);
-            } finally {
-                core.releaseNativeCall();
-            }
+            attempt = submitPartsAttempt(handle, target, parts,
+                flags, timeoutMillis(timeout), state.context(), true,
+                true, 0L);
             requireSuccess(attempt);
             closeParts(parts);
             if (attempt.completionId() == 0L) {
@@ -258,9 +249,9 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     void submitReply(RoutingId target, long token, List<Message> parts) {
-        SubmitAttempt attempt = core.withNativeCall(() ->
-            submitPartsAttempt(target, parts, SendFlags.NONE.value(), 0,
-                MemorySegment.NULL, false, false, token));
+        MemorySegment handle = core.submitHandle();
+        SubmitAttempt attempt = submitPartsAttempt(handle, target, parts,
+            SendFlags.NONE.value(), 0, MemorySegment.NULL, false, false, token);
         requireSuccess(attempt);
         closeParts(parts);
     }
@@ -285,16 +276,13 @@ final class CompletionOwner implements AutoCloseable {
                     SubmitResult.INTERNAL_ERROR);
             }
             return new NoWaitAttempt(submitted.value(), errno);
-        } finally {
-            core.releaseNativeCall();
         }
     }
 
     private SubmitAttempt submitPartsAttempt(
-            RoutingId target, List<Message> originals, int flags,
+            MemorySegment handle, RoutingId target, List<Message> originals, int flags,
             int timeoutMs, MemorySegment userContext, boolean completion,
             boolean request, long replyToken) {
-        // The caller holds a native-call reservation through all preparation.
         validateParts(originals);
         NativeScratch scratch = NATIVE_SCRATCH.get();
         MemorySegment nativeTarget = target == null ? MemorySegment.NULL
@@ -322,25 +310,24 @@ final class CompletionOwner implements AutoCloseable {
             int rc;
             if (!request && replyToken == 0L) {
                 rc = target == null
-                    ? Native.send(socket.handle(), nativeParts,
+                    ? Native.send(handle, nativeParts,
                         originals.size(), flags, userContext, idOut)
-                    : Native.sendRid(socket.handle(), nativeTarget,
+                    : Native.sendRid(handle, nativeTarget,
                         nativeParts, originals.size(), flags, userContext,
                         idOut);
             } else if (request) {
-                rc = Native.request(socket.handle(), nativeTarget,
+                rc = Native.request(handle, nativeTarget,
                     nativeParts, originals.size(), flags, timeoutMs,
                     userContext, idOut);
             } else {
-                rc = Native.reply(socket.handle(), nativeTarget,
+                rc = Native.reply(handle, nativeTarget,
                     replyToken, nativeParts, originals.size());
             }
             if (rc != SubmitResult.OK.value()) {
                 int errno = Native.errno();
                 long id = completion
                     ? idOut.get(ValueLayout.JAVA_LONG, 0) : 0L;
-                return new SubmitAttempt(SubmitResult.fromValue(rc), errno,
-                    id);
+                return classifyFailure(SubmitResult.fromValue(rc), errno, id);
             }
             long id = completion
                 ? idOut.get(ValueLayout.JAVA_LONG, 0) : 0L;
@@ -397,7 +384,6 @@ final class CompletionOwner implements AutoCloseable {
             Pending<T> state = new Pending<>(token, kind, target, retained,
                 requestTimeoutMs);
             pending.put(token, state);
-            core.reserveNativeCall();
             return state;
         }
     }
@@ -406,7 +392,6 @@ final class CompletionOwner implements AutoCloseable {
         synchronized (core.ownerLock) {
             core.ensureOpenForSubmitLocked();
             long token = nextContextTokenLocked();
-            core.reserveNativeCall();
             return token;
         }
     }
@@ -419,7 +404,6 @@ final class CompletionOwner implements AutoCloseable {
                 unpublishedSends = Arrays.copyOf(unpublishedSends,
                     unpublishedSends.length * 2);
             unpublishedSends[unpublishedSendCount++] = token;
-            core.reserveNativeCall();
             return token;
         }
     }
@@ -528,13 +512,14 @@ final class CompletionOwner implements AutoCloseable {
     private void receiveOneBlocking() {
         if (core.isClosed())
             throw new IllegalStateException("socket is closed");
+        MemorySegment handle = socket.handle();
         MemorySegment completion = NATIVE_SCRATCH.get().completion;
         while (true) {
             completion.fill((byte) 0);
             completion.set(ValueLayout.JAVA_INT,
                 NativeLayouts.COMPLETION_STRUCT_SIZE_OFFSET,
                 (int) NativeLayouts.COMPLETION_LAYOUT.byteSize());
-            int rc = Native.completionRecv(socket.handle(), completion, 0);
+            int rc = Native.completionRecv(handle, completion, 0);
             if (rc == RecvResult.NO_DATA.value())
                 continue;
             if (rc != RecvResult.OK.value()) {
@@ -548,13 +533,14 @@ final class CompletionOwner implements AutoCloseable {
 
     private int drainLocked(boolean settleInline) {
         int progress = 0;
+        MemorySegment handle = socket.handle();
         MemorySegment completion = NATIVE_SCRATCH.get().completion;
         while (!core.isClosed()) {
             completion.fill((byte) 0);
             completion.set(ValueLayout.JAVA_INT,
                 NativeLayouts.COMPLETION_STRUCT_SIZE_OFFSET,
                 (int) NativeLayouts.COMPLETION_LAYOUT.byteSize());
-            int rc = Native.completionRecv(socket.handle(), completion,
+            int rc = Native.completionRecv(handle, completion,
                 RECV_DONT_WAIT);
             if (rc == RecvResult.NO_DATA.value()) {
                 Pending<?> state;
@@ -674,10 +660,6 @@ final class CompletionOwner implements AutoCloseable {
                 NativeLayouts.COMPLETION_SEND_ERRNO_OFFSET));
     }
 
-    MemorySegment handle() {
-        return socket.handle();
-    }
-
     private boolean hasPublicOwner() {
         synchronized (core.ownerLock) {
             return publicOwner != null;
@@ -739,10 +721,10 @@ final class CompletionOwner implements AutoCloseable {
         }
         SubmitAttempt attempt;
         try {
-            attempt = core.withNativeCall(() ->
-                submitPartsAttempt(state.target, state.retained,
-                    SendFlags.DONT_WAIT.value(), 0, state.context(), true,
-                    false, 0L));
+            MemorySegment handle = core.submitHandle();
+            attempt = submitPartsAttempt(handle, state.target, state.retained,
+                SendFlags.DONT_WAIT.value(), 0, state.context(), true,
+                false, 0L);
         } catch (RuntimeException | Error failure) {
             state.finishRetry(true);
             state.reject(failure, settleInline);
@@ -780,10 +762,10 @@ final class CompletionOwner implements AutoCloseable {
         }
         SubmitAttempt attempt;
         try {
-            attempt = core.withNativeCall(() ->
-                submitPartsAttempt(state.target, state.retained,
-                    SendFlags.DONT_WAIT.value(), state.requestTimeoutMs,
-                    state.context(), true, true, 0L));
+            MemorySegment handle = core.submitHandle();
+            attempt = submitPartsAttempt(handle, state.target, state.retained,
+                SendFlags.DONT_WAIT.value(), state.requestTimeoutMs,
+                state.context(), true, true, 0L);
         } catch (RuntimeException | Error failure) {
             state.finishRetry(true);
             state.reject(failure, settleInline);
@@ -839,9 +821,17 @@ final class CompletionOwner implements AutoCloseable {
         retries.clear();
     }
 
+    private static SubmitAttempt classifyFailure(SubmitResult result, int errno,
+                                                 long id) {
+        SubmitAttempt attempt = new SubmitAttempt(result, errno, id);
+        if (isWritableWait(attempt) && errno != NativeErrno.EAGAIN) {
+            return new SubmitAttempt(SubmitResult.INTERNAL_ERROR, NativeErrno.EPROTO, 0L);
+        }
+        return attempt;
+    }
+
     private static boolean isWritableWait(SubmitAttempt attempt) {
         return attempt.result() == SubmitResult.BACKPRESSURED
-            && NativeSubmitErrors.isBackpressured(attempt.errno())
             && attempt.completionId() != 0L;
     }
 

@@ -219,7 +219,7 @@ class logging_builder_t
     const std::string &level () const noexcept;
     const std::vector<std::string> &file_paths () const noexcept;
     const std::vector<std::string> &provider_names () const noexcept;
-    const std::vector<log_record_t> &captured_records () const noexcept;
+    std::vector<log_record_t> captured_records () const;
 
     logger_factory_t factory () const;
     logger_t<> create_logger (std::string category) const;

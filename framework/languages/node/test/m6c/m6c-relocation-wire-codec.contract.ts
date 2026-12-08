@@ -1,6 +1,16 @@
+import { goldenPath } from '../../scripts/wire-paths';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import {
+  computeBoundaryChecksum,
+  crc32c
+} from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
+import {
+  decodeAuthorityRelocationState,
+  encodeAuthorityRelocationState
+} from '../../packages/framework/src/runtime/protocol/service_wire_codec.generated';
 import {
   decodeMaintenanceRelocationControl,
   decodeSessionRelocationRoute,
@@ -44,6 +54,56 @@ import {
 } from '../../packages/framework/src/runtime/host/relocation-state-adapter';
 import { effectiveActorJoinChunkLimitBytes } from '../../packages/framework/src/runtime/host/relocation-direct-transfer';
 
+const wireRegressions = JSON.parse(
+  readFileSync(goldenPath('canonical-wire-regressions-v1.json'), 'utf8')
+);
+
+test('canonical wire regressions preserve target version and checksum input', () => {
+  const target = wireRegressions.A;
+  const bytes = Buffer.from(target.hex, 'hex');
+  const decoded = decodeRelocationPrepare40(bytes);
+  assert.equal(decoded.applicationVersion, 8n);
+  assert.deepEqual(Buffer.from(encodeRelocationPrepare40(decoded)), bytes);
+
+  const context = {
+    effectiveCompleteMessageBytes: 4294967295,
+    effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: 4294966774
+  };
+  for (const [index, record] of wireRegressions.B.records.entries()) {
+    const payload = Buffer.from(record.payloadHex, 'hex');
+    const state = decodeAuthorityRelocationState(payload, context);
+    assert.equal(state.hasRelocation, 'true');
+    if (state.hasRelocation === 'true') {
+      assert.equal(state.phase, index === 0 ? 'preparing' : 'captured');
+      assert.equal(state.relocationChecksumCrc32c, wireRegressions.B.expected.relocationChecksumCrc32c);
+    }
+    assert.deepEqual(Buffer.from(encodeAuthorityRelocationState(state, context)), payload);
+  }
+
+  const inventory = wireRegressions.E.expected;
+  const rootInput = Buffer.from(inventory.rootDigestInputJcsHex, 'hex');
+  assert.equal(createHash('sha256').update(rootInput).digest('hex'), inventory.digestSha256);
+  assert.equal(inventory.sourceInventorySha256, inventory.digestSha256);
+
+  const boundary = wireRegressions.H;
+  const frozen = Buffer.concat(boundary.frozenRecordHex.map((hex: string) => Buffer.from(hex, 'hex')));
+  assert.equal(frozen.toString('hex'), boundary.checksumInputHex);
+  assert.equal(boundary.frozenRecordHex.length, boundary.expected.boundaryRecordCount);
+  assert.equal(crc32c(frozen), boundary.expected.boundaryChecksumCrc32c);
+  assert.notEqual(crc32c(Buffer.from(boundary.rejected.reorderedChecksumInputHex, 'hex')), crc32c(frozen));
+  assert.notEqual(crc32c(Buffer.from(boundary.rejected.framedChecksumInputHex, 'hex')), crc32c(frozen));
+});
+
+test('boundary checksum matches golden H frozen records in relay order', () => {
+  const boundary = wireRegressions.H;
+  const records = boundary.frozenRecordHex.map((hex: string) => ({
+    frozenRecord: { canonicalBytes: Buffer.from(hex, 'hex') }
+  }));
+
+  assert.equal(records.length, boundary.expected.boundaryRecordCount);
+  assert.equal(computeBoundaryChecksum(records), boundary.expected.boundaryChecksumCrc32c);
+});
+
 interface GoldenEntry {
   readonly name: string;
   readonly command: number;
@@ -81,7 +141,7 @@ function relocationGolden(): {
   readonly malformed: readonly MalformedEntry[];
 } {
   return JSON.parse(
-    readFileSync('../../runtime/protocol/golden/relocation-control-v1.json', 'utf8')
+    readFileSync(goldenPath('relocation-control-v1.json'), 'utf8')
   ) as {
     readonly canonical: readonly GoldenEntry[];
     readonly malformed: readonly MalformedEntry[];
@@ -91,7 +151,7 @@ function relocationGolden(): {
 function sessionGolden(): readonly GoldenEntry[] {
   return (
     JSON.parse(
-      readFileSync('../../runtime/protocol/golden/session-relocation-barrier-v1.json', 'utf8')
+      readFileSync(goldenPath('session-relocation-barrier-v1.json'), 'utf8')
     ) as { readonly canonical: readonly GoldenEntry[] }
   ).canonical;
 }
@@ -122,7 +182,7 @@ function actorJoinReplyGolden(): {
   readonly malformed: readonly ActorJoinMalformedEntry[];
 } {
   return JSON.parse(
-    readFileSync('../../runtime/protocol/golden/actor-join-reply-v1.json', 'utf8')
+    readFileSync(goldenPath('actor-join-reply-v1.json'), 'utf8')
   ) as {
     readonly canonical: readonly ActorJoinGoldenEntry[];
     readonly malformed: readonly ActorJoinMalformedEntry[];
@@ -748,7 +808,7 @@ test('restoreRelocationAdapterState restores through the adapter and returns the
 
 test('command 43 rejects the shared malformed sealResult bytes', () => {
   const fixture = JSON.parse(
-    readFileSync('../../runtime/protocol/golden/session-relocation-barrier-v1.json', 'utf8')
+    readFileSync(goldenPath('session-relocation-barrier-v1.json'), 'utf8')
   ) as {
     readonly malformed: readonly { readonly name: string; readonly hex: string }[];
   };

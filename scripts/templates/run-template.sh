@@ -32,6 +32,48 @@ if [ "$package" = node ] && [ "${ZLINK_DEBUG_FRAMEWORK_RELOCATION:-}" = 1 ]; the
   sed -i '/^FROM .* AS node$/a ENV ZLINK_DEBUG_FRAMEWORK_RELOCATION=1' "$game/Dockerfile"
 fi
 
+# Only the CI copy receives the repository policy and the persistent BuildKit mount.
+# Cache dance imports/exports this mount; image-layer cache exports do not include it.
+if [ "$package" = java ]; then
+  cp "$repo_root/scripts/ci/gradle/ci-mirror.gradle" "$game/ci-mirror.gradle"
+  sed -i '/^FROM .* AS build$/a ENV GRADLE_OPTS="-Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000"' "$game/Dockerfile"
+  sed -i '/^RUN .*gradlew/s#^RUN #COPY ci-mirror.gradle /opt/ci-mirror.gradle\nRUN --mount=type=cache,target=/root/.gradle,sharing=locked #' "$game/Dockerfile"
+  sed -i -E "s# --max-workers=[0-9]+##g" "$game/Dockerfile"
+  sed -i 's#./gradlew --no-daemon #./gradlew --no-daemon --max-workers=2 --init-script /opt/ci-mirror.gradle #' "$game/Dockerfile"
+  grep -q -- '--init-script /opt/ci-mirror.gradle ' "$game/Dockerfile" \
+    || { echo "run-template: no Gradle build in $game/Dockerfile" >&2; exit 1; }
+  # CI installs JDK ${JAVA_VERSION} with setup-java and the Docker build image ships the same
+  # JDK, so the copy does not need the foojay toolchain resolver. Resolving that plugin from
+  # the Plugin Portal failed repeatedly on hosted runners before any template code built
+  # (#5472); the template source keeps it for developer machines without that JDK.
+  for settings in "$game/settings.gradle.kts" "$game/settings.gradle"; do
+    if [ -f "$settings" ]; then
+      sed -i '/org\.gradle\.toolchains\.foojay-resolver-convention/d' "$settings"
+    fi
+  done
+  if grep -rqs 'foojay-resolver-convention' "$game"/settings.gradle*; then
+    echo "run-template: foojay resolver still declared in $game settings" >&2
+    exit 1
+  fi
+  # The mirror skips ZLink artifacts so a local package (source=local) is never replaced by a
+  # published one. A public run has no local package, so it may take ZLink artifacts from the
+  # mirror too; otherwise every Java and Kotlin job fetches them from Maven Central at once and
+  # receives 429 Too Many Requests (#5472).
+  if [ "$TEMPLATE_SOURCE" != local ]; then
+    sed -i '/excludeGroupByRegex(\/systems\\.zlink/d' "$game/ci-mirror.gradle"
+    if grep -q 'systems\\.zlink' "$game/ci-mirror.gradle"; then
+      echo "run-template: ZLink exclusion still present in the public mirror policy" >&2
+      exit 1
+    fi
+  fi
+  # The first (host) build uses the same policy without changing template files.
+  export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$TEMPLATE_WORK/gradle-home}"
+  mkdir -p "$GRADLE_USER_HOME/init.d"
+  cp "$game/ci-mirror.gradle" "$GRADLE_USER_HOME/init.d/ci-mirror.gradle"
+  export GRADLE_OPTS="${GRADLE_OPTS:-} -Dorg.gradle.internal.repository.max.retries=5 -Dorg.gradle.internal.repository.initial.backoff=1000"
+  export DOCKER_BUILDKIT=1 BUILDKIT_PROGRESS=plain COMPOSE_PARALLEL_LIMIT=1
+fi
+
 if [ "$TEMPLATE_SOURCE" = local ]; then
   binding_version="$(sed -n 's/^ZLINK_BINDING_VERSION=//p' "$repo_root/bindings/$package/VERSION")"
   python3 "$repo_root/scripts/templates/use-local-packages.py" \

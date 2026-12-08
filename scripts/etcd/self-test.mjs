@@ -61,7 +61,7 @@ test("spec inventory survives inserted paragraphs and rejects changed bullets; t
     console.log("spec bullet mutation: rejected as expected");
     const golden = await readJson(
       new URL(
-        "../../framework/runtime/protocol/golden/location-store-etcd-v1.json",
+        "../../framework/runtime/wire/golden/location-store-etcd-v1.json",
         import.meta.url,
       ),
     );

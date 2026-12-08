@@ -890,8 +890,11 @@ public sealed class HttpClientContractTests
     [Fact]
     public async Task Trusts_test_certificate_over_https()
     {
-        using var serverCert = TestCertificates.CreateSelfSigned("zlink-server");
-        var (certPath, keyPath) = TestCertificates.WritePem(serverCert);
+        using var serverCert = TestCertificates.CreateSelfSigned(
+            "zlink-server",
+            TestCertificatePurpose.Server
+        );
+        var certPath = TestCertificates.WriteCertificatePem(serverCert);
         try
         {
             using var server = new TlsTestServer(serverCert);
@@ -907,15 +910,20 @@ public sealed class HttpClientContractTests
         finally
         {
             File.Delete(certPath);
-            File.Delete(keyPath);
         }
     }
 
     [Fact]
     public async Task Untrusted_https_certificate_is_rejected()
     {
-        using var serverCert = TestCertificates.CreateSelfSigned("zlink-server");
-        using var otherCert = TestCertificates.CreateSelfSigned("zlink-other");
+        using var serverCert = TestCertificates.CreateSelfSigned(
+            "zlink-server",
+            TestCertificatePurpose.Server
+        );
+        using var otherCert = TestCertificates.CreateSelfSigned(
+            "zlink-other",
+            TestCertificatePurpose.Server
+        );
         var (otherCertPath, otherKeyPath) = TestCertificates.WritePem(otherCert);
         try
         {
@@ -940,9 +948,15 @@ public sealed class HttpClientContractTests
     [Fact]
     public async Task Presents_client_certificate_for_mtls()
     {
-        using var serverCert = TestCertificates.CreateSelfSigned("zlink-server");
-        using var clientCert = TestCertificates.CreateSelfSigned("zlink-client");
-        var (serverCertPath, serverKeyPath) = TestCertificates.WritePem(serverCert);
+        using var serverCert = TestCertificates.CreateSelfSigned(
+            "zlink-server",
+            TestCertificatePurpose.Server
+        );
+        using var clientCert = TestCertificates.CreateSelfSigned(
+            "zlink-client",
+            TestCertificatePurpose.Client
+        );
+        var serverCertPath = TestCertificates.WriteCertificatePem(serverCert);
         var (clientCertPath, clientKeyPath) = TestCertificates.WritePem(clientCert);
         try
         {
@@ -963,7 +977,6 @@ public sealed class HttpClientContractTests
         finally
         {
             File.Delete(serverCertPath);
-            File.Delete(serverKeyPath);
             File.Delete(clientCertPath);
             File.Delete(clientKeyPath);
         }

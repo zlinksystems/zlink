@@ -6,24 +6,19 @@
   "run": {
     "commands": {
       "sh": [
+        "./run-server.sh",
         "./run-e2e.sh --build-only",
         "./run-e2e.sh",
         "./run-e2e.sh --scenario lobby,hit,wall,input,reconnect,update"
       ],
       "powershell": [
-        "pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly",
-        "pwsh -NoProfile -File ./run-e2e.ps1",
-        "pwsh -NoProfile -File ./run-e2e.ps1 -Scenario lobby,hit,wall,input,reconnect,update"
+        ".\\run-server.cmd",
+        ".\\run-e2e.cmd -BuildOnly",
+        ".\\run-e2e.cmd",
+        ".\\run-e2e.cmd -Scenario lobby,hit,wall,input,reconnect,update"
       ]
     },
-    "scenarios": [
-      "lobby",
-      "hit",
-      "wall",
-      "input",
-      "reconnect",
-      "update"
-    ]
+    "scenarios": ["lobby", "hit", "wall", "input", "reconnect", "update"]
   },
   "nodes": [
     {
@@ -35,7 +30,7 @@
     {
       "id": "lobby",
       "role": "http-lobby",
-      "title": "HTTP lobby",
+      "title": "API node (matchmaking)",
       "config": "server/config/lobby.json"
     },
     {
@@ -47,13 +42,13 @@
     {
       "id": "matchA",
       "role": "match",
-      "title": "Match node A",
+      "title": "Play node A (match)",
       "config": "server/config/match-a.json"
     },
     {
       "id": "matchB",
       "role": "match",
-      "title": "Match node B",
+      "title": "Play node B (match)",
       "config": "server/config/match-b.json"
     },
     {

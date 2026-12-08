@@ -2,14 +2,20 @@
 
 ## Rules for AI
 
+### Use this template as a reference
+
+This template is a reference. To build a new game, create a new project and design its nodes, Spots, Actors and messages for that game, using this template's structure and rules as reference; do not rename or edit this template in place into the game.
+
+### Server design
+
 Every server process in this project is a stateful ZLink node. Before writing code, decide which kind you are editing.
 
-- A game node is not a REST server. A player's state is owned by one session-bound Actor (or the Spot that owns a shared value). Load it once on connect; do not read the database while handling a request.
+- A play node hosts Spots. A session-bound Actor owns the player's state, and a Spot owns shared state. Load it once on connect; do not read the database while handling a request.
 - Write only results to the database, one transaction per round. Check duplicate requests in Actor or Spot memory.
 - While a game is running, a Spot handler never awaits a remote request or a database reply: the await holds the Spot's turn and stops every message and timer in it. When a round ends, the Spot writes the results of all its Actors in one transaction, then tells each Actor after the commit.
 - Values many players see live in node memory or one owning Spot; values many requests update are applied by that one owning Spot. A process that does not own a value sends a request to its owner instead of writing it.
 - Spots and Actors already process one message at a time. Do not guard their state with locks, semaphores or process-wide static stores, and do not update memory from database commit hooks; the writer updates its owner's memory after commit, others send a message to the owner.
-- Split roles so the game can scale out from day one: game nodes host lobby and room Spots and player Actors and are the only processes you add; a shared node hosts only game-wide Instance Spots (matchmaking, game-wide values), and game nodes do not register those factories. Send and request by Spot ID only; placement is configuration. Keep shared-Spot values recoverable from room resends or a database read at startup.
+- Split roles so the game can scale out from day one: play nodes host lobby and room Spots and player Actors and are the only processes you add; a dedicated play node hosts only game-wide Instance Spots (matchmaking, game-wide values), and the lobby and room hosts omit those factories. Send and request by Spot ID only; placement is configuration. Keep shared-Spot values recoverable from room resends or a database read at startup.
 - Never have two Actors or Spots wait on requests to each other inside a turn; notify with send and let the state owner decide.
 - Actors move between nodes when they join a Spot or relocate. Keep all mutable Actor fields in one state record, register stateful Actors with the state-preserving relocation policy, and test that save and restore preserve every field.
 - Player data reaches a Spot with the Actor that joins it; do not request it per player at Spot entry. If a Spot truly needs extra data, fetch it for all players in one request before the game starts.
@@ -19,11 +25,11 @@ Every server process in this project is a stateful ZLink node. Before writing co
 - Send money or reward results only after the database commit.
 - One decision has one owner; find the existing one before adding another. Take test expectations from the spec, not from the implementation.
 
-Details: [Stateful game nodes and the HTTP lobby](https://docs.zlink.systems/node/guide/server/03-concepts/#10-stateful-game-nodes-and-the-http-lobby)
+Details: [Responsibilities of Play and API Nodes](https://docs.zlink.systems/node/guide/server/03-concepts/#10-stateful-game-nodes-and-the-http-lobby)
 
 ## Project overview
 
-This Node.js 22 (TypeScript, NestJS) project is a MORPG server example in which players move between fixed public fields, form parties in a field, and enter party dungeons. It runs a Session gateway for connections, Field nodes A and B that host the fixed Field Spots, Instance nodes A and B that host Dungeons, and Redis for location and relocation state. `package.json` pins the ZLink Framework and connector packages to `0.32.0`.
+This Node.js 22 (TypeScript, NestJS) project is a MORPG server example in which players move between fixed public fields, form parties in a field, and enter party dungeons. It runs a Session node for connections, play nodes A and B (field) that host the fixed Field Spots, play nodes A and B (dungeon) that host Dungeons, and Redis for location and relocation state. `package.json` pins the ZLink Framework and connector packages to `0.34.0`.
 
 The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and Redis manage object placement at runtime.
 
@@ -31,13 +37,15 @@ The project layout and feature procedure below describe where to add gameplay. T
 
 ## Development commands
 
-Default builds and e2e run nodes and the runner in Docker without a host Node.js installation. Run these commands from this directory.
+Run one scenario with `./run-e2e.sh --scenario field`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
+
+With the local server stopped, builds and e2e run the nodes and runner in Docker without a host Node.js installation. Run these commands from this directory.
 
 ```powershell
-pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly
-pwsh -NoProfile -File ./run-e2e.ps1
-pwsh -NoProfile -File ./run-e2e.ps1 -Scenario field,dungeon,reconnect,update
-pwsh -NoProfile -File ./run-e2e.ps1 -CheckStructure
+.\run-e2e.cmd -BuildOnly
+.\run-e2e.cmd
+.\run-e2e.cmd -Scenario field,dungeon,reconnect,update
+.\run-e2e.cmd -CheckStructure
 ```
 
 Bash provides the same workflow:
@@ -53,7 +61,7 @@ For host process debugging, install Node.js 22 or later and npm, then add `--loc
 
 ## Project layout and extension points
 
-### Session gateway
+### Session node
 
 `server/session/main.ts` registers STREAM and the mesh listener, and `server/session/session.ts` handles connection callbacks and forwards incoming packets. A Session is a communication object for a connection; Framework provides binding to associate it with a player state object. `Session` accepts `JoinWorldRequest` as the first packet. Add authentication before binding and retain the existing typed packet relay so Framework can identify the connection for replies to that player.
 
@@ -65,11 +73,11 @@ An Actor is a game state object addressed by ID; `Player` in `server/shared/play
 
 ### Dungeons
 
-`server/instance/main.ts` registers the Instance node, `Dungeon` in `server/instance/spots.ts` holds the admitted party and stage through `DungeonState` in `server/instance/domain.ts`, and `server/instance/handlers.ts` holds the dungeon handlers. `Dungeon` is an application-created User Spot, distinct from the Framework Instance Spot with its separate creation and initialization contract. `Field.enter` creates it on demand and prepares it for a party. Add encounters, rewards, and Dungeon lifecycle behavior in this project.
+`server/instance/main.ts` registers the play node (dungeon), `Dungeon` in `server/instance/spots.ts` holds the admitted party and stage through `DungeonState` in `server/instance/domain.ts`, and `server/instance/handlers.ts` holds the dungeon handlers. `Dungeon` is an application-created User Spot, distinct from the Framework Instance Spot with its separate creation and initialization contract. `Field.enter` creates it on demand and prepares it for a party. Add encounters, rewards, and Dungeon lifecycle behavior in this project.
 
 ### Entry and shared Player
 
-`Entry` and the `EnterWorld` handler in `server/shared/entry.ts` receive the first admission of a player Actor on both Field and Instance nodes, because any node that registers the Player factory can receive a new Actor. `EnterWorld` checks the identity and requests the Field that covers the starting coordinate.
+`Entry` and the `EnterWorld` handler in `server/shared/entry.ts` receive the first admission of a player Actor on both play nodes (field and dungeon), because any node that registers the Player factory can receive a new Actor. `EnterWorld` checks the identity and requests the Field that covers the starting coordinate.
 
 ### Shared contracts and hosting
 
@@ -120,7 +128,13 @@ Requests in the example game follow this path. Reading the code along this path 
 5. When the leader sends `EnterDungeon`, `Field.enter` calls `getOrCreate` for the `Dungeon`, sends `PrepareDungeon` to it as a request, and sends `JoinDungeon` to each member's Actor. `DungeonTravel` requests the join, `Dungeon.onJoinedActor` pushes `DungeonView`, and `Advance` moves the stage.
 6. To replace a node, the `drain` command in `runHost` requests relocation. Framework takes the game state from `capture` in `FieldRelocation`, `DungeonRelocation`, and `PlayerRelocation` and calls `restore` on another node.
 
+`LeaveDungeonRequest` runs in the Dungeon Actor handler. The Dungeon reports `remainingPlayers` from its joined players after the public membership leave. Only when the count is zero does the Session ask the public Spot manager to close the same Spot generation from outside the Dungeon turn. The Session then replies with `DungeonLeft`. Disconnect preserves Dungeon membership for reconnect.
+
 ## Extending the template domain
+
+1. When creating a typed message, declare nullability and wire types in the shared contract.
+   - Declare nullable fields as `T | null`. The template schema generator emits `{ type: "nullable", value }` for the packet. Use `?` separately to allow omission.
+   - Encode 64-bit integers as decimal strings in JSON. Browser clients also send strings, for example `"handNumber": "42"`. [Message value rules](https://docs.zlink.systems/node/guide/server/20-channel-messaging/#12-message-value-rules)
 
 Extend this template's domain to build a MORPG server. Run the README build and e2e commands before adding features.
 
@@ -156,7 +170,7 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains effective settings written by `e2e/runner.ts` at node startup and logs for each node.
 
-Settings files are `fieldA.json`, `fieldB.json`, `instanceA.json`, `instanceB.json`, and `session.json`. `NodeProcess` in `e2e/runner.ts` records diagnostic stderr in `<node>-<n>.err.log` and readiness/control stdout in `<node>-<n>.out.log`, where `<n>` counts the processes started in the run; a replaced node has a second pair with a later `<n>`. The client packets each scenario received are in `<scenario>-<suffix>.jsonl`. Docker command logs of the run are `docker-<label>.log`, and local build output is in `.logs/build.log`. The shell runner writes Docker build, Redis, and outer cleanup logs to `.logs/docker-<project>/`. The `.out.log` file also contains `ZLINK_E2E_DIAG` JSON lines with ISO UTC timestamps for process spawn, READY wait start, READY receipt, and READY timeout; timeout records include the last received line and its timestamp.
+Settings files are `fieldA.json`, `fieldB.json`, `instanceA.json`, `instanceB.json`, and `session.json`. `NodeProcess` in `e2e/runner.ts` records diagnostic stderr in `<node>-<n>.err.log` and readiness/control stdout in `<node>-<n>.out.log`, where `<n>` counts the processes started in the run; a replacement gets files with a later `<n>`. The client packets each scenario received are in `<scenario>-<suffix>.jsonl`. Docker command logs of the run are `docker-<label>.log`, and local build output is in `.logs/run-<id>/build.log`. The shell runner writes Docker build, Redis, and outer cleanup logs to `.logs/docker-<project>/`. The `.out.log` file also contains `ZLINK_E2E_DIAG` JSON lines with ISO UTC timestamps for process spawn, READY wait start, READY receipt, and READY timeout; timeout records include the last received line and its timestamp.
 
 ### Diagnostic levels
 
@@ -190,7 +204,7 @@ The value applies to child processes started from that environment; preserve std
 export ZLINK_DEBUG_FRAMEWORK_RELOCATION=1
 ```
 
-`ZLINK_DEBUG_FRAMEWORK_RELOCATION` is a version-specific diagnostic switch in the public `0.32.0` package, so do not use it as a routing API. Let the runner clean up its own processes and Compose project, preserve cleanup failures, and avoid stopping unrelated processes or containers.
+`ZLINK_DEBUG_FRAMEWORK_RELOCATION` is a version-specific diagnostic switch in the public `0.34.0` package, so do not use it as a routing API. Let the runner clean up its own processes and Compose project, preserve cleanup failures, and avoid stopping unrelated processes or containers.
 
 ## Reporting ZLink defects
 
@@ -242,3 +256,17 @@ gh issue create --repo zlink-systems/zlink --title "<area>: <observed failure>" 
 ```
 
 Put the language and the failing behavior in the title (for example, `framework(node): Spot startup fails with empty SpotId`). Record the filed issue number in the README Known issues so the project keeps the place to re-verify when a fixed package is released.
+
+## Client connection
+
+The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal TypeScript example. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/config/session.json` (WebSocket root path `/`, OS-assigned port). Use its actual STREAM address from `READY`; mesh and Redis are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
+
+Send `JoinWorldRequest(playerId, x)` first and receive `WorldState` as a push. Party and leader-driven Dungeon entry follow world entry. Register push handlers before sending with `send(...).submit()`; do not turn admission into request/reply. Request `SessionInfoRequest` only after Actor binding. Retain the default typed JSON path and validate identity before binding when adding authentication.
+
+Match connector versions to `package.json` dependencies `@zlink-systems/framework` and `@zlink-systems/stream-connector`; check examples against the public connector source and pinned package. Preserve the endpoint, HTTP preconditions, packet names, and push/reply distinction when updating the README.
+
+## Run the server and e2e
+
+Run `./run-server.sh` or `.\run-server.cmd` to build and start the local nodes and Redis. Use the WebSocket endpoint printed by `Server ready` and stop the server with Ctrl+C. In another terminal, `./run-e2e.sh` or `.\run-e2e.cmd` detects that server and runs compatible scenarios. Stop the server for full Docker isolation. On PowerShell 7 the corresponding scripts are `run-server.ps1` and `run-e2e.ps1`.
+
+Node stdout, stderr, Framework message-flow files and failure details are under `.logs/run-<id>/`. Docker build and cleanup logs are under `.logs/docker-<project>/`. Use the log paths printed by each command.

@@ -36,6 +36,13 @@ internal static class FrameworkTestEnvironment
         return repoRoot.FullName;
     }
 
+    /// <summary>
+    /// Path under framework/runtime/wire (fetched by scripts/wire/fetch-wire.sh).
+    /// The single place the .NET tests compute the wire directory.
+    /// </summary>
+    public static string GetWirePath(string relativePath) =>
+        Path.Combine(GetRepoRoot(), "framework", "runtime", "wire", relativePath);
+
     public static string GetTargetFrameworkMoniker()
     {
         var attribute =

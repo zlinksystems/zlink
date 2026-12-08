@@ -8,10 +8,12 @@
         <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L4'">$(DefineConstants);ZLINK_DOTNET_LADDER_L4</DefineConstants>
         <DefineConstants Condition="'$(ZLinkDotnetLadderLevel)' == 'L5_7'">$(DefineConstants);ZLINK_DOTNET_LADDER_L1;ZLINK_DOTNET_LADDER_L2;ZLINK_DOTNET_LADDER_L3;ZLINK_DOTNET_LADDER_L4;ZLINK_DOTNET_LADDER_L5_7</DefineConstants>
         <ZLinkRepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../../..'))</ZLinkRepoRoot>
+        <ZLinkWireDir Condition="'$(ZLinkWireDir)' == ''">$([System.IO.Path]::GetFullPath('$(ZLinkRepoRoot)/framework/runtime/wire'))</ZLinkWireDir>
         <ZLinkFrameworkVersionFile>$([System.IO.Path]::Combine('$(MSBuildThisFileDirectory)', 'VERSION'))</ZLinkFrameworkVersionFile>
         <ZLinkUseBindingsSource Condition="'$(ZLinkUseBindingsSource)' == ''">false</ZLinkUseBindingsSource>
         <ZLinkBindingsProject>$([System.IO.Path]::GetFullPath('$(ZLinkRepoRoot)/bindings/dotnet/src/Zlink/Zlink.csproj'))</ZLinkBindingsProject>
-        <Version Condition="'$(Version)' == '' and Exists('$(ZLinkFrameworkVersionFile)')">$([System.IO.File]::ReadAllText('$(ZLinkFrameworkVersionFile)').Trim().Replace('ZLINK_FRAMEWORK_VERSION=', ''))</Version>
+        <ZLinkFrameworkVersion Condition="Exists('$(ZLinkFrameworkVersionFile)')">$([System.IO.File]::ReadAllText('$(ZLinkFrameworkVersionFile)').Trim().Replace('ZLINK_FRAMEWORK_VERSION=', ''))</ZLinkFrameworkVersion>
+        <Version Condition="'$(Version)' == ''">$(ZLinkFrameworkVersion)</Version>
         <ZLinkLocalPackageRoot Condition="'$(ZLINK_LOCAL_PACKAGE_ROOT)' != ''">$(ZLINK_LOCAL_PACKAGE_ROOT)</ZLinkLocalPackageRoot>
         <ZLinkLocalNuGetSource Condition="'$(ZLinkLocalNuGetSource)' == '' and '$(ZLinkLocalPackageRoot)' != ''">$(ZLinkLocalPackageRoot)/nuget</ZLinkLocalNuGetSource>
         <ZLinkLocalNuGetSource Condition="'$(ZLinkLocalNuGetSource)' == '' and $([MSBuild]::IsOSPlatform('Windows')) and Exists('$(ZLinkRepoRoot)/.artifacts/windows/nuget')">$(ZLinkRepoRoot)/.artifacts/windows/nuget</ZLinkLocalNuGetSource>

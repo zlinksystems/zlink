@@ -1,5 +1,11 @@
-import type { Disposable, ZlinkStreamConnectionStateChanged, ZlinkStreamError } from '../Contracts';
+import type {
+  Disposable,
+  ZlinkStreamAdmissionWaitingContext,
+  ZlinkStreamConnectionStateChanged,
+  ZlinkStreamError
+} from '../Contracts';
 import { ZlinkStreamErrorCode } from '../Contracts';
+import type { AdmissionPosition } from './Protocol/ZlinkStreamAdmissionQueue';
 import {
   currentRegistrations,
   registerHandler,
@@ -25,6 +31,60 @@ export class ZlinkStreamConnectorEvents {
       (change: ZlinkStreamConnectionStateChanged, signal?: AbortSignal) => Promise<void> | void
     >
   >();
+
+  private readonly admissionWaitingHandlers = new Set<
+    HandlerRegistration<
+      (context: ZlinkStreamAdmissionWaitingContext, signal?: AbortSignal) => Promise<void> | void
+    >
+  >();
+  private readonly admissionQueuedHandlers = new Set<
+    HandlerRegistration<(signal?: AbortSignal) => Promise<void> | void>
+  >();
+  private readonly admissionPositionHandlers = new Set<
+    HandlerRegistration<
+      (position: number, estimatedWaitMs: number, signal?: AbortSignal) => Promise<void> | void
+    >
+  >();
+
+  onAdmissionQueued(handler: (signal?: AbortSignal) => Promise<void> | void): Disposable {
+    return registerHandler(this.admissionQueuedHandlers, handler);
+  }
+
+  onAdmissionPosition(
+    handler: (
+      position: number,
+      estimatedWaitMs: number,
+      signal?: AbortSignal
+    ) => Promise<void> | void
+  ): Disposable {
+    return registerHandler(this.admissionPositionHandlers, handler);
+  }
+
+  publishAdmissionQueued(): void {
+    if (this.admissionQueuedHandlers.size === 0) return;
+    this.publish(this.admissionQueuedHandlers, (handler) => handler());
+  }
+
+  publishAdmissionPosition(value: AdmissionPosition): void {
+    if (this.admissionPositionHandlers.size === 0) return;
+    this.publish(this.admissionPositionHandlers, (handler) =>
+      handler(value.position, value.estimatedWaitMs)
+    );
+  }
+
+  onAdmissionWaiting(
+    handler: (
+      context: ZlinkStreamAdmissionWaitingContext,
+      signal?: AbortSignal
+    ) => Promise<void> | void
+  ): Disposable {
+    return registerHandler(this.admissionWaitingHandlers, handler);
+  }
+
+  publishAdmissionWaiting(context: ZlinkStreamAdmissionWaitingContext, signal?: AbortSignal): void {
+    if (this.admissionWaitingHandlers.size === 0) return;
+    this.publish(this.admissionWaitingHandlers, (handler) => handler(context, signal), signal);
+  }
 
   onError(
     handler: (error: ZlinkStreamError, signal?: AbortSignal) => Promise<void> | void

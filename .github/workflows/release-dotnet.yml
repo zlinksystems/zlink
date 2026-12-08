@@ -115,6 +115,66 @@ jobs:
             Write-Host "native: $($_.Name) ($($_.Length) bytes)"
           }
 
+      # Static OpenSSL (x64-windows-static-md: static libs, dynamic CRT) keeps
+      # zlink_udp_issuer.dll free of libcrypto/libssl imports, so it cannot collide
+      # with the OpenSSL DLLs the Core archive ships in the same runtimes folder.
+      - name: Build and check the UDP issuer (Windows x64)
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openssl:x64-windows-static-md
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
+          $build = Join-Path $env:RUNNER_TEMP "udp-issuer-build"
+          cmake -S core/udp -B $build `
+            "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake" `
+            -DVCPKG_TARGET_TRIPLET=x64-windows-static-md `
+            -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed" }
+          cmake --build $build --config Release --target zlink_udp_issuer
+          if ($LASTEXITCODE -ne 0) { throw "cmake build failed" }
+          $issuerRoot = Join-Path $env:RUNNER_TEMP "dotnet-win-x64-udp-issuer"
+          New-Item -ItemType Directory -Force -Path $issuerRoot | Out-Null
+          Copy-Item -LiteralPath (Join-Path $build "Release\zlink_udp_issuer.dll") -Destination $issuerRoot
+
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" |
+            Select-Object -First 1
+          $imports = & $dumpbin.FullName /dependents (Join-Path $issuerRoot "zlink_udp_issuer.dll")
+          $imports | Write-Host
+          if ($imports -match 'libcrypto|libssl') {
+            throw "zlink_udp_issuer.dll must not import OpenSSL DLLs"
+          }
+
+          # Load the issuer from a folder laid out like runtimes/win-x64/native and call it once.
+          $probe = Join-Path $env:RUNNER_TEMP "dotnet-win-x64-probe"
+          New-Item -ItemType Directory -Force -Path $probe | Out-Null
+          Copy-Item (Join-Path $env:RUNNER_TEMP "dotnet-win-x64-native\*.dll") $probe
+          Copy-Item (Join-Path $issuerRoot "zlink_udp_issuer.dll") $probe
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class IssuerProbe {
+              [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
+              static extern IntPtr LoadLibraryEx(string path, IntPtr file, uint flags);
+              [DllImport("kernel32")]
+              static extern IntPtr GetProcAddress(IntPtr module, string name);
+              [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+              delegate uint AbiVersion();
+              public static uint Run(string dll) {
+                  IntPtr h = LoadLibraryEx(dll, IntPtr.Zero, 0x8);
+                  if (h == IntPtr.Zero) throw new Exception("LoadLibrary failed: " + Marshal.GetLastWin32Error());
+                  IntPtr f = GetProcAddress(h, "zlink_udp_issuer_abi_version");
+                  if (f == IntPtr.Zero) throw new Exception("zlink_udp_issuer_abi_version not exported");
+                  return ((AbiVersion)Marshal.GetDelegateForFunctionPointer(f, typeof(AbiVersion)))();
+              }
+          }
+          "@
+          Write-Host "issuer abi version: $([IssuerProbe]::Run((Join-Path $probe 'zlink_udp_issuer.dll')))"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: binding-dotnet-windows-udp-issuer-${{ needs.resolve-dotnet-binding.outputs.version }}
+          path: ${{ runner.temp }}/dotnet-win-x64-udp-issuer
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v6
         with:
           name: binding-dotnet-windows-native-${{ needs.resolve-dotnet-binding.outputs.version }}
@@ -178,6 +238,22 @@ jobs:
           name: binding-dotnet-windows-native-${{ needs.resolve-dotnet-binding.outputs.version }}
           path: ${{ runner.temp }}/dotnet-win-x64-native
 
+      - name: Download Windows x64 UDP issuer
+        uses: actions/download-artifact@v6
+        with:
+          name: binding-dotnet-windows-udp-issuer-${{ needs.resolve-dotnet-binding.outputs.version }}
+          path: ${{ runner.temp }}/dotnet-win-x64-udp-issuer
+
+      - name: Build the UDP issuer (Linux x64)
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libssl-dev
+          cmake -S core/udp -B "${RUNNER_TEMP}/udp-issuer-build" \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release -DZLINK_UDP_CRYPTO=openssl
+          cmake --build "${RUNNER_TEMP}/udp-issuer-build" --parallel 2 --target zlink_udp_issuer
+          test -s "${RUNNER_TEMP}/udp-issuer-build/libzlink_udp_issuer.so"
+
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '8.0.x'
@@ -195,12 +271,18 @@ jobs:
             -p:PackageOutputPath="${GITHUB_WORKSPACE}/dist/dotnet" \
             -p:ZLinkLinuxX64NativeRoot="${{ steps.dotnet-core.outputs.prefix }}/lib" \
             -p:ZLinkWindowsX64NativeRoot="${{ runner.temp }}/dotnet-win-x64-native" \
+            -p:ZLinkLinuxX64UdpIssuerRoot="${RUNNER_TEMP}/udp-issuer-build" \
+            -p:ZLinkWindowsX64UdpIssuerRoot="${{ runner.temp }}/dotnet-win-x64-udp-issuer" \
             -p:ZLinkCoreVersion="${{ needs.resolve-dotnet-binding.outputs.core_version }}" \
             -p:ZLinkCoreProvenancePath="${{ steps.dotnet-core.outputs.prefix }}/share/zlink/core-package-provenance.json"
           unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
             | grep -F 'runtimes/win-x64/native/zlink.dll'
           unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
             | grep -F 'runtimes/win-x64/native/libcrypto-3-x64.dll'
+          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
+            | grep -F 'runtimes/linux-x64/native/libzlink_udp_issuer.so'
+          unzip -l "dist/dotnet/Zlink.${{ needs.resolve-dotnet-binding.outputs.version }}.nupkg" \
+            | grep -F 'runtimes/win-x64/native/zlink_udp_issuer.dll'
 
       - uses: actions/upload-artifact@v6
         with:
@@ -246,6 +328,9 @@ jobs:
       version: ${{ steps.versions.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+
+      - name: Fetch zlink-wire
+        run: bash scripts/wire/fetch-wire.sh
 
       - name: Resolve and validate framework version
         id: versions
@@ -337,6 +422,52 @@ jobs:
             fi
           done
           ls dist/framework-dotnet
+          for package in dist/framework-dotnet/*.nupkg; do
+            if unzip -l "${package}" | grep -F 'udp_issuer'; then
+              echo "::error::${package} must not carry the UDP issuer; it ships in the Zlink package" >&2
+              exit 1
+            fi
+          done
+
+      - name: Pack and verify the network-sync server package
+        env:
+          CI: true
+          FRAMEWORK_VERSION: ${{ steps.versions.outputs.version }}
+        shell: bash
+        run: |
+          package_dir="${GITHUB_WORKSPACE}/dist/framework-dotnet"
+          dotnet pack plugins/network-sync/server/Server/Zlink.NetworkSync.Server.csproj -c Release \
+            -p:PackageOutputPath="${package_dir}" \
+            -p:RestoreAdditionalProjectSources="${package_dir}"
+          package="${package_dir}/Zlink.NetworkSync.Server.${FRAMEWORK_VERSION}"
+          unzip -tq "${package}.nupkg"
+          unzip -Z1 "${package}.nupkg" | grep -Fx 'lib/net8.0/Zlink.NetworkSync.Server.dll'
+          unzip -tq "${package}.snupkg"
+
+      # The network-sync Unity connector ships as a UPM tarball with the same
+      # version as the framework (#3774). UPM installs from a git URL or a local
+      # tarball, so the release attaches the tarball; release-network-sync-unity
+      # attaches it because this job holds the NuGet publishing credential.
+      - name: Pack and verify the network-sync Unity UPM package
+        env:
+          FRAMEWORK_VERSION: ${{ steps.versions.outputs.version }}
+        shell: bash
+        run: |
+          package_root=plugins/network-sync/connector/unity/com.zlink.network-sync
+          upm_version=$(node -p "require('./${package_root}/package.json').version")
+          if [ "${upm_version}" != "${FRAMEWORK_VERSION}" ]; then
+            echo "com.zlink.network-sync ${upm_version} does not match framework ${FRAMEWORK_VERSION}" >&2
+            exit 1
+          fi
+          mkdir -p dist/network-sync-unity
+          npm pack "./${package_root}" --pack-destination dist/network-sync-unity
+          tar -tzf "dist/network-sync-unity/com.zlink.network-sync-${FRAMEWORK_VERSION}.tgz"             | grep -Fx 'package/package.json'
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: network-sync-unity-${{ steps.versions.outputs.version }}
+          path: dist/network-sync-unity/*.tgz
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@v6
         with:
@@ -373,6 +504,27 @@ jobs:
             sleep 60
           done
           echo "::warning::symbol package (.snupkg) was not accepted after 30 attempts; the package itself is published"
+
+  # Separate from release-framework-dotnet on purpose: that job carries the
+  # NuGet trusted-publishing credential (id-token: write). This job only
+  # downloads the UPM tarball and attaches it to the tag's release.
+  release-network-sync-unity:
+    if: github.event_name == 'push' && needs.release-framework-dotnet.result == 'success'
+    name: Attach the network-sync Unity UPM package to the release
+    runs-on: ubuntu-24.04
+    needs: release-framework-dotnet
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: network-sync-unity-${{ needs.release-framework-dotnet.outputs.version }}
+          path: dist/network-sync-unity
+
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ github.ref_name }}
+          files: dist/network-sync-unity/com.zlink.network-sync-*.tgz
 
   wait-tutorial-dotnet:
     if: needs.release-framework-dotnet.result == 'success'

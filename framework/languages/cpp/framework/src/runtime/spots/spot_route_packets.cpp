@@ -38,8 +38,6 @@ inline constexpr char boundSessionRid[] = "boundSessionRid";
 inline constexpr char codec[] = "codec";
 inline constexpr char completionOperationIdHigh[] = "completionOperationIdHigh";
 inline constexpr char completionOperationIdLow[] = "completionOperationIdLow";
-inline constexpr char completionRootChecksum[] = "completionRootChecksum";
-inline constexpr char completionRootReference[] = "completionRootReference";
 inline constexpr char contentType[] = "contentType";
 inline constexpr char coreFinalSequence[] = "coreFinalSequence";
 inline constexpr char coreMembershipEpoch[] = "coreMembershipEpoch";
@@ -233,18 +231,13 @@ void to_json (nlohmann::json &json, const spot_actor_admission_route_reply_t &va
     json = nlohmann::json{
       {packet_field::accepted, value.accepted},
       {packet_field::payload, zlink::framework::detail::base64_encode (
-                                std::as_bytes (std::span<const std::uint8_t> (value.payload)))},
-      {packet_field::completionRootReference, value.completion_root_reference},
-      {packet_field::completionRootChecksum, value.completion_root_checksum}};
+                                std::as_bytes (std::span<const std::uint8_t> (value.payload)))}};
 }
 
 void from_json (const nlohmann::json &json, spot_actor_admission_route_reply_t &value)
 {
     value.accepted = json.at (packet_field::accepted).get<bool> ();
     value.payload = decode_base64_field (json, packet_field::payload);
-    value.completion_root_reference = json.value (packet_field::completionRootReference, "");
-    value.completion_root_checksum =
-      json.value (packet_field::completionRootChecksum, std::uint32_t{0});
 }
 
 void to_json (nlohmann::json &json, const spot_actor_handoff_packet_t &value)
@@ -277,8 +270,6 @@ void to_json (nlohmann::json &json, const spot_actor_commit_route_request_t &val
       {packet_field::actorGeneration, value.actor_generation},
       {packet_field::actorAuthorityOwnerGeneration, value.actor_authority_owner_generation},
       {packet_field::expectedActorStoreVersion, value.expected_actor_store_version},
-      {packet_field::completionRootReference, value.completion_root_reference},
-      {packet_field::completionRootChecksum, value.completion_root_checksum},
       {packet_field::targetSpotId, value.target_spot_id},
       {packet_field::targetSpotGeneration, value.target_spot_generation},
       {packet_field::sourceMeshName, value.source_mesh_name},
@@ -314,9 +305,6 @@ void from_json (const nlohmann::json &json, spot_actor_commit_route_request_t &v
     value.actor_authority_owner_generation =
       json.value (packet_field::actorAuthorityOwnerGeneration, std::uint64_t{0});
     value.expected_actor_store_version = json.value (packet_field::expectedActorStoreVersion, "");
-    value.completion_root_reference = json.value (packet_field::completionRootReference, "");
-    value.completion_root_checksum =
-      json.value (packet_field::completionRootChecksum, std::uint32_t{0});
     value.target_spot_id = json.at (packet_field::targetSpotId).get<std::string> ();
     value.target_spot_generation =
       json.value (packet_field::targetSpotGeneration, std::uint64_t{0});
@@ -351,43 +339,6 @@ void from_json (const nlohmann::json &json, spot_actor_commit_route_request_t &v
     value.finalize_timeout_ms = json.value (packet_field::finalizeTimeoutMs, std::uint64_t{0});
     value.prepare = json.value (packet_field::prepare, false);
     value.finalize = json.value (packet_field::finalize, false);
-}
-
-void to_json (nlohmann::json &json, const spot_actor_leave_route_command_t &value)
-{
-    json = nlohmann::json{
-      {packet_field::transferId, value.transfer_id},
-      {packet_field::actorNodeRid, value.actor_node_rid},
-      {packet_field::actorType, value.actor_type},
-      {packet_field::actorId, value.actor_id},
-      {packet_field::actorGeneration, value.actor_generation},
-      {packet_field::sourceSpotId, value.source_spot_id},
-      {packet_field::sourceSpotGeneration, value.source_spot_generation},
-      {packet_field::targetSpotId, value.target_spot_id},
-      {packet_field::targetNodeRid, value.target_node_rid},
-      {packet_field::targetNodeGeneration, value.target_node_generation},
-      {packet_field::targetAuthorityOwnerGeneration, value.target_authority_owner_generation},
-      {packet_field::targetOwnerLeaseGeneration, value.target_owner_lease_generation}};
-}
-
-void from_json (const nlohmann::json &json, spot_actor_leave_route_command_t &value)
-{
-    value.transfer_id = json.at (packet_field::transferId).get<std::string> ();
-    value.actor_node_rid = json.at (packet_field::actorNodeRid).get<std::string> ();
-    value.actor_type = json.at (packet_field::actorType).get<std::string> ();
-    value.actor_id = json.at (packet_field::actorId).get<std::string> ();
-    value.actor_generation = json.at (packet_field::actorGeneration).get<std::uint64_t> ();
-    value.source_spot_id = json.at (packet_field::sourceSpotId).get<std::string> ();
-    value.source_spot_generation =
-      json.at (packet_field::sourceSpotGeneration).get<std::uint64_t> ();
-    value.target_spot_id = json.at (packet_field::targetSpotId).get<std::string> ();
-    value.target_node_rid = json.at (packet_field::targetNodeRid).get<std::string> ();
-    value.target_node_generation =
-      json.at (packet_field::targetNodeGeneration).get<std::uint64_t> ();
-    value.target_authority_owner_generation =
-      json.at (packet_field::targetAuthorityOwnerGeneration).get<std::uint64_t> ();
-    value.target_owner_lease_generation =
-      json.at (packet_field::targetOwnerLeaseGeneration).get<std::uint64_t> ();
 }
 
 void to_json (nlohmann::json &json, const spot_actor_join_route_reply_t &value)

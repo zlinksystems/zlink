@@ -9,8 +9,10 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.*;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.time.*;
 import java.util.*;
@@ -310,7 +312,7 @@ final class ZLinkP4RuntimeRecoveryTest {
         RuntimeFixture(boolean provider) {
             f = new Fixture(provider);
             var adapter =
-                    new systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter() {
+                    new ZLinkLocationStoreTestAdapter() {
                         public CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(
                                 String owner, Duration ttl) {
                             return f.repository.claimOwnerLease(owner, ttl);
@@ -421,7 +423,7 @@ final class ZLinkP4RuntimeRecoveryTest {
             runtime.setOwnerLeaseRecoveryListener(
                     open -> {
                         countPublication();
-                        f.owner = runtime.currentOwnerToken();
+                        f.owner = runtime.descriptorPublicationOwnerToken();
                         return runtime.writeDescriptor(
                                         f.node,
                                         () -> {
@@ -896,7 +898,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                         new systems.zlink.framework.execution.ZLinkSerialExecutionQueue(
                                 Runnable::run,
                                 systems.zlink.framework.execution.ZLinkExecutionLanePolicy.spot());
-                queue.executionPolicy(a);
+                ZLinkSpotCloseCallAccess.executionPolicy(queue, a);
                 var calls = new java.util.concurrent.atomic.AtomicInteger();
                 f.outage();
                 f.at(35, 0);
@@ -1106,7 +1108,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                 () -> parentKey,
                                 disposed::incrementAndGet);
                 await(member.ready());
-                queue.executionPolicy(member);
+                ZLinkSpotCloseCallAccess.executionPolicy(queue, member);
                 var held = new CompletableFuture<ZLinkAuthorityWriteResult>();
                 f.heldWrites.put(parentKey, held);
                 f.outage();
@@ -1154,7 +1156,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                 () -> null,
                                 disposed::incrementAndGet);
                 await(a.ready());
-                queue.executionPolicy(a);
+                ZLinkSpotCloseCallAccess.executionPolicy(queue, a);
                 var remote = new CompletableFuture<Void>();
                 var yielded = new CompletableFuture<Void>();
                 var calls = new java.util.concurrent.atomic.AtomicInteger();
@@ -1210,7 +1212,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                     f.runtime.setOwnerLeaseRecoveryListener(
                             open -> {
                                 f.countPublication();
-                                f.f.owner = f.runtime.currentOwnerToken();
+                                f.f.owner = f.runtime.descriptorPublicationOwnerToken();
                                 var first =
                                         f.runtime.writeDescriptor(
                                                 firstNode,
@@ -1375,7 +1377,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                                 queue.discardApplications();
                             });
             await(a.ready());
-            queue.executionPolicy(a);
+            ZLinkSpotCloseCallAccess.executionPolicy(queue, a);
             var active = new CompletableFuture<Void>();
             var entered = new CompletableFuture<Void>();
             queue.enqueue(
@@ -1606,7 +1608,7 @@ final class ZLinkP4RuntimeRecoveryTest {
                             if (open) return CompletableFuture.completedFuture(null);
                             int attempt = attempts.incrementAndGet();
                             f.countPublication();
-                            f.f.owner = f.runtime.currentOwnerToken();
+                            f.f.owner = f.runtime.descriptorPublicationOwnerToken();
                             return f.runtime
                                     .writeDescriptor(
                                             f.f.node,

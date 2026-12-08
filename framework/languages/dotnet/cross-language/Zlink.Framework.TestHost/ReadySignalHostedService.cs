@@ -35,6 +35,8 @@ internal sealed class ReadySignalHostedService(
             "channel-server" => (ZLinkListenerKind.ClientServer, options.ChannelName),
             "channel-publisher" => (ZLinkListenerKind.Fanout, options.ChannelName),
             "route-server"
+            or "actor-destroy-owner"
+            or "actor-destroy-caller"
             or "entry-spot-source"
             or "entry-spot-target"
             or "user-spot-source"
@@ -42,7 +44,11 @@ internal sealed class ReadySignalHostedService(
                 ZLinkListenerKind.RouteMesh,
                 options.MeshName ?? options.ChannelName
             ),
-            "stream-raw" => (ZLinkListenerKind.Stream, "stream.raw"),
+            "stream-raw" or "login-admission-server" => (ZLinkListenerKind.Stream, "stream.raw"),
+            "login-admission-queue-server" => (
+                ZLinkListenerKind.Stream,
+                LoginAdmissionQueue.StreamName
+            ),
             _ => (ZLinkListenerKind.RouteMesh, null),
         };
         var endpoint = listener.Item2 is null
@@ -62,6 +68,10 @@ internal sealed class ReadySignalHostedService(
         );
 
         Console.WriteLine($"READY:{payload}");
+
+        services
+            .GetService<ActorDestroyEvents>()
+            ?.Write("hostReady", ("pid", Environment.ProcessId));
 
         if (!string.IsNullOrWhiteSpace(readyFilePath))
             File.WriteAllText(readyFilePath, payload);

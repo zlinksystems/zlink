@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -10,7 +11,7 @@ using Zlink.Framework.Runtime.Dispatch;
 
 namespace Zlink.Framework.UnitTests;
 
-public sealed class StreamSessionForcedCleanupTests
+public sealed partial class StreamSessionForcedCleanupTests
 {
     [Fact]
     public async Task Fatal_pool_failure_ends_stream_source_and_is_reported_once()
@@ -115,6 +116,178 @@ public sealed class StreamSessionForcedCleanupTests
                 }
             }
         }
+    }
+
+    [Theory]
+    [InlineData(0UL)]
+    [InlineData(3UL)]
+    [InlineData(4UL)]
+    [InlineData(5UL)]
+    public async Task Monitor_disconnect_preserves_reason_and_existing_terminal_effects(
+        ulong reason
+    )
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        var lifetime = new SessionOrderingLifetime();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(lifetime)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var socket = new TestStreamSocket();
+        var monitor = new TestSocketMonitor();
+        var runner = new ZLinkRuntimeTaskRunner(
+            new ZLinkRuntimeErrorSink(),
+            CancellationToken.None,
+            runtime.ExecutionOwner
+        );
+        var closed = new ConcurrentQueue<(long Count, string? Reason)>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, owner) =>
+            {
+                if (
+                    instrument.Meter.Name == ZLinkMeters.Framework
+                    && instrument.Name == "zlink.stream.connections.closed"
+                )
+                    owner.EnableMeasurementEvents(instrument);
+            },
+        };
+        listener.SetMeasurementEventCallback<long>(
+            (_, value, tags, _) =>
+            {
+                string? transport = null;
+                string? closeReason = null;
+                foreach (var tag in tags)
+                {
+                    if (tag.Key == "transport")
+                        transport = tag.Value?.ToString();
+                    if (tag.Key == "close_reason")
+                        closeReason = tag.Value?.ToString();
+                }
+                if (transport == "disconnect-contract")
+                    closed.Enqueue((value, closeReason));
+            }
+        );
+        listener.Start();
+        await using var node = new ZLinkStreamNodeRuntime(
+            "disconnect-contract",
+            provider,
+            socket,
+            monitor,
+            typeof(SessionOrderingSession),
+            runner,
+            "disconnect-contract"
+        );
+        var routingId = RoutingId.From("disconnect-contract");
+        node.Start();
+        // A handshake failure and disconnect before session creation have no callback target.
+        monitor.Emit(
+            new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.HandshakeFailedProtocol,
+                routingId,
+                "local",
+                "remote",
+                3
+            )
+        );
+        monitor.Emit(
+            new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.Disconnected,
+                routingId,
+                "local",
+                "remote",
+                reason
+            )
+        );
+        monitor.Emit(
+            new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.ConnectionReady,
+                routingId,
+                "local",
+                "remote",
+                1,
+                MonitorEventFlags.ConnectionReadyEdge
+            )
+        );
+        await lifetime.WaitConnectedAsync(routingId);
+        Assert.Equal(new[] { "connected" }, lifetime.Events(routingId));
+        Assert.Empty(closed);
+        monitor.Emit(
+            new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.Disconnected,
+                routingId,
+                "local",
+                "remote",
+                reason
+            )
+        );
+        await lifetime.WaitDisconnectedAsync(routingId);
+        // Drain the existing terminal path before checking duplicate delivery and metric count.
+        Assert.True(await node.DrainSessionsAsync(CancellationToken.None));
+        monitor.Emit(
+            new ZLinkBackendSocketMonitorEvent(
+                ZLinkSocketNativeEventType.Disconnected,
+                routingId,
+                "local",
+                "remote",
+                reason
+            )
+        );
+        await monitor.WaitReceivedAsync(5);
+        await node.DisposeAsync();
+        Assert.Equal(new[] { "connected", "error", "disconnected" }, lifetime.Events(routingId));
+        var error = Assert.Single(lifetime.Errors);
+        Assert.Equal(ZLinkStreamSessionError.TransportError, error.Error);
+        Assert.Equal((1L, (string?)"transport_error"), Assert.Single(closed));
+        // Reflection lets this regression execute against the pre-change public contract.
+        var property = typeof(ZLinkStreamError).GetProperty("DisconnectReason");
+        Assert.NotNull(property);
+        var observed = property.GetValue(error);
+        Assert.NotNull(observed);
+        Assert.Equal(reason, Convert.ToUInt64(observed));
+    }
+
+    [Fact]
+    public async Task Non_monitor_error_has_no_disconnect_reason_and_keeps_existing_constructor()
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        var lifetime = new SessionOrderingLifetime();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(lifetime)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        await using var session = await ZLinkStreamSessionRuntime.CreateAsync(
+            provider,
+            new TestStreamSocket(),
+            RoutingId.From("protocol-contract"),
+            typeof(SessionOrderingSession),
+            static _ => { },
+            "test",
+            TimeProvider.System
+        );
+        Assert.Equal(
+            ZLinkSerialPostAdmission.Accepted,
+            session.EnqueueConnected("local", "remote")
+        );
+        await lifetime.WaitConnectedAsync(RoutingId.From("protocol-contract"));
+        await session.CloseForProtocolErrorAsync(new InvalidOperationException("protocol failure"));
+        await lifetime.WaitDisconnectedAsync(RoutingId.From("protocol-contract"));
+        var error = Assert.Single(lifetime.Errors);
+        Assert.Equal(ZLinkStreamSessionError.Internal, error.Error);
+        var property = typeof(ZLinkStreamError).GetProperty("DisconnectReason");
+        Assert.NotNull(property);
+        Assert.Null(property.GetValue(error));
+        Assert.Null(
+            property.GetValue(
+                new ZLinkStreamError(ZLinkStreamSessionError.TransportError, "legacy")
+            )
+        );
     }
 
     [Theory]
@@ -236,7 +409,7 @@ public sealed class StreamSessionForcedCleanupTests
         await using var provider = services.BuildServiceProvider();
         runtime = CreateRuntime(provider, registration);
         var socket = new TestStreamSocket();
-        var time = new ManualTimeProvider();
+        var time = new ControllableTimeProvider();
         await using var session = await ZLinkStreamSessionRuntime.CreateAsync(
             provider,
             socket,
@@ -249,7 +422,6 @@ public sealed class StreamSessionForcedCleanupTests
         );
 
         time.Advance(TimeSpan.FromSeconds(5));
-        session.CheckLiveness();
         Assert.Equal(0, socket.DisconnectCount);
         Assert.False(socket.SendAsyncStarted.Task.IsCompleted);
         Assert.Equal(
@@ -292,7 +464,6 @@ public sealed class StreamSessionForcedCleanupTests
                             decoded: header
                         )
                     );
-                session.CheckLiveness();
                 Assert.Equal(0, socket.DisconnectCount);
             }
         }
@@ -300,9 +471,88 @@ public sealed class StreamSessionForcedCleanupTests
         time.Advance(TimeSpan.FromSeconds(5) - TimeSpan.FromSeconds(1));
         session.EnqueueConnected("duplicate-local", "duplicate-remote");
         time.Advance(TimeSpan.FromSeconds(1));
-        session.CheckLiveness();
+        await session.AdvanceLivenessAsync(time.GetTimestamp(), confirmExpiry: true);
         await socket.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
         AssertHeartbeatTimeoutFrame(socket.SentFrames.Last());
+    }
+
+    [Fact]
+    public async Task Stream_reader_sends_only_due_heartbeats_and_keeps_connection_phase()
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        ZLinkFrameworkRuntime runtime = null!;
+        var services = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(_ => runtime);
+        await using var provider = services.BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var time = new ControllableTimeProvider();
+        var earlySocket = new TestStreamSocket();
+        var lateSocket = new TestStreamSocket();
+        var options = new ZLinkStreamNodeRegistration { StreamNodeName = "heartbeat" };
+        new ZLinkStreamNodeBuilder(options).SetIdleTimeout(TimeSpan.FromMilliseconds(4900));
+
+        var connectedAt = time.GetTimestamp();
+        time.Advance(TimeSpan.FromMilliseconds(100));
+        await using var early = await CreateSessionAsync(earlySocket, "early");
+        early.EnqueueConnected("local", "remote", connectedAt);
+        time.Advance(TimeSpan.FromMilliseconds(300));
+        await using var late = await CreateSessionAsync(lateSocket, "late");
+        late.EnqueueConnected("local", "remote");
+        await AdvanceAsync(TimeSpan.FromMilliseconds(599));
+        Assert.Empty(earlySocket.SentFrames);
+        Assert.Empty(lateSocket.SentFrames);
+        await AdvanceAsync(TimeSpan.FromMilliseconds(1));
+        Assert.Single(earlySocket.SentFrames);
+        Assert.Empty(lateSocket.SentFrames);
+        await AdvanceAsync(TimeSpan.FromMilliseconds(400));
+        Assert.Single(lateSocket.SentFrames);
+
+        await AdvanceAsync(TimeSpan.FromMilliseconds(1850));
+        Assert.Equal(2, earlySocket.SentFrames.Count);
+        Assert.Equal(2, lateSocket.SentFrames.Count);
+        await AdvanceAsync(TimeSpan.FromMilliseconds(149));
+        Assert.Equal(2, earlySocket.SentFrames.Count);
+        Assert.Equal(2, lateSocket.SentFrames.Count);
+        await AdvanceAsync(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(2, earlySocket.SentFrames.Count);
+        Assert.Equal(3, lateSocket.SentFrames.Count);
+        await AdvanceAsync(TimeSpan.FromMilliseconds(599));
+        Assert.Equal(2, earlySocket.SentFrames.Count);
+        Assert.Equal(3, lateSocket.SentFrames.Count);
+        await AdvanceAsync(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(3, earlySocket.SentFrames.Count);
+        Assert.Equal(3, lateSocket.SentFrames.Count);
+
+        await AdvanceAsync(TimeSpan.FromMilliseconds(999));
+        Assert.Equal(0, earlySocket.DisconnectCount);
+        await AdvanceAsync(TimeSpan.FromMilliseconds(1));
+        await earlySocket.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        AssertHeartbeatTimeoutFrame(earlySocket.SentFrames.Last());
+
+        async Task AdvanceAsync(TimeSpan elapsed)
+        {
+            time.Advance(elapsed);
+            var timestamp = time.GetTimestamp();
+            await early.AdvanceLivenessAsync(timestamp, confirmExpiry: true);
+            await late.AdvanceLivenessAsync(timestamp, confirmExpiry: true);
+        }
+
+        ValueTask<ZLinkStreamSessionRuntime> CreateSessionAsync(
+            TestStreamSocket socket,
+            string rid
+        ) =>
+            ZLinkStreamSessionRuntime.CreateAsync(
+                provider,
+                socket,
+                RoutingId.From(rid),
+                typeof(DrainRaceSession),
+                static _ => { },
+                "test",
+                time,
+                requireConnectionReady: true,
+                livenessOptions: options
+            );
     }
 
     private static void AssertHeartbeatTimeoutFrame(byte[] frame)
@@ -335,16 +585,14 @@ public sealed class StreamSessionForcedCleanupTests
             new ZLinkMeshCompletionTable(),
             ownsNode: false
         );
-        using var monitor = nativeSocket.MonitorOpen();
-        backend.Bind("tcp://127.0.0.1:0");
-        var endpoint = new Uri(backend.GetLastEndpoint());
-        using var peer = new TcpClient();
-        await peer.ConnectAsync(endpoint.Host, endpoint.Port);
-        var connected = await ReceiveStreamMonitorEventAsync(
-            monitor,
-            MonitorEventType.ConnectionReady
+        var connection = await ConnectPhysicalPeerAsync(
+            nativeSocket,
+            backend,
+            CancellationToken.None
         );
-        var routingId = Assert.IsType<RoutingId>(connected.RoutingId);
+        using var monitor = connection.Monitor;
+        using var peer = connection.Peer;
+        var routingId = connection.RoutingId;
         await using var session = await ZLinkStreamSessionRuntime.CreateAsync(
             provider,
             backend,
@@ -384,7 +632,38 @@ public sealed class StreamSessionForcedCleanupTests
         Assert.Equal(1, lifetime.RemoveCount);
     }
 
-    private static async Task<MonitorEvent> ReceiveStreamMonitorEventAsync(
+    internal static async Task<(
+        ISocketMonitor Monitor,
+        TcpClient Peer,
+        RoutingId RoutingId
+    )> ConnectPhysicalPeerAsync(
+        IStreamSocket socket,
+        ZLinkBackendStreamSocketWrapper backend,
+        CancellationToken cancellationToken
+    )
+    {
+        var monitor = socket.MonitorOpen();
+        var peer = new TcpClient();
+        try
+        {
+            backend.Bind("tcp://127.0.0.1:0");
+            var endpoint = new Uri(backend.GetLastEndpoint());
+            await peer.ConnectAsync(endpoint.Host, endpoint.Port, cancellationToken);
+            var connected = await ReceiveStreamMonitorEventAsync(
+                monitor,
+                MonitorEventType.ConnectionReady
+            );
+            return (monitor, peer, Assert.IsType<RoutingId>(connected.RoutingId));
+        }
+        catch
+        {
+            peer.Dispose();
+            monitor.Dispose();
+            throw;
+        }
+    }
+
+    internal static async Task<MonitorEvent> ReceiveStreamMonitorEventAsync(
         ISocketMonitor monitor,
         MonitorEventType expected
     )
@@ -1231,6 +1510,108 @@ public sealed class StreamSessionForcedCleanupTests
     }
 
     [Fact]
+    public async Task Compressed_payload_is_judged_against_node_MaxMessageSize_after_decompression()
+    {
+        var registration = new ZLinkFrameworkRegistration();
+        var lifetime = new SessionOrderingLifetime();
+        ZLinkFrameworkRuntime runtime = null!;
+        var services = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(lifetime)
+            .AddSingleton(_ => runtime);
+        await using var provider = services.BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration);
+        var reported = new ConcurrentQueue<Exception>();
+        runtime.ErrorSink.UnhandledCallbackException += reported.Enqueue;
+        var socket = new TestStreamSocket();
+        var monitor = new TestSocketMonitor();
+        var runner = new ZLinkRuntimeTaskRunner(
+            new ZLinkRuntimeErrorSink(),
+            CancellationToken.None,
+            runtime.ExecutionOwner
+        );
+        var node = new ZLinkStreamNodeRuntime(
+            "compressed-max-message-size",
+            provider,
+            socket,
+            monitor,
+            typeof(SessionOrderingSession),
+            runner,
+            "test",
+            maxMessageSize: 128 * 1024
+        );
+        var okPeer = RoutingId.From("ok-peer");
+        var bigPeer = RoutingId.From("big-peer");
+        try
+        {
+            node.Start();
+            foreach (var peer in new[] { okPeer, bigPeer })
+            {
+                monitor.Emit(
+                    new ZLinkBackendSocketMonitorEvent(
+                        ZLinkSocketNativeEventType.ConnectionReady,
+                        peer,
+                        "local",
+                        "remote",
+                        0,
+                        MonitorEventFlags.ConnectionReadyEdge
+                    )
+                );
+                await lifetime.WaitConnectedAsync(peer);
+            }
+
+            // 100 KiB decompressed is below the 128 KiB limit and is delivered.
+            EmitCompressedJson(socket, okPeer, 100 * 1024);
+            await lifetime.WaitDispatchCompletedAsync(okPeer);
+            Assert.Equal(0, socket.DisconnectCount);
+
+            // The wire size is far below 128 KiB, but the decompressed 130 KiB is not.
+            EmitCompressedJson(socket, bigPeer, 130 * 1024);
+            await socket.DisconnectStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            await WaitUntilAsync(() =>
+                reported.Any(static error => error.Message.Contains("EMSGSIZE", StringComparison.Ordinal))
+            );
+            Assert.Equal(1, socket.DisconnectCount);
+            Assert.DoesNotContain("dispatch-start", lifetime.Events(bigPeer));
+        }
+        finally
+        {
+            await node.DisposeAsync();
+            await runner.StopAsync();
+        }
+    }
+
+    private static void EmitCompressedJson(
+        TestStreamSocket socket,
+        RoutingId routingId,
+        int decompressedSize
+    )
+    {
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Send,
+            ZlinkStreamCodec.Json,
+            ZlinkStreamHeaderFlags.PayloadCompressed,
+            null,
+            nameof(SessionOrderingMessage),
+            ZlinkStreamMetadata.Empty
+        );
+        var json = new byte[decompressedSize];
+        Array.Fill(json, (byte)'a');
+        json[0] = (byte)'"';
+        json[^1] = (byte)'"';
+        var compressed = ZLinkStreamProtocolDefaults.Compress(
+            ZLinkStreamProtocolDefaults.CreateLz4CompressionCodec(),
+            json
+        );
+        Assert.True(compressed.Length < 64 * 1024);
+        socket.Emit(
+            routingId,
+            Message.From(ZLinkStreamProtocolDefaults.EncodeHeader(header).Span),
+            Message.From(compressed.Span)
+        );
+    }
+
+    [Fact]
     public async Task Unidentified_stream_packet_does_not_stop_ingress_for_other_peers()
     {
         var registration = new ZLinkFrameworkRegistration();
@@ -1508,15 +1889,13 @@ public sealed class StreamSessionForcedCleanupTests
         var resumedPoll = new TaskCompletionSource<(int ThreadId, bool Pool)>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
-        socket.BeforePoll = () =>
+        (int ThreadId, bool Pool) CurrentThread() =>
+            (Environment.CurrentManagedThreadId, Thread.CurrentThread.IsThreadPoolThread);
+        socket.PollReceiveTurn = () => firstPoll.TrySetResult(CurrentThread());
+        socket.PollWaitStarted = () =>
         {
-            var thread = (
-                Environment.CurrentManagedThreadId,
-                Thread.CurrentThread.IsThreadPoolThread
-            );
-            firstPoll.TrySetResult(thread);
             if (socket.DequeuedPacketCount > 0)
-                resumedPoll.TrySetResult(thread);
+                resumedPoll.TrySetResult(CurrentThread());
         };
         var node = new ZLinkStreamNodeRuntime(
             "stream-receive-thread",
@@ -3144,7 +3523,7 @@ public sealed class StreamSessionForcedCleanupTests
 
         public ValueTask OnErrorAsync(ZLinkStreamError error, CancellationToken cancellationToken)
         {
-            _ = error;
+            lifetime.Errors.Enqueue(error);
             cancellationToken.ThrowIfCancellationRequested();
             lifetime.Record(Context.RoutingId!.Value, "error");
             return ValueTask.CompletedTask;
@@ -3178,6 +3557,7 @@ public sealed class StreamSessionForcedCleanupTests
 
     private sealed class SessionOrderingLifetime
     {
+        public ConcurrentQueue<ZLinkStreamError> Errors { get; } = new();
         private readonly object _gate = new();
         private readonly Dictionary<string, List<string>> _events = new(StringComparer.Ordinal);
         private readonly Dictionary<string, TaskCompletionSource> _connected = new(
@@ -3356,7 +3736,9 @@ public sealed class StreamSessionForcedCleanupTests
         public int DequeuedPacketCount => Volatile.Read(ref _dequeuedPacketCount);
 
         public Func<bool>? BeforeRecvPacket { get; set; }
-        public Action? BeforePoll { get; set; }
+        public Action? PollWaitStarted { get; set; }
+        public Action? PollReceiveTurn { get; set; }
+        public Action<RoutingId, byte[]>? FrameSent { get; set; }
 
         public bool AllPullsHadPermit => Volatile.Read(ref _pullWithoutPermit) == 0;
 
@@ -3371,7 +3753,8 @@ public sealed class StreamSessionForcedCleanupTests
             ?? (
                 _receivePoller = new TestStreamSocketPoller(
                     () => !_receivedPackets.IsEmpty,
-                    () => BeforePoll?.Invoke()
+                    () => PollWaitStarted?.Invoke(),
+                    () => PollReceiveTurn?.Invoke()
                 )
             );
 
@@ -3428,13 +3811,13 @@ public sealed class StreamSessionForcedCleanupTests
             CancellationToken cancellationToken
         )
         {
-            _ = routingId;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var frame = payload.ToArray();
                 SentFrames.Enqueue(frame);
                 SentFrame.TrySetResult(frame);
+                FrameSent?.Invoke(routingId, frame);
                 SendAsyncStarted.TrySetResult();
                 if (BlockSendAsync)
                     await AllowSendAsync.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -3514,8 +3897,11 @@ public sealed class StreamSessionForcedCleanupTests
         public void Dispose() => Interlocked.Increment(ref _disposeCount);
     }
 
-    private sealed class TestStreamSocketPoller(Func<bool> isReadable, Action beforePoll)
-        : IZLinkBackendSocketPoller
+    private sealed class TestStreamSocketPoller(
+        Func<bool> isReadable,
+        Action? onWaitStarted = null,
+        Action? onReceiveTurn = null
+    ) : IZLinkBackendSocketPoller
     {
         private readonly ZLinkProcessExecutionPool.ReceiveSource _source =
             ZLinkProcessExecutionPool.CreateReceiveSource();
@@ -3526,10 +3912,11 @@ public sealed class StreamSessionForcedCleanupTests
         )
         {
             _source.SetCancellationToken(cancellationToken);
-            await _source.ResumeAsync().ConfigureAwait(false);
-            beforePoll();
-            if (!isReadable() && !cancellationToken.IsCancellationRequested)
-                await _source.WaitAsync([], timeout).ConfigureAwait(false);
+            onWaitStarted?.Invoke();
+            await _source
+                .WaitAsync([], isReadable() ? TimeSpan.Zero : timeout)
+                .ConfigureAwait(false);
+            onReceiveTurn?.Invoke();
             return isReadable()
                 ? ZLinkBackendSocketReadiness.Readable
                 : ZLinkBackendSocketReadiness.None;
@@ -3537,7 +3924,10 @@ public sealed class StreamSessionForcedCleanupTests
 
         public ValueTask ResumeAsync() => _source.ResumeAsync();
 
-        internal void Wake() => _source.Wake();
+        public void Wake() => _source.Wake();
+
+        public ValueTask WaitForWakeAsync(CancellationToken cancellationToken) =>
+            _source.WaitForWakeAsync(cancellationToken);
 
         public ValueTask DisposeAsync() => _source.DisposeAsync();
     }

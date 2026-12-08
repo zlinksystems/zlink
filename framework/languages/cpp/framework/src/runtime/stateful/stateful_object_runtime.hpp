@@ -15,6 +15,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -27,6 +28,7 @@
 #include <set>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace zlink::framework::runtime
@@ -116,6 +118,13 @@ enum class turn_domain_t
     infrastructure
 };
 
+struct ready_instance_spot_send_t
+{
+    protocol::instance_spot_activation_header_t header;
+    std::optional<std::vector<std::uint8_t>> metadata;
+    zlink::message_t payload;
+};
+
 struct turn_record_t
 {
     std::uint64_t sequence = 0;
@@ -133,10 +142,15 @@ struct turn_record_t
     // keeps source/correlation/reply-route/deadline fields intact on a
     // C++ -> C++ restore.
     std::optional<protocol::frozen_record_t> frozen_record;
+    // A Ready one-way uses the committed route directly and has no frozen record.
+    std::shared_ptr<const ready_instance_spot_send_t> instance_follow;
 
     // Source-retained rollback carries the same in-memory admission owner.
     // Codecs and target restore exclude this process-local ownership.
     std::shared_ptr<runtime::serial_application_record_t> accepted_owner;
+    // Actor FIFO admission is process-local and does not travel with a relocation.
+    std::chrono::steady_clock::time_point actor_admitted_at =
+      std::chrono::steady_clock::time_point::min ();
 
     friend bool operator== (const turn_record_t &left, const turn_record_t &right)
     {
@@ -193,10 +207,15 @@ struct relocation_restore_identity_t
 {
     std::string reference;
     std::uint32_t checksum_crc32c = 0;
-    std::array<std::uint8_t, 32> inventory_digest{};
 
     friend bool operator== (const relocation_restore_identity_t &,
                             const relocation_restore_identity_t &) = default;
+};
+
+struct committed_target_ingress_t
+{
+    object_ref_t target;
+    relocation_restore_identity_t restore;
 };
 
 struct relocation_seal_t
@@ -261,6 +280,15 @@ struct retained_relocation_source_t
     protocol::request_source_fence_t fence;
 };
 
+stateful_error_t match_relocation_follow_source (const object_ref_t &source,
+                                                 const protocol::request_source_fence_t &fence,
+                                                 std::uint64_t object_generation,
+                                                 std::uint64_t authority_generation,
+                                                 const std::vector<std::uint8_t> &node_routing_id,
+                                                 std::uint64_t node_generation,
+                                                 std::uint64_t lease_generation,
+                                                 std::string_view owner_id = {});
+
 // Relocation flow §4.2: the existing seal attempt as the actual execution owner binds it.
 // Preparing the attempt does not activate it; the owner sets bound in the producer cut that
 // takes the participants' accepted, unstarted originals. Abort clears it on the state lane.
@@ -318,7 +346,9 @@ class stateful_object_runtime_t
                                   const object_ref_t &,
                                   const std::optional<object_ref_t> &,
                                   std::stop_token)>;
-    using relocation_state_commit_t = std::function<bool (const std::vector<object_ref_t> &)>;
+    using relocation_state_commit_t = std::function<bool (const std::vector<object_ref_t> &,
+                                                          const std::function<void ()> &,
+                                                          const std::function<void ()> &)>;
     using relocation_state_abort_t =
       std::function<task_t<void> (const std::vector<object_ref_t> &)>;
     // Relocation flow §4.2 cut S of the participants' actual execution owner. In one producer
@@ -413,6 +443,10 @@ class stateful_object_runtime_t
     bool finalized_relocation_source (object_kind_t kind,
                                       const std::string &key,
                                       std::uint64_t object_generation) const;
+    task_t<stateful_error_t>
+    forward_committed_instance_spot (const protocol::instance_spot_activation_header_t &header,
+                                     const std::optional<std::vector<std::uint8_t>> &metadata,
+                                     const zlink::message_t &payload);
     task_t<std::optional<retained_relocation_source_t>>
     retained_relocation_source (object_ref_t owner) const;
 
@@ -460,11 +494,16 @@ class stateful_object_runtime_t
     // The caller keeps owner alive until it reads the outcome.
     template <class Admit>
     task_t<enqueue_outcome_t>
-    enqueue_admitted (const object_ref_t &owner, Admit admit, bool restored)
+    enqueue_admitted (const object_ref_t &owner,
+                      Admit admit,
+                      bool restored,
+                      const committed_target_ingress_t *committed = nullptr,
+                      const relocation_restore_identity_t *temporary = nullptr)
     {
-        return _lane.run_task ([this, &owner, admit = std::move (admit), restored] () mutable {
-            return admit_on_lane (owner, admit, restored);
-        });
+        return _lane.run_task (
+          [this, &owner, admit = std::move (admit), restored, committed, temporary] () mutable {
+              return admit_on_lane (owner, admit, restored, committed, temporary);
+          });
     }
     template <class Admit>
     posted_enqueue_t post_admitted (const object_ref_t &owner, Admit admit, bool restored)
@@ -500,14 +539,19 @@ class stateful_object_runtime_t
     task_t<std::vector<object_ref_t>>
     application_owner_refs_async (std::string local_node_id) const;
     task_t<std::vector<object_inventory_t>> inventory_async () const;
-    task_t<std::vector<object_inventory_t>> actor_inventory () const;
+    task_t<std::shared_ptr<std::vector<object_inventory_t>>> actor_inventory () const;
+    task_t<std::size_t> actor_count_async (
+      std::function<bool (const object_ref_t &, std::string_view, object_state_t)> active) const;
     task_t<std::optional<std::vector<object_inventory_t>>>
     try_begin_maintenance_inventory (bool actors_only = false);
     task_t<void> end_maintenance_inventory ();
-    task_t<aggregate_relocation_seal_attempt_t>
-    try_seal_relocation_aggregate (const std::vector<object_ref_t> &participants,
-                                   std::stop_token cancellation = {},
-                                   const std::function<task_t<bool> ()> &before_capture = {});
+    // If begin_capture was invoked, a failed attempt returns its seal token so
+    // the caller can settle authority before releasing the source seal.
+    task_t<aggregate_relocation_seal_attempt_t> try_seal_relocation_aggregate (
+      const std::vector<object_ref_t> &participants,
+      std::stop_token cancellation = {},
+      const std::function<task_t<bool> ()> &seal_sessions = {},
+      std::function<task_t<bool> (const std::vector<object_ref_t> &)> begin_capture = {});
     // Atomically separates the ingress accepted since capture from ingress
     // that arrives afterwards.  The caller must perform transport work after
     // this method returns; no callback runs while the aggregate mutex is held.
@@ -522,8 +566,7 @@ class stateful_object_runtime_t
     task_t<stateful_error_t> finalize_relocation_cutover (
       std::uint64_t token,
       std::optional<std::function<void (const object_ref_t &, const turn_record_t &)>> deliver =
-        std::nullopt,
-      relocation_ingress_batch_t *committed = nullptr);
+        std::nullopt);
     task_t<stateful_error_t>
     restore_relocation (frozen_object_state_t frozen,
                         object_ref_t target,
@@ -535,8 +578,11 @@ class stateful_object_runtime_t
                                   std::vector<object_ref_t> targets,
                                   relocation_restore_identity_t identity,
                                   std::stop_token cancellation = {});
-    stateful_error_t commit_relocation_restore (const object_ref_t &target,
-                                                const relocation_restore_identity_t &identity);
+    stateful_error_t
+    commit_relocation_restore (const object_ref_t &target,
+                               const relocation_restore_identity_t &identity,
+                               const std::function<void ()> &before_actor_join_completion = {},
+                               const std::function<void ()> &actor_join_dispatch_open = {});
     stateful_error_t
     commit_relocation_restore_aggregate (const std::vector<object_ref_t> &targets,
                                          const relocation_restore_identity_t &identity);
@@ -625,11 +671,19 @@ class stateful_object_runtime_t
     object_state_t state_on_lane (const object_record_t &object) const;
     bool sealed_by_on_lane (const object_record_t &object, std::uint64_t token) const;
     const relocation_seal_binding_t *seal_binding_on_lane (const object_record_t &object) const;
+    object_record_t *find_application_owner_on_lane (const object_ref_t &owner,
+                                                     const committed_target_ingress_t *committed,
+                                                     const relocation_restore_identity_t *temporary,
+                                                     stateful_error_t &error);
     template <class Admit>
-    enqueue_outcome_t admit_on_lane (const object_ref_t &owner, Admit &admit, bool restored)
+    enqueue_outcome_t admit_on_lane (const object_ref_t &owner,
+                                     Admit &admit,
+                                     bool restored,
+                                     const committed_target_ingress_t *committed = nullptr,
+                                     const relocation_restore_identity_t *temporary = nullptr)
     {
         enqueue_outcome_t outcome;
-        auto *object = find_record_locked (owner, outcome.error);
+        auto *object = find_application_owner_on_lane (owner, committed, temporary, outcome.error);
         if (object == nullptr)
             return outcome;
         auto admitted = admit (seal_binding_on_lane (*object));
@@ -637,7 +691,7 @@ class stateful_object_runtime_t
             outcome.error = admitted.error;
             return outcome;
         }
-        return place_application_on_lane (*object, owner, std::move (admitted.turn),
+        return place_application_on_lane (*object, object->reference, std::move (admitted.turn),
                                           admitted.after_cut, restored);
     }
     enqueue_outcome_t place_application_on_lane (object_record_t &object,
@@ -675,10 +729,11 @@ class stateful_object_runtime_t
     std::shared_ptr<detail::actor_transfer_coordinator_t> _actor_transfers =
       std::make_shared<detail::actor_transfer_coordinator_t> ();
     std::vector<object_inventory_t> inventory_on_lane (bool actors_only) const;
+    bool is_inventory_actor_on_lane (const object_record_t &object) const;
 
     mutable runtime::state_lane_t _lane;
     // Lane-owned waiters of a seal; empty unless a seal waits for active turns.
-    std::vector<std::shared_ptr<task_completion_source_t<void>>> _quiescence_waiters;
+    std::vector<std::shared_ptr<detail::lane_completion_waiter_t>> _quiescence_waiters;
     std::vector<placement_candidate_t> _candidates;
     using object_iterator_t = std::map<object_key_t, object_record_t>::iterator;
     void record_actor_population (const object_record_t &object, double delta)

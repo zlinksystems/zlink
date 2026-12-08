@@ -1,3 +1,4 @@
+const { goldenPath } = require('../../scripts/wire-paths');
 const { prepareZLinkRequestReply, identityRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -46,7 +47,6 @@ test('malformed disconnect is dropped with ProtocolError diagnostics', async () 
 });
 
 const fs = require('node:fs');
-const path = require('node:path');
 const wire = require('../../packages/framework/dist/runtime/actors/session-disconnected-wire');
 const {
   decodeRoutingId,
@@ -60,7 +60,7 @@ const {
 } = require('../../packages/framework/dist/runtime/actors/actor-runtime-state');
 const fixtures = JSON.parse(
   fs.readFileSync(
-    path.resolve(__dirname, '../../../../runtime/protocol/golden/session-disconnected-v1.json'),
+    goldenPath('session-disconnected-v1.json'),
     'utf8'
   )
 );
@@ -113,7 +113,7 @@ for (const transport of ['mesh', 'no-bind']) {
           new ZLinkRuntimeTaskErrorSink(),
           new AbortController().signal
         ),
-        dispatchEntryActorPacket: (...args) => dispatch.dispatch(undefined, ...args)
+        dispatchEntryActorDelivery: (delivery) => dispatch.dispatchDelivery(undefined, delivery)
       });
       const parts = [
         new ZLinkBufferMessage(
@@ -504,9 +504,11 @@ test('physical disconnect preserves its captured binding while close uses the cu
   const closes = [];
   const fallback = new ZLinkNativeFallbackBoundSession({
     actorId: 'actor',
-    actorRefProvider: () => currentActor,
+    targetProvider: () => ({
+      actorRef: currentActor,
+      remoteTarget: target
+    }),
     nativeActorNodeProvider: () => owner,
-    remoteBoundSessionTargetProvider: () => target,
     requestTimeoutMs: 1234,
     runtime: {
       async disconnectNativeBoundSession(...args) {

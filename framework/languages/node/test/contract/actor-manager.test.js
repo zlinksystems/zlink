@@ -14,32 +14,6 @@ const {
   ZLinkActorTransferRuntime
 } = require('../../packages/framework/dist/runtime/host/actor-transfer-runtime');
 
-test('target rollback reports the original location release failure after one submission', async () => {
-  const failure = new Error('location release provider failure');
-  let releases = 0;
-  let rollbacks = 0;
-  const state = {
-    actorType: 'player', ownsLocation: true,
-    markLocationReleased() { throw new Error('failed release must retain ownership'); }
-  };
-  const lifecycle = {
-    async releaseActor() { releases++; throw failure; },
-    async releaseActorEventually() { releases++; }
-  };
-  const runtime = new ZLinkActorTransferRuntime({
-    actorManager: () => ({
-      getState: () => state,
-      async rollbackTransferredActor() { rollbacks++; }
-    }),
-    locationLifecycle: () => lifecycle
-  });
-  await assert.rejects(
-    runtime.rollbackRoutedActor({ context: { actorId: 'rollback-release' } }),
-    (error) => error === failure
-  );
-  assert.equal(releases, 1);
-  assert.equal(rollbacks, 1);
-});
 const {
   ZLinkEntryActorRuntimeService
 } = require('../../packages/framework/dist/runtime/host/entry-actor-runtime');
@@ -129,8 +103,8 @@ for (const executionMode of [
     const events = [];
     const manager = createActorManager({
       actorFactories: new Map([['player', { create: (context) => ({ context }) }]]),
-      terminateActorActivation: (actor, terminal) =>
-        serial.terminateActor(actor.context.actorId, terminal)
+      terminateActorActivation: (actor, publishClosing, terminal) =>
+        serial.terminateActor(actor.context.actorId, publishClosing, terminal)
     });
     const actor = await manager.getOrCreateActor('teardown', 'player');
     class Handler {
@@ -182,8 +156,8 @@ for (const executionMode of [
     );
     const manager = createActorManager({
       actorFactories: new Map([['player', { create: (context) => ({ context }) }]]),
-      terminateActorActivation: (actor, terminal) =>
-        serial.terminateActor(actor.context.actorId, terminal)
+      terminateActorActivation: (actor, publishClosing, terminal) =>
+        serial.terminateActor(actor.context.actorId, publishClosing, terminal)
     });
     const actor = await manager.getOrCreateActor('self-teardown', 'player');
     const events = [];
@@ -516,7 +490,7 @@ test('actor transfer registry uses custom state adapters and defaults missing ad
   assert.deepEqual(events, ['out:alice:41', 'in:alice:41']);
 });
 
-test('public Actor destroy completes terminal cleanup after route cleanup failure', async () => {
+test('public Actor destroy retains its terminal after route cleanup failure', async () => {
   const events = [];
   const changes = [];
   class Actor {
@@ -583,13 +557,14 @@ test('public Actor destroy completes terminal cleanup after route cleanup failur
   const reference = await manager.find('node-scope-terminal');
   await assert.rejects(manager.destroy(reference), /node-scope route failure/);
   assert.equal(await manager.find('node-scope-terminal'), undefined);
+  await assert.rejects(manager.destroy(reference), /node-scope route failure/);
   assert.deepEqual(events, ['native', 'route', 'handler']);
   const {
     METRIC_NAMES
   } = require('../../packages/framework/dist/runtime/diagnostics/runtime-metrics');
   assert.equal(
     changes.filter(([name, value]) => name === METRIC_NAMES.ActorCount && value === -1).length,
-    1
+    0
   );
 });
 
@@ -2363,23 +2338,13 @@ test('ZLinkActorNativeJoinCoordinator keeps remote joins on the formal Core surf
         },
         request(routerChannelId, targetNodeRid, packetName, payload) { return prepareZLinkRequestReply((async () => {
           events.push(`routeRequest:${payload.phase}:${routerChannelId}:${targetNodeRid}:${payload.spotId}:${packetName}:${payload.actorId}:${payload.actorType}:${Buffer.from(payload.request, 'base64').toString()}`);
-          if (payload.phase === 'admission') {
-            assert.equal(typeof payload.transferId, 'string');
-            return {
-              accepted: true,
-              actorNodeRid: 'node-b',
-              actorId: 'alice',
-              actorGeneration: '1',
-              reply: Buffer.from('routed-reply').toString('base64')
-            };
-          }
-          assert.equal(payload.phase, 'commit');
-          assert.equal(payload.transferState, '');
+          assert.equal(payload.phase, 'admission');
+          assert.equal(typeof payload.transferId, 'string');
           return {
             accepted: true,
-            actorNodeRid: 'node-a',
+            actorNodeRid: 'node-b',
             actorId: 'alice',
-            actorGeneration: '2',
+            actorGeneration: '1',
             reply: Buffer.from('routed-reply').toString('base64')
           };
         })(), identityRequestReply); }
@@ -3459,98 +3424,6 @@ test('target route opening never submits a second route after command 44', async
   assert.equal(routeSubmissions, 0);
 });
 
-test('transferred Actor admission remains sealed until one-way command 44 submit completes', async () => {
-  const actor = { context: lifecycleContext('actor-steady') };
-  let joined;
-  let sealed = false;
-  let releaseSubmit;
-  let publishStarted;
-  const started = new Promise((resolve) => { publishStarted = resolve; });
-  const submitBlocked = new Promise((resolve) => { releaseSubmit = resolve; });
-  let openCalls = 0;
-  const activation = {
-    spotId: 'room-target',
-    meshName: 'play',
-    spot: { async onJoinedActor() {} },
-    serial: { async execute(operation) { return await operation(); } },
-    commitActorJoin(value) { joined = value; },
-    beginActorTransfer() { sealed = true; },
-    cancelActorTransfer() { sealed = false; },
-    commitActorDeparture() { joined = undefined; sealed = true; },
-    resolveJoinedActor(actorId) {
-      return !sealed && joined?.context.actorId === actorId ? joined : undefined;
-    }
-  };
-  const coordinator = new framework.ZLinkSpotActorAdmissionCoordinator({
-    actorTransferRuntime: {
-      commitRoutedActor() {},
-      async claimRoutedActorLocation() {},
-      async publishRoutedActorOwnership() {
-        publishStarted();
-        await submitBlocked;
-      },
-      async openRoutedActorSession() {
-        openCalls += 1;
-      },
-      clearRoutedActor() {},
-      async rollbackRoutedActor() {}
-    }
-  });
-
-  const committing = coordinator.commitTransferredActorTransaction(activation, actor, []);
-  await started;
-  assert.equal(activation.resolveJoinedActor(actor.context.actorId), undefined);
-
-  releaseSubmit();
-  assert.deepEqual(await committing, []);
-  assert.equal(openCalls, 1);
-  assert.equal(activation.resolveJoinedActor(actor.context.actorId), actor);
-});
-
-test('one-way command 44 submit failure never rolls the committed target back', async () => {
-  const actor = { context: lifecycleContext('actor-post-commit') };
-  let joined;
-  let sealed = false;
-  let departures = 0;
-  let clears = 0;
-  let rollbacks = 0;
-  let openCalls = 0;
-  const activation = {
-    spotId: 'room-target',
-    meshName: 'play',
-    spot: { async onJoinedActor() {} },
-    serial: { async execute(operation) { return await operation(); } },
-    commitActorJoin(value) { joined = value; },
-    beginActorTransfer() { sealed = true; },
-    cancelActorTransfer() { sealed = false; },
-    commitActorDeparture() { departures++; joined = undefined; },
-    resolveJoinedActor(actorId) {
-      return !sealed && joined?.context.actorId === actorId ? joined : undefined;
-    }
-  };
-  const coordinator = new framework.ZLinkSpotActorAdmissionCoordinator({
-    actorTransferRuntime: {
-      commitRoutedActor() {},
-      async claimRoutedActorLocation() {},
-      async publishRoutedActorOwnership() { throw new Error('command 44 submit failed'); },
-      async openRoutedActorSession() { openCalls += 1; },
-      clearRoutedActor() { clears++; },
-      async rollbackRoutedActor() { rollbacks++; }
-    }
-  });
-
-  await assert.rejects(
-    coordinator.commitTransferredActorTransaction(activation, actor, []),
-    /command 44 submit failed/
-  );
-  assert.equal(departures, 0);
-  assert.equal(clears, 0);
-  assert.equal(rollbacks, 0);
-  assert.equal(openCalls, 0);
-  assert.equal(joined, actor);
-  assert.equal(sealed, true);
-});
-
 test('one-way command 44 shutdown failure preserves the committed target without retry', async () => {
   const actor = { context: { actorId: 'alice' } };
   let released = 0;
@@ -4078,7 +3951,7 @@ test('DefaultZLinkActorManager shares concurrent destroy completion', async () =
 });
 
 for (const self of [false, true]) {
-  test(`DefaultZLinkActorManager retries cleanup without destroying the native actor twice (self=${self})`, async (t) => {
+  test(`DefaultZLinkActorManager shares the failed cleanup terminal without destroying the native actor twice (self=${self})`, async (t) => {
     const {
       ZLinkSpotSerialExecutor
     } = require('../../packages/framework/dist/runtime/spots/spot-serial-executor');
@@ -4110,8 +3983,8 @@ for (const self of [false, true]) {
     const options = {
       actorFactories: new Map([['player', PlayerFactory]]),
       nativeActorNode: node,
-      terminateActorActivation: (actor, terminal) =>
-        serial.terminateActor(actor.context.actorId, terminal)
+      terminateActorActivation: (actor, publishClosing, terminal) =>
+        serial.terminateActor(actor.context.actorId, publishClosing, terminal)
     };
     const manager = createActorManager(options);
     const actor = await manager.getOrCreateActor('alice', 'player');
@@ -4119,13 +3992,16 @@ for (const self of [false, true]) {
     const nativeRef = state.nativeActorRef;
     state.markLocationOwned();
     options.locationLifecycle = {
+      async beginActorClosing(ref) {
+        assert.equal(ref.objectGeneration, 7n);
+      },
       forgetExecution(owner) {
         assert.strictEqual(owner, actor);
       },
       async releaseActor(_actorType, _actorId, releasedRef) {
         assert.equal(releasedRef.objectGeneration, 7n);
         releaseCalls += 1;
-        if (releaseCalls === 1) throw releaseError;
+        throw releaseError;
       }
     };
 
@@ -4150,12 +4026,13 @@ for (const self of [false, true]) {
     assert.strictEqual(state.nativeActorRef, nativeRef);
     assert.equal(nativeRef.generation, 7n);
     assert.equal(actor.context.objectGeneration, 7n);
-    assert.equal((await manager.find('alice')).objectGeneration, 7n);
-
-    await manager.destroyActor(node, zlink.RoutingId.from('node-a'), actor);
+    assert.equal(await manager.find('alice'), undefined);
+    await assert.rejects(
+      () => manager.destroyActor(node, zlink.RoutingId.from('node-a'), actor),
+      (error) => error === releaseError
+    );
     assert.equal(nativeDestroyCalls, 1);
-    assert.equal(releaseCalls, 2);
-    assert.equal(await manager.findActor('alice'), undefined);
+    assert.equal(releaseCalls, 1);
   });
 }
 

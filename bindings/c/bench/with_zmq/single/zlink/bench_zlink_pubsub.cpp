@@ -1,6 +1,4 @@
 #include "../common/bench_common_zlink.hpp"
-#include "../common/perf_single_metric_header.hpp"
-#include <zlink.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -13,16 +11,6 @@ namespace
 
 static const char *k_pubsub_topic = "bench";
 
-inline void configure_pubsub_monitor_socket (void *monitor_)
-{
-    if (!monitor_)
-        return;
-
-    set_sockopt_int (monitor_, ZLINK_OPT_LINGER, 0, "ZLINK_OPT_LINGER");
-    set_sockopt_int (monitor_, ZLINK_OPT_SNDHWM, 1000, "ZLINK_OPT_SNDHWM");
-    set_sockopt_int (monitor_, ZLINK_OPT_RCVHWM, 1000, "ZLINK_OPT_RCVHWM");
-}
-
 inline void *open_pubsub_monitor (void *socket_, uint64_t events_)
 {
     if (!socket_ || events_ == 0)
@@ -31,10 +19,11 @@ inline void *open_pubsub_monitor (void *socket_, uint64_t events_)
     zlink_socket_monitor_open_options_t opts;
     std::memset (&opts, 0, sizeof (opts));
     opts.events = events_;
+    opts.monitor_hwm_bytes = 1000;
     void *monitor = zlink_socket_monitor_open (socket_, &opts);
     if (!monitor)
         return NULL;
-    configure_pubsub_monitor_socket (monitor);
+    set_sockopt_int (monitor, ZLINK_OPT_LINGER, 0, "ZLINK_OPT_LINGER");
     return monitor;
 }
 
@@ -90,7 +79,7 @@ inline bool wait_for_pubsub_monitor_event (void *monitor_, uint64_t success_even
 
         for (;;) {
             zlink_socket_monitor_event_t event;
-            if (zlink_socket_monitor_recv (monitor_, &event, ZLINK_DONTWAIT) != 0) {
+            if (zlink_socket_monitor_recv (monitor_, &event, static_cast<zlink_recv_flags_t> (ZLINK_DONTWAIT)) != 0) {
                 if (errno == EAGAIN || errno == EINTR)
                     break;
                 return false;
@@ -123,7 +112,7 @@ inline bool setup_connected_pubsub_pair (void *pub_socket_,
     apply_single_hwm (pub_socket_);
     apply_single_hwm (sub_socket_);
 
-    if (!zlink_set_subscription (sub_socket_, ""))
+    if (zlink_set_subscription (sub_socket_, "") != ZLINK_CONFIG_OK)
         return false;
 
     std::string endpoint = bind_and_resolve_endpoint (pub_socket_, transport_, id_);
@@ -179,7 +168,7 @@ inline int resolve_pubsub_xpub_nodrop_opt ()
     return 1;
 }
 
-inline int recv_single_part_header_flags (void *socket,
+inline int recv_pubsub_header_flags (void *socket,
                                           size_t expected_size,
                                           int flags,
                                           perf_single_metric::header_t *header_out,
@@ -191,44 +180,37 @@ inline int recv_single_part_header_flags (void *socket,
     if (header_ok_out)
         *header_ok_out = false;
 
-    zlink_msg_t *parts = NULL;
+    zlink_msg_t part;
     size_t part_count = 0;
     char topic_id[256];
-    size_t topic_len = sizeof (topic_id);
-    const int rc =
-      ::zlink_std_compat_subscribe (socket, NULL, &parts, &part_count, topic_id, &topic_len,
-                                    static_cast<zlink_recv_flags_t> (flags));
-    if (rc < 0) {
+    size_t topic_len = 0;
+    const zlink_recv_result_t rc = ::zlink_subscribe (socket, NULL, topic_id, sizeof (topic_id), &topic_len,
+                                      &part, 1, &part_count,
+                                      static_cast<zlink_recv_flags_t> (flags));
+    if (rc != ZLINK_RECV_OK) {
         const int err = zlink_errno ();
         if (err == EAGAIN || err == EINTR)
             return 0;
         return -1;
     }
-    if (!parts || part_count != 1) {
-        if (parts)
-            ::zlink_multipart_close (parts, part_count);
-        return -1;
-    }
-
     const bool topic_ok = topic_len == std::strlen (k_pubsub_topic)
                           && std::memcmp (topic_id, k_pubsub_topic, topic_len) == 0;
-    const size_t actual_size = zlink_msg_size (&parts[0]);
+    const size_t actual_size = zlink_msg_size (&part);
     const bool size_ok = actual_size == expected_size;
-    const bool has_more = bench_msg_has_more (parts[0]);
     bool header_ok = false;
 
-    if (topic_ok && size_ok && !has_more) {
+    if (topic_ok && size_ok) {
         if (header_out) {
-            header_ok = perf_single_metric::decode_payload_header (zlink_msg_data (&parts[0]),
+            header_ok = perf_single_metric::decode_payload_header (zlink_msg_data (&part),
                                                                    actual_size, header_out);
         } else {
             header_ok = true;
         }
     }
 
-    ::zlink_multipart_close (parts, part_count);
+    ::zlink_msg_close (&part);
 
-    if (!topic_ok || !size_ok || has_more)
+    if (!topic_ok || !size_ok)
         return -1;
 
     if (header_ok_out)
@@ -248,7 +230,6 @@ inline bool run_oneway_phase (void *pub_socket,
                               int warmup_s,
                               int duration_s,
                               int recv_timeout_ms,
-                              queue_probe_t *queue_probe,
                               unsigned long long *out_received,
                               latency_stats_t *out_latency)
 {
@@ -272,9 +253,6 @@ inline bool run_oneway_phase (void *pub_socket,
         auto last_recv_at = std::chrono::steady_clock::now ();
 
         auto account_header = [&] (const perf_single_metric::header_t &header, bool header_ok) {
-            if (active_phase && queue_probe)
-                queue_probe->sample_recv_if_due ();
-
             if (!header_ok || header.magic != perf_single_metric::k_magic
                 || header.phase != static_cast<uint32_t> (phase)) {
                 return;
@@ -294,9 +272,6 @@ inline bool run_oneway_phase (void *pub_socket,
             }
         };
 
-        if (active_phase && queue_probe)
-            queue_probe->force_sample_recv ();
-
         while (true) {
             const bool done = sender_done.load (std::memory_order_acquire);
             const int flags = 0;
@@ -304,7 +279,7 @@ inline bool run_oneway_phase (void *pub_socket,
             perf_single_metric::header_t header;
             bool header_ok = false;
             const int recv_rc =
-              recv_single_part_header_flags (sub_socket, payload_size, flags, &header, &header_ok);
+              recv_pubsub_header_flags (sub_socket, payload_size, flags, &header, &header_ok);
             if (recv_rc > 0) {
                 last_recv_at = std::chrono::steady_clock::now ();
                 account_header (header, header_ok);
@@ -312,7 +287,7 @@ inline bool run_oneway_phase (void *pub_socket,
                 for (;;) {
                     perf_single_metric::header_t burst_header;
                     bool burst_header_ok = false;
-                    const int burst_rc = recv_single_part_header_flags (
+                    const int burst_rc = recv_pubsub_header_flags (
                       sub_socket, payload_size, ZLINK_DONTWAIT, &burst_header, &burst_header_ok);
                     if (burst_rc > 0) {
                         last_recv_at = std::chrono::steady_clock::now ();
@@ -342,13 +317,9 @@ inline bool run_oneway_phase (void *pub_socket,
             break;
         }
 
-        if (active_phase && queue_probe)
-            queue_probe->force_sample_recv ();
     });
 
     bool send_failed = false;
-    if (active_phase && queue_probe)
-        queue_probe->force_sample_send ();
 
     if (active_phase) {
         while (std::chrono::steady_clock::now () < deadline) {
@@ -364,15 +335,12 @@ inline bool run_oneway_phase (void *pub_socket,
                 send_failed = true;
                 break;
             }
-            if (::zlink_std_compat_publish (pub_socket, k_pubsub_topic, &part, 1,
+            if (::zlink_publish (pub_socket, k_pubsub_topic, &part, 1,
                                             static_cast<zlink_send_flags_t> (0))
                 != ZLINK_SUBMIT_OK) {
-                ::zlink_msg_close (&part);
                 send_failed = true;
                 break;
             }
-            if (queue_probe)
-                queue_probe->sample_send_if_due ();
         }
     } else {
         while (std::chrono::steady_clock::now () < deadline) {
@@ -388,18 +356,14 @@ inline bool run_oneway_phase (void *pub_socket,
                 send_failed = true;
                 break;
             }
-            if (::zlink_std_compat_publish (pub_socket, k_pubsub_topic, &part, 1,
+            if (::zlink_publish (pub_socket, k_pubsub_topic, &part, 1,
                                             static_cast<zlink_send_flags_t> (0))
                 != ZLINK_SUBMIT_OK) {
-                ::zlink_msg_close (&part);
                 send_failed = true;
                 break;
             }
         }
     }
-
-    if (active_phase && queue_probe)
-        queue_probe->force_sample_send ();
 
     sender_done.store (true, std::memory_order_release);
     receiver_thread.join ();
@@ -423,34 +387,27 @@ inline bool run_oneway_phase (void *pub_socket,
 
 } // namespace
 
-void run_pubsub (const std::string &transport, size_t msg_size, const std::string &lib_name)
+bool run_pubsub (const std::string &transport, size_t msg_size, const std::string &lib_name)
 {
     if (!transport_available (transport))
-        return;
-
-    auto print_fail_no_queue = [&] () {
-        print_fail_result (lib_name, "PUBSUB", transport, msg_size);
-    };
+        return false;
 
     ctx_guard_t ctx;
     if (!ctx.valid ()) {
-        print_fail_no_queue ();
-        return;
+        return false;
     }
 
     socket_guard_t pub (ctx.get (), ZLINK_SOCKET_PUB);
     socket_guard_t sub (ctx.get (), ZLINK_SOCKET_SUB);
     if (!pub.valid () || !sub.valid ()) {
-        print_fail_no_queue ();
-        return;
+        return false;
     }
 
     const int xpub_nodrop_opt = resolve_pubsub_xpub_nodrop_opt ();
     set_pub_opt_int (pub.get (), ZLINK_PUB_OPT_NODROP, xpub_nodrop_opt, "ZLINK_PUB_OPT_NODROP");
 
     if (!setup_connected_pubsub_pair (pub.get (), sub.get (), transport, lib_name + "_pubsub")) {
-        print_fail_no_queue ();
-        return;
+        return false;
     }
 
     const int recv_timeout_ms = resolve_single_pubsub_recv_timeout_ms ();
@@ -458,11 +415,6 @@ void run_pubsub (const std::string &transport, size_t msg_size, const std::strin
 
     const size_t payload_size = std::max<size_t> (msg_size, perf_single_metric::header_size ());
     std::vector<char> payload (payload_size, 'a');
-    queue_probe_t queue_probe (pub.get (), sub.get ());
-
-    auto print_fail_with_queue = [&] () {
-        print_fail_result (lib_name, "PUBSUB", transport, msg_size, &queue_probe);
-    };
 
     const uint32_t run_id = static_cast<uint32_t> (perf_single_metric::now_us ());
     uint64_t seq = 1;
@@ -470,10 +422,9 @@ void run_pubsub (const std::string &transport, size_t msg_size, const std::strin
     unsigned long long warmup_received = 0;
     const int warmup_s = resolve_single_warmup_seconds ();
     if (!run_oneway_phase (pub.get (), sub.get (), &payload, payload_size, msg_size, run_id, &seq,
-                           perf_single_metric::phase_warmup, warmup_s, 0, recv_timeout_ms, NULL,
+                           perf_single_metric::phase_warmup, warmup_s, 0, recv_timeout_ms,
                            &warmup_received, NULL)) {
-        print_fail_with_queue ();
-        return;
+        return false;
     }
 
     const int duration_s = std::max (1, resolve_single_duration_seconds ());
@@ -481,16 +432,15 @@ void run_pubsub (const std::string &transport, size_t msg_size, const std::strin
     latency_stats_t latency_stats;
     if (!run_oneway_phase (pub.get (), sub.get (), &payload, payload_size, msg_size, run_id, &seq,
                            perf_single_metric::phase_active, 0, duration_s, recv_timeout_ms,
-                           &queue_probe, &received, &latency_stats)) {
-        print_fail_with_queue ();
-        return;
+                           &received, &latency_stats)) {
+        return false;
     }
 
     const double throughput = static_cast<double> (received) / static_cast<double> (duration_s);
-    const queue_stats_t queue_stats = queue_probe.snapshot ();
 
     print_result (lib_name, "PUBSUB", transport, msg_size, throughput, latency_stats.mean_us,
-                  latency_stats.p95_us, latency_stats.p99_us, queue_stats);
+                  latency_stats.p95_us, latency_stats.p99_us);
+    return true;
 }
 
 int main (int argc, char **argv)

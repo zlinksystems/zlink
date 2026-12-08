@@ -232,11 +232,7 @@ public sealed class FrameworkJsonProfileTests
     [Fact]
     public void Application_Dto_Required_Presence_Matches_Shared_Vectors()
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
-        var path = Path.GetFullPath(
-            "../../runtime/protocol/golden/framework-json-required-presence.txt",
-            frameworkRoot
-        );
+        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/framework-json-required-presence.txt");
 
         foreach (var line in File.ReadLines(path))
         {
@@ -281,11 +277,7 @@ public sealed class FrameworkJsonProfileTests
 
     private static JsonDocument ReadFixture()
     {
-        var frameworkRoot = Common.FrameworkTestEnvironment.GetFrameworkRoot();
-        var path = Path.GetFullPath(
-            "../../runtime/protocol/golden/framework-json-v1.json",
-            frameworkRoot
-        );
+        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/framework-json-v1.json");
         return JsonDocument.Parse(File.ReadAllText(path));
     }
 

@@ -1,0 +1,9 @@
+{
+  "name": "com.zlink.network-sync",
+  "version": "0.36.0",
+  "displayName": "ZLink Network Sync",
+  "description": "Tick-based input submission and snapshot interpolation for native Unity with ZLink STREAM.",
+  "unity": "2022.3",
+  "license": "Apache-2.0",
+  "licensesUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+}

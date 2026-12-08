@@ -11,33 +11,22 @@ internal enum ZLinkRelocationUnitKind
 
 internal sealed class ZLinkRelocationInterruptionObserver
 {
-    private static readonly Action<
-        ILogger,
-        string,
-        string?,
-        bool,
-        double,
-        Exception?
-    > TargetExceeded = LoggerMessage.Define<string, string?, bool, double>(
-        LogLevel.Warning,
-        new EventId(28001, "zlink.runtime.relocation.changed"),
-        "zlink.runtime.relocation.changed unit_kind={UnitKind} "
-            + "execution_mode={ExecutionMode} "
-            + "interruption_target_exceeded={InterruptionTargetExceeded} "
-            + "duration_seconds={DurationSeconds}"
-    );
+    private static readonly EventId TargetExceeded = new(28001, "zlink.runtime.relocation.changed");
 
     private readonly ILogger? _logger;
+    private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _target;
 
     internal ZLinkRelocationInterruptionObserver(
         ILoggerFactory? loggerFactory,
         TimeProvider? timeProvider = null,
-        TimeSpan? target = null
+        TimeSpan? target = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
     )
     {
         _logger = CreateLogger(loggerFactory);
+        _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _timeProvider = timeProvider ?? TimeProvider.System;
         _target = target ?? TimeSpan.FromSeconds(1);
     }
@@ -74,18 +63,23 @@ internal sealed class ZLinkRelocationInterruptionObserver
     {
         var duration = _timeProvider.GetElapsedTime(startedTimestamp);
         ZLinkRuntimeMetrics.RecordRelocationInterruption(duration, unitKind, executionMode);
-        var logger = _logger;
-        if (duration <= _target || logger is null || !WarningEnabled())
+        if (duration <= _target || !WarningEnabled())
             return;
 
-        try
-        {
-            TargetExceeded(logger, unitKind, executionMode, true, duration.TotalSeconds, null);
-        }
-        catch
-        {
-            // A monitoring provider must not change relocation completion.
-        }
+        _telemetrySubmission.LogDiagnostic(
+            _logger,
+            LogLevel.Warning,
+            TargetExceeded,
+            null,
+            "zlink.runtime.relocation.changed unit_kind={UnitKind} "
+                + "execution_mode={ExecutionMode} "
+                + "interruption_target_exceeded={InterruptionTargetExceeded} "
+                + "duration_seconds={DurationSeconds}",
+            unitKind,
+            executionMode,
+            true,
+            duration.TotalSeconds
+        );
     }
 
     private bool WarningEnabled()

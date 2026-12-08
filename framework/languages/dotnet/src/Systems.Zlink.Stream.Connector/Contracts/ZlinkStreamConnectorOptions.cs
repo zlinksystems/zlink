@@ -10,15 +10,13 @@ public sealed class ZlinkStreamConnectorOptions
 
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
+    public TimeSpan? MaxAdmissionWait { get; init; }
+
     public TimeSpan WaitTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     public ZlinkStreamHeartbeatOptions Heartbeat { get; init; } = new();
 
     public ZlinkStreamReconnectOptions Reconnect { get; init; } = new();
-
-    public int MaxSendPayloadSize { get; init; } = 64 * 1024;
-
-    public int MaxReceivePayloadSize { get; init; } = 64 * 1024;
 
     public bool SkipServerCertificateValidation { get; init; }
 

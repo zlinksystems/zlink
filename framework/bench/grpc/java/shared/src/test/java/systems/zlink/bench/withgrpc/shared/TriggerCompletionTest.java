@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 package systems.zlink.bench.withgrpc.shared;
 
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,10 +19,10 @@ public final class TriggerCompletionTest {
         CompletableFuture<Void> release = new CompletableFuture<>();
         BenchHttpApplication.Controller controller = new BenchHttpApplication.Controller(
             () -> true, BenchHttpApplication.Counters::empty, request -> run(request, calls, entered, release));
-        String triggerUrl = "http://127.0.0.1:" + freePort();
-        String statsUrl = "http://127.0.0.1:" + freePort();
-        try (BenchHttpApplication application = BenchHttpApplication.start(triggerUrl, statsUrl, controller);
+        String bindUrl = "http://127.0.0.1:0";
+        try (BenchHttpApplication application = BenchHttpApplication.start(bindUrl, bindUrl, controller);
              HttpClient client = HttpClient.newHttpClient()) {
+            String triggerUrl = application.url(false);
             CompletableFuture<HttpResponse<String>> pending = postAsync(client, triggerUrl, "ok");
             entered.get(5, TimeUnit.SECONDS);
             CompletableFuture<HttpResponse<String>> duplicate = postAsync(client, triggerUrl, "ok");
@@ -80,10 +79,6 @@ public final class TriggerCompletionTest {
             + "\"durationMs\":1,\"requestWindow\":100,\"submitConcurrency\":8}";
         return client.sendAsync(HttpRequest.newBuilder(URI.create(url + "/bench/start"))
             .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
-    }
-
-    private static int freePort() throws Exception {
-        try (ServerSocket socket = new ServerSocket(0)) { return socket.getLocalPort(); }
     }
 
     private static void check(boolean condition, String message) {

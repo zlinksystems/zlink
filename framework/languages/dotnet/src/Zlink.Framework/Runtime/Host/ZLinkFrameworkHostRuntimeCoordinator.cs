@@ -28,7 +28,9 @@ internal sealed class ZLinkFrameworkHostRuntimeCoordinator(
                     )
                     .ConfigureAwait(false);
 
-            await runtime.StartAsync(cancellationToken).ConfigureAwait(false);
+            await runtime
+                .StartAsync(cancellationToken, deferTelemetryRetirement: true)
+                .ConfigureAwait(false);
             routeMeshRuntime.Start();
             var state = await runtime
                 .EnsureStartedStateAsync(cancellationToken)
@@ -74,7 +76,9 @@ internal sealed class ZLinkFrameworkHostRuntimeCoordinator(
         await CaptureAsync(() => autoConnectLifecycle.StopAsync(CancellationToken.None).AsTask())
             .ConfigureAwait(false);
         await CaptureAsync(routeMeshRuntime.StopAsync).ConfigureAwait(false);
-        await CaptureAsync(() => runtime.StopAsync(CancellationToken.None).AsTask())
+        await CaptureAsync(() =>
+                runtime.StopAsync(CancellationToken.None, deferTelemetryRetirement: true).AsTask()
+            )
             .ConfigureAwait(false);
         await CaptureAsync(() =>
                 locationRuntime
@@ -115,6 +119,7 @@ internal sealed class ZLinkFrameworkHostRuntimeCoordinator(
         CancellationToken cancellationToken
     )
     {
+        using var lease = runtime.TelemetrySubmission.Current;
         maintenance.MarkError();
         try
         {

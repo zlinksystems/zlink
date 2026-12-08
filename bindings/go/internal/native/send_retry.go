@@ -32,9 +32,11 @@ func newSendRetryPayload(parts []sendBuilderPart) (*sendRetryPayload, error) {
 		switch {
 		case part.bytes:
 			err = initNativeMessageFromBytes(&owned.msg, part.data)
-		case part.message == nil || part.message.closed:
-			err = configInvalidArgumentError()
 		default:
+			err = validateSubmitMessage(part.message)
+			if err != nil {
+				break
+			}
 			rc41, errno41 := C.zlink_msg_init(&owned.msg)
 			err = configErrorFromCall(rc41, errno41)
 			if err == nil {
@@ -56,11 +58,7 @@ func newSendRetryPayload(parts []sendBuilderPart) (*sendRetryPayload, error) {
 	// MoveMessage transfers ownership when Submit starts. Delay the transfer
 	// until every part has been validated and retained so a later invalid part
 	// cannot consume an earlier one.
-	for _, part := range parts {
-		if part.move {
-			_ = part.message.Close()
-		}
-	}
+	closeSendSources(parts, true)
 	return payload, nil
 }
 
@@ -79,6 +77,14 @@ func (p *sendRetryPayload) takeSourceOwnership() {
 		}
 	}
 	p.sources = nil
+}
+
+func closeSendSources(parts []sendBuilderPart, movedOnly bool) {
+	for _, part := range parts {
+		if part.message != nil && (!movedOnly || part.move) {
+			_ = part.message.Close()
+		}
+	}
 }
 
 func (p *sendRetryPayload) close() {

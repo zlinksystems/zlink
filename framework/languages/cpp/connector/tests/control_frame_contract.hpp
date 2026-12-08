@@ -4,6 +4,7 @@
 #include <zlink/stream_connector.hpp>
 #include "runtime/protocol/header_codec.hpp"
 #include "runtime/protocol/framing/frame_codec.hpp"
+#include "../../tests/support/stream_capture.hpp"
 #include <boost/asio.hpp>
 #include <algorithm>
 #include <array>
@@ -29,7 +30,7 @@ frame (std::string name, std::vector<std::uint8_t> payload = {}, bool invalid_he
     auto encoded = sc::detail::header_codec_t{}.encode (header).value ();
     if (invalid_header)
         encoded[2] = static_cast<std::uint8_t> (sc::codec_t::json);
-    return sc::detail::frame_codec_t::encode (encoded, payload, sc::connector_options_t{}).value ();
+    return sc::detail::frame_codec_t::encode (encoded, payload).value ();
 }
 
 inline std::vector<std::uint8_t> barrier ()
@@ -39,7 +40,7 @@ inline std::vector<std::uint8_t> barrier ()
     header.codec = sc::codec_t::raw;
     header.name = "control.barrier";
     return sc::detail::frame_codec_t::encode (sc::detail::header_codec_t{}.encode (header).value (),
-                                              {}, sc::connector_options_t{})
+                                              {})
       .value ();
 }
 
@@ -95,9 +96,6 @@ read_server_frame (tcp::socket &socket)
         const auto payload_size = (static_cast<std::size_t> (prefix[2]) << 24)
                                   | (static_cast<std::size_t> (prefix[3]) << 16)
                                   | (static_cast<std::size_t> (prefix[4]) << 8) | prefix[5];
-        if (!sc::detail::frame_codec_t::validate_receive_frame_size (header_size, payload_size,
-                                                                     sc::connector_options_t{}))
-            return {asio::error::message_size, {}};
         std::vector<std::uint8_t> bytes (6 + header_size + payload_size);
         std::copy (prefix.begin (), prefix.end (), bytes.begin ());
         if (auto error =
@@ -161,8 +159,7 @@ template <class WithConnector> int connector_cases (WithConnector with_connector
                                                             [&] (const auto &) { ++callbacks; });
         auto pong = connector.template on<sc::packet_t> ("$zlink.heartbeat.pong",
                                                          [&] (const auto &) { ++callbacks; });
-        std::ostringstream logs;
-        auto *previous = std::cerr.rdbuf (logs.rdbuf ());
+        zlink::framework::test::stream_capture_t logs (std::cerr);
         std::vector<std::uint8_t> batch;
         for (int i = 0; i < 1000; ++i) {
             auto bytes = frame ("$zlink.future", {255, 1, 2});
@@ -189,7 +186,7 @@ template <class WithConnector> int connector_cases (WithConnector with_connector
         const bool single_pong =
           !read_exact (peer, asio::buffer (outgoing)) && outgoing == expected;
         connector.dispatch ();
-        std::cerr.rdbuf (previous);
+        logs.close ();
         check (ignored_received && received
                  && connector.state () == sc::connection_state_t::connected,
                "unknown control and nonempty pong preserve connection");
@@ -197,7 +194,7 @@ template <class WithConnector> int connector_cases (WithConnector with_connector
                "unknown heartbeat version receives exactly one empty pong");
         check (ignored_pong, "nonempty pong and unknown controls send no extra reply");
         check (callbacks == 0, "ignored controls never reach packet callbacks");
-        check (logs.str ().empty (), "1000 control frames produce zero default logs");
+        check (logs.text ().empty (), "1000 control frames produce zero default logs");
         connector.close ();
     });
     struct invalid_t

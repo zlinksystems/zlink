@@ -3,7 +3,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { performance } = require('node:perf_hooks');
 const { setTimeout: delay } = require('node:timers/promises');
 const modules = process.env.ZLINK_TEST_TELEMETRY_MODULE_DIR;
 const flow = require(path.join(modules, 'message-flow.js'));
@@ -19,11 +18,7 @@ function rows() {
 }
 
 async function until(predicate) {
-  const deadline = performance.now() + 10000;
-  while (!predicate()) {
-    assert.ok(performance.now() < deadline, 'telemetry observation deadline');
-    await delay(5);
-  }
+  while (!predicate()) await delay(5);
 }
 
 function makeTracer(messageFlow = 'normal', sampleRate = 1) {
@@ -142,7 +137,7 @@ async function stopHost(telemetryLease) {
     assert.equal(Number(Atomics.load(owner.counters, Counter.Overflow)), 0);
     const closedHost = makeTracer();
     await stopHost(closedHost.telemetryLease);
-    assert.equal(Atomics.load(closedHost.telemetryLease.retired, 0), 1);
+    assert.equal(closedHost.telemetryLease.retired, true);
     fs.writeFileSync(process.env.ZLINK_TEST_TELEMETRY_GATE, 'release');
   }
   await owner.ready;
@@ -196,12 +191,12 @@ async function stopHost(telemetryLease) {
     owner.worker.postMessage = (...args) => { batches++; return post(...args); };
     const other = makeTracer();
     submit(tracer, 'blocked');
-    submit(other.tracer, 'retired-in-transit');
+    submit(other.tracer, 'admitted-in-transit');
     submit(tracer, 'survivor');
     const kind = mode === 'blocked-trace' ? 'span' : 'log';
     await until(() => rows().some(row => row.kind === kind));
     assert.equal(Atomics.load(owner.state, State.Pending), 2);
-    for (let index = 0; index < 8190; index++) submit(other.tracer, 'retired-pending');
+    for (let index = 0; index < 8190; index++) submit(other.tracer, 'admitted-pending');
     assert.equal(Atomics.load(owner.state, State.Pending), 8192);
     // Seed the counter at the former signed-32-bit boundary, then take the real
     // admission-overflow path once. No billions-of-records stress is needed.
@@ -211,14 +206,21 @@ async function stopHost(telemetryLease) {
     assert.equal(Number(Atomics.load(owner.counters, Counter.Overflow)), expectedOverflow);
     await delay(20);
     assert.equal(batches, 1, 'pending records do not wake the provider worker');
-    const started = performance.now();
     await stopHost(other.telemetryLease);
-    assert.ok(performance.now() - started < 100, 'retirement does not join blocked provider');
+    assert.equal(owner.executing, true, 'provider is still blocked when retirement completes');
+    assert.equal(fs.existsSync(process.env.ZLINK_TEST_TELEMETRY_GATE), false,
+      'provider barrier remains closed when retirement completes');
     submit(other.tracer, 'after-retirement');
-    assert.equal(Atomics.load(owner.state, State.Pending), 2);
+    assert.equal(Atomics.load(owner.state, State.Pending), 8192);
     fs.writeFileSync(process.env.ZLINK_TEST_TELEMETRY_GATE, 'release');
     await until(() => !owner.executing);
-    assert.deepEqual(rows().filter(row => row.kind === kind).map(row => row.value.attributes.packet_name), ['blocked', 'survivor']);
+    const delivered = rows().filter(row => row.kind === kind).map(row => row.value.attributes.packet_name);
+    assert.deepEqual(delivered, [
+      'blocked',
+      'admitted-in-transit',
+      'survivor',
+      ...Array(8190).fill('admitted-pending')
+    ]);
     const overflow = rows().filter(row => row.kind === 'metric');
     assert.equal(overflow.length, 1);
     assert.equal(overflow[0].thread, 'worker');

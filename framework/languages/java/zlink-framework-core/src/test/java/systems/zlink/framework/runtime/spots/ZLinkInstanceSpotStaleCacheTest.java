@@ -12,11 +12,13 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.host.*;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.*;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.spots.ZLinkStoreSpotHandleResolver;
+import systems.zlink.framework.testutil.PerCallAllocation;
 
 import java.lang.reflect.Proxy;
 import java.time.*;
@@ -42,17 +44,17 @@ final class ZLinkInstanceSpotStaleCacheTest {
     }
 
     private void compareSuccessAllocation() throws Exception {
-        long off =
-                measureSuccess(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.OFF);
-        long errors =
-                measureSuccess(
-                        systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.ERRORS);
-        assertEquals(off, errors);
+        var cost = measureSuccess();
+        long added = cost.measuredBytes() - cost.baselineBytes();
+        System.out.printf(
+                "instance-request success baseline=%d measured=%d added=%d%n",
+                cost.baselineBytes(), cost.measuredBytes(), added);
+        assertTrue(added <= 0, cost.toString());
     }
 
-    private long measureSuccess(systems.zlink.framework.configuration.ZLinkMessageFlowLogMode level)
-            throws Exception {
-        return followAuthority("Ready", null, level);
+    private PerCallAllocation.AllocationComparison measureSuccess() throws Exception {
+        return followAuthority(
+                "Ready", null, systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.OFF);
     }
 
     @ParameterizedTest
@@ -61,6 +63,8 @@ final class ZLinkInstanceSpotStaleCacheTest {
     void refusalEvictsBeforeAuthorityReadAndFollowsCurrentOwner(boolean missing) throws Exception {
         followAuthority(missing ? "Missing" : "Ready");
     }
+
+    private CompletableFuture<Void> recordedBeforeClose;
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
@@ -88,8 +92,10 @@ final class ZLinkInstanceSpotStaleCacheTest {
         logger.addHandler(handler);
         logger.setLevel(java.util.logging.Level.ALL);
         try {
+            // The telemetry worker delivers asynchronously and runtime close drops
+            // undelivered records, so the record is awaited while the runtime is open.
+            recordedBeforeClose = recorded;
             followAuthority("Ready", request);
-            recorded.get(5, TimeUnit.SECONDS);
             String failure =
                     assertDoesNotThrow(
                             () -> {
@@ -115,7 +121,7 @@ final class ZLinkInstanceSpotStaleCacheTest {
     }
 
     @SuppressWarnings("unchecked")
-    long followAuthority(
+    PerCallAllocation.AllocationComparison followAuthority(
             String state,
             Boolean requestFailure,
             systems.zlink.framework.configuration.ZLinkMessageFlowLogMode allocationLevel)
@@ -222,6 +228,17 @@ final class ZLinkInstanceSpotStaleCacheTest {
                                                     }
                                                     if (method.getName()
                                                             .equals("requestInstanceSpot")) {
+                                                        var operations =
+                                                                (ZLinkServiceOperationRegistry)
+                                                                        args[5];
+                                                        var operation =
+                                                                (ZLinkServiceOperationRegistry
+                                                                                        .Operation<
+                                                                                ?>)
+                                                                        args[6];
+                                                        Duration remaining =
+                                                                operations.remainingTimeout(
+                                                                        operation.id());
                                                         int submitted =
                                                                 submissions.incrementAndGet();
                                                         if (submitted > 1
@@ -240,10 +257,9 @@ final class ZLinkInstanceSpotStaleCacheTest {
                                                                         requestParts.get(),
                                                                         args[4]);
                                                                 assertTrue(
-                                                                        ((Duration) args[5])
-                                                                                        .compareTo(
-                                                                                                firstTimeout
-                                                                                                        .get())
+                                                                        remaining.compareTo(
+                                                                                        firstTimeout
+                                                                                                .get())
                                                                                 <= 0);
                                                             }
                                                             accepted.incrementAndGet();
@@ -257,7 +273,7 @@ final class ZLinkInstanceSpotStaleCacheTest {
                                                                     args[0].getClass()
                                                                             .getSimpleName());
                                                             requestParts.set(args[4]);
-                                                            firstTimeout.set((Duration) args[5]);
+                                                            firstTimeout.set(remaining);
                                                             current.set(
                                                                     creating
                                                                             ? snapshot(
@@ -286,10 +302,8 @@ final class ZLinkInstanceSpotStaleCacheTest {
                                                                 "cold admission retains the"
                                                                         + " original payload");
                                                         assertTrue(
-                                                                ((Duration) args[5])
-                                                                                .compareTo(
-                                                                                        firstTimeout
-                                                                                                .get())
+                                                                remaining.compareTo(
+                                                                                firstTimeout.get())
                                                                         <= 0,
                                                                 "cold admission retains the"
                                                                         + " deadline");
@@ -327,57 +341,73 @@ final class ZLinkInstanceSpotStaleCacheTest {
                                 null,
                                 construction);
                 var payload = Message.from(new byte[] {1})) {
-            var host =
-                    systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
-                            runtime);
             var ready = resolver.resolve(SPOT).toCompletableFuture().join().orElseThrow();
             assertEquals("old", ready.ownerId());
             if (allocationLevel != null) {
-                var bytes =
-                        systems.zlink.framework.testutil.PerCallAllocation.minWindow(
-                                () ->
-                                        host.instanceSpotCalls()
-                                                .request(
-                                                        SPOT,
-                                                        TYPE,
-                                                        MESH,
-                                                        payload,
-                                                        Optional.of("Probe"),
-                                                        "application/json",
-                                                        Map.of(),
-                                                        WAIT,
-                                                        ready,
-                                                        resolver,
-                                                        null)
-                                                .toCompletableFuture()
-                                                .join(),
+                var mode =
+                        new AtomicReference<>(
+                                systems.zlink.framework.configuration.ZLinkMessageFlowLogMode.OFF);
+                var cost =
+                        PerCallAllocation.minAlternatingWindow(
+                                () -> {
+                                    var next =
+                                            mode.getAndSet(
+                                                    mode.get()
+                                                                    == systems.zlink.framework
+                                                                            .configuration
+                                                                            .ZLinkMessageFlowLogMode
+                                                                            .OFF
+                                                            ? systems.zlink.framework.configuration
+                                                                    .ZLinkMessageFlowLogMode.ERRORS
+                                                            : systems.zlink.framework.configuration
+                                                                    .ZLinkMessageFlowLogMode.OFF);
+                                    runtime.setMessageFlowModeAsync(next).join();
+                                    return ZLinkSpotRuntimeTestAccess.requestInstanceSpot(
+                                                    runtime,
+                                                    SPOT,
+                                                    TYPE,
+                                                    MESH,
+                                                    payload,
+                                                    Optional.of("Probe"),
+                                                    "application/json",
+                                                    Map.of(),
+                                                    WAIT,
+                                                    ready,
+                                                    resolver,
+                                                    null)
+                                            .toCompletableFuture()
+                                            .join();
+                                },
                                 1000,
                                 2000);
                 System.out.printf(
-                        "instance-request success level=%s requests=1000 B/op=%.3f%n",
-                        allocationLevel, bytes / 1000.0);
-                return bytes;
+                        "instance-request success baseline=%d measured=%d added=%d%n",
+                        cost.baselineBytes(),
+                        cost.measuredBytes(),
+                        cost.measuredBytes() - cost.baselineBytes());
+                return cost;
             }
             if (requestFailure != null) {
                 CompletionStage<?> failed;
                 if (requestFailure)
                     failed =
-                            host.instanceSpotCalls()
-                                    .request(
-                                            SPOT,
-                                            TYPE,
-                                            MESH,
-                                            payload,
-                                            Optional.of("Probe"),
-                                            "application/json",
-                                            Map.of(),
-                                            WAIT,
-                                            ready,
-                                            resolver,
-                                            null);
+                            ZLinkSpotRuntimeTestAccess.requestInstanceSpot(
+                                    runtime,
+                                    SPOT,
+                                    TYPE,
+                                    MESH,
+                                    payload,
+                                    Optional.of("Probe"),
+                                    "application/json",
+                                    Map.of(),
+                                    WAIT,
+                                    ready,
+                                    resolver,
+                                    null);
                 else
                     failed =
-                            host.instanceSpotCalls()
+                            ZLinkFrameworkRuntimeTestAccess.spots(runtime)
+                                    .instanceSpotCalls()
                                     .send(
                                             SPOT,
                                             TYPE,
@@ -394,22 +424,23 @@ final class ZLinkInstanceSpotStaleCacheTest {
                         ExecutionException.class,
                         () -> failed.toCompletableFuture().get(5, TimeUnit.SECONDS));
                 assertEquals(1, submissions.get());
-                return 0;
+                if (recordedBeforeClose != null) recordedBeforeClose.get(5, TimeUnit.SECONDS);
+                return null;
             }
             var call =
-                    host.instanceSpotCalls()
-                            .request(
-                                    SPOT,
-                                    TYPE,
-                                    MESH,
-                                    payload,
-                                    Optional.of("Probe"),
-                                    "application/json",
-                                    Map.of(),
-                                    WAIT,
-                                    ready,
-                                    resolver,
-                                    null);
+                    ZLinkSpotRuntimeTestAccess.requestInstanceSpot(
+                            runtime,
+                            SPOT,
+                            TYPE,
+                            MESH,
+                            payload,
+                            Optional.of("Probe"),
+                            "application/json",
+                            Map.of(),
+                            WAIT,
+                            ready,
+                            resolver,
+                            null);
             assertTrue(
                     call.toCompletableFuture()
                             .get(WAIT.toMillis(), TimeUnit.MILLISECONDS)
@@ -423,8 +454,8 @@ final class ZLinkInstanceSpotStaleCacheTest {
                     "new", next.ownerId(), "next independent operation uses the current owner");
             assertEquals(3, next.spotGeneration());
             assertEquals(beforeNext + (missing ? 1 : 0), reads.get());
-            host.instanceSpotCalls()
-                    .request(
+            ZLinkSpotRuntimeTestAccess.requestInstanceSpot(
+                            runtime,
                             SPOT,
                             TYPE,
                             MESH,
@@ -442,7 +473,7 @@ final class ZLinkInstanceSpotStaleCacheTest {
             assertEquals(2, accepted.get());
             assertEquals(
                     1, invalidations.get(), "successful next operation must not invalidate again");
-            return 0;
+            return null;
         } finally {
             routes.close();
         }

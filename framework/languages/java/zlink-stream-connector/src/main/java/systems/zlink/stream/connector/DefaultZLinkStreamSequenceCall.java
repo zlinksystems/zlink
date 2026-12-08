@@ -135,12 +135,15 @@ final class DefaultZLinkStreamSequenceCall implements ZLinkStreamSequenceCall {
                         closeMessages(pending);
                     }
                 });
-        CompletableFuture.delayedExecutor(timeout.toNanos(), TimeUnit.NANOSECONDS)
-                .execute(
-                        () ->
-                                result.completeExceptionally(
-                                        ZLinkStreamException.validationFailed(
-                                                "Timed out waiting for '" + name + "' sequence.")));
+        ZLinkStreamExecutionResources.scheduleTimeout(
+                connector,
+                result,
+                timeout.toNanos(),
+                TimeUnit.NANOSECONDS,
+                () ->
+                        result.completeExceptionally(
+                                ZLinkStreamException.validationFailed(
+                                        "Timed out waiting for '" + name + "' sequence.")));
         return result;
     }
 
@@ -232,9 +235,11 @@ final class DefaultZLinkStreamSequenceCall implements ZLinkStreamSequenceCall {
             return;
         }
         CompletableFuture<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> waiter =
-                concrete.awaitMessage(name, ignored -> true)
-                        .toCompletableFuture()
-                        .orTimeout(remainingNanos, TimeUnit.NANOSECONDS);
+                ZLinkStreamExecutionResources.withTimeout(
+                        concrete,
+                        concrete.awaitMessage(name, ignored -> true).toCompletableFuture(),
+                        remainingNanos,
+                        TimeUnit.NANOSECONDS);
         currentWaiter.set(waiter);
         if (result.isCancelled() && currentWaiter.compareAndSet(waiter, null)) {
             waiter.cancel(false);

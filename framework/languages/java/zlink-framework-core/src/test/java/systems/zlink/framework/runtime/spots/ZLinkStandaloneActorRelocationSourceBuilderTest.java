@@ -12,6 +12,7 @@ import systems.zlink.framework.locationprovider.ZLinkRelocationStore;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
+import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime.LocalActorReply;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
@@ -23,8 +24,11 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
+import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -47,6 +51,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
     private static final String ACTOR_TYPE = "player";
     private static final RoutingId SOURCE_RID = RoutingId.from("actor-source");
     private static final RoutingId TARGET_RID = RoutingId.from("actor-target");
+
+    @org.junit.jupiter.api.AfterEach
+    void clearCaptureCheck() {
+        SnapshotAdapter.captureCheck.set(null);
+    }
 
     @Test
     void capturesEntryActorAndRestoresSourceQueueAfterPrecommitAbort() throws Exception {
@@ -109,6 +118,14 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             runtime,
                             null);
 
+            SnapshotAdapter.captureCheck.set(
+                    () ->
+                            systems.zlink.framework.runtime.internal.locations
+                                    .ZLinkProviderAuthorityRepositoryTestAccess
+                                    .assertRelocationPhase(
+                                            locations,
+                                            ZLinkAuthorityKeyCodec.actor("actor-a"),
+                                            "preparing"));
             var prepared =
                     builder.prepare("actor-a", rollingToVersionOne(), NEVER)
                             .toCompletableFuture()
@@ -215,6 +232,12 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
             assertFalse(sourceOperation.isDone());
 
             prepared.abort().toCompletableFuture().get();
+            systems.zlink.framework.runtime.internal.locations
+                    .ZLinkProviderAuthorityRepositoryTestAccess.assertRelocationPhase(
+                    locations,
+                    systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec.actor(
+                            "actor-a"),
+                    "");
             sourceOperation.get();
             assertEquals(1, sourceExecutions.get());
 
@@ -403,13 +426,15 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             targetMachine);
             ZLinkInternalMeshNode targetTransport =
                     canonicalTransport(TARGET_RID, 9, sourceMachine);
+            var actorJoin = new ZLinkActorJoinCanonicalAdapter(
+                    ZLinkFrameworkRuntimeTestAccess.actors(host), runtime);
             var endpoint =
                     new ZLinkUserSpotRetireTargetEndpoint(
                             TARGET_RID,
                             9,
                             coordinator,
                             unusedSpotStaging(),
-                            ignored -> null,
+                            (kind, stableType) -> null,
                             (lane, record) -> {
                                 assertEquals("actor:actor-b", lane);
                                 assertTrue(
@@ -422,30 +447,14 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             },
                             null,
                             Duration.ZERO,
-                            request ->
-                                    coordinator.normalizePublishedAggregate(
-                                            request.participants().stream()
-                                                    .map(
-                                                            value ->
-                                                                    new ZLinkAggregateRelocationCoordinator
-                                                                            .ExpectedParticipant(
-                                                                            value.authorityKey(),
-                                                                            value
-                                                                                    .objectGeneration(),
-                                                                            value
-                                                                                    .sourceAuthorityOwnerGeneration()))
-                                                    .toList(),
-                                            new ZLinkAggregateFence(
-                                                    request.fence().aggregateId(),
-                                                    request.fence().aggregateGeneration()),
-                                            new ZLinkLocationOwnerToken(
-                                                    request.targetOwnerId(),
-                                                    request.targetOwnerLeaseGeneration()),
-                                            NEVER),
+                            preparedAuthority ->
+                                    coordinator.normalizePublished(preparedAuthority, NEVER),
                             null,
                             ZLinkSpotRetireControl.client(targetTransport),
                             repository,
-                            actorStaging);
+                            actorStaging,
+                            actorJoin,
+                            (request, generations) -> CompletableFuture.completedFuture(null));
             sourceMachine.set(
                     new ZLinkCanonicalRelocationStateMachine(
                             sourceTransport,
@@ -453,7 +462,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             nodeRegistration.entrySpotId(),
                             repository,
                             coordinator,
-                            unusedRelocationTarget()));
+                            ZLinkSpotRuntimeTestAccess.unusedRelocationTarget()));
             targetMachine.set(
                     new ZLinkCanonicalRelocationStateMachine(
                             targetTransport,
@@ -547,8 +556,20 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                             List.of(Message.from("target-staged-payload")),
                             null,
                             reply -> {
-                                targetIngressReplies.add(reply.getFirst().toUtf8String());
-                                reply.forEach(Message::close);
+                                try {
+                                    var replay =
+                                            ActorPacketFrames.decodeRoutedReply(
+                                                    ZLinkActorAcceptedJournal.decode(
+                                                                    stagedTargetRecord)
+                                                            .header(),
+                                                    reply.getFirst());
+                                    try (var payload = replay.payload()) {
+                                        assertEquals(ZLinkStreamCodec.RAW, replay.codec());
+                                        targetIngressReplies.add(payload.toUtf8String());
+                                    }
+                                } finally {
+                                    reply.forEach(Message::close);
+                                }
                             },
                             ignored -> targetIngressFailures.incrementAndGet()));
             assertEquals(0, targetIngressFailures.get());
@@ -679,10 +700,11 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
 
                     @Override
                     public CompletionStage<Void> enqueueIngress(
-                            Object spot,
+                            PreparedSpot spot,
                             List<QueuedTurn> dispatches,
                             String lane,
-                            byte[] record,
+                            java.util.function.Supplier<byte[]> record,
+                            long recordSizeHint,
                             java.util.function.Supplier<CompletionStage<Void>> turn,
                             CompletableFuture<Void> admission) {
                         var failure =
@@ -698,14 +720,14 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                     }
 
                     @Override
-                    public CompletionStage<Object> prepareSpot(
+                    public CompletionStage<PreparedSpot> prepareSpot(
                             ZLinkUserSpotAggregateStagingOwner.Request request) {
                         return CompletableFuture.failedFuture(unused());
                     }
 
                     @Override
                     public CompletionStage<Void> restoreSpot(
-                            Object spot,
+                            PreparedSpot spot,
                             ZLinkUserSpotAggregateStagingOwner.Request request,
                             ZLinkRelocationCancellation cancellation) {
                         return CompletableFuture.failedFuture(unused());
@@ -719,13 +741,13 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                     }
 
                     @Override
-                    public CompletionStage<Void> publishSpot(Object spot) {
+                    public CompletionStage<Void> publishSpot(PreparedSpot spot) {
                         throw unused();
                     }
 
                     @Override
                     public void publishActor(
-                            Object preparedSpot,
+                            PreparedSpot preparedSpot,
                             Object actor,
                             String targetSpotId,
                             Long targetOwnerGeneration) {
@@ -738,7 +760,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                     }
 
                     @Override
-                    public void publishTimers(Object spot) {
+                    public void publishTimers(PreparedSpot spot) {
                         throw unused();
                     }
 
@@ -748,7 +770,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                     }
 
                     @Override
-                    public CompletionStage<Void> discardSpot(Object spot) {
+                    public CompletionStage<Void> discardSpot(PreparedSpot spot) {
                         throw unused();
                     }
                 });
@@ -820,30 +842,6 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
                         });
     }
 
-    private static ZLinkSpotRetireControl.TargetEndpoint unusedRelocationTarget() {
-        return new ZLinkSpotRetireControl.TargetEndpoint() {
-            private CompletionStage<Void> unused() {
-                return CompletableFuture.failedFuture(
-                        new AssertionError("source owner must not run target relocation"));
-            }
-
-            @Override
-            public CompletionStage<Void> stage(ZLinkSpotRetireControl.StageRequest request) {
-                return unused();
-            }
-
-            @Override
-            public CompletionStage<Void> publish(ZLinkSpotRetireControl.StageRequest request) {
-                return unused();
-            }
-
-            @Override
-            public CompletionStage<Void> abort(ZLinkSpotRetireControl.StageRequest request) {
-                return unused();
-            }
-        };
-    }
-
     private static final class ActorTargetBackend
             implements ZLinkStandaloneActorRelocationStagingOwner.Backend {
         private final AtomicBoolean published = new AtomicBoolean();
@@ -864,7 +862,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
         }
 
         @Override
-        public CompletionStage<Optional<byte[]>> replay(
+        public CompletionStage<Optional<LocalActorReply>> replay(
                 Object actor,
                 ZLinkStandaloneActorRelocationStagingOwner.Request request,
                 ZLinkActorAcceptedJournal.Record record) {
@@ -873,7 +871,10 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
             replayedPackets.add(record.header().packetName());
             return CompletableFuture.completedFuture(
                     record.header().packetName().equals("target-staged")
-                            ? Optional.of("target-staged-reply".getBytes())
+                            ? Optional.of(
+                                    new LocalActorReply(
+                                            Message.from("target-staged-reply"),
+                                            ZLinkStreamCodec.RAW))
                             : Optional.empty());
         }
 
@@ -960,9 +961,13 @@ final class ZLinkStandaloneActorRelocationSourceBuilderTest {
     public static final class SnapshotAdapter implements ZLinkActorRelocationAdapter<TestActor> {
         private static final AtomicReference<TestActor> captured = new AtomicReference<>();
 
+        private static final AtomicReference<Runnable> captureCheck = new AtomicReference<>();
+
         @Override
         public CompletionStage<byte[]> capture(
                 TestActor actor, ZLinkRelocationCancellation cancellation) {
+            Runnable check = captureCheck.getAndSet(null);
+            if (check != null) check.run();
             captured.set(actor);
             return CompletableFuture.completedFuture(new byte[] {7, 2, 6});
         }

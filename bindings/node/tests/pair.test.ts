@@ -434,7 +434,6 @@ test('pair single-part recv preserves payload semantics while reusing storage', 
   const previous = received.singlePartOrThrow();
   assert.equal(previous.size(), 0);
   assert.equal(previous.refCount(), 1);
-  assert.equal(previous.getProperty('Identity'), null);
 
   sender.send().message('replacement').submit_sync();
   assert.equal(receiver.recv(received), true);

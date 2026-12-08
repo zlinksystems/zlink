@@ -52,7 +52,8 @@ final class ZLinkStreamRequestHooksTest {
                                                 "Get", Message.from("hi"), Map.of()))
                                 .submit()
                                 .toCompletableFuture();
-                TcpStreamConnectorTestServer.ReceivedFrame sent = server.readFrameAsync().join();
+                TcpStreamConnectorTestServer.ReceivedFrame sent =
+                        server.readApplicationFrameAsync().join();
                 assertEquals(List.of("first", "second"), order);
                 assertEquals(Map.of("one", "1", "two", "2"), sent.header().metadata());
                 assertNull(sent.header().flowId());
@@ -114,7 +115,8 @@ final class ZLinkStreamRequestHooksTest {
                                                 "Get", Message.from("hi"), Map.of()))
                                 .submit()
                                 .toCompletableFuture();
-                TcpStreamConnectorTestServer.ReceivedFrame sent = server.readFrameAsync().join();
+                TcpStreamConnectorTestServer.ReceivedFrame sent =
+                        server.readApplicationFrameAsync().join();
                 assertEquals(Map.of(), sent.header().metadata());
                 server.sendAsync(
                                 TcpStreamConnectorTestServer.responseTo(sent, "", Map.of()),
@@ -176,7 +178,8 @@ final class ZLinkStreamRequestHooksTest {
                                                 "Get", Message.from("hi"), Map.of()))
                                 .submit()
                                 .toCompletableFuture();
-                TcpStreamConnectorTestServer.ReceivedFrame sent = server.readFrameAsync().join();
+                TcpStreamConnectorTestServer.ReceivedFrame sent =
+                        server.readApplicationFrameAsync().join();
                 assertEquals("actor-a", sending.getFirst().actorId());
                 assertEquals(7, sent.header().actorSlot());
                 server.sendAsync(

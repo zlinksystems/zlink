@@ -298,7 +298,30 @@ public sealed partial class RelocationBehaviorConformanceTests
                     target.Runtime.StandaloneActorRelocationRuntime.SnapshotPendingAttemptNames()
                 );
                 if (order == 0)
+                {
                     await probe.DeliverCapturedCutoverAsync();
+                    var sourceRid = source.LocalNodeRid;
+                    var sourceState = await source.Runtime.EnsureStartedStateAsync(
+                        CancellationToken.None
+                    );
+                    var sessionTerminal = new TaskCompletionSource<Guid>(
+                        TaskCreationOptions.RunContinuationsAsynchronously
+                    );
+                    probe.OnSessionRelocationCompleted = (rid, relocationId) =>
+                    {
+                        if (rid == sourceRid)
+                            sessionTerminal.TrySetResult(relocationId);
+                    };
+                    using var releaseCutover = sourceState.ForceStopTokenSource.Token.Register(() =>
+                        probe.ReleaseCutoverSend.TrySetResult()
+                    );
+                    await source.Runtime.ForceStopAsync(CancellationToken.None);
+                    _ = await relocate.WaitAsync(TimeSpan.FromSeconds(5));
+                    Assert.Equal(
+                        probe.RelocationId,
+                        await sessionTerminal.Task.WaitAsync(TimeSpan.FromSeconds(5))
+                    );
+                }
                 Assert.Equal(0, settlement.TargetCasCount);
             }
             else
@@ -332,12 +355,11 @@ public sealed partial class RelocationBehaviorConformanceTests
                 settlement.Release.TrySetResult();
                 await cutover!.WaitAsync(TimeSpan.FromSeconds(5));
                 await settlement.Settled.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                // Location runtime §10: a definitive conflict is also settlement.
-                // The observed Draining descriptor precedes this delayed Spot CAS, so
-                // the provider rejects its target placement. Response-loss tests
-                // instead apply the CAS before seal and confirm it with a read.
+                // Location runtime §9.1: the target owner lease and capacity
+                // determine commit; a Draining descriptor does not invalidate it.
+                // Response-loss tests apply the CAS before seal and confirm it with a read.
                 if (spot && order == 1)
-                    Assert.Equal(ZLinkAggregateCommitResult.Stale, settlement.CommitResult);
+                    Assert.Equal(ZLinkAggregateCommitResult.Committed, settlement.CommitResult);
                 else
                     Assert.True(
                         settlement.CommitResult
@@ -441,14 +463,19 @@ public class ShutdownSettlementRepository : DispatchProxy
                     ),
                 (CancellationToken)args![3]!
             );
-        if (method.Name == nameof(IZLinkLocationRepository.CommitAggregateAsync))
+        if (
+            method.Name == nameof(IZLinkLocationRepository.CommitAggregateAsync)
+            && args
+                is [
+                    ZLinkAggregateFence fence,
+                    IReadOnlyList<ZLinkRelocationCompletionEntry> replies,
+                    CancellationToken cancellationToken,
+                    ZLinkAggregateCommitAttempt attempt,
+                ]
+        )
             return CommitAsync(
-                () =>
-                    _inner.CommitAggregateAsync(
-                        (ZLinkAggregateFence)args![0]!,
-                        (CancellationToken)args[1]!
-                    ),
-                (CancellationToken)args![1]!
+                () => _inner.CommitAggregateAsync(fence, replies, cancellationToken, attempt),
+                cancellationToken
             );
         if (method.Name == nameof(IZLinkLocationRepository.ReadAuthorityAsync))
             return ReadAsync((ZLinkAuthorityKey)args![0]!, (CancellationToken)args[1]!);

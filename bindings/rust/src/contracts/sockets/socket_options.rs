@@ -1,9 +1,7 @@
-use std::time::Duration;
-
-use crate::error::ConfigError;
+use crate::contracts::sockets::dealer_socket::DealerSocket;
 use crate::internal::SocketStorage;
-use crate::message::{Message, RoutingId};
-use crate::socket_contracts::DealerSocket;
+use crate::{ConfigError, Message, RoutingId};
+use std::time::Duration;
 
 /// Flags that modify send behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +92,32 @@ pub enum StreamRecvMode {
 
 /// Typed facade over the socket options shared by every socket type.
 pub struct CommonSocketOptions<'a> {
-    inner: &'a SocketStorage,
+    pub(crate) inner: &'a SocketStorage,
+}
+
+/// Typed facade over ROUTER-specific socket options.
+pub struct RouterSocketOptions<'a> {
+    pub(crate) inner: &'a SocketStorage,
+}
+
+/// Typed facade over DEALER-specific socket options.
+pub struct DealerSocketOptions<'a> {
+    pub(crate) inner: &'a DealerSocket,
+}
+
+/// Typed facade over STREAM-specific socket options.
+pub struct StreamSocketOptions<'a> {
+    pub(crate) inner: &'a SocketStorage,
+}
+
+/// Typed facade over PUB/XPUB-specific socket options.
+pub struct PubSocketOptions<'a> {
+    pub(crate) inner: &'a SocketStorage,
+}
+
+/// Typed facade over SUB-specific socket options.
+pub struct SubSocketOptions<'a> {
+    pub(crate) inner: &'a SocketStorage,
 }
 
 impl<'a> CommonSocketOptions<'a> {
@@ -102,12 +125,15 @@ impl<'a> CommonSocketOptions<'a> {
         Self { inner }
     }
 
-    /// Sets Core linger milliseconds; -1 means unlimited waiting during close.
-    pub fn set_linger(&self, milliseconds: i32) -> Result<(), ConfigError> {
-        self.inner.set_linger(milliseconds)
+    /// Sets how long close waits for queued messages. Use `None` to wait indefinitely
+    /// or `Some(Duration::ZERO)` to close without waiting.
+    ///
+    /// Finite values must be whole milliseconds within the range of `i32`.
+    pub fn set_linger(&self, duration: Option<Duration>) -> Result<(), ConfigError> {
+        self.inner.set_linger(duration)
     }
-    /// Returns Core linger milliseconds, including -1 for unlimited waiting.
-    pub fn linger(&self) -> Result<i32, ConfigError> {
+    /// Returns the configured duration. `None` means the wait has no time limit.
+    pub fn linger(&self) -> Result<Option<Duration>, ConfigError> {
         self.inner.linger()
     }
     /// Sets the maximum outbound bytes queued before the socket applies
@@ -128,20 +154,26 @@ impl<'a> CommonSocketOptions<'a> {
     pub fn receive_high_water_mark(&self) -> Result<u64, ConfigError> {
         self.inner.receive_high_water_mark()
     }
-    /// Sets Core send timeout milliseconds; -1 means unlimited waiting.
-    pub fn set_send_timeout(&self, milliseconds: i32) -> Result<(), ConfigError> {
-        self.inner.set_send_timeout(milliseconds)
+    /// Sets how long a blocking send waits. Use `None` to wait indefinitely
+    /// or `Some(Duration::ZERO)` to return immediately when the send would block.
+    ///
+    /// Finite values must be whole milliseconds within the range of `i32`.
+    pub fn set_send_timeout(&self, duration: Option<Duration>) -> Result<(), ConfigError> {
+        self.inner.set_send_timeout(duration)
     }
-    /// Returns Core send timeout milliseconds, including -1 for unlimited waiting.
-    pub fn send_timeout(&self) -> Result<i32, ConfigError> {
+    /// Returns the configured duration. `None` means the wait has no time limit.
+    pub fn send_timeout(&self) -> Result<Option<Duration>, ConfigError> {
         self.inner.send_timeout()
     }
-    /// Sets Core receive timeout milliseconds; -1 means unlimited waiting.
-    pub fn set_receive_timeout(&self, milliseconds: i32) -> Result<(), ConfigError> {
-        self.inner.set_receive_timeout(milliseconds)
+    /// Sets how long a blocking receive waits. Use `None` to wait indefinitely
+    /// or `Some(Duration::ZERO)` to return immediately when no message is available.
+    ///
+    /// Finite values must be whole milliseconds within the range of `i32`.
+    pub fn set_receive_timeout(&self, duration: Option<Duration>) -> Result<(), ConfigError> {
+        self.inner.set_receive_timeout(duration)
     }
-    /// Returns Core receive timeout milliseconds, including -1 for unlimited waiting.
-    pub fn receive_timeout(&self) -> Result<i32, ConfigError> {
+    /// Returns the configured duration. `None` means the wait has no time limit.
+    pub fn receive_timeout(&self) -> Result<Option<Duration>, ConfigError> {
         self.inner.receive_timeout()
     }
     /// Sets whether messages are queued only to fully established connections;
@@ -212,11 +244,29 @@ impl<'a> CommonSocketOptions<'a> {
     pub fn tcp_keepalive(&self) -> Result<bool, ConfigError> {
         self.inner.tcp_keepalive()
     }
-    /// Sets the maximum inbound message size in bytes; -1 means no limit.
+    /// Sets the maximum inbound message size in bytes as a signed 64-bit value.
+    ///
+    /// A positive value sets the limit, and zero or a negative value disables it.
+    /// The default is `-1`.
     pub fn set_max_message_size(&self, bytes: i64) -> Result<(), ConfigError> {
         self.inner.set_max_message_size(bytes)
     }
-    /// Returns the configured maximum inbound message size in bytes.
+    /// Returns the configured signed byte limit. A value at or below zero means unlimited.
+    ///
+    /// ```
+    /// use zlink::Context;
+    ///
+    /// let context = Context::new()?;
+    /// let socket = context.create_pair_socket()?;
+    /// let options = socket.common_options();
+    /// assert_eq!(options.max_message_size()?, -1);
+    /// let limit = i64::from(i32::MAX) + 1;
+    /// options.set_max_message_size(limit)?;
+    /// assert_eq!(options.max_message_size()?, limit);
+    /// options.set_max_message_size(0)?;
+    /// assert_eq!(options.max_message_size()?, 0);
+    /// # Ok::<(), zlink::ConfigError>(())
+    /// ```
     pub fn max_message_size(&self) -> Result<i64, ConfigError> {
         self.inner.max_message_size()
     }
@@ -277,12 +327,17 @@ impl<'a> CommonSocketOptions<'a> {
     }
 }
 
-/// Typed facade over ROUTER-specific socket options.
-pub struct RouterSocketOptions<'a> {
-    inner: &'a SocketStorage,
-}
-
 impl<'a> RouterSocketOptions<'a> {
+    /// Returns whether routing to an unavailable peer reports an error.
+    pub fn mandatory(&self) -> Result<bool, ConfigError> {
+        self.inner.mandatory()
+    }
+
+    /// Returns whether ROUTER probes new outbound peers.
+    pub fn probe(&self) -> Result<bool, ConfigError> {
+        self.inner.probe()
+    }
+
     pub(crate) fn new(inner: &'a SocketStorage) -> Self {
         Self { inner }
     }
@@ -301,11 +356,11 @@ impl<'a> RouterSocketOptions<'a> {
     pub fn set_connect_routing_id(&self, id: &RoutingId) -> Result<(), ConfigError> {
         self.inner.set_connect_routing_id(id)
     }
-    /// Returns this peer's relative load-balancing weight (0-100).
+    /// Returns this peer's relative load-balancing weight (0–10000).
     pub fn weight(&self) -> Result<u32, ConfigError> {
         self.inner.weight()
     }
-    /// Sets this peer's relative load-balancing weight (0-100); higher values
+    /// Sets this peer's relative load-balancing weight (0–10000); higher values
     /// receive a larger share of round-robined sends.
     pub fn set_weight(&self, value: u32) -> Result<(), ConfigError> {
         self.inner.set_weight(value)
@@ -321,12 +376,17 @@ impl<'a> RouterSocketOptions<'a> {
     }
 }
 
-/// Typed facade over DEALER-specific socket options.
-pub struct DealerSocketOptions<'a> {
-    inner: &'a DealerSocket,
-}
-
 impl<'a> DealerSocketOptions<'a> {
+    /// Returns whether DEALER probes new outbound peers.
+    pub fn probe(&self) -> Result<bool, ConfigError> {
+        self.inner.probe()
+    }
+
+    /// Returns the default request timeout.
+    pub fn request_timeout(&self) -> Result<Duration, ConfigError> {
+        self.inner.request_timeout()
+    }
+
     pub(crate) fn new(inner: &'a DealerSocket) -> Self {
         Self { inner }
     }
@@ -335,11 +395,11 @@ impl<'a> DealerSocketOptions<'a> {
     pub fn set_probe(&self, enabled: bool) -> Result<(), ConfigError> {
         self.inner.set_probe(enabled)
     }
-    /// Returns this peer's relative load-balancing weight (0-100).
+    /// Returns this peer's relative load-balancing weight (0–10000).
     pub fn weight(&self) -> Result<u32, ConfigError> {
         self.inner.weight()
     }
-    /// Sets this peer's relative load-balancing weight (0-100); higher values
+    /// Sets this peer's relative load-balancing weight (0–10000); higher values
     /// receive a larger share of round-robined sends.
     pub fn set_weight(&self, value: u32) -> Result<(), ConfigError> {
         self.inner.set_weight(value)
@@ -349,11 +409,6 @@ impl<'a> DealerSocketOptions<'a> {
     pub fn set_request_timeout(&self, value: Duration) -> Result<(), ConfigError> {
         self.inner.set_request_timeout(value)
     }
-}
-
-/// Typed facade over STREAM-specific socket options.
-pub struct StreamSocketOptions<'a> {
-    inner: &'a SocketStorage,
 }
 
 impl<'a> StreamSocketOptions<'a> {
@@ -385,11 +440,6 @@ impl<'a> StreamSocketOptions<'a> {
         }
         self.inner.set_stream_recv_mode(mode as i32)
     }
-}
-
-/// Typed facade over PUB/XPUB-specific socket options.
-pub struct PubSocketOptions<'a> {
-    inner: &'a SocketStorage,
 }
 
 impl<'a> PubSocketOptions<'a> {
@@ -451,11 +501,6 @@ impl<'a> PubSocketOptions<'a> {
     pub fn topics_count(&self) -> Result<i32, ConfigError> {
         self.inner.pub_topics_count()
     }
-}
-
-/// Typed facade over SUB-specific socket options.
-pub struct SubSocketOptions<'a> {
-    inner: &'a SocketStorage,
 }
 
 impl<'a> SubSocketOptions<'a> {

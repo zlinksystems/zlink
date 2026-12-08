@@ -26,5 +26,7 @@ export * from './ObjectRoles';
 export type {
   ZLinkApplicationJobQueueOptions,
   ZLinkCoreHwmOptions,
+  ZLinkConnectTokenVerificationOptions,
+  ZLinkStreamNodeOptions,
   ZLinkWorkerOptions
 } from './RegistrationTypes';

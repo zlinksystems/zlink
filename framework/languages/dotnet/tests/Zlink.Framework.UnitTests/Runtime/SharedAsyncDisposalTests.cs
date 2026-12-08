@@ -17,6 +17,52 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class SharedAsyncDisposalTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Listener_close_deadline_uses_runtime_clock(bool forceStop)
+    {
+        var clock = new ControllableTimeProvider();
+        var services = new ServiceCollection();
+        services.AddZLinkFramework(options => options.UseTestTimeProvider(clock));
+        await using var provider = services.BuildServiceProvider();
+        var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+        await runtime.StartAsync(CancellationToken.None);
+        var state = await runtime.GetStartedStateForRoutingAsync(CancellationToken.None);
+
+        using var nativeContext = Systems.Zlink.Zlink.CreateContext();
+        using var router = nativeContext.CreateRouterSocket();
+        router.Options.Linger = TimeSpan.FromMilliseconds(100);
+        var listener = DispatchProxy.Create<IRouterSocket, BlockingListenerSocketProxy>();
+        var proxy = (BlockingListenerSocketProxy)(object)listener;
+        var close = new BlockingSocket();
+        proxy.Router = router;
+        proxy.Close = close;
+        state.ClientServerServerBundles.Add(
+            ZLinkChannelName.FromBoundary("work", "channelName"),
+            new ZLinkChannelRuntimeBundle(listener)
+        );
+
+        var budget = TimeSpan.FromSeconds(2);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var stopping = (
+            forceStop
+                ? runtime.ForceStopAsync(timeout.Token)
+                : runtime.StopAsync(clock.GetUtcNow() + budget, timeout.Token)
+        ).AsTask();
+        try
+        {
+            await close.Started.Task.WaitAsync(timeout.Token);
+            Assert.Equal(forceStop ? TimeSpan.Zero : budget, router.Options.Linger);
+        }
+        finally
+        {
+            close.Release.TrySetResult();
+            await stopping.WaitAsync(TimeSpan.FromSeconds(5));
+            router.Options.Linger = TimeSpan.Zero;
+        }
+    }
+
     [Fact]
     public async Task RelocationDrainFailureStillStopsAndJoinsReceiveResources()
     {
@@ -733,7 +779,7 @@ public sealed class SharedAsyncDisposalTests
         }
     }
 
-    private class BlockingContextProxy : DispatchProxy
+    internal class BlockingContextProxy : DispatchProxy
     {
         private int _disposeCount;
         internal TaskCompletionSource Started { get; } =

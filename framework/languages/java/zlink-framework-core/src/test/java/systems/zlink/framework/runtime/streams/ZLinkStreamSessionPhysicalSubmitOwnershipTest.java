@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.contracts.messaging.MessageTesting.assertConsumed;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -56,8 +58,7 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
         Message payload = Message.from("payload");
         ZLinkStreamSessionSendCall call =
                 new ZLinkStreamSessionSendCall(
-                        stream,
-                        SESSION,
+                        context(stream),
                         ZLinkFrameworkMultipartView.owned(payload),
                         "Packet",
                         Map.of(),
@@ -93,8 +94,7 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
         Message payload = Message.from("payload");
         ZLinkStreamSessionSendCall call =
                 new ZLinkStreamSessionSendCall(
-                        stream,
-                        SESSION,
+                        context(stream),
                         ZLinkFrameworkMultipartView.owned(payload),
                         "Packet",
                         Map.of(),
@@ -133,8 +133,6 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
         Message replyPayload = Message.from("reply");
         ZLinkStreamSessionReplyCall reply =
                 new ZLinkStreamSessionReplyCall(
-                        stream,
-                        SESSION,
                         ZLinkFrameworkMultipartView.owned(replyPayload),
                         context,
                         "Reply",
@@ -175,8 +173,7 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
             Message payload = Message.from("payload");
             ZLinkStreamSessionSendCall call =
                     new ZLinkStreamSessionSendCall(
-                            stream,
-                            SESSION,
+                            context(stream),
                             ZLinkFrameworkMultipartView.owned(payload),
                             "Packet",
                             Map.of(),
@@ -211,8 +208,6 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
             AtomicReference<Throwable> synchronousFailure = new AtomicReference<>();
             ZLinkStreamSessionReplyCall call =
                     new ZLinkStreamSessionReplyCall(
-                            stream,
-                            SESSION,
                             ZLinkFrameworkMultipartView.owned(payload),
                             context,
                             "Reply",
@@ -250,8 +245,10 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
             Message sendPayload = Message.from("send");
             ZLinkStreamSessionSendCall send =
                     new ZLinkStreamSessionSendCall(
-                            stream((method, arguments) -> defaultValue(method.getReturnType())),
-                            SESSION,
+                            context(
+                                    stream(
+                                            (method, arguments) ->
+                                                    defaultValue(method.getReturnType()))),
                             ZLinkFrameworkMultipartView.owned(sendPayload),
                             "Packet",
                             Map.of(),
@@ -269,8 +266,6 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
             AtomicReference<Throwable> synchronousFailure = new AtomicReference<>();
             ZLinkStreamSessionReplyCall reply =
                     new ZLinkStreamSessionReplyCall(
-                            stream,
-                            SESSION,
                             ZLinkFrameworkMultipartView.owned(replyPayload),
                             context,
                             "Reply",
@@ -290,7 +285,7 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
     }
 
     private static void assertReleased(Message message) {
-        assertThrows(IllegalStateException.class, message::refCount);
+        assertConsumed(message);
     }
 
     private static ZLinkStreamSessionContextState context(ZLinkBackendStreamSocket stream) {
@@ -303,8 +298,7 @@ final class ZLinkStreamSessionPhysicalSubmitOwnershipTest {
                 ZLinkStreamCodec.JSON,
                 null,
                 flow(),
-                () -> CompletableFuture.completedFuture(null),
-                null);
+                () -> CompletableFuture.completedFuture(null));
     }
 
     private static ZLinkMessageFlowTracer flow() {

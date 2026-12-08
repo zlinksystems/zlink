@@ -5,6 +5,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
 
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -63,5 +64,10 @@ public final class ZLinkBlockingCalls {
                 || ZLinkSuspendInvocationContext.currentApplicationExecution() != null
                 || ZLinkSuspendInvocationContext.currentSerialExecutionTurn() != null
                 || ZLinkStateLane.current() != null;
+    }
+
+    public static boolean mayWaitForLaneTurn() {
+        return !isRuntimeExecutionContext()
+                && !ZLinkServiceCompletionDispatcher.isCurrentCompletion();
     }
 }

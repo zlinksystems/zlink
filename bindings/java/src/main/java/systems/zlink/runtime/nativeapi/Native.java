@@ -155,6 +155,16 @@ public final class Native {
                             ValueLayout.ADDRESS, ValueLayout.JAVA_LONG,
                             ValueLayout.ADDRESS,
                             ValueLayout.JAVA_INT));
+    // The C uint8_t and uint16_t arguments occupy integer argument slots with zero extension.
+    private static final MethodHandle MH_STREAM_SEND_UNRELIABLE = downcall(
+            "zlink_stream_send_unreliable",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT,
+                    ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
+    private static final MethodHandle MH_STREAM_GET_UDP_MESSAGE_INFO = downcall(
+            "zlink_stream_get_udp_message_info",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
+                    ValueLayout.ADDRESS));
     private static final MethodHandle MH_STREAM_RECV_PACKET = downcall(
             "zlink_stream_recv_packet",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS,
@@ -764,6 +774,25 @@ public final class Native {
                 replyToken, parts, partCount);
         } catch (Throwable t) {
             throw new RuntimeException("zlink_reply failed", t);
+        }
+    }
+
+    public static int streamSendUnreliable(
+            MemorySegment stream, MemorySegment rid, int channel, int generation,
+            int headerLength, MemorySegment body, long size) {
+        try {
+            return (int) MH_STREAM_SEND_UNRELIABLE.invokeExact(
+                stream, rid, channel, generation, headerLength, body, size);
+        } catch (Throwable t) {
+            throw new RuntimeException("zlink_stream_send_unreliable failed", t);
+        }
+    }
+
+    public static int streamGetUdpMessageInfo(MemorySegment header, MemorySegment info) {
+        try {
+            return (int) MH_STREAM_GET_UDP_MESSAGE_INFO.invokeExact(header, info);
+        } catch (Throwable t) {
+            throw new RuntimeException("zlink_stream_get_udp_message_info failed", t);
         }
     }
 

@@ -1,17 +1,25 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.spots.SpotActivationBase.unwrapCompletion;
+import static systems.zlink.framework.runtime.spots.ZLinkSpotSerialExecutor.SPOT_LANE;
+
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
+import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
+import systems.zlink.framework.spots.ZLinkInstanceSpot;
 import systems.zlink.framework.spots.ZLinkSpot;
 
 import java.util.ArrayList;
@@ -26,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -101,7 +110,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
                                                                         ignored ->
                                                                                 CompletableFuture
                                                                                         .failedFuture(
-                                                                                                unwrap(
+                                                                                                unwrapCompletion(
                                                                                                         failure)))))
                 .whenComplete(
                         (staged, failure) -> {
@@ -119,7 +128,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
      * checksum verification failures and is never produced here — it is only preserved when the
      * cause already carries that classification (spec 07e0234db5).
      */
-    private CompletionStage<Object> prepareAndRestoreSpot(
+    private CompletionStage<PreparedSpot> prepareAndRestoreSpot(
             Request request, ZLinkRelocationCancellation cancellation) {
         return backend.prepareSpot(request)
                 .thenCompose(
@@ -128,13 +137,14 @@ final class ZLinkUserSpotAggregateStagingOwner {
                                         .thenApply(ignored -> preparedSpot)
                                         .exceptionallyCompose(
                                                 failure -> {
-                                                    Throwable cause = unwrap(failure);
+                                                    Throwable cause = unwrapCompletion(failure);
                                                     return SpotActivationBase.finishCleanup(
                                                                     relocationInternalFailure(
                                                                             cause),
                                                                     backend.discardSpot(
                                                                             preparedSpot))
-                                                            .thenApply(ignored -> (Object) null);
+                                                            .<PreparedSpot>thenApply(
+                                                                    ignored -> null);
                                                 }));
     }
 
@@ -153,7 +163,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
     }
 
     private CompletionStage<Void> prepareActors(
-            Object preparedSpot,
+            PreparedSpot preparedSpot,
             Request request,
             ZLinkRelocationCancellation cancellation,
             List<Object> prepared) {
@@ -176,7 +186,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
         return chain;
     }
 
-    private CompletionStage<Void> discardPartial(Object spot, List<Object> actorsToDiscard) {
+    private CompletionStage<Void> discardPartial(PreparedSpot spot, List<Object> actorsToDiscard) {
         CompletionStage<Void> chain = CompletableFuture.completedFuture(null);
         for (int index = actorsToDiscard.size() - 1; index >= 0; index--) {
             var actor = actorsToDiscard.get(index);
@@ -244,6 +254,11 @@ final class ZLinkUserSpotAggregateStagingOwner {
                                         }));
     }
 
+    void setCommittedSpotAuthority(Staged staged, ZLinkAuthoritySnapshot snapshot) {
+        requireActive(staged);
+        staged.spot.setCommittedAuthority(snapshot);
+    }
+
     CompletionStage<Void> publishHidden(
             DurableBacklog backlog, Map<String, Long> actorOwnerGenerations) {
         Objects.requireNonNull(backlog, "backlog");
@@ -297,59 +312,94 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
     boolean acceptSpotIngress(
             Staged staged,
-            byte[] acceptedJournalRecord,
+            byte[] record,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
-        requireActive(staged);
-        return inStateLane(
+        return acceptSpotIngress(staged, () -> record, reply, failure, null);
+    }
+
+    boolean acceptSpotIngress(
+            Staged staged,
+            Supplier<byte[]> acceptedJournalRecord,
+            Consumer<List<Message>> reply,
+            Consumer<Throwable> failure,
+            CompletableFuture<Boolean> confirmation) {
+        return acceptIngress(
                 staged,
-                () -> {
-                    if (staged.ingressClosed
-                            && (staged.durableBacklog == null || staged.durableBacklog.consumed))
-                        return false;
-                    PendingIngress ingress =
-                            new PendingIngress(
-                                    staged.request.spotId(),
-                                    false,
-                                    acceptedJournalRecord,
-                                    reply,
-                                    failure);
-                    assert staged.debugProbe.expect(
-                                    "temporary:"
-                                            + ingress.laneId()
-                                            + ":"
-                                            + (staged.pendingIngress.size()
-                                                    + (staged.durableBacklog == null
-                                                            ? 0
-                                                            : staged.durableBacklog.temporary
-                                                                    .size())),
-                                    "aggregate staging owner")
-                            != null;
-                    staged.pendingIngress.add(ingress);
-                    return true;
-                });
+                () ->
+                        new PendingIngress(
+                                staged.request.spotId(),
+                                false,
+                                acceptedJournalRecord.get(),
+                                reply,
+                                failure,
+                                confirmation));
+    }
+
+    boolean acceptSpotIngress(
+            Staged staged,
+            Function<InstanceRouteFence, byte[]> acceptedJournalRecord,
+            long recordSizeHint,
+            Consumer<List<Message>> reply,
+            Consumer<Throwable> failure,
+            CompletableFuture<Boolean> confirmation) {
+        return acceptIngress(
+                staged,
+                () ->
+                        new PendingIngress(
+                                SPOT_LANE,
+                                spot -> {
+                                    var route = spot.committedInstanceRoute();
+                                    return () -> acceptedJournalRecord.apply(route);
+                                },
+                                recordSizeHint,
+                                reply,
+                                failure,
+                                confirmation));
     }
 
     boolean acceptActorIngress(
             Staged staged,
             String actorId,
-            byte[] acceptedJournalRecord,
+            byte[] record,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
-        requireActive(staged);
+        return acceptActorIngress(staged, actorId, () -> record, reply, failure, null);
+    }
+
+    boolean acceptActorIngress(
+            Staged staged,
+            String actorId,
+            Supplier<byte[]> acceptedJournalRecord,
+            Consumer<List<Message>> reply,
+            Consumer<Throwable> failure,
+            CompletableFuture<Boolean> confirmation) {
         if (staged.request.actors().stream()
                 .noneMatch(participant -> participant.actorId().equals(actorId))) {
             return false;
         }
+        return acceptIngress(
+                staged,
+                () ->
+                        new PendingIngress(
+                                actorId,
+                                true,
+                                acceptedJournalRecord.get(),
+                                reply,
+                                failure,
+                                confirmation));
+    }
+
+    private boolean acceptIngress(Staged staged, Supplier<PendingIngress> prepare) {
+        requireOwner(staged);
         return inStateLane(
                 staged,
                 () -> {
-                    if (staged.ingressClosed
-                            && (staged.durableBacklog == null || staged.durableBacklog.consumed))
-                        return false;
-                    PendingIngress ingress =
-                            new PendingIngress(
-                                    actorId, true, acceptedJournalRecord, reply, failure);
+                    if (staged.terminal
+                            || (staged.ingressClosed
+                                    && (staged.durableBacklog == null
+                                            || staged.durableBacklog.consumed))) return false;
+                    var ingress = prepare.get();
                     assert staged.debugProbe.expect(
                                     "temporary:"
                                             + ingress.laneId()
@@ -385,7 +435,8 @@ final class ZLinkUserSpotAggregateStagingOwner {
                                         "aggregate staging ingress is closed");
                             }
                             PendingIngress ingress =
-                                    new PendingIngress(objectId, actor, frozenRecord, null, null);
+                                    new PendingIngress(
+                                            objectId, actor, frozenRecord, null, null, null);
                             assert staged.debugProbe.expect(
                                             "relayed:"
                                                     + ingress.laneId()
@@ -429,112 +480,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
                                                     }));
         }
         return preparation
-                .thenCompose(
-                        dispatches ->
-                                inStateLane(
-                                        staged,
-                                        () -> {
-                                            if (backlog.consumed)
-                                                return CompletableFuture.<Void>failedFuture(
-                                                        new IllegalStateException(
-                                                                "aggregate durable backlog was already consumed"));
-                                            backlog.consumed = true;
-                                            List<CompletableFuture<Void>> replay =
-                                                    new ArrayList<>();
-                                            for (Map.Entry<
-                                                            String,
-                                                            List<
-                                                                    ZLinkSerialExecutionQueue
-                                                                            .QueuedRecord>>
-                                                    lane :
-                                                            backlog.finalRequest
-                                                                    .acceptedJournal()
-                                                                    .entrySet()) {
-                                                for (ZLinkSerialExecutionQueue.QueuedRecord record :
-                                                        lane.getValue()) {
-                                                    CompletionStage<Void> admitted =
-                                                            enqueueBacklogTurn(
-                                                                    staged,
-                                                                    dispatches,
-                                                                    lane.getKey(),
-                                                                    record.payload(),
-                                                                    () ->
-                                                                            backlog.replayer.replay(
-                                                                                    lane.getKey(),
-                                                                                    record),
-                                                                    null);
-                                                    CompletionStage<Void> observed = admitted;
-                                                    assert (observed =
-                                                                    backlog.debugProbe.completeOn(
-                                                                            admitted,
-                                                                            "journal:"
-                                                                                    + lane.getKey()
-                                                                                    + ":"
-                                                                                    + record
-                                                                                            .sequence()))
-                                                            != null;
-                                                    replay.add(observed.toCompletableFuture());
-                                                }
-                                            }
-                                            int relayedIndex = 0;
-                                            for (PendingIngress ingress : backlog.relayed) {
-                                                CompletionStage<Void> admitted =
-                                                        enqueueBacklogTurn(
-                                                                staged,
-                                                                dispatches,
-                                                                ingress.laneId(),
-                                                                ingress.record(),
-                                                                () ->
-                                                                        backlog.replayer
-                                                                                .replayFrozen(
-                                                                                        ingress
-                                                                                                .laneId(),
-                                                                                        ingress
-                                                                                                .record()),
-                                                                null);
-                                                CompletionStage<Void> observed = admitted;
-                                                assert (observed =
-                                                                backlog.debugProbe.completeOn(
-                                                                        admitted,
-                                                                        "relayed:"
-                                                                                + ingress.laneId()
-                                                                                + ":"
-                                                                                + relayedIndex))
-                                                        != null;
-                                                relayedIndex++;
-                                                replay.add(observed.toCompletableFuture());
-                                            }
-                                            int temporaryIndex = 0;
-                                            var acceptedTemporary =
-                                                    new ArrayList<>(backlog.temporary);
-                                            acceptedTemporary.addAll(staged.pendingIngress);
-                                            for (PendingIngress ingress : acceptedTemporary) {
-                                                CompletionStage<Void> admitted =
-                                                        enqueueBacklogTurn(
-                                                                staged,
-                                                                dispatches,
-                                                                ingress.laneId(),
-                                                                ingress.record(),
-                                                                () ->
-                                                                        replayIngress(
-                                                                                staged, ingress),
-                                                                ingress);
-                                                CompletionStage<Void> observed = admitted;
-                                                assert (observed =
-                                                                backlog.debugProbe.completeOn(
-                                                                        admitted,
-                                                                        "temporary:"
-                                                                                + ingress.laneId()
-                                                                                + ":"
-                                                                                + temporaryIndex))
-                                                        != null;
-                                                temporaryIndex++;
-                                                replay.add(observed.toCompletableFuture());
-                                            }
-                                            staged.pendingIngress.clear();
-                                            return CompletableFuture.allOf(
-                                                    replay.toArray(CompletableFuture[]::new));
-                                        }))
+                .thenCompose(dispatches -> admitBacklog(backlog, dispatches))
                 .thenRun(
                         () -> {
                             inStateLane(
@@ -547,39 +493,149 @@ final class ZLinkUserSpotAggregateStagingOwner {
                         });
     }
 
+    private CompletionStage<Void> admitBacklog(
+            DurableBacklog backlog, List<QueuedTurn> dispatches) {
+        Staged staged = backlog.staged;
+        return inStateLane(
+                staged,
+                () -> {
+                    if (backlog.consumed) {
+                        return CompletableFuture.<Void>failedFuture(
+                                new IllegalStateException(
+                                        "aggregate durable backlog was already consumed"));
+                    }
+                    var temporary = new ArrayList<>(backlog.temporary);
+                    temporary.addAll(staged.pendingIngress);
+                    backlog.consumed = true;
+                    List<CompletableFuture<Void>> replay = new ArrayList<>();
+                    for (var lane : backlog.finalRequest.acceptedJournal().entrySet()) {
+                        for (var record : lane.getValue()) {
+                            CompletionStage<Void> admitted =
+                                    enqueueAcceptedBacklogTurn(
+                                            backlog, dispatches, lane.getKey(), record);
+                            assert (admitted =
+                                            backlog.debugProbe.completeOn(
+                                                    admitted,
+                                                    "journal:"
+                                                            + lane.getKey()
+                                                            + ":"
+                                                            + record.sequence()))
+                                    != null;
+                            replay.add(admitted.toCompletableFuture());
+                        }
+                    }
+                    int relayedIndex = 0;
+                    for (PendingIngress ingress : backlog.relayed) {
+                        var record =
+                                new ZLinkSerialExecutionQueue.QueuedRecord(
+                                        1, ingress.bindRecord().apply(staged.spot).get());
+                        CompletionStage<Void> admitted =
+                                enqueueAcceptedBacklogTurn(
+                                        backlog, dispatches, ingress.laneId(), record);
+                        assert (admitted =
+                                        backlog.debugProbe.completeOn(
+                                                admitted,
+                                                "relayed:" + ingress.laneId() + ":" + relayedIndex))
+                                != null;
+                        relayedIndex++;
+                        replay.add(admitted.toCompletableFuture());
+                    }
+                    int temporaryIndex = 0;
+                    for (PendingIngress ingress : temporary) {
+                        String obligation = null;
+                        assert (obligation = "temporary:" + ingress.laneId() + ":" + temporaryIndex)
+                                != null;
+                        temporaryIndex++;
+                        var record = ingress.bindRecord().apply(staged.spot);
+                        CompletionStage<Void> admitted =
+                                enqueueBacklogTurn(
+                                        staged,
+                                        dispatches,
+                                        ingress.laneId(),
+                                        record,
+                                        ingress.recordSizeHint(),
+                                        ignored ->
+                                                ZLinkConfirmedReplay.after(
+                                                        ingress.confirmation(),
+                                                        () ->
+                                                                replayIngress(
+                                                                        staged,
+                                                                        ingress,
+                                                                        record.get())),
+                                        ingress);
+                        assert (admitted = backlog.debugProbe.completeOn(admitted, obligation))
+                                != null;
+                        replay.add(admitted.toCompletableFuture());
+                    }
+                    staged.pendingIngress.clear();
+                    return CompletableFuture.allOf(replay.toArray(CompletableFuture[]::new));
+                });
+    }
+
+    private CompletionStage<Void> enqueueAcceptedBacklogTurn(
+            DurableBacklog backlog,
+            List<QueuedTurn> dispatches,
+            String laneId,
+            ZLinkSerialExecutionQueue.QueuedRecord record) {
+        var bytes = record.payload();
+        return enqueueBacklogTurn(
+                backlog.staged,
+                dispatches,
+                laneId,
+                () -> bytes,
+                bytes.length,
+                terminal -> backlog.replayer.prepareReplay(laneId, record, terminal, ignored -> {}),
+                null);
+    }
+
     private CompletionStage<Void> enqueueBacklogTurn(
             Staged staged,
             List<QueuedTurn> dispatches,
             String laneId,
-            byte[] record,
-            Supplier<CompletionStage<Void>> turn,
+            Supplier<byte[]> record,
+            long recordSizeHint,
+            Function<CompletionStage<Void>, Supplier<CompletionStage<Void>>> prepareTurn,
             PendingIngress ingress) {
         var admission = new CompletableFuture<Void>();
+        var terminal = new CompletableFuture<Void>();
         try {
-            backend.enqueueIngress(staged.spot, dispatches, laneId, record, turn, admission)
+            var turn = prepareTurn.apply(terminal);
+            backend.enqueueIngress(
+                            staged.spot,
+                            dispatches,
+                            laneId,
+                            record,
+                            recordSizeHint,
+                            turn,
+                            admission)
                     .whenComplete(
                             (ignored, failure) -> {
-                                if (failure != null) {
-                                    admission.completeExceptionally(unwrap(failure));
+                                if (failure == null) {
+                                    terminal.complete(null);
+                                } else {
+                                    terminal.completeExceptionally(unwrapCompletion(failure));
+                                    admission.completeExceptionally(unwrapCompletion(failure));
                                     if (ingress != null)
-                                        notifyIngressFailure(ingress, unwrap(failure));
+                                        notifyIngressFailure(ingress, unwrapCompletion(failure));
                                 }
                             });
         } catch (RuntimeException failure) {
+            terminal.completeExceptionally(failure);
             admission.completeExceptionally(failure);
             if (ingress != null) notifyIngressFailure(ingress, failure);
         }
         return admission;
     }
 
-    private CompletionStage<Void> replayIngress(Staged staged, PendingIngress ingress) {
+    private CompletionStage<Void> replayIngress(
+            Staged staged, PendingIngress ingress, byte[] record) {
         CompletionStage<List<byte[]>> replay;
         try {
-            if (ingress.laneId().equals("spot")) {
-                replay = replaySpot(staged, ZLinkSpotAcceptedJournal.decode(ingress.record()));
+            if (ingress.laneId().equals(SPOT_LANE)) {
+                replay = replaySpot(staged, ZLinkSpotAcceptedJournal.decode(record));
             } else {
                 replay =
-                        replayActor(staged, ZLinkActorAcceptedJournal.decode(ingress.record()))
+                        replayActor(staged, ZLinkActorAcceptedJournal.decode(record))
                                 .thenApply(reply -> reply.stream().toList());
             }
         } catch (RuntimeException failure) {
@@ -588,7 +644,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
         return replay.handle(
                 (reply, failure) -> {
                     if (failure != null) {
-                        Throwable cause = unwrap(failure);
+                        Throwable cause = unwrapCompletion(failure);
                         throw new CompletionException(cause);
                     }
                     if (ingress.reply() != null && !reply.isEmpty()) {
@@ -631,7 +687,8 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
     private static void requireStagingPrefix(Request initial, Request finalRequest) {
         Objects.requireNonNull(finalRequest, "finalRequest");
-        if (initial.spotType() != finalRequest.spotType()
+        if (initial.spotKind() != finalRequest.spotKind()
+                || initial.spotType() != finalRequest.spotType()
                 || !initial.spotStableType().equals(finalRequest.spotStableType())
                 || !initial.spotId().equals(finalRequest.spotId())
                 || initial.objectGeneration() != finalRequest.objectGeneration()
@@ -773,18 +830,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
     }
 
     private static <T> T inStateLane(Staged staged, Supplier<T> work) {
-        try {
-            return staged.stateLane.runAsync(work).toCompletableFuture().join();
-        } catch (CompletionException failure) {
-            Throwable cause = failure.getCause();
-            if (cause instanceof RuntimeException runtimeFailure) {
-                throw runtimeFailure;
-            }
-            if (cause instanceof Error error) {
-                throw error;
-            }
-            throw failure;
-        }
+        return staged.stateLane.awaitResult(work);
     }
 
     private static void validateJournal(
@@ -805,14 +851,6 @@ final class ZLinkUserSpotAggregateStagingOwner {
         }
     }
 
-    private static Throwable unwrap(Throwable failure) {
-        Throwable current = failure;
-        while (current instanceof CompletionException && current.getCause() != null) {
-            current = current.getCause();
-        }
-        return current;
-    }
-
     @FunctionalInterface
     interface JournalReplayer {
         CompletionStage<Void> replay(String laneId, ZLinkSerialExecutionQueue.QueuedRecord record);
@@ -825,45 +863,93 @@ final class ZLinkUserSpotAggregateStagingOwner {
             observe.accept(terminal);
             return () -> replay(laneId, record);
         }
+    }
 
-        default CompletionStage<Void> replayFrozen(String laneId, byte[] frozenRecord) {
-            return replay(laneId, new ZLinkSerialExecutionQueue.QueuedRecord(1, frozenRecord));
+    interface PreparedSpot {
+        Object surface();
+
+        CompletionStage<Void> completeRelocationReady();
+
+        CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold();
+
+        CompletionStage<Void> enqueue(
+                Supplier<byte[]> record,
+                long recordSizeHint,
+                Supplier<CompletionStage<Void>> turn,
+                CompletableFuture<Void> admission);
+
+        default void setCommittedAuthority(ZLinkAuthoritySnapshot snapshot) {}
+
+        default InstanceRouteFence committedInstanceRoute() {
+            throw new IllegalStateException("staged Spot is not an Instance Spot");
+        }
+
+        CompletionStage<Void> publish();
+
+        void publishTimers();
+
+        CompletionStage<List<byte[]>> replay(ZLinkSpotAcceptedJournal.Record record);
+
+        CompletionStage<Void> discard();
+
+        default ZLinkSpot<?> actorSpot() {
+            throw new IllegalStateException("staged Spot does not own Actor participants");
+        }
+
+        default void stageActorTimers(String actorId, byte[] timerEnvelope) {
+            throw new IllegalStateException("staged Spot does not own Actor participants");
+        }
+
+        default void publishActorTimers(String actorId) {
+            throw new IllegalStateException("staged Spot does not own Actor participants");
+        }
+
+        default CompletionStage<Optional<byte[]>> replayActor(
+                ZLinkActorRuntime.PreparedTransferredActor actor,
+                ZLinkActorAcceptedJournal.Record record) {
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("staged Spot does not own Actor participants"));
         }
     }
 
     interface StagingBackend {
-        CompletionStage<Object> prepareSpot(Request request);
+        CompletionStage<PreparedSpot> prepareSpot(Request request);
 
         CompletionStage<Void> restoreSpot(
-                Object preparedSpot, Request request, ZLinkRelocationCancellation cancellation);
+                PreparedSpot preparedSpot,
+                Request request,
+                ZLinkRelocationCancellation cancellation);
 
         CompletionStage<Object> prepareActor(
                 ActorParticipant participant, ZLinkRelocationCancellation cancellation);
 
-        default CompletionStage<Void> completeRelocationReady(Object preparedSpot) {
-            return CompletableFuture.completedFuture(null);
+        default CompletionStage<Void> completeRelocationReady(PreparedSpot preparedSpot) {
+            return preparedSpot.completeRelocationReady();
         }
 
-        default CompletionStage<Object> beginIngressHold(Object preparedSpot) {
-            return CompletableFuture.completedFuture(null);
+        default CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold(
+                PreparedSpot preparedSpot) {
+            return preparedSpot.beginIngressHold();
         }
 
-        default CompletionStage<Void> resumeIngress(Object preparedSpot, Object ingressHold) {
-            return CompletableFuture.completedFuture(null);
+        default CompletionStage<Void> resumeIngress(
+                PreparedSpot preparedSpot, Supplier<CompletionStage<Void>> ingressHold) {
+            return ingressHold.get();
         }
 
         CompletionStage<QueuedTurn> prepareIngress(Object preparedActor);
 
         CompletionStage<Void> enqueueIngress(
-                Object preparedSpot,
+                PreparedSpot preparedSpot,
                 List<QueuedTurn> dispatches,
                 String laneId,
-                byte[] record,
+                Supplier<byte[]> record,
+                long recordSizeHint,
                 Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission);
 
         default CompletionStage<Void> stageActorTimers(
-                Object preparedSpot,
+                PreparedSpot preparedSpot,
                 Object preparedActor,
                 ActorParticipant participant,
                 byte[] timerEnvelope) {
@@ -878,10 +964,12 @@ final class ZLinkUserSpotAggregateStagingOwner {
                     new IllegalStateException("staged Actor timer runtime is unavailable"));
         }
 
-        CompletionStage<Void> publishSpot(Object preparedSpot);
+        default CompletionStage<Void> publishSpot(PreparedSpot preparedSpot) {
+            return preparedSpot.publish();
+        }
 
         void publishActor(
-                Object preparedSpot,
+                PreparedSpot preparedSpot,
                 Object preparedActor,
                 String targetSpotId,
                 Long targetOwnerGeneration);
@@ -889,23 +977,24 @@ final class ZLinkUserSpotAggregateStagingOwner {
         void completeActor(Object preparedActor);
 
         default void publishActorTimers(
-                Object preparedSpot, Object preparedActor, ActorParticipant participant) {
+                PreparedSpot preparedSpot, Object preparedActor, ActorParticipant participant) {
             if (!ZLinkSpotTimerRelocationEnvelope.canonicalize(participant.timerEnvelope())
                     .isEmpty()) {
                 throw new IllegalStateException("staged Actor timer runtime is unavailable");
             }
         }
 
-        void publishTimers(Object preparedSpot);
+        default void publishTimers(PreparedSpot preparedSpot) {
+            preparedSpot.publishTimers();
+        }
 
         default CompletionStage<List<byte[]>> replaySpot(
-                Object preparedSpot, ZLinkSpotAcceptedJournal.Record record) {
-            return CompletableFuture.failedFuture(
-                    new IllegalStateException("staged Spot replay is unavailable"));
+                PreparedSpot preparedSpot, ZLinkSpotAcceptedJournal.Record record) {
+            return preparedSpot.replay(record);
         }
 
         default CompletionStage<Optional<byte[]>> replayActor(
-                Object preparedSpot,
+                PreparedSpot preparedSpot,
                 Object preparedActor,
                 ZLinkActorAcceptedJournal.Record record) {
             return CompletableFuture.failedFuture(
@@ -914,7 +1003,9 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
         CompletionStage<Void> discardActor(Object preparedActor);
 
-        CompletionStage<Void> discardSpot(Object preparedSpot);
+        default CompletionStage<Void> discardSpot(PreparedSpot preparedSpot) {
+            return preparedSpot.discard();
+        }
     }
 
     record ActorParticipant(
@@ -960,7 +1051,8 @@ final class ZLinkUserSpotAggregateStagingOwner {
     }
 
     record Request(
-            Class<? extends ZLinkSpot<?>> spotType,
+            ZLinkPlacementObjectKind spotKind,
+            Class<?> spotType,
             String spotStableType,
             String spotId,
             long objectGeneration,
@@ -969,7 +1061,31 @@ final class ZLinkUserSpotAggregateStagingOwner {
             byte[] timerEnvelope,
             List<ActorParticipant> actors,
             Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> acceptedJournal) {
+        Request(
+                Class<?> spotType,
+                String spotStableType,
+                String spotId,
+                long objectGeneration,
+                byte[] spotState,
+                boolean restoreSpotSnapshot,
+                byte[] timerEnvelope,
+                List<ActorParticipant> actors,
+                Map<String, List<ZLinkSerialExecutionQueue.QueuedRecord>> acceptedJournal) {
+            this(
+                    ZLinkPlacementObjectKind.USER_SPOT,
+                    spotType,
+                    spotStableType,
+                    spotId,
+                    objectGeneration,
+                    spotState,
+                    restoreSpotSnapshot,
+                    timerEnvelope,
+                    actors,
+                    acceptedJournal);
+        }
+
         Request {
+            Objects.requireNonNull(spotKind, "spotKind");
             Objects.requireNonNull(spotType, "spotType");
             // objectGeneration is spec-bounded to `1..long.MaxValue`
             // (01-glossary "ObjectGeneration"), so `<= 0` never
@@ -1009,9 +1125,9 @@ final class ZLinkUserSpotAggregateStagingOwner {
     static final class Staged {
         private final ZLinkUserSpotAggregateStagingOwner owner;
         private final Request request;
-        private final Object spot;
+        private final PreparedSpot spot;
         private final List<Object> actors;
-        private final Object ingressHold;
+        private final Supplier<CompletionStage<Void>> ingressHold;
         private final ZLinkActivationAdmission.Permit restorePermit;
         private final List<PendingIngress> relayedIngress = new ArrayList<>();
         private final List<PendingIngress> pendingIngress = new ArrayList<>();
@@ -1026,9 +1142,9 @@ final class ZLinkUserSpotAggregateStagingOwner {
         private Staged(
                 ZLinkUserSpotAggregateStagingOwner owner,
                 Request request,
-                Object spot,
+                PreparedSpot spot,
                 List<Object> actors,
-                Object ingressHold,
+                Supplier<CompletionStage<Void>> ingressHold,
                 ZLinkActivationAdmission.Permit restorePermit) {
             this.owner = owner;
             this.request = request;
@@ -1041,6 +1157,12 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
         List<AsyncDrainProbe.Pending> pendingDrainWork() {
             return inStateLane(this, debugProbe::pending);
+        }
+
+        boolean hasTemporarySpotIngress(String spotId) {
+            return request.spotId().equals(spotId)
+                    && pendingDrainWork().stream()
+                            .anyMatch(item -> item.name().startsWith("temporary:spot:"));
         }
 
         int actorCount() {
@@ -1108,46 +1230,37 @@ final class ZLinkUserSpotAggregateStagingOwner {
         }
 
         @Override
-        public CompletionStage<Object> prepareSpot(Request request) {
+        public CompletionStage<PreparedSpot> prepareSpot(Request request) {
+            if (request.spotKind() == ZLinkPlacementObjectKind.INSTANCE_SPOT) {
+                return runtime.prepareInstanceSpotRelocation(
+                                meshName,
+                                request.spotType().asSubclass(ZLinkInstanceSpot.class),
+                                request.spotId(),
+                                request.objectGeneration(),
+                                request.timerEnvelope())
+                        .thenApply(PreparedInstanceSpot::new);
+            }
             return spots.prepareRelocationReserved(
                             meshName,
                             request.spotType(),
                             request.spotId(),
                             request.objectGeneration(),
                             request.timerEnvelope())
-                    .thenApply(value -> value);
+                    .thenApply(PreparedUserSpot::new);
         }
 
         @Override
         public CompletionStage<Void> restoreSpot(
-                Object value, Request request, ZLinkRelocationCancellation cancellation) {
-            var prepared = (ZLinkSpotLifecycle.PreparedUserSpot) value;
-            Object spot = spots.preparedSpot(prepared);
+                PreparedSpot spot, Request request, ZLinkRelocationCancellation cancellation) {
             CompletionStage<Void> restore =
                     request.restoreSpotSnapshot()
                             ? adapters.restoreSpot(
                                     request.spotStableType(),
-                                    spot,
+                                    spot.surface(),
                                     request.spotState(),
                                     cancellation)
                             : CompletableFuture.completedFuture(null);
             return restore.thenRun(() -> validateJournal(request.acceptedJournal()));
-        }
-
-        @Override
-        public CompletionStage<Void> completeRelocationReady(Object value) {
-            return spots.completeRelocationReady((ZLinkSpotLifecycle.PreparedUserSpot) value);
-        }
-
-        @Override
-        public CompletionStage<Object> beginIngressHold(Object value) {
-            return spots.beginReservedIngressHold((ZLinkSpotLifecycle.PreparedUserSpot) value);
-        }
-
-        @Override
-        public CompletionStage<Void> resumeIngress(Object value, Object ingressHold) {
-            return spots.resumeReservedIngress(
-                    (ZLinkSpotLifecycle.PreparedUserSpot) value, ingressHold);
         }
 
         @Override
@@ -1158,18 +1271,15 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
         @Override
         public CompletionStage<Void> enqueueIngress(
-                Object value,
+                PreparedSpot spot,
                 List<QueuedTurn> dispatches,
                 String laneId,
-                byte[] record,
+                Supplier<byte[]> record,
+                long recordSizeHint,
                 Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission) {
-            var spot =
-                    (ZLinkSpot<?>) spots.preparedSpot((ZLinkSpotLifecycle.PreparedUserSpot) value);
-            var context = (DefaultSpotContext) spot.context();
-            if (laneId.equals("spot")) {
-                return context.enqueueAcceptedDispatch(
-                        () -> record, record.length, turn, () -> {}, admission);
+            if (laneId.equals(SPOT_LANE)) {
+                return spot.enqueue(record, recordSizeHint, turn, admission);
             }
             if (laneId.startsWith("actor:")) {
                 var dispatch =
@@ -1187,7 +1297,7 @@ final class ZLinkUserSpotAggregateStagingOwner {
                                                 new IllegalArgumentException(
                                                         "Actor dispatch is outside aggregate"));
                 return actors.submitActorDispatchLazyRecord(
-                        dispatch, () -> record, record.length, turn, () -> {}, admission);
+                        dispatch, record, recordSizeHint, turn, () -> {}, admission);
             }
             throw new IllegalArgumentException("unknown accepted journal lane: " + laneId);
         }
@@ -1208,39 +1318,23 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
         @Override
         public CompletionStage<Void> stageActorTimers(
-                Object preparedSpot,
+                PreparedSpot spot,
                 Object preparedActor,
                 ActorParticipant participant,
                 byte[] timerEnvelope) {
-            spots.stageReservedActorTimers(
-                    (ZLinkSpotLifecycle.PreparedUserSpot) preparedSpot,
-                    participant.actorId(),
-                    timerEnvelope);
+            spot.stageActorTimers(participant.actorId(), timerEnvelope);
             return CompletableFuture.completedFuture(null);
         }
 
         @Override
-        public CompletionStage<Void> publishSpot(Object value) {
-            return spots.publishReserved((ZLinkSpotLifecycle.PreparedUserSpot) value);
-        }
-
-        @Override
         public void publishActor(
-                Object preparedSpot,
-                Object value,
-                String targetSpotId,
-                Long targetOwnerGeneration) {
+                PreparedSpot spot, Object value, String targetSpotId, Long targetOwnerGeneration) {
             var prepared = (ZLinkActorRuntime.PreparedTransferredActor) value;
             if (targetOwnerGeneration == null) {
                 actors.publishPreparedTransferredActor(prepared);
             } else {
                 actors.publishPreparedTransferredActor(
-                        prepared,
-                        targetSpotId,
-                        targetOwnerGeneration,
-                        (ZLinkSpot<?>)
-                                spots.preparedSpot(
-                                        (ZLinkSpotLifecycle.PreparedUserSpot) preparedSpot));
+                        prepared, targetSpotId, targetOwnerGeneration, spot.actorSpot());
             }
         }
 
@@ -1252,35 +1346,15 @@ final class ZLinkUserSpotAggregateStagingOwner {
 
         @Override
         public void publishActorTimers(
-                Object preparedSpot, Object preparedActor, ActorParticipant participant) {
-            spots.publishReservedActorTimers(
-                    (ZLinkSpotLifecycle.PreparedUserSpot) preparedSpot, participant.actorId());
-        }
-
-        @Override
-        public void publishTimers(Object value) {
-            spots.publishReservedTimers((ZLinkSpotLifecycle.PreparedUserSpot) value);
-        }
-
-        @Override
-        public CompletionStage<List<byte[]>> replaySpot(
-                Object value, ZLinkSpotAcceptedJournal.Record record) {
-            return spots.replayReserved((ZLinkSpotLifecycle.PreparedUserSpot) value, record);
+                PreparedSpot spot, Object preparedActor, ActorParticipant participant) {
+            spot.publishActorTimers(participant.actorId());
         }
 
         @Override
         public CompletionStage<Optional<byte[]>> replayActor(
-                Object preparedSpot,
-                Object preparedActor,
-                ZLinkActorAcceptedJournal.Record record) {
-            if (runtime == null) {
-                return CompletableFuture.failedFuture(
-                        new IllegalStateException("staged Actor replay runtime is unavailable"));
-            }
-            return runtime.replayPreparedActor(
-                    (ZLinkSpotLifecycle.PreparedUserSpot) preparedSpot,
-                    (ZLinkActorRuntime.PreparedTransferredActor) preparedActor,
-                    record);
+                PreparedSpot spot, Object preparedActor, ZLinkActorAcceptedJournal.Record record) {
+            return spot.replayActor(
+                    (ZLinkActorRuntime.PreparedTransferredActor) preparedActor, record);
         }
 
         @Override
@@ -1289,34 +1363,200 @@ final class ZLinkUserSpotAggregateStagingOwner {
                     (ZLinkActorRuntime.PreparedTransferredActor) value);
         }
 
-        @Override
-        public CompletionStage<Void> discardSpot(Object value) {
-            return spots.discardReserved((ZLinkSpotLifecycle.PreparedUserSpot) value);
+        private final class PreparedUserSpot implements PreparedSpot {
+            private final ZLinkSpotLifecycle.PreparedUserSpot prepared;
+
+            private PreparedUserSpot(ZLinkSpotLifecycle.PreparedUserSpot prepared) {
+                this.prepared = prepared;
+            }
+
+            @Override
+            public ZLinkSpot<?> surface() {
+                return spots.preparedSpot(prepared);
+            }
+
+            @Override
+            public CompletionStage<Void> completeRelocationReady() {
+                return spots.completeRelocationReady(prepared);
+            }
+
+            @Override
+            public CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold() {
+                return spots.beginReservedIngressHold(prepared)
+                        .thenApply(seal -> () -> spots.resumeReservedIngress(prepared, seal));
+            }
+
+            @Override
+            public CompletionStage<Void> enqueue(
+                    Supplier<byte[]> record,
+                    long recordSizeHint,
+                    Supplier<CompletionStage<Void>> turn,
+                    CompletableFuture<Void> admission) {
+                return prepared.created()
+                        .activation()
+                        .context
+                        .enqueueAcceptedDispatch(record, recordSizeHint, turn, () -> {}, admission);
+            }
+
+            @Override
+            public CompletionStage<Void> publish() {
+                return spots.publishReserved(prepared);
+            }
+
+            @Override
+            public void publishTimers() {
+                spots.publishReservedTimers(prepared);
+            }
+
+            @Override
+            public CompletionStage<List<byte[]>> replay(ZLinkSpotAcceptedJournal.Record record) {
+                return spots.replayReserved(prepared, record);
+            }
+
+            @Override
+            public CompletionStage<Void> discard() {
+                return spots.discardReserved(prepared);
+            }
+
+            @Override
+            public ZLinkSpot<?> actorSpot() {
+                return surface();
+            }
+
+            @Override
+            public void stageActorTimers(String actorId, byte[] timerEnvelope) {
+                spots.stageReservedActorTimers(prepared, actorId, timerEnvelope);
+            }
+
+            @Override
+            public void publishActorTimers(String actorId) {
+                spots.publishReservedActorTimers(prepared, actorId);
+            }
+
+            @Override
+            public CompletionStage<Optional<byte[]>> replayActor(
+                    ZLinkActorRuntime.PreparedTransferredActor actor,
+                    ZLinkActorAcceptedJournal.Record record) {
+                if (runtime == null) {
+                    return CompletableFuture.failedFuture(
+                            new IllegalStateException(
+                                    "staged Actor replay runtime is unavailable"));
+                }
+                return runtime.replayPreparedActor(prepared, actor, record);
+            }
+        }
+
+        private final class PreparedInstanceSpot implements PreparedSpot {
+            private final ZLinkInstanceSpotActivation activation;
+
+            private PreparedInstanceSpot(ZLinkInstanceSpotActivation activation) {
+                this.activation = activation;
+            }
+
+            @Override
+            public ZLinkInstanceSpot surface() {
+                return activation.spot();
+            }
+
+            @Override
+            public CompletionStage<Void> completeRelocationReady() {
+                return activation.context.initializeRelocation(surface());
+            }
+
+            @Override
+            public CompletionStage<Supplier<CompletionStage<Void>>> beginIngressHold() {
+                var queue = activation.context.ownerQueue();
+                return queue.relocationPreparationSeal()
+                        .thenApply(
+                                seal -> {
+                                    var held = seal.orElseThrow();
+                                    return () ->
+                                            queue.abortRelocation(held)
+                                                    .thenAccept(
+                                                            resumed -> {
+                                                                if (!resumed) {
+                                                                    throw new IllegalStateException(
+                                                                            "Spot relocation staging seal was lost");
+                                                                }
+                                                            });
+                                });
+            }
+
+            @Override
+            public CompletionStage<Void> enqueue(
+                    Supplier<byte[]> record,
+                    long recordSizeHint,
+                    Supplier<CompletionStage<Void>> turn,
+                    CompletableFuture<Void> admission) {
+                return activation
+                        .context
+                        .ownerQueue()
+                        .enqueueRelocatableLazyRecord(
+                                record, recordSizeHint, turn, () -> {}, admission);
+            }
+
+            @Override
+            public void setCommittedAuthority(ZLinkAuthoritySnapshot snapshot) {
+                runtime.setRelocatedInstanceAuthority(activation, snapshot);
+            }
+
+            @Override
+            public InstanceRouteFence committedInstanceRoute() {
+                return activation.authorityRouteFence();
+            }
+
+            @Override
+            public CompletionStage<Void> publish() {
+                return runtime.publishRelocatedInstanceSpot(activation);
+            }
+
+            @Override
+            public void publishTimers() {
+                activation.context.timers.publishStagedRestore();
+            }
+
+            @Override
+            public CompletionStage<List<byte[]>> replay(ZLinkSpotAcceptedJournal.Record record) {
+                return activation.replayAccepted(
+                        record, received -> activation.replayMessage(received, null));
+            }
+
+            @Override
+            public CompletionStage<Void> discard() {
+                return activation
+                        .context
+                        .ownerQueue()
+                        .discardActivationPreparation()
+                        .thenCompose(ignored -> runtime.discardInstanceSpotActivation(activation));
+            }
         }
     }
 
     private record PendingIngress(
             String laneId,
-            byte[] record,
+            Function<PreparedSpot, Supplier<byte[]>> bindRecord,
+            long recordSizeHint,
             Consumer<List<Message>> reply,
-            Consumer<Throwable> failure) {
+            Consumer<Throwable> failure,
+            CompletableFuture<Boolean> confirmation) {
         private PendingIngress(
                 String objectId,
                 boolean actor,
                 byte[] record,
                 Consumer<List<Message>> reply,
-                Consumer<Throwable> failure) {
-            this(actor ? "actor:" + objectId : "spot", record, reply, failure);
+                Consumer<Throwable> failure,
+                CompletableFuture<Boolean> confirmation) {
+            this(
+                    actor ? "actor:" + objectId : SPOT_LANE,
+                    frozenRecord(record.clone()),
+                    record.length,
+                    reply,
+                    failure,
+                    confirmation);
         }
 
-        private PendingIngress {
-            Objects.requireNonNull(laneId, "laneId");
-            record = Objects.requireNonNull(record, "record").clone();
-        }
-
-        @Override
-        public byte[] record() {
-            return record.clone();
+        private static Function<PreparedSpot, Supplier<byte[]>> frozenRecord(byte[] record) {
+            return ignored -> () -> record;
         }
     }
 }

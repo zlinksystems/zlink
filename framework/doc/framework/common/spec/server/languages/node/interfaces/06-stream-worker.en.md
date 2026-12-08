@@ -65,6 +65,45 @@ export interface ZLinkStreamCompressionOptions {
 export interface ZLinkStreamError {
  readonly error: ZLinkStreamSessionError;
  readonly message?: string;
+ readonly disconnectReason?: ZLinkDisconnectReason;
+}
+
+export declare enum ZLinkDisconnectReason {
+ Unknown = 0,
+ HandshakeFailed = 3,
+ TransportError = 4,
+ ContextTerminated = 5
+}
+
+export interface ZLinkConnectTokenVerificationOptions {
+    readonly enabled?: boolean;
+    readonly key?: Uint8Array;
+    readonly previousKey?: Uint8Array;
+    readonly protocolId?: bigint;
+    readonly spotAddress?: string;
+}
+
+export interface ZLinkStreamNodeOptions {
+    readonly connectTokenVerification?: ZLinkConnectTokenVerificationOptions;
+    readonly authenticationPacketName?: string;
+    readonly maxConcurrentAuthentications?: number;
+    readonly authenticationRetryDelayMs?: number;
+    readonly admissionQueueEnabled?: boolean;
+    readonly admissionQueueKey?: string;
+    readonly admissionQueuePreviousKey?: string;
+    readonly admissionQueueMeshName?: string;
+    readonly admissionGlobalLimit?: number;
+    readonly heartbeatIntervalMs?: number;
+    readonly heartbeatTimeoutMs?: number;
+    readonly idleTimeoutMs?: number;
+    readonly bind?: string;
+    readonly bindHost?: string;
+    readonly advertiseHost?: string;
+    readonly port?: number;
+    readonly maxMessageSize?: number;
+    readonly actorDispatchEnabled?: boolean;
+    readonly tlsServer?: ZLinkStreamTlsServerOptions;
+    readonly session?: Type;
 }
 
 export interface ZLinkStreamNodeBuilder {
@@ -76,6 +115,13 @@ export interface ZLinkStreamNodeBuilder {
  enableActorDispatch(): this;
  setHeartbeat(intervalMs: number, timeoutMs: number): this;
  setIdleTimeout(timeoutMs: number): this;
+    setAuthenticationAdmission(packetName: string, maxConcurrentAuthentications?: number, authenticationRetryDelayMs?: number): this;
+    setAdmissionQueueEnabled(enabled: boolean): this;
+    setAdmissionQueueKey(key: string): this;
+    setAdmissionQueuePreviousKey(key: string): this;
+    setAdmissionQueueMeshName(meshName: string): this;
+    setAdmissionGlobalLimit(limit: number): this;
+    setConnectTokenVerification(options: ZLinkConnectTokenVerificationOptions): this;
  setTlsServer(certificatePath: string, keyPath: string, requireClientCertificate?: boolean): this;
  registerSession<TSession extends ZLinkSession>(sessionType: Type<TSession> | Type<ZLinkSessionFactory<TSession>>): this;
 }
@@ -182,3 +228,5 @@ the worker result comes out. `yield()` only returns the turn on a
 `SpotWide` User Spot or Instance Spot's shared turn. In a different
 execution context, it completes with `invalidConfiguration` without
 submitting the worker or returning the turn.
+
+Defaults and validation for authentication admission are defined by [authentication admission](../../../04-session/03-authentication-admission.en.md).

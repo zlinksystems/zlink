@@ -43,8 +43,20 @@ public interface IZLinkSessionContext
  IZLinkSessionClient Client { get; }
  IZLinkSessionActors Actors { get; }
  IZLinkSessionHandlerRegistry Handlers { get; }
+ IZLinkConnectTokens ConnectTokens { get; }
  ValueTask CloseAsync();
 }
+
+public interface IZLinkConnectTokens
+{
+ bool TryVerify(ReadOnlySpan<byte> token, ulong clientId, out ZLinkConnectTokenClaims claims);
+}
+
+public readonly record struct ZLinkConnectTokenClaims(
+ ulong ClientId,
+ string SpotAddress,
+ DateTimeOffset IssuedAt,
+ ReadOnlyMemory<byte> ApplicationData);
 
 public interface IZLinkSessionHandlerRegistry
 {
@@ -113,9 +125,18 @@ public enum ZLinkStreamSessionError
  HandshakeFailed = 2
 }
 
+public enum ZLinkDisconnectReason
+{
+ Unknown = 0,
+ HandshakeFailed = 3,
+ TransportError = 4,
+ ContextTerminated = 5
+}
+
 public readonly record struct ZLinkStreamError(
  ZLinkStreamSessionError Error,
- string? Message);
+ string? Message,
+ ZLinkDisconnectReason? DisconnectReason = null);
 
 public sealed class ZLinkSessionDispatchContext
 {
@@ -130,6 +151,13 @@ public sealed class ZLinkSessionDispatchContext
  public IZLinkSessionActor? Actor { get; } // the current binding the packet's Actor slot points at; null when there is none
 }
 ```
+
+`TryVerify` verifies the token in the authentication dispatch and returns the claims on success. It always returns `false`
+when the registration did not enable verification, when it is called outside the authentication dispatch, or when the
+connection is already closed. `ConnectTokens` returns a disabled verifier through the default interface implementation, so an existing
+implementation that does not configure verification keeps compiling and `TryVerify` always returns `false`. The five verification
+results do not appear in any response and are recorded only in logs and metrics. The Framework commits or releases the reservation.
+The replay (spent) key of a connect token is derived only from the AEAD-authenticated bytes (the nonce and the sealed private block). A change to unauthenticated public bytes such as create_timestamp or timeout does not make it a different token. Every language Framework follows the same rule.
 
 `IZLinkSessionReplyCall` validates the current request sequence and
 one-shot reply token before sending. A valid first terminator atomically

@@ -2,7 +2,6 @@
 package systems.zlink.bench.withgrpc.client;
 
 import java.io.IOException;
-import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -18,14 +17,11 @@ import systems.zlink.bench.withgrpc.shared.BenchHttpApplication;
 public final class WarmupResultIsolationTest {
     public static void main(String[] args) throws Exception {
         Path output = Files.createTempDirectory("bench-warmup-result-isolation-");
-        int triggerPort = freePort();
-        int statsPort = freePort();
-        String triggerUrl = "http://127.0.0.1:" + triggerPort;
-        String statsUrl = "http://127.0.0.1:" + statsPort;
+        String bindUrl = "http://127.0.0.1:0";
         BenchOptions options = new BenchOptions(new String[] {
             "--scenario", "request-serial", "--implementation", "grpc-java",
-            "--run-id", "warmup-result-isolation", "--trigger-url", triggerUrl,
-            "--stats-url", statsUrl, "--target-stats-url", "http://127.0.0.1:1",
+            "--run-id", "warmup-result-isolation", "--trigger-url", bindUrl,
+            "--stats-url", bindUrl, "--target-stats-url", "http://127.0.0.1:1",
             "--target-endpoint", "127.0.0.1:2", "--output", output.toString()
         });
         BenchHttpApplication.Controller[] holder = new BenchHttpApplication.Controller[1];
@@ -41,7 +37,8 @@ public final class WarmupResultIsolationTest {
                 return 1L;
             });
 
-        try (BenchHttpApplication http = BenchHttpApplication.start(triggerUrl, statsUrl, holder[0])) {
+        try (BenchHttpApplication http = BenchHttpApplication.start(bindUrl, bindUrl, holder[0])) {
+            String triggerUrl = http.url(false);
             HttpClient client = HttpClient.newHttpClient();
             HttpResponse<String> warmup = trigger(client, triggerUrl, "warmup");
             check(warmup.statusCode() == 200, "warmup phase failed: " + warmup.body());
@@ -87,12 +84,6 @@ public final class WarmupResultIsolationTest {
         values.put("server_cpu_percent", 1.0);
         values.put("server_memory_mb", 1.0);
         return values;
-    }
-
-    private static int freePort() throws IOException {
-        try (ServerSocket socket = new ServerSocket(0)) {
-            return socket.getLocalPort();
-        }
     }
 
     private static void deleteTree(Path root) throws IOException {

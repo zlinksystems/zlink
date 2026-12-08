@@ -14,11 +14,47 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     ZLinkDrainAdmissionGate drainAdmission,
     ZLinkSpotRetireTargetRuntime? targetRuntime = null,
     ZLinkStandaloneActorRelocationRuntime? standaloneActorRuntime = null,
-    Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask>? awaitTargetReady = null
+    Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask>? awaitTargetReady = null,
+    Func<bool>? targetOwnerAdmissionOpen = null,
+    Func<RoutingId, ulong, ServiceWireCodec.ActorLeft29, Task>? submitSourceMembershipLeave = null,
+    Action<RoutingId, ulong>? retireSourceMembershipNotices = null
 ) : ICanonicalRelocationTarget
 {
     private readonly Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask> _awaitTargetReady =
         awaitTargetReady ?? (static (_, _) => ValueTask.CompletedTask);
+
+    public void RetireSourceMembershipNotices(RoutingId sender, ulong senderGeneration) =>
+        retireSourceMembershipNotices?.Invoke(sender, senderGeneration);
+
+    public bool TrySubmitSourceMembershipLeave(
+        RoutingId sender,
+        ulong senderGeneration,
+        ServiceWireCodec.ActorLeft29 command
+    )
+    {
+        if (submitSourceMembershipLeave is null)
+            return false;
+
+        _ = submitSourceMembershipLeave(sender, senderGeneration, command);
+        return true;
+    }
+
+    public Func<Task<bool>>? ConfirmSpotIngress(
+        SpotRelocationIngress request,
+        CancellationToken cancellationToken
+    ) => targetRuntime?.ConfirmSpotIngress(localNodeRid, request, cancellationToken);
+
+    public ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        RoutingId authenticatedSourceNodeRid,
+        Func<TimeProvider, TimeSpan> captureArrival
+    )
+    {
+        ValidateAttempt(prepare, authenticatedSourceNodeRid);
+        return prepare.Object.Kind == 1 && standaloneActorRuntime is not null
+            ? standaloneActorRuntime.ClaimJoinPreparationAsync(prepare, captureArrival)
+            : ValueTask.FromResult<Func<ValueTask>?>(null);
+    }
 
     public async ValueTask<ZLinkServiceWireCodec.RelocationReadyRecord> PrepareAsync(
         ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
@@ -37,6 +73,8 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
                 "Relocation target admission is sealed for drain."
             );
         using var ownerAdmissionLease = ownerAdmission;
+        if (targetOwnerAdmissionOpen?.Invoke() == false)
+            throw Unavailable("Relocation target owner admission is closed.");
         await WaitForTargetReadinessAsync(prepare, envelope, cancellationToken)
             .ConfigureAwait(false);
 

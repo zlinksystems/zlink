@@ -6,7 +6,7 @@ title: "Service wire schema dialect"
 
 [Channel·Transport 주제 목차](README.ko.md) · [스펙 목차](../README.ko.md) · [이전: 06. Service wire protocol](06-wire-protocol.ko.md)
 
-> **이 장이 답하는 것** — `framework/runtime/protocol/service-wire-v1.schema.json`을 어떻게 읽는가.
+> **이 장이 답하는 것** — `framework/runtime/wire/schema/service-wire-v1.schema.json`을 어떻게 읽는가.
 > 최상위 키 하나하나가 무엇을 선언하고, `types[].kind` 열 가지가 byte를 어떻게 배치하며,
 > `$ref`·`$bound`·`when`·`constraints` 같은 keyword를 encoder와 decoder가 어느 시점에 어떻게
 > 평가하는가.

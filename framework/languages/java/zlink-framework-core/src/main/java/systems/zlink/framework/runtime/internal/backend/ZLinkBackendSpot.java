@@ -5,9 +5,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
-import java.time.Duration;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -76,16 +74,21 @@ public interface ZLinkBackendSpot extends ZLinkBackendObject {
     }
 
     CompletionStage<Void> sendToSpot(
-            RoutingId targetNodeRid, String spotId, long spotGeneration, List<Message> parts);
+            RoutingId targetNodeRid,
+            String spotId,
+            long spotGeneration,
+            long targetNodeGeneration,
+            List<Message> parts);
 
     default CompletionStage<Void> sendToSpot(
             RoutingId targetNodeRid,
             String spotId,
             long spotGeneration,
+            long targetNodeGeneration,
             byte[] metadata,
             List<Message> parts) {
         if (metadata == null || metadata.length == 0) {
-            return sendToSpot(targetNodeRid, spotId, spotGeneration, parts);
+            return sendToSpot(targetNodeRid, spotId, spotGeneration, targetNodeGeneration, parts);
         }
         throw new UnsupportedOperationException("Spot send metadata is unavailable");
     }
@@ -104,18 +107,7 @@ public interface ZLinkBackendSpot extends ZLinkBackendObject {
             long targetNodeGeneration,
             byte[] metadata,
             List<Message> parts,
-            Duration timeout,
             ZLinkServiceOperationRegistry operations,
-            UUID operationId,
-            CompletableFuture<Void> requestAdmission);
-
-    CompletionStage<ZLinkBackendReceived> requestToSpot(
-            RoutingId targetNodeRid,
-            String spotId,
-            long spotGeneration,
-            long targetNodeGeneration,
-            byte[] metadata,
-            List<Message> parts,
-            Duration timeout,
+            ZLinkServiceOperationRegistry.Operation<?> operation,
             CompletableFuture<Void> requestAdmission);
 }

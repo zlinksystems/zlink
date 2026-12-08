@@ -292,6 +292,10 @@ Status는 runtime instance 안에서 단조 증가하는 `Sequence`와 관찰 �
 status를 사용하므로 관찰자 유무에 따라 `Sequence`가 달라지지 않는다. 서로 다른 source의 값은
 비교하지 않는다. Process가 다시 시작되면 `Sequence`는 1부터 다시 시작할 수 있다.
 
+현재 status 조회는 하나의 완전한 게시 status를 읽기 전용으로 제공한다. 반환된 status의 field
+값은 이후 게시와 runtime 종료 뒤에도 바뀌지 않는다. 값, 참조, 공유 소유 중 어떤 형태로
+반환하는지는 언어별 interface가 정한다.
+
 **변화 stream의 각 항목은 일부 field만 담은 event가 아니라 완전한 status다.** Nullable
 field를 조합하는 범용 event DTO는 제공하지 않는다. 관찰자가 `Sequence` gap을
 발견하면 현재 status를 다시 조회하여 모든 field를 복원한다.
@@ -414,6 +418,16 @@ version을 정하는 caller intent인
 Log는 timestamp, source 종류와 등록 이름을 기록한다. 필요한 변화에는 Node RID,
 weight, reason과 state를 추가한다. Payload, metadata, Actor ID, Spot ID, owner token,
 generation, raw frame와 native handle은 기록하지 않는다.
+
+Framework가 직접 기록하는 log(위 identifier와 Framework 내부 경고·오류)는 처리 경로에서
+logger provider를 호출하지 않는다. I/O, lane, application worker, completion 처리와
+deadline scheduler에서 나온 log는 기록 한 건의 불변 snapshot을 telemetry 전달 경계에
+넘기는 데서 끝나고, 그 경계의 실행 자원만 logger를 호출한다.
+([Message flow tracing 「5. 실행 중 기록 수준 변경과 비용 규칙」](03-message-flow-tracing.ko.md#5-실행-중-기록-수준-변경과-비용-규칙)의
+telemetry 전달 경계와 같은 경계다.) Logger provider가 동기로 출력하거나 막혀도 이
+경로의 처리는 늦어지지 않는다. 용량·포화·provider failure·host 종료 규칙은 그
+경계의 규칙을 따르고, 이 log를 위한 별도 한도나 설정은 두지 않는다. Host 종료 처리 중
+호출하는 log도 같은 경계를 쓴다.
 
 Mailbox에 work가 들어오거나 빠질 때 structured log나 전용 metric을 기록하지 않는다.
 Framework는 mailbox의 개별 enqueue·dequeue와 turn을 운영 event로 만들지 않는다.

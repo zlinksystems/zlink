@@ -59,22 +59,15 @@ send_submission_t submit_send_awaitable (
     void *const submit_context = state_.get ();
     zlink_completion_id_t wait_token = 0;
     bool admitted = false;
-    int submit_errno = 0;
     try {
         admitted = detail::submit_raw_send_state (*state_, submit_context,
                                                   &wait_token, false);
-        submit_errno = zlink_errno ();
     }
     catch (...) {
+        runtime->completion->unregister_entry (submit_context);
         detail::restore_async_send_sources (*state_);
         detail::release_state (std::move (state_));
         throw;
-    }
-
-    if (admitted != (wait_token == 0) || (!admitted && submit_errno != EAGAIN)) {
-        detail::restore_async_send_sources (*state_);
-        detail::release_state (std::move (state_));
-        throw submit_error_t (submit_result_t::internal_error, EPROTO);
     }
 
     if (admitted) {
@@ -99,23 +92,15 @@ send_submission_t submit_send_awaitable (
         });
         entry = std::shared_ptr<detail::completion_entry_t> (
           bundle, &bundle->entry);
-    }
-    catch (...) {
-        // The wait token is live but no entry will ever claim it. Release a
-        // drain already parked on this context before handing ownership back.
-        runtime->completion->unregister_entry (submit_context);
-        if (state_) {
-            detail::restore_async_send_sources (*state_);
-            detail::release_state (std::move (state_));
-        }
-        throw;
-    }
-
-    try {
         runtime->completion->register_send_entry (entry);
     }
     catch (...) {
-        runtime->completion->unregister_entry (submit_context);
+        if (state_)
+            detail::restore_async_send_sources (*state_);
+        // Core can deliver this token even though no entry was published.
+        // Reject it before the operation context can be reused.
+        runtime->completion->reject_wait_token (submit_context, wait_token);
+        detail::release_state (std::move (state_));
         throw;
     }
     detail::async_result_state_t<void> *const result = &bundle->result;
@@ -167,8 +152,7 @@ void send_submit_operation_t::submit () &&
     if (!detail::has_send_parts (operation))
         throw submit_error_t (submit_result_t::invalid_argument, EINVAL);
     operation.flags = send_flags_t::none;
-    if (!detail::submit_raw_send_state (operation))
-        throw submit_error_t (submit_result_t::backpressured, EAGAIN);
+    (void) detail::submit_raw_send_state (operation);
 }
 
 send_submission_t send_submit_operation_t::async () &&

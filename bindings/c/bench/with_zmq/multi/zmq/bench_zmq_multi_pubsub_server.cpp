@@ -1,3 +1,4 @@
+#include "bench_zlink_multi.hpp"
 #include "perf_common.hpp"
 #include "perf_common_multi.hpp"
 #include "perf_multi_metric_header.hpp"
@@ -202,7 +203,7 @@ inline std::vector<one_way_phase_t> build_one_way_phases (const multi_bench_sett
     if (msg_sizes.empty ())
         return phases;
 
-    const double warmup_s = static_cast<double> (std::max (0, settings.warmup_seconds));
+    const double warmup_s = static_cast<double> (resolve_comparison_warmup_seconds ());
     const double active_s = static_cast<double> (std::max (1, settings.duration_seconds));
 
     for (size_t i = 0; i < msg_sizes.size (); ++i) {

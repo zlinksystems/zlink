@@ -1,14 +1,19 @@
+const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const {
+  ZLinkFormalRemoteActorAdmissionRegistry
+} = require('../../packages/framework/dist/runtime/spots/formal-remote-actor-admission-registry');
+const {
+  decodeAuthorityKey
+} = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 
 const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
 const {
   ZLinkActorTransferRuntime
 } = require('../../packages/framework/dist/runtime/host/actor-transfer-runtime');
-const {
-  ZLinkHostServiceRelocationRuntime
-} = require('../../packages/framework/dist/internal');
+const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
 const {
   ZLinkSpotSerialTurnExecutor
 } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
@@ -252,6 +257,7 @@ test('Spot relocation seals every member Session before the Spot capture stops d
     }
   };
   const stopped = new Error('test stops after the seal');
+  const admissions = new ZLinkFormalRemoteActorAdmissionRegistry();
   const runtime = new ZLinkHostServiceRelocationRuntime({
     registration: {
       spotNodes: new Map([
@@ -264,8 +270,10 @@ test('Spot relocation seals every member Session before the Spot capture stops d
         ]
       ])
     },
-    locationStore: () => ({
-      readAuthority: async () => ({
+    locationStore: relocationAuthorityStore(async (key) => {
+      const { objectKind } = decodeAuthorityKey(key);
+      const isActor = objectKind === 'actor';
+      return {
         kind: 'snapshot',
         storeVersion: { value: 'v1' },
         payload: Buffer.alloc(0),
@@ -273,11 +281,25 @@ test('Spot relocation seals every member Session before the Spot capture stops d
         authorityOwnerGeneration: 11n,
         ownerId: 'owner',
         ownerLeaseGeneration: 13n,
-        allocation: { state: 'active', objectKind: 'user_spot', stableType: 'Spot' },
+        allocation: {
+          state: 'active',
+          objectKind,
+          stableType: isActor ? 'Actor' : 'Spot',
+          descriptor: { meshName: 'mesh', rid: rid('source') },
+          descriptorLifecycleGeneration: 2n,
+          capacity: isActor
+            ? { actors: 1, spots: 0 }
+            : {
+                actors: 0,
+                spots: 1,
+                spotType: { objectKind: 'user_spot', stableType: 'Spot', count: 1 }
+              }
+        },
         storeNow: new Date()
-      })
+      };
     }),
     spotManager: () => ({
+      formalRemoteActorAdmissions: admissions,
       pendingSpotCloseDecision: () => undefined,
       isSpotClosing: () => false
     }),
@@ -325,7 +347,7 @@ test('Spot relocation seals every member Session before the Spot capture stops d
         activation,
         'user_spot',
         states,
-        { rid: 'target' },
+        { rid: 'target', applicationVersion: 1n },
         undefined,
         undefined
       ),

@@ -57,7 +57,7 @@ NORMALIZE_TIMESTAMPS_SH="${ROOT_DIR}/core/tools/normalize_build_timestamps.sh"
 PERF_COMPARISON_SCRIPT="${SCRIPT_DIR}/run_comparison.py"
 PATTERNS="DEALER_DEALER,DEALER_ROUTER_SENDSEND,ROUTER_ROUTER_SENDSEND,DEALER_ROUTER_REQREP,ROUTER_ROUTER_REQREP,PUBSUB,STREAM"
 TRANSPORTS="${PERF_TRANSPORTS:-tcp,tls,ws,wss}"
-DEFAULT_MULTI_MSG_SIZES="64,256,1024,4096,65536,131072"
+DEFAULT_MULTI_MSG_SIZES="64,256,1024,4096,16384,65536"
 MSG_SIZES="${PERF_MSG_SIZES:-${DEFAULT_MULTI_MSG_SIZES}}"
 PART_COUNT="${PERF_PART_COUNT:-2}"
 IFS=',' read -r -a PATTERN_LIST <<< "${PATTERNS}"
@@ -572,7 +572,7 @@ Default PATTERN is:
   DEALER_DEALER,DEALER_ROUTER_SENDSEND,ROUTER_ROUTER_SENDSEND,DEALER_ROUTER_REQREP,ROUTER_ROUTER_REQREP,PUBSUB,STREAM
 This script invokes the shared comparison runner directly.
 By default, multi-bench measures saturated throughput for 5s, drains, then
-measures latency at 80% of the sender rate after 0.5s settling, for another 5s.
+measures latency at 80% of the saturated receive throughput after 0.5s settling, for another 5s.
 By default, multi-bench uses transports: tcp,tls,ws,wss (can be overridden with --transports).
 Policy contract:
   - benchmark binaries execute one pattern/transport/size/run case only
@@ -599,7 +599,7 @@ Options:
   --client-io-threads N  Set PERF_MULTI_CLIENT_IO_THREADS
                          (default: non-stream=4, stream=4).
   --msg-sizes LIST       Comma-separated message sizes
-                         (default: 64,256,1024,4096,65536,131072).
+                         (default: 64,256,1024,4096,16384,65536).
                          STREAM uses 64,256,1024,65536 by default;
                          override it with PERF_MULTI_STREAM_MSG_SIZES.
   --part-count N         Application frame count per measured message (1 or 2; default: 2).
@@ -977,7 +977,6 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       COMMON_IO_THREADS="${2}"
-      SCRIPT_ARGS+=( "$1" "$2" )
       shift 2
       ;;
     --server-io-threads)
@@ -1330,6 +1329,9 @@ if [[ -n "${STREAM_MSG_SIZES}" ]]; then
 fi
 if [[ -n "${PUBSUB_XPUB_NODROP}" ]]; then
   RUN_ENV+=(PERF_MULTI_PUBSUB_XPUB_NODROP="${PUBSUB_XPUB_NODROP}")
+fi
+if [[ -n "${COMMON_IO_THREADS}" ]]; then
+  RUN_ENV+=(PERF_IO_THREADS="${COMMON_IO_THREADS}")
 fi
 if [[ -n "${SERVER_IO_THREADS}" ]]; then
   RUN_ENV+=(PERF_MULTI_SERVER_IO_THREADS="${SERVER_IO_THREADS}")

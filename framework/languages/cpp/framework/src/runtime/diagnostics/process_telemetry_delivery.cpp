@@ -23,7 +23,21 @@ bool process_telemetry_has_provider (const dispatch_options_t &options,
 
 namespace
 {
-std::atomic<std::uint64_t> dropped_count{0};
+enum class overflow_source_t
+{
+    message_flow,
+    diagnostic
+};
+constexpr std::array overflow_sources{"message_flow", "diagnostic"};
+std::array<std::atomic<std::uint64_t>, overflow_sources.size ()> dropped_counts{};
+
+struct queued_log_t
+{
+    std::shared_ptr<logging_configuration_t> configuration;
+    log_record_t record;
+};
+
+using queued_telemetry_t = std::variant<telemetry_record_t, queued_log_t>;
 enum class provider_role_t
 {
     logger,
@@ -141,8 +155,8 @@ void log_flow (const telemetry_record_t &record)
         }
         // Emit structured fields only through an explicitly configured
         // framework logger; observer-only and no-sink paths stay silent.
-        diagnostic_event_sink_t::log_if_configured (
-          record.logger, log_level_t::info, "message flow", std::move (fields), logger_failure);
+        diagnostic_event_sink_t::write_event_log (*record.logger, log_level_t::info, "message flow",
+                                                  std::move (fields), logger_failure);
     }
 }
 void log_error (const telemetry_record_t &record)
@@ -213,8 +227,8 @@ void log_error (const telemetry_record_t &record)
         if (event.error_message) {
             add (dispatch_event_field::error_message, *event.error_message);
         }
-        diagnostic_event_sink_t::log_if_configured (
-          record.logger, dispatch_error_reporter_t::default_log_level (event), "dispatch error",
+        diagnostic_event_sink_t::write_event_log (
+          *record.logger, dispatch_error_reporter_t::default_log_level (event), "dispatch error",
           std::move (fields), logger_failure);
     }
 }
@@ -251,28 +265,30 @@ class process_telemetry_delivery_t
 
     void retire (std::uint64_t registration) noexcept
     {
-        std::list<telemetry_record_t> retired;
-        {
-            std::lock_guard lock (_mutex);
-            _registrations.erase (registration);
-            for (auto at = _pending.begin (); at != _pending.end ();) {
-                auto current = at++;
-                if (current->registration == registration)
-                    retired.splice (retired.end (), _pending, current);
-            }
-        }
-        // Provider closures may run application destructors; release outside the lock.
+        std::lock_guard lock (_mutex);
+        // Closing the lease ends admission. The worker owns everything it has accepted.
+        _registrations.erase (registration);
     }
 
-    void submit (telemetry_record_t record) noexcept
+    bool registered (std::uint64_t registration) noexcept
     {
-        std::list<telemetry_record_t> unscheduled;
+        std::lock_guard lock (_mutex);
+        return _registrations.contains (registration);
+    }
+
+    void submit (queued_telemetry_t record, std::uint64_t registration) noexcept
+    {
+        std::list<queued_telemetry_t> unscheduled;
         try {
             std::lock_guard lock (_mutex);
-            if (!_registrations.contains (record.registration))
+            if (!_registrations.contains (registration))
                 return;
             if (_pending.size () == pending_capacity) {
-                dropped_count.fetch_add (1, std::memory_order_relaxed);
+                const auto source = std::holds_alternative<queued_log_t> (record)
+                                      ? overflow_source_t::diagnostic
+                                      : overflow_source_t::message_flow;
+                dropped_counts[static_cast<std::size_t> (source)].fetch_add (
+                  1, std::memory_order_relaxed);
                 return;
             }
             _pending.push_back (std::move (record));
@@ -322,26 +338,63 @@ class process_telemetry_delivery_t
         }
         if (!instrument)
             return;
-        const auto total = dropped_count.load (std::memory_order_relaxed);
-        const auto delta = total - _exported_overflow;
-        if (delta == 0)
-            return;
-        _exported_overflow = total;
+        for (std::size_t source = 0; source < overflow_sources.size (); ++source) {
+            const auto total = dropped_counts[source].load (std::memory_order_relaxed);
+            const auto delta = total - _exported_overflow[source];
+            if (delta == 0)
+                continue;
+            _exported_overflow[source] = total;
+            try {
+                if (!instrument->counter)
+                    instrument->counter = instrument->meter->CreateDoubleCounter (
+                      "zlink.observability.events.overflow", "", "{event}");
+                instrument->counter->Add (static_cast<double> (delta),
+                                          {{"source", overflow_sources[source]}});
+            }
+            catch (...) {
+                failure (provider_role_t::trace);
+            }
+        }
+    }
+
+    void deliver (const queued_log_t &log) noexcept
+    {
         try {
-            if (!instrument->counter)
-                instrument->counter = instrument->meter->CreateDoubleCounter (
-                  "zlink.observability.events.overflow", "", "{event}");
-            instrument->counter->Add (static_cast<double> (delta), {{"source", "message_flow"}});
+            diagnostic_event_sink_t::write_log_record (*log.configuration, log.record,
+                                                       logger_failure);
         }
         catch (...) {
-            failure (provider_role_t::trace);
+            failure (provider_role_t::logger);
+        }
+    }
+
+    void deliver (const telemetry_record_t &record) noexcept
+    {
+        if (record.logger) {
+            try {
+                if (std::holds_alternative<message_flow_event_t> (record.event))
+                    log_flow (record);
+                else
+                    log_error (record);
+            }
+            catch (...) {
+                failure (provider_role_t::logger);
+            }
+        }
+        if (record.observer) {
+            try {
+                std::visit ([&] (const auto &event) { record.observer (&event); }, record.event);
+            }
+            catch (...) {
+                failure (provider_role_t::trace);
+            }
         }
     }
 
     void drain () noexcept
     {
         for (;;) {
-            std::list<telemetry_record_t> current;
+            std::list<queued_telemetry_t> current;
             {
                 std::lock_guard lock (_mutex);
                 if (_pending.empty ())
@@ -350,31 +403,10 @@ class process_telemetry_delivery_t
                     current.splice (current.end (), _pending, _pending.begin ());
             }
             if (current.empty ()) {
-                // Retirement can remove every waiting record before the worker takes one.
                 flush_overflow ();
                 return;
             }
-            const auto &record = current.front ();
-            if (record.logger) {
-                try {
-                    if (std::holds_alternative<message_flow_event_t> (record.event))
-                        log_flow (record);
-                    else
-                        log_error (record);
-                }
-                catch (...) {
-                    failure (provider_role_t::logger);
-                }
-            }
-            if (record.observer) {
-                try {
-                    std::visit ([&] (const auto &event) { record.observer (&event); },
-                                record.event);
-                }
-                catch (...) {
-                    failure (provider_role_t::trace);
-                }
-            }
+            std::visit ([this] (const auto &record) { deliver (record); }, current.front ());
             flush_overflow ();
         }
     }
@@ -384,10 +416,10 @@ class process_telemetry_delivery_t
     std::mutex _mutex;
     std::unordered_set<std::uint64_t> _registrations;
     std::uint64_t _next_registration = 0;
-    std::list<telemetry_record_t> _pending;
+    std::list<queued_telemetry_t> _pending;
     bool _scheduled = false;
     std::shared_ptr<overflow_instrument_t> _overflow;
-    std::uint64_t _exported_overflow = 0;
+    std::array<std::uint64_t, overflow_sources.size ()> _exported_overflow{};
     std::array<bool, static_cast<std::size_t> (provider_role_t::count)> _failed{};
     // The process-lifetime owner keeps executor state alive until process exit.
     runtime::offload_executor_t _executor{1, "zlink-telemetry"};
@@ -424,9 +456,19 @@ void retire_process_telemetry (std::uint64_t registration) noexcept
 {
     delivery ().retire (registration);
 }
-void submit_process_telemetry (telemetry_record_t record) noexcept
+void submit_process_telemetry (std::uint64_t registration, telemetry_record_t record) noexcept
 {
-    delivery ().submit (std::move (record));
+    delivery ().submit (std::move (record), registration);
+}
+bool process_telemetry_registered_for_tests (std::uint64_t registration) noexcept
+{
+    return delivery ().registered (registration);
+}
+void submit_process_telemetry_log (const std::shared_ptr<logging_configuration_t> &configuration,
+                                   std::uint64_t registration,
+                                   log_record_t record)
+{
+    delivery ().submit (queued_log_t{configuration, std::move (record)}, registration);
 }
 std::atomic<std::uint64_t> &telemetry_traced_count () noexcept
 {
@@ -445,6 +487,7 @@ std::atomic<std::uint64_t> &telemetry_failure_count () noexcept
 }
 std::uint64_t telemetry_dropped () noexcept
 {
-    return dropped_count.load (std::memory_order_relaxed);
+    return dropped_counts[static_cast<std::size_t> (overflow_source_t::message_flow)].load (
+      std::memory_order_relaxed);
 }
 } // namespace zlink::framework::detail

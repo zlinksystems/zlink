@@ -41,7 +41,6 @@ const copyOfBuffer = Message.from(rawBuffer);
 | `tryCopyTo(destination)` | destination이 너무 작아도 예외 없이 `boolean`을 반환하는 bounds-check 버전 |
 | `getString(encoding = 'utf8')` / `toString()` | payload를 텍스트로 디코딩; `toString()`은 `getString()`과 동등 |
 | `refCount()` | native reference count, 진단 전용 |
-| `getProperty(name)` | `string \| null` 반환 — **native message metadata는 예약돼 있지만 아직 채워지지 않는다**, 그래서 오늘 시점엔 항상 `null`을 반환한다 |
 | `close()` | message를 해제 |
 
 **Completion result.** 모든 member는 동기다. freeze된(factory로 생성된)
@@ -51,9 +50,7 @@ storage를 해제하고 instance를 빈 상태로 리셋한다.
 **선택 기준.** caller가 raw 소유권을 유지할 필요가 없는 데이터로 outbound
 payload를 만들 땐 `Message.allocate(size)`나 복사하는
 `Message.from(...)`를 사용한다. destination 크기가 충분한지 미리 알 수 없을
-땐 `copyTo`보다 `tryCopyTo`를 사용한다. `getProperty(...)`는 현재 동작하지
-않는 것으로 취급한다 — 예약된 표면이지 실제로 동작하는 metadata 조회가
-아니다.
+땐 `copyTo`보다 `tryCopyTo`를 사용한다.
 
 ---
 

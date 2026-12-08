@@ -176,20 +176,51 @@ internal readonly struct ZLinkDispatchFlowScope(
             dispatchErrors,
             ZLinkDispatchErrorReason.PayloadDecodeFailed,
             action,
-            reportedException ?? exception
+            exception is System.Text.Json.JsonException ? exception : reportedException ?? exception
         );
+    }
+
+    public Action CreateHandlerStartTrace(ZLinkDispatchErrorReporter dispatchErrors)
+    {
+        var scope = this;
+        return () => scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Dispatched);
+    }
+
+    public async ValueTask RunOneWayHandlerAsync<TState, TResult>(
+        ZLinkDispatchErrorReporter dispatchErrors,
+        TState state,
+        Func<TState, ValueTask<TResult>> invoke
+    )
+    {
+        try
+        {
+            await invoke(state).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            HandlerException(dispatchErrors, ZLinkDispatchErrorAction.Drop, ex);
+        }
     }
 
     public void HandlerException(
         ZLinkDispatchErrorReporter dispatchErrors,
         ZLinkDispatchErrorAction action,
         Exception exception
+    ) => Report(dispatchErrors, ZLinkDispatchErrorReason.HandlerException, action, exception);
+
+    public void DispatchFailure(
+        ZLinkDispatchErrorReporter dispatchErrors,
+        ZLinkDispatchErrorAction action,
+        Exception exception
     )
     {
-        if (!dispatchErrors.Enabled)
-            return;
-
-        Report(dispatchErrors, ZLinkDispatchErrorReporter.ReasonFrom(exception), action, exception);
+        if (dispatchErrors.Enabled)
+            Report(
+                dispatchErrors,
+                ZLinkDispatchErrorReporter.ReasonFrom(exception),
+                action,
+                exception
+            );
     }
 
     public void ReplyPathMissing(ZLinkDispatchErrorReporter dispatchErrors, Exception exception)

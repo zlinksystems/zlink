@@ -6,14 +6,16 @@
   "run": {
     "commands": {
       "sh": [
+        "./run-server.sh",
         "./run-e2e.sh --build-only",
         "./run-e2e.sh",
         "./run-e2e.sh --scenario party,reconnect,update"
       ],
       "powershell": [
-        "pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly",
-        "pwsh -NoProfile -File ./run-e2e.ps1",
-        "pwsh -NoProfile -File ./run-e2e.ps1 -Scenario party,reconnect,update"
+        ".\\run-server.cmd",
+        ".\\run-e2e.cmd -BuildOnly",
+        ".\\run-e2e.cmd",
+        ".\\run-e2e.cmd -Scenario party,reconnect,update"
       ]
     },
     "scenarios": [
@@ -32,25 +34,25 @@
     {
       "id": "session",
       "role": "session",
-      "title": "session",
+      "title": "Session node",
       "config": "server/config/session.json"
     },
     {
       "id": "lobby",
       "role": "lobby",
-      "title": "Lobby",
+      "title": "Play node (party lobby)",
       "config": "server/config/lobby.json"
     },
     {
       "id": "instanceA",
       "role": "instance",
-      "title": "instanceA",
+      "title": "Play node A (dungeon)",
       "config": "server/config/instanceA.json"
     },
     {
       "id": "instanceB",
       "role": "instance",
-      "title": "instanceB",
+      "title": "Play node B (dungeon)",
       "config": "server/config/instanceB.json"
     },
     {

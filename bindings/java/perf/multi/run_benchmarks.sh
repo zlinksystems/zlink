@@ -65,10 +65,11 @@ if [[ -n "${PERF_TRANSPORTS:-}" ]]; then
 else
   TRANSPORTS="tcp,tls,ws,wss"
 fi
-MSG_SIZES="${PERF_MSG_SIZES:-${SIZES:-64,256,1024,4096,65536,131072}}"
+MSG_SIZES="${PERF_MSG_SIZES:-${SIZES:-64,256,1024,4096,16384,65536}}"
 CLIENTS="${PERF_MULTI_CLIENTS:-${PERF_CLIENTS:-${CCU:-100}}}"
 RUNS=1
 DURATION="${PERF_MULTI_DURATION_SECONDS:-${PERF_DURATION_SECONDS:-${DUR:-5}}}"
+unset LATENCY_DURATION
 PART_COUNT="${PERF_PART_COUNT:-2}"
 RESULTS_TAG="${PERF_RESULTS_TAG:-}"
 BUILD_DIR=""
@@ -95,7 +96,13 @@ RUN_COOLDOWN_MS="${PERF_MULTI_RUN_COOLDOWN_MS:-${PERF_RUN_COOLDOWN_MS:-3000}}"
 SERVER_READY_TIMEOUT_MS="${PERF_MULTI_SERVER_READY_TIMEOUT_MS:-${PERF_SERVER_READY_TIMEOUT_MS:-10000}}"
 SERVER_SHUTDOWN_TIMEOUT_MS="${PERF_MULTI_SERVER_SHUTDOWN_TIMEOUT_MS:-${PERF_SERVER_SHUTDOWN_TIMEOUT_MS:-5000}}"
 SERVER_BIND_PORT="${PERF_MULTI_SERVER_BIND_PORT:-${PERF_SERVER_BIND_PORT:-0}}"
-MONITOR_HWM="${PERF_MULTI_MONITOR_HWM:-${PERF_MONITOR_HWM:-4096000}}"
+for legacy_monitor_env in PERF_MULTI_MONITOR_HWM PERF_MONITOR_HWM; do
+  if [[ -v "${legacy_monitor_env}" ]]; then
+    echo "Error: ${legacy_monitor_env} is obsolete. Use ${legacy_monitor_env}_BYTES." >&2
+    exit 1
+  fi
+done
+MONITOR_HWM_BYTES="${PERF_MULTI_MONITOR_HWM_BYTES:-${PERF_MONITOR_HWM_BYTES:-4096000}}"
 CONNECT_CONCURRENCY="${PERF_MULTI_CONNECT_CONCURRENCY:-${PERF_CONNECT_CONCURRENCY:-}}"
 DEFAULT_CLIENTS="${PERF_MULTI_DEFAULT_CLIENTS:-${PERF_DEFAULT_CLIENTS:-100}}"
 STREAM_DEFAULT_CLIENTS="${PERF_MULTI_DEFAULT_STREAM_CLIENTS:-${PERF_STREAM_DEFAULT_CLIENTS:-100}}"
@@ -129,6 +136,7 @@ Options:
   --clients N            Client count.
   --runs N               Iterations per pattern/transport/size.
   --duration N           Active duration seconds.
+  --latency-duration N   Latency seconds (positive integer; default: --duration).
   --part-count N         Application frame count per measured message (1 or 2; default: 2).
   --run-cooldown-ms N    Cooldown between repeated runs.
   --build-dir PATH       Build directory override.
@@ -156,7 +164,8 @@ Options:
   --server-ready-timeout-ms N   Server ready timeout.
   --server-shutdown-timeout-ms N Server shutdown timeout.
   --server-bind-port N    Fixed bind port (0=auto).
-  --monitor-hwm N         Monitor socket HWM.
+  --monitor-hwm-bytes BYTES
+                         Override PERF_MULTI_MONITOR_HWM_BYTES (default: 4096000).
   --auto-hwm-profile NAME Auto-HWM profile: compact, low_latency, balanced, throughput (default: balanced).
   --results-dir PATH     Results root override.
   --results-tag NAME     Optional report suffix tag.
@@ -176,6 +185,19 @@ while [[ $# -gt 0 ]]; do
     --clients) CLIENTS="${2:-}"; explicit_clients=1; shift ;;
     --runs) RUNS="${2:-}"; shift ;;
     --duration) DURATION="${2:-}"; shift ;;
+    --latency-duration|--monitor-hwm-bytes)
+      if [[ $# -lt 2 || "$2" == --* ]]; then
+        echo "Error: $1 requires a value." >&2
+        exit 1
+      fi
+      if [[ "$1" == "--latency-duration" ]]; then
+        LATENCY_DURATION="$2"
+      else
+        MONITOR_HWM_BYTES="$2"
+      fi
+      shift
+      ;;
+    --latency-duration=*) LATENCY_DURATION="${1#*=}" ;;
     --part-count) PART_COUNT="${2:-}"; shift ;;
     --run-cooldown-ms) RUN_COOLDOWN_MS="${2:-}"; shift ;;
     --build-dir) BUILD_DIR="${2:-}"; shift ;;
@@ -202,7 +224,6 @@ while [[ $# -gt 0 ]]; do
     --server-ready-timeout-ms) SERVER_READY_TIMEOUT_MS="${2:-}"; shift ;;
     --server-shutdown-timeout-ms) SERVER_SHUTDOWN_TIMEOUT_MS="${2:-}"; shift ;;
     --server-bind-port) SERVER_BIND_PORT="${2:-}"; shift ;;
-    --monitor-hwm) MONITOR_HWM="${2:-}"; shift ;;
     --results-dir) RESULTS_ROOT="${2:-}"; shift ;;
     --results-tag) RESULTS_TAG="${2:-}"; shift ;;
     --core-version) shift ;;
@@ -212,6 +233,19 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+LATENCY_DURATION="${LATENCY_DURATION-${PERF_MULTI_LATENCY_DURATION_SECONDS:-${DURATION}}}"
+if [[ ! "${LATENCY_DURATION}" =~ ^[0-9]+$ || ! "${LATENCY_DURATION}" =~ [1-9] ]]; then
+  echo "Error: --latency-duration must be a positive integer." >&2
+  exit 1
+fi
+export PERF_MULTI_LATENCY_DURATION_SECONDS="${LATENCY_DURATION}"
+
+if [[ ! "${MONITOR_HWM_BYTES}" =~ ^[0-9]+$ ]]; then
+  echo "Error: --monitor-hwm-bytes must be a non-negative integer." >&2
+  exit 1
+fi
+export PERF_MULTI_MONITOR_HWM_BYTES="${MONITOR_HWM_BYTES}"
 
 if [[ "${PART_COUNT}" != "1" && "${PART_COUNT}" != "2" ]]; then
   echo "--part-count must be 1 or 2." >&2
@@ -229,7 +263,7 @@ if ! [[ "${CLIENTS}" =~ ^[0-9]+$ ]] || [[ "${CLIENTS}" -lt 1 ]]; then
   exit 1
 fi
 
-for numeric_opt in COMMON_IO_THREADS SERVER_IO_THREADS CLIENT_IO_THREADS SEND_HWM RECV_HWM MONITOR_HWM CONNECT_CONCURRENCY; do
+for numeric_opt in COMMON_IO_THREADS SERVER_IO_THREADS CLIENT_IO_THREADS SEND_HWM RECV_HWM CONNECT_CONCURRENCY; do
   value="${!numeric_opt}"
   if [[ -n "${value}" ]] && { ! [[ "${value}" =~ ^[0-9]+$ ]] || [[ "${value}" -lt 1 ]]; }; then
     echo "${numeric_opt,,} must be >= 1" >&2
@@ -501,11 +535,11 @@ prune_reports() {
     max_files=100
   fi
   local count
-  count="$(find "${report_dir}" -maxdepth 1 -type f -name 'perf_*.txt' | wc -l | tr -d ' ')"
+  count="$(find "${report_dir}" -maxdepth 1 -type f -name "${REPORT_PREFIX}*.txt" | wc -l | tr -d ' ')"
   if [[ -z "${count}" || "${count}" -le "${max_files}" ]]; then
     return
   fi
-  find "${report_dir}" -maxdepth 1 -type f -name 'perf_*.txt' -printf '%f\n' \
+  find "${report_dir}" -maxdepth 1 -type f -name "${REPORT_PREFIX}*.txt" -printf '%f\n' \
     | sort \
     | sed -n "1,$((count - max_files))p" \
     | while read -r old_file; do
@@ -717,6 +751,7 @@ format_progress_row() {
   local prefix="$5"
   python3 - "$bare_pattern" "$transport" "$size" "$source_file" "$prefix" <<'PY'
 import sys
+from report_common import format_latency, parse_metric
 
 pattern, transport, size, source_file, prefix = sys.argv[1:]
 size = int(size)
@@ -732,14 +767,14 @@ with open(source_file, encoding="utf-8") as f:
         _, _, result_pattern, result_transport, result_size, metric, value = parts
         if result_pattern != pattern or result_transport != transport or int(result_size) != size:
             continue
-        metrics[metric] = float(value)
+        metrics[metric] = parse_metric(value)
 required = ["throughput", "bandwidth", "latency", "latency_p95", "latency_p99"]
 if any(metric not in metrics for metric in required):
     raise SystemExit(1)
 print(
     f"{prefix}| {size}B | {metrics['throughput'] / 1000.0:.2f} {unit} | "
-    f"{metrics['bandwidth']:.2f} MB/s | {metrics['latency']:.3f} ms | "
-    f"{metrics['latency_p95']:.3f} ms | {metrics['latency_p99']:.3f} ms |"
+    f"{metrics['bandwidth']:.2f} MB/s | {format_latency(metrics['latency'])} | "
+    f"{format_latency(metrics['latency_p95'])} | {format_latency(metrics['latency_p99'])} |"
 )
 PY
 }
@@ -755,6 +790,7 @@ import csv
 import math
 import sys
 from collections import defaultdict
+from report_common import format_latency, median_metric, parse_metric
 
 pattern, transport, size, metrics_file, prefix = sys.argv[1:]
 size = int(size)
@@ -766,22 +802,16 @@ with open(metrics_file, newline="", encoding="utf-8") as f:
             continue
         p, t, s, _run, metric, value = row
         if p == pattern and t == transport and int(s) == size:
-            values[metric].append(float(value))
-
-def median(items):
-    usable = [v for v in items if not math.isnan(v)]
-    if not usable:
-        raise SystemExit(1)
-    usable.sort()
-    mid = len(usable) // 2
-    return usable[mid] if len(usable) % 2 else (usable[mid - 1] + usable[mid]) / 2.0
+            values[metric].append(parse_metric(value))
 
 required = ["throughput", "bandwidth", "latency", "latency_p95", "latency_p99"]
-metrics = {metric: median(values[metric]) for metric in required}
+metrics = {metric: median_metric(values[metric]) for metric in required}
+if any(isinstance(value, float) and math.isnan(value) for value in metrics.values()):
+    raise SystemExit(1)
 print(
     f"{prefix}| {size}B | {metrics['throughput'] / 1000.0:.2f} {unit} | "
-    f"{metrics['bandwidth']:.2f} MB/s | {metrics['latency']:.3f} ms | "
-    f"{metrics['latency_p95']:.3f} ms | {metrics['latency_p99']:.3f} ms |"
+    f"{metrics['bandwidth']:.2f} MB/s | {format_latency(metrics['latency'])} | "
+    f"{format_latency(metrics['latency_p95'])} | {format_latency(metrics['latency_p99'])} |"
 )
 PY
 }
@@ -893,7 +923,8 @@ fi
 
 platform="$(detect_platform)"
 timestamp="$(date +%Y%m%d_%H%M%S)"
-report="${RESULTS_ROOT}/multi/report/perf_java_multi_${platform}_${timestamp}"
+REPORT_PREFIX="perf_java_"
+report="${RESULTS_ROOT}/multi/report/${REPORT_PREFIX}multi_${platform}_${timestamp}"
 if [[ -n "${RESULTS_TAG}" ]]; then
   report="${report}_${RESULTS_TAG}"
 fi
@@ -903,12 +934,13 @@ tmp_metrics="$(mktemp)"
 tmp_progress="$(mktemp)"
 tmp_failures="$(mktemp)"
 tmp_auto_hwm="$(mktemp)"
+tmp_pubsub="$(mktemp)"
 tmp_skips="$(mktemp)"
 # pattern -> transports -> sizes iteration plan, so the report emitter can
 # reproduce the canonical C multi structure byte-for-byte. C authority:
 # bindings/c/perf/run_comparison.py
 tmp_plan="$(mktemp)"
-trap 'rm -f "${tmp_metrics}" "${tmp_progress}" "${tmp_failures}" "${tmp_auto_hwm}" "${tmp_skips}" "${tmp_plan}"' EXIT
+trap 'rm -f "${tmp_metrics}" "${tmp_progress}" "${tmp_failures}" "${tmp_auto_hwm}" "${tmp_pubsub}" "${tmp_skips}" "${tmp_plan}"' EXIT
 metrics_regex='^(throughput|bandwidth|latency|latency_p95|latency_p99)$'
 
 expected_result_lines=0
@@ -1005,7 +1037,7 @@ build_multi_role_cmd() {
     --duration "${DURATION}" --control-port 0 \
     --io-threads "${io_threads}" \
     --sndtimeo "${SNDTIMEO_MS}" --rcvtimeo "${RCVTIMEO_MS}" \
-    --monitor-hwm "${MONITOR_HWM}" --connect-ready-timeout-ms "${CONNECT_READY_TIMEOUT_MS}" \
+    --connect-ready-timeout-ms "${CONNECT_READY_TIMEOUT_MS}" \
     --connect-concurrency "${concurrency}")
   append_multi_socket_args "${target_name}"
 }
@@ -1068,7 +1100,7 @@ run_stream_case() {
 
   local stream_client_rc=0
   if [[ -z "${stream_failure_reason}" ]]; then
-    if wait_for_pid_or_kill "${client_pid}" "$(( (DURATION + 20) * 1000 ))" \
+    if wait_for_pid_or_kill "${client_pid}" "$(( (DURATION + 2 * 10#${LATENCY_DURATION} + 20) * 1000 ))" \
         "stream client"; then
       :
     else
@@ -1127,6 +1159,46 @@ run_stream_case() {
   CASE_METRIC_LOG="${client_log}"
 }
 
+relay_pubsub_phases() {
+  exec python3 - "$1" "${server_log}" "${client_log}" 3>&"$2" 4>&"$3" <<'PY'
+import os
+import re
+import sys
+import time
+
+size, server_log, client_log = sys.argv[1:]
+server_signal = re.compile(rf"PHASE_DONE,{size},[13]")
+client_signal = re.compile(rf"(?:PHASE_DRAINED,{size},[1-9][0-9]*|"
+                           rf"PHASE_CATCHUP,{size}|PHASE_COMPLETE,{size},[0-9]+)")
+
+
+def forward(source, target, accepted):
+    while True:
+        position = source.tell()
+        line = source.readline()
+        if not line.endswith("\n"):
+            source.seek(position)
+            return False
+        if accepted.fullmatch(line.rstrip("\n")):
+            target.write(line.replace("PHASE_DRAINED,", "PHASE_PACED,", 1))
+            target.flush()
+            if line.startswith("PHASE_COMPLETE,"):
+                return True
+
+
+with open(server_log, encoding="utf-8") as server, open(client_log, encoding="utf-8") as client, \
+     os.fdopen(3, "w") as to_server, os.fdopen(4, "w") as to_client:
+    try:
+        while True:
+            forward(server, to_client, server_signal)
+            if forward(client, to_server, client_signal):
+                break
+            time.sleep(0.001)
+    except BrokenPipeError:
+        pass
+PY
+}
+
 run_socket_case() {
   local concurrency="$1"
   local endpoint
@@ -1179,7 +1251,33 @@ run_socket_case() {
 
   local client_exit=0
   local server_exit=0
-  if [[ "${bare_pattern}" == "DEALER_ROUTER_REQREP" \
+  if [[ "${bare_pattern}" == "PUBSUB" ]]; then
+    local case_budget_ms relay_pid
+    case_budget_ms="$(awk -F, -v size="${size}" \
+      '$1=="PUBSUB_CASE_BUDGET_MS" && $2==size && $3 ~ /^[1-9][0-9]*$/ {print $3; exit}' "${client_log}")"
+    if [[ -n "${case_budget_ms}" ]]; then
+      relay_pubsub_phases "${size}" "${server_fd}" "${client_fd}" &
+      relay_pid=$!
+      wait_for_pid_or_kill "${client_pid}" "${case_budget_ms}" "client" || client_exit=$?
+    else
+      client_exit=1
+    fi
+    if [[ "${client_exit}" -ne 0 ]]; then
+      printf 'STOP\n' >&${server_fd} 2>/dev/null || true
+      printf 'STOP\n' >&${client_fd} 2>/dev/null || true
+    fi
+    wait_for_pid_or_kill "${server_pid}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "server" || server_exit=$?
+    if [[ -n "${relay_pid:-}" ]]; then
+      kill "${relay_pid}" 2>/dev/null || true
+      wait "${relay_pid}" 2>/dev/null || true
+    else
+      wait_for_pid_or_kill "${client_pid}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "client" || true
+    fi
+    exec {client_fd}>&-
+    exec {server_fd}>&-
+    awk '/^(PUBSUB_DRAIN_DIAG|PUBSUB_CATCHUP_DIAG|REFERENCE),/' \
+      "${client_log}" "${server_log}" >> "${tmp_pubsub}"
+  elif [[ "${bare_pattern}" == "DEALER_ROUTER_REQREP" \
      || "${bare_pattern}" == "ROUTER_ROUTER_REQREP" ]]; then
     # PERF_MULTI_TEST_POLICY.md:379-381 / PERF_POLICY.md:483-486 — the
     # request/reply client holds its completion target sockets after
@@ -1230,14 +1328,13 @@ run_socket_case() {
      || "${bare_pattern}" == "ROUTER_ROUTER_REQREP" ]]; then
     metric_log="${client_log}"
   fi
-  if [[ "${client_exit}" -ne 0 ]]; then
+  local status_record
+  status_record="$(case_status "${pattern}" "${transport}" "${size}" "${metric_log}")"
+  if [[ "${client_exit}" -ne 0 && ( "${bare_pattern}" != "PUBSUB" || "${status_record%%,*}" != "fail" ) ]]; then
     record_failure "${pattern}" "${transport}" "${size}" "${run}" "client_exit_${client_exit}"
     CASE_STATUS="fail"
     return 0
   fi
-
-  local status_record
-  status_record="$(case_status "${pattern}" "${transport}" "${size}" "${metric_log}")"
   case "${status_record%%,*}" in
     unsupported)
       CASE_STATUS="unsupported"
@@ -1445,12 +1542,12 @@ for pattern_index in "${!patterns[@]}"; do
 done
 
 python_status=0
-ZLINK_PERF_REPO_DIR="${REPO_DIR}" python3 - "${ROOT_DIR}/report_common.py" "${tmp_metrics}" "${tmp_failures}" "${tmp_auto_hwm}" "${tmp_plan}" "${tmp_skips}" "${report}" \
+ZLINK_PERF_REPO_DIR="${REPO_DIR}" python3 - "${ROOT_DIR}/report_common.py" "${tmp_metrics}" "${tmp_failures}" "${tmp_auto_hwm}" "${tmp_pubsub}" "${tmp_plan}" "${tmp_skips}" "${report}" \
   "${RUNS}" "${DURATION}" "${CLIENTS}" "${SERVICE_CLIENTS}" \
   "${display_server_io_threads}" "${display_client_io_threads}" \
   "${display_hwm}" "${display_send_hwm}" "${display_recv_hwm}" "${display_sndbuf}" "${display_rcvbuf}" \
   "${CTX_AUTO_HWM_ENABLE}" "${CTX_AUTO_HWM_PROFILE}" "${SNDTIMEO_MS}" "${RCVTIMEO_MS}" \
-  "${CONNECT_CONCURRENCY}" "${CONNECT_READY_TIMEOUT_MS}" "${MONITOR_HWM}" \
+  "${CONNECT_CONCURRENCY}" "${CONNECT_READY_TIMEOUT_MS}" "${MONITOR_HWM_BYTES}" \
   "${SERVER_READY_TIMEOUT_MS}" "${SERVER_SHUTDOWN_TIMEOUT_MS}" "${SERVER_BIND_PORT}" \
   "${TRANSPORT_TRANSITION_MS}" "${PATTERN_TRANSITION_MS}" "${LAT_TIMEOUT_MS}" \
   "${STREAM_NON_TCP_CLIENTS_MAX}" "${DISABLE_RESOURCE_METRICS}" "${TIMEOUT_SECONDS}" \
@@ -1469,7 +1566,7 @@ from collections import defaultdict
 from pathlib import Path
 
 (
-    helper_path, metrics_path, failures_path, auto_hwm_path, plan_path,
+    helper_path, metrics_path, failures_path, auto_hwm_path, pubsub_path, plan_path,
     skips_path, report_path, runs, duration, clients, service_clients,
     server_io_threads, client_io_threads, hwm, send_hwm, recv_hwm, sndbuf,
     rcvbuf, ctx_auto_hwm_enable, ctx_auto_hwm_profile, sndtimeo_ms,
@@ -1482,7 +1579,7 @@ from pathlib import Path
     core_source, core_version, core_runtime,
 ) = sys.argv[1:]
 sys.path.insert(0, str(Path(helper_path).resolve().parent))
-from report_common import load_failures
+from report_common import format_latency, load_failures, median_metric, parse_metric
 
 runs = int(runs)
 expected_result_lines = int(expected_result_lines)
@@ -1515,7 +1612,7 @@ rows = defaultdict(lambda: defaultdict(list))
 with open(metrics_path, newline="", encoding="utf-8") as f:
     for pattern, transport, size, run, metric, value in csv.reader(f):
         try:
-            rows[(pattern, transport, int(size))][metric].append(float(value))
+            rows[(pattern, transport, int(size))][metric].append(parse_metric(value))
         except ValueError:
             rows[(pattern, transport, int(size))][metric].append(math.nan)
 
@@ -1537,24 +1634,13 @@ with open(auto_hwm_path, encoding="utf-8", errors="replace") as f:
             auto_hwm_rows.append(fields)
 
 
-def median(values):
-    usable = [v for v in values if not math.isnan(v)]
-    if not usable:
-        return math.nan
-    usable.sort()
-    mid = len(usable) // 2
-    if len(usable) % 2 == 1:
-        return usable[mid]
-    return (usable[mid - 1] + usable[mid]) / 2.0
-
-
 combo = {}
 for pattern, transports, sizes in plan:
     for transport in transports:
         for size in sizes:
             key = (pattern, transport, size)
-            mv = {m: median(rows[key].get(m, [])) for m in all_metrics}
-            if any(math.isnan(mv[m]) for m in all_metrics):
+            mv = {m: median_metric(rows[key].get(m, [])) for m in all_metrics}
+            if any(isinstance(value, float) and math.isnan(value) for value in mv.values()):
                 continue
             combo[key] = mv
 
@@ -1573,10 +1659,6 @@ def fmt_tp(pattern, value):
 
 def fmt_bw(value):
     return f"{value:10.3f} MB/s"
-
-
-def fmt_lat(value):
-    return f"{value:9.3f} ms"
 
 
 def table_header():
@@ -1599,9 +1681,9 @@ def table_row(pattern, size, mv):
     size_w, tp_w, bw_w, l_w = 8, 16, 12, 12
     tp_s = fmt_tp(pattern, mv["throughput"])
     bw_s = fmt_bw(mv["bandwidth"])
-    lat_s = fmt_lat(mv["latency"])
-    lat95_s = fmt_lat(mv["latency_p95"])
-    lat99_s = fmt_lat(mv["latency_p99"])
+    lat_s = format_latency(mv["latency"])
+    lat95_s = format_latency(mv["latency_p95"])
+    lat99_s = format_latency(mv["latency_p99"])
     return (
         f"| {f'{size}B':<{size_w}} | {tp_s:>{tp_w}} | {bw_s:>{bw_w}} | "
         f"{lat_s:>{l_w}} | {lat95_s:>{l_w}} | {lat99_s:>{l_w}} |"
@@ -1889,7 +1971,16 @@ if combo:
     for key in sorted(result_map.keys()):
         p, tr, sz, metric = key
         precision = 6 if metric.startswith("latency") else 3
-        emit(f"RESULT,current,{p},{tr},{sz},{metric},{result_map[key]:.{precision}f}")
+        value = result_map[key]
+        formatted = value if isinstance(value, str) else f"{value:.{precision}f}"
+        emit(f"RESULT,current,{p},{tr},{sz},{metric},{formatted}")
+
+pubsub_diagnostics = Path(pubsub_path).read_text(encoding="utf-8").splitlines()
+if pubsub_diagnostics:
+    emit("")
+    emit("## PUBSUB Diagnostics")
+    for line in pubsub_diagnostics:
+        emit(line)
 
 success = len(combo)
 fail = len({(fp, ft, fs) for fp, ft, fs, _ in all_failures})

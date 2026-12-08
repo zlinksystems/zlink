@@ -339,7 +339,8 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
             tracer.Trace(Event("overflow-normal"));
             tracer.TraceDispatchError(Failure("overflow-error"));
             tracer.Trace(Event("overflow-drop") with { Outcome = ZLinkMessageFlowOutcome.Dropped });
-            Assert.Equal(before.Overflow + 3, owner.State.Overflow);
+            tracer.LogDiagnostic(LogLevel.Debug, null, "{packet}", "overflow-diagnostic");
+            Assert.Equal(before.Overflow + 4, owner.State.Overflow);
             Assert.Equal(before.Wakes + 1, owner.State.Wakes);
             Assert.Equal(0, Interlocked.Read(ref metric));
         }
@@ -356,7 +357,7 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
                     meter.DisableMeasurementEvents(published);
             }
         }
-        Assert.Equal(3, Interlocked.Read(ref metric));
+        Assert.Equal(4, Interlocked.Read(ref metric));
         Assert.NotEqual(Environment.CurrentManagedThreadId, metricThread);
         Assert.Equal(
             Enumerable
@@ -370,7 +371,7 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
     }
 
     [Fact]
-    public void HostRetirementDiscardsPendingAndRenewalNeverRevivesOldLease()
+    public void HostRetirementPreservesPendingInOrderAndRenewalNeverRevivesOldLease()
     {
         WaitForDelivery();
         using var entered = new ManualResetEventSlim();
@@ -388,17 +389,19 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
             active.Trace(Event("active"));
             Assert.True(entered.Wait(TimeSpan.FromSeconds(5)));
             a.Trace(Event("retired"));
+            a.LogDiagnostic(LogLevel.Debug, null, "{packet}", "retired-diagnostic");
             b.Trace(Event("other-host"));
             var old = hostA.Current;
             hostA.Dispose();
             Assert.True(old.Retired);
-            Assert.Equal(1, ZLinkMessageFlowDelivery.Shared.State.Pending);
+            Assert.Equal(3, ZLinkMessageFlowDelivery.Shared.State.Pending);
             a.Trace(Event("closed"));
+            a.LogDiagnostic(LogLevel.Debug, null, "{packet}", "closed-diagnostic");
             hostA.Renew();
             Assert.NotSame(old, hostA.Current);
             a.Trace(Event("new-generation"));
             Assert.True(old.Retired);
-            Assert.Equal(2, ZLinkMessageFlowDelivery.Shared.State.Pending);
+            Assert.Equal(4, ZLinkMessageFlowDelivery.Shared.State.Pending);
         }
         finally
         {
@@ -407,7 +410,7 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
         }
         Assert.Equal(before, ZLinkMessageFlowDelivery.Shared.State.Overflow);
         Assert.Equal(
-            new[] { "other-host", "new-generation" },
+            new[] { "retired", "retired-diagnostic", "other-host", "new-generation" },
             captured.Records.Select(record =>
                 (string)record.Fields.Single(field => field.Key == "packet").Value!
             )
@@ -547,8 +550,9 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
             Assert.Same(cachedFlow, runtime.Flow);
             Assert.NotSame(originalLease, runtime.TelemetrySubmission.Current);
             Assert.True(originalLease.Retired);
+            var pending = ZLinkMessageFlowDelivery.Shared.State.Pending;
             cachedFlow.Trace(Event("restarted-generation"));
-            Assert.Equal(1, ZLinkMessageFlowDelivery.Shared.State.Pending);
+            Assert.Equal(pending + 1, ZLinkMessageFlowDelivery.Shared.State.Pending);
             await runtime.StopAsync(CancellationToken.None);
         }
         finally
@@ -571,6 +575,46 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
         WaitForDelivery();
         Assert.Equal(loggerBefore + 1, owner.FailureCount(ZLinkTelemetryProviderRole.Logger));
         await ProviderFailuresAreRoleCountedAndFailedFallbackIsNeverRetried();
+    }
+
+    [Fact]
+    public async Task ProviderFailureFallbackWritesMultilineMessageAsOneLine()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MessageFlowDeliveryTests),
+                nameof(ProviderFailureFallbackWritesMultilineMessageAsOneLine)
+            )
+        )
+            return;
+
+        var previous = Console.Error;
+        using var stderr = new StringWriter();
+        try
+        {
+            Console.SetError(stderr);
+            var services = new ServiceCollection();
+            services.AddZLinkFramework(options => options.DisableImplicitHandlerAutoRegistration());
+            services.AddSingleton<ILoggerFactory>(
+                new FlowLoggerFactory(
+                    new ThrowingLogger(new InvalidOperationException("first\r\nsecond\nthird"))
+                )
+            );
+            await using var provider = services.BuildServiceProvider();
+            var runtime = provider.GetRequiredService<ZLinkFrameworkRuntime>();
+            runtime.Registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+            runtime.Flow.Trace(Event("multiline-provider-failure"));
+            WaitForDelivery();
+        }
+        finally
+        {
+            Console.SetError(previous);
+        }
+
+        Assert.Equal(
+            $"ZLink telemetry Logger provider failed: InvalidOperationException: first\\nsecond\\nthird{Environment.NewLine}",
+            stderr.ToString()
+        );
     }
 
     [Fact]
@@ -662,6 +706,7 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
                 }
             );
             meter.Start();
+            var otherHost = new ZLinkMessageFlowTracer(Options(), accepted);
             try
             {
                 blocked.Trace(Event("metric-block"));
@@ -672,11 +717,13 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
                 release.Set();
                 Assert.True(meterEntered.Wait(TimeSpan.FromSeconds(5)));
                 Assert.NotEqual(Environment.CurrentManagedThreadId, metricThread);
-                // Retiring a host and submitting another host's record do not wait for Counter.Add.
+                // Retirement preserves the full backlog. Submitting from another host
+                // accounts for overflow without waiting for the meter callback.
+                var overflow = owner.State.Overflow;
                 submission.Dispose();
-                var otherHost = new ZLinkMessageFlowTracer(Options(), accepted);
-                otherHost.Trace(Event("accepted-while-meter-blocked"));
-                Assert.Equal(1, owner.State.Pending);
+                otherHost.Trace(Event("overflow-while-meter-blocked"));
+                Assert.Equal(ZLinkMessageFlowDelivery.Capacity, owner.State.Pending);
+                Assert.Equal(overflow + 1, owner.State.Overflow);
                 Assert.Equal(2, fallback.Attempts);
             }
             finally
@@ -693,7 +740,14 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
                         meter.DisableMeasurementEvents(overflowInstrument);
                 }
             }
-            Assert.Equal(traceBefore + 4, owner.FailureCount(ZLinkTelemetryProviderRole.Trace));
+            Assert.Equal(traceBefore + 5, owner.FailureCount(ZLinkTelemetryProviderRole.Trace));
+            Assert.Equal(ZLinkMessageFlowDelivery.Capacity, accepted.Records.Count);
+            otherHost.Trace(Event("accepted-after-meter-release"));
+            WaitForDelivery();
+            Assert.Equal(
+                "accepted-after-meter-release",
+                accepted.Records[^1].Fields.Single(field => field.Key == "packet").Value
+            );
             Assert.Equal(
                 fallbackBefore + 1,
                 owner.FailureCount(ZLinkTelemetryProviderRole.Fallback)
@@ -719,12 +773,14 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
         }
     }
 
-    private sealed class ThrowingLogger : ILogger
+    private sealed class ThrowingLogger(Exception? error = null) : ILogger
     {
+        private readonly Exception _error = error ?? new IOException("logger provider");
+
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
 
-        public bool IsEnabled(LogLevel level) => throw new IOException("logger provider");
+        public bool IsEnabled(LogLevel level) => throw _error;
 
         public void Log<TState>(
             LogLevel level,

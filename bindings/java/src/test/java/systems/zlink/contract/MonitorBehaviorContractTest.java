@@ -33,8 +33,8 @@ public class MonitorBehaviorContractTest {
             CompletableFuture<MonitorEvent> eventFuture =
                 CompletableFuture.supplyAsync(serverMonitor::recv);
 
-            String endpoint = TestSupport.tcpEndpoint();
-            server.bind(endpoint);
+            server.bind("tcp://127.0.0.1:0");
+            String endpoint = TestSupport.boundEndpoint(server);
             client.connect(endpoint);
             try (Message payload = Message.from("monitor")) {
                 client.send().message(payload).submit().admitted()

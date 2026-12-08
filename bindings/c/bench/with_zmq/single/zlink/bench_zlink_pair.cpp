@@ -1,6 +1,4 @@
 #include "../common/bench_common_zlink.hpp"
-#include "../common/perf_single_metric_header.hpp"
-#include <zlink.h>
 #include <algorithm>
 #include <atomic>
 #include <thread>
@@ -8,58 +6,6 @@
 
 namespace
 {
-
-inline int recv_single_part_header_flags (void *socket,
-                                          size_t expected_size,
-                                          int flags,
-                                          perf_single_metric::header_t *header_out,
-                                          bool *header_ok_out)
-{
-    if (!socket)
-        return -1;
-
-    if (header_ok_out)
-        *header_ok_out = false;
-
-    bool header_ok = false;
-    size_t actual_size = 0;
-    zlink_msg_t msg;
-    if (::zlink_msg_init (&msg) != 0)
-        return -1;
-
-    const int rc = bench_recv_single_part (socket, &msg, static_cast<zlink_send_flags_t> (flags));
-    if (rc < 0) {
-        const int err = zlink_errno ();
-        ::zlink_msg_close (&msg);
-        if (err == EAGAIN || err == EINTR)
-            return 0;
-        return -1;
-    }
-
-    actual_size = zlink_msg_size (&msg);
-    const bool has_more = bench_msg_has_more (msg);
-    if (actual_size == expected_size && !has_more) {
-        if (header_out) {
-            header_ok = perf_single_metric::decode_payload_header (zlink_msg_data (&msg),
-                                                                   actual_size, header_out);
-        } else {
-            header_ok = true;
-        }
-    }
-
-    ::zlink_msg_close (&msg);
-    if (has_more)
-        return -1;
-
-    const bool size_ok = actual_size == expected_size;
-    if (!size_ok)
-        return -1;
-
-    if (header_ok_out)
-        *header_ok_out = header_ok;
-
-    return 1;
-}
 
 inline bool run_oneway_phase (void *sender,
                               void *receiver,
@@ -72,7 +18,6 @@ inline bool run_oneway_phase (void *sender,
                               int warmup_s,
                               int duration_s,
                               int recv_timeout_ms,
-                              queue_probe_t *queue_probe,
                               unsigned long long *out_received,
                               latency_stats_t *out_latency)
 {
@@ -96,9 +41,6 @@ inline bool run_oneway_phase (void *sender,
         auto last_recv_at = std::chrono::steady_clock::now ();
 
         auto account_header = [&] (const perf_single_metric::header_t &header, bool header_ok) {
-            if (active_phase && queue_probe)
-                queue_probe->sample_recv_if_due ();
-
             if (!header_ok || header.magic != perf_single_metric::k_magic
                 || header.phase != static_cast<uint32_t> (phase)) {
                 return;
@@ -117,9 +59,6 @@ inline bool run_oneway_phase (void *sender,
                 received.fetch_add (1, std::memory_order_relaxed);
             }
         };
-
-        if (active_phase && queue_probe)
-            queue_probe->force_sample_recv ();
 
         while (true) {
             const bool done = sender_done.load (std::memory_order_acquire);
@@ -166,13 +105,9 @@ inline bool run_oneway_phase (void *sender,
             break;
         }
 
-        if (active_phase && queue_probe)
-            queue_probe->force_sample_recv ();
     });
 
     bool send_failed = false;
-    if (active_phase && queue_probe)
-        queue_probe->force_sample_send ();
 
     if (active_phase) {
         while (std::chrono::steady_clock::now () < deadline) {
@@ -191,12 +126,9 @@ inline bool run_oneway_phase (void *sender,
             const int send_rc =
               bench_send_single_part (sender, &part, static_cast<zlink_send_flags_t> (0));
             if (send_rc < 0) {
-                ::zlink_msg_close (&part);
                 send_failed = true;
                 break;
             }
-            if (queue_probe)
-                queue_probe->sample_send_if_due ();
         }
     } else {
         while (std::chrono::steady_clock::now () < deadline) {
@@ -215,15 +147,11 @@ inline bool run_oneway_phase (void *sender,
             const int send_rc =
               bench_send_single_part (sender, &part, static_cast<zlink_send_flags_t> (0));
             if (send_rc < 0) {
-                ::zlink_msg_close (&part);
                 send_failed = true;
                 break;
             }
         }
     }
-
-    if (active_phase && queue_probe)
-        queue_probe->force_sample_send ();
 
     sender_done.store (true, std::memory_order_release);
     receiver_thread.join ();
@@ -247,26 +175,20 @@ inline bool run_oneway_phase (void *sender,
 
 } // namespace
 
-void run_pair (const std::string &transport, size_t msg_size, const std::string &lib_name)
+bool run_pair (const std::string &transport, size_t msg_size, const std::string &lib_name)
 {
     if (!transport_available (transport))
-        return;
-
-    auto print_fail_no_queue = [&] () {
-        print_fail_result (lib_name, "PAIR", transport, msg_size);
-    };
+        return false;
 
     ctx_guard_t ctx;
     if (!ctx.valid ()) {
-        print_fail_no_queue ();
-        return;
+        return false;
     }
 
     socket_guard_t s_bind (ctx.get (), ZLINK_SOCKET_PAIR);
     socket_guard_t s_conn (ctx.get (), ZLINK_SOCKET_PAIR);
     if (!s_bind.valid () || !s_conn.valid ()) {
-        print_fail_no_queue ();
-        return;
+        return false;
     }
 
     int nodelay = 1;
@@ -274,8 +196,7 @@ void run_pair (const std::string &transport, size_t msg_size, const std::string 
     set_sockopt_int (s_conn.get (), ZLINK_OPT_TCP_NODELAY, nodelay, "ZLINK_OPT_TCP_NODELAY");
 
     if (!setup_connected_pair (s_bind.get (), s_conn.get (), transport, lib_name + "_pair")) {
-        print_fail_no_queue ();
-        return;
+        return false;
     }
 
     const int recv_timeout_ms = resolve_single_recv_timeout_ms ();
@@ -284,11 +205,6 @@ void run_pair (const std::string &transport, size_t msg_size, const std::string 
 
     const size_t payload_size = std::max<size_t> (msg_size, perf_single_metric::header_size ());
     std::vector<char> payload (payload_size, 'a');
-    queue_probe_t queue_probe (s_conn.get (), s_bind.get ());
-
-    auto print_fail_with_queue = [&] () {
-        print_fail_result (lib_name, "PAIR", transport, msg_size, &queue_probe);
-    };
 
     const uint32_t run_id = static_cast<uint32_t> (perf_single_metric::now_us ());
     uint64_t seq = 1;
@@ -297,9 +213,8 @@ void run_pair (const std::string &transport, size_t msg_size, const std::string 
     const int warmup_s = resolve_single_warmup_seconds ();
     if (!run_oneway_phase (s_conn.get (), s_bind.get (), &payload, payload_size, msg_size, run_id,
                            &seq, perf_single_metric::phase_warmup, warmup_s, 0, recv_timeout_ms,
-                           NULL, &warmup_received, NULL)) {
-        print_fail_with_queue ();
-        return;
+                           &warmup_received, NULL)) {
+        return false;
     }
 
     const int duration_s = std::max (1, resolve_single_duration_seconds ());
@@ -307,16 +222,15 @@ void run_pair (const std::string &transport, size_t msg_size, const std::string 
     latency_stats_t latency_stats;
     if (!run_oneway_phase (s_conn.get (), s_bind.get (), &payload, payload_size, msg_size, run_id,
                            &seq, perf_single_metric::phase_active, 0, duration_s, recv_timeout_ms,
-                           &queue_probe, &received, &latency_stats)) {
-        print_fail_with_queue ();
-        return;
+                           &received, &latency_stats)) {
+        return false;
     }
 
     const double throughput = static_cast<double> (received) / static_cast<double> (duration_s);
-    const queue_stats_t queue_stats = queue_probe.snapshot ();
 
     print_result (lib_name, "PAIR", transport, msg_size, throughput, latency_stats.mean_us,
-                  latency_stats.p95_us, latency_stats.p99_us, queue_stats);
+                  latency_stats.p95_us, latency_stats.p99_us);
+    return true;
 }
 
 int main (int argc, char **argv)

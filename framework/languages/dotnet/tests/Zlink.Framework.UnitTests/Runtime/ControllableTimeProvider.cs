@@ -6,6 +6,8 @@ internal sealed class ControllableTimeProvider : TimeProvider
     private readonly HashSet<ControlledTimer> _timers = [];
     private DateTimeOffset _utcNow = new(2026, 7, 2, 0, 0, 0, TimeSpan.Zero);
     private long _timestamp;
+    private Action? _afterNextTimestampRead;
+    private Action? _beforeNextTimerRegistration;
 
     public override DateTimeOffset GetUtcNow()
     {
@@ -13,7 +15,22 @@ internal sealed class ControllableTimeProvider : TimeProvider
             return _utcNow;
     }
 
-    public override long GetTimestamp() => Volatile.Read(ref _timestamp);
+    internal Action? TimestampRead { get; set; }
+    internal Action? TimerChanging { get; set; }
+
+    public override long GetTimestamp()
+    {
+        TimestampRead?.Invoke();
+        var timestamp = Volatile.Read(ref _timestamp);
+        Interlocked.Exchange(ref _afterNextTimestampRead, null)?.Invoke();
+        return timestamp;
+    }
+
+    internal void AdvanceMonotonicAfterNextTimestampRead(TimeSpan delta) =>
+        Volatile.Write(ref _afterNextTimestampRead, () => AdvanceMonotonic(delta));
+
+    internal void AdvanceMonotonicBeforeNextTimerRegistration(TimeSpan delta) =>
+        Volatile.Write(ref _beforeNextTimerRegistration, () => AdvanceMonotonic(delta));
 
     public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
@@ -26,15 +43,34 @@ internal sealed class ControllableTimeProvider : TimeProvider
         }
     }
 
+    internal bool HasTimerDueIn(TimeSpan delay) => FindTimerDueIn(delay) is not null;
+
+    internal ITimer? FindTimerDueIn(TimeSpan delay, ITimer? excludedTimer = null)
+    {
+        lock (_gate)
+            return _timers.FirstOrDefault(timer =>
+                !ReferenceEquals(timer, excludedTimer) && timer.IsDueAt(_timestamp + delay.Ticks)
+            );
+    }
+
     private event Action<TimeSpan>? TimerCreated;
 
-    internal Task WaitForNextTimerAsync(TimeSpan dueTime, int occurrences = 1)
+    internal Task WaitForNextTimerAsync(
+        TimeSpan dueTime,
+        int occurrences = 1,
+        Action? beforeNextOccurrence = null
+    )
     {
         var created = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnTimerCreated(TimeSpan scheduledDueTime)
         {
-            if (scheduledDueTime != dueTime || --occurrences > 0)
+            if (scheduledDueTime != dueTime)
                 return;
+            if (Interlocked.Decrement(ref occurrences) > 0)
+            {
+                beforeNextOccurrence?.Invoke();
+                return;
+            }
             TimerCreated -= OnTimerCreated;
             created.TrySetResult();
         }
@@ -49,6 +85,7 @@ internal sealed class ControllableTimeProvider : TimeProvider
         TimeSpan period
     )
     {
+        Interlocked.Exchange(ref _beforeNextTimerRegistration, null)?.Invoke();
         var timer = new ControlledTimer(this, callback, state);
         lock (_gate)
         {
@@ -133,6 +170,7 @@ internal sealed class ControllableTimeProvider : TimeProvider
 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
+            owner.TimerChanging?.Invoke();
             lock (owner._gate)
             {
                 if (_disposed)

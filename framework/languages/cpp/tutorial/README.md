@@ -82,9 +82,11 @@ no RPATH; the loader only looks beside the image).
 ## Run
 
 Redis must be at `127.0.0.1:6379`; the Spot, Actor and Location steps use it as the Location
-Store. The block below starts Redis with Docker, then the Server and the Client, and confirms
-with the first request that the two processes are connected over the mesh. Handler and filter
-logs go to **stderr**.
+Store. The block below starts Redis with Docker, starts the Server and Client, and waits for
+both `/ops/ready` endpoints to return HTTP 200. Send Actor requests once both hosts reach
+`Serving`. The Server takes about 20 seconds to reach `Serving` on a fresh Redis. It uses a
+fixed routing id, so it waits three fencing margins (15 seconds by default) before it claims that
+id and publishes its descriptor on the next lease renewal. Handler and filter logs go to **stderr**.
 
 **Linux · macOS · WSL — bash**
 
@@ -94,7 +96,19 @@ docker run -d --rm --name zlink-tutorial-redis -p 127.0.0.1:6379:6379 redis:7-al
 echo $! > server.pid
 ./build/tutorial_client > client.log 2>&1 &
 echo $! > client.pid
-for i in $(seq 1 60); do curl -sf http://127.0.0.1:5180/players/p1/profile > /dev/null && break; sleep 1; done
+ready=0
+for i in $(seq 1 60); do
+  if curl -sf http://127.0.0.1:5180/ops/ready > /dev/null &&
+     curl -sf http://127.0.0.1:5181/ops/ready > /dev/null; then
+    ready=1
+    break
+  fi
+  sleep 1
+done
+if [ "$ready" -ne 1 ]; then
+  echo 'Tutorial Server and Client did not become ready' >&2
+  exit 1
+fi
 ```
 
 **Windows — PowerShell 7**
@@ -105,8 +119,19 @@ $server = Start-Process -NoNewWindow .\build\Release\tutorial_server.exe -Redire
 $server.Id | Set-Content server.pid
 $client = Start-Process -NoNewWindow .\build\Release\tutorial_client.exe -RedirectStandardOutput client.out -RedirectStandardError client.log -PassThru
 $client.Id | Set-Content client.pid
-foreach ($i in 1..60) { $answer = curl.exe -s http://127.0.0.1:5180/players/p1/profile; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Seconds 1 }
-if ($LASTEXITCODE -ne 0) { throw 'tutorial-http did not come up' }
+$ready = $false
+foreach ($i in 1..60) {
+  curl.exe -sf http://127.0.0.1:5180/ops/ready | Out-Null
+  if ($LASTEXITCODE -eq 0) {
+    curl.exe -sf http://127.0.0.1:5181/ops/ready | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+      $ready = $true
+      break
+    }
+  }
+  Start-Sleep -Seconds 1
+}
+if (-not $ready) { throw 'Tutorial Server and Client did not become ready' }
 ```
 
 In PowerShell `curl` is an alias of `Invoke-WebRequest`, so use `curl.exe`.
@@ -213,6 +238,8 @@ Get-Content client.pid, server.pid | ForEach-Object {
 }
 Get-Job | Stop-Job -ErrorAction SilentlyContinue
 docker rm -f zlink-tutorial-redis 2>$null | Out-Null
+# Same as `|| true` in the Linux block: a failed removal does not fail shutdown.
+$global:LASTEXITCODE = 0
 ```
 
 ## Running from an IDE
@@ -319,8 +346,9 @@ HTTP/1.1 404 Not Found
 {"correlationId":"http-6","error":"not_found","message":"MeshNode request target was not found"}
 ```
 
-An empty `channelName` is the point. The receiver must fix its id with `set_routing_id`, and the
-caller must map that id to an endpoint with `peer_connections().connect(routing_id, endpoint)`.
+An empty `channelName` indicates a direct call. The Client uses the fixed RID `game-client-1`.
+The receiver must fix its id with `set_routing_id`, and the caller must map that id to an endpoint
+with `peer_connections().connect(routing_id, endpoint)`.
 
 ### 3. Channel messaging -- ClientServer
 

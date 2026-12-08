@@ -1,9 +1,17 @@
+import { logDiagnostic, type ZLinkDiagnosticLease } from './diagnostic-log';
+import type { ZLinkTelemetryLease } from './message-flow-delivery';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { NodeRequestProgress } from '../foundation/operation-registry';
 import type {
   ZLinkLocationRuntimeQuery,
   ZLinkLocationRuntimeStatus,
   ZLinkLocationServiceSummary,
   ZLinkLocationTopologyEntry
 } from '../../contracts';
+import {
+  ZLinkFrameworkTerminationReason,
+  type ZLinkFrameworkTerminationResult
+} from '../../contracts/RouteMesh/RuntimeTopology';
 import type {
   ZLinkActorLocationKey,
   ZLinkLocationKey,
@@ -65,9 +73,150 @@ export function isRelocationDebugEnabled(): boolean {
   return process.env.ZLINK_DEBUG_FRAMEWORK_RELOCATION === '1';
 }
 
-export function relocationDebug(marker: string, detail: Record<string, unknown>): void {
+// Guard calls when constructing detail requires work such as spreading or function calls.
+export function relocationDebug(
+  marker: string,
+  detail: Record<string, unknown>,
+  lease?: ZLinkTelemetryLease
+): void {
   if (!isRelocationDebugEnabled()) return;
-  console.error('[zlink.runtime.relocation]', marker, detail);
+  logDiagnostic(
+    lease ?? shutdownTrace.getStore()?.lease,
+    'error',
+    'relocation',
+    '[zlink.runtime.relocation]',
+    { message: marker, detail }
+  );
+}
+
+export function traceNodeRequestDeadline(
+  progress: NodeRequestProgress,
+  meshName: string,
+  targetRid: string,
+  correlationId: string,
+  lease?: ZLinkTelemetryLease
+): void {
+  const start = progress.nodeRequestStartedMs;
+  if (start === undefined) return;
+
+  let stage = 'route_unselected';
+  if (progress.replyReceivedMs !== undefined) stage = 'reply_completion';
+  else if (progress.bindingAdmittedMs !== undefined) stage = 'reply_wait';
+  else if (progress.bindingSubmittedMs !== undefined) stage = 'binding_admission';
+  else if (progress.peerAdmittedMs !== undefined) stage = 'binding_submit';
+  else if (progress.localDispatchMs !== undefined) stage = 'local_dispatch';
+  else if (progress.routeSelectedMs !== undefined) stage = 'peer_admission';
+
+  const elapsed = (time: number | undefined) => (time === undefined ? undefined : time - start);
+  relocationDebug(
+    'node_request_deadline',
+    {
+      meshName,
+      targetRid,
+      correlationId,
+      stage,
+      routeGeneration: progress.routeGeneration,
+      elapsedMs: performance.now() - start,
+      routeSelectedMs: elapsed(progress.routeSelectedMs),
+      peerAdmittedMs: elapsed(progress.peerAdmittedMs),
+      bindingSubmittedMs: elapsed(progress.bindingSubmittedMs),
+      bindingAdmittedMs: elapsed(progress.bindingAdmittedMs),
+      replyReceivedMs: elapsed(progress.replyReceivedMs),
+      localDispatchMs: elapsed(progress.localDispatchMs)
+    },
+    lease
+  );
+}
+
+export function relocationDebugTerminal(
+  marker: string,
+  detail: Record<string, unknown>,
+  failure?: { error: unknown },
+  lease?: ZLinkTelemetryLease
+): void {
+  relocationDebug(
+    marker,
+    {
+      ...detail,
+      outcome: failure === undefined ? 'resolved' : 'rejected',
+      errorType:
+        failure === undefined
+          ? undefined
+          : failure.error instanceof Error
+            ? failure.error.name
+            : typeof failure.error
+    },
+    lease
+  );
+}
+
+type ShutdownStepRunner = <T>(stage: string, operation: () => Promise<T>) => Promise<T>;
+
+const shutdownTrace = new AsyncLocalStorage<ShutdownDeadlineTrace>();
+const runUntracedShutdownStep: ShutdownStepRunner = (_stage, operation) => operation();
+
+export function traceHostShutdown(
+  deadlineAtMs: number,
+  signal: AbortSignal,
+  lease: ZLinkTelemetryLease,
+  operation: (step: ShutdownStepRunner) => Promise<ZLinkFrameworkTerminationResult>
+): Promise<ZLinkFrameworkTerminationResult> {
+  if (!isRelocationDebugEnabled()) return operation(runUntracedShutdownStep);
+  const trace = new ShutdownDeadlineTrace(deadlineAtMs, lease);
+  return shutdownTrace.run(trace, async () => {
+    const onAbort = () => trace.captureAtDeadline(performance.now(), true);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    try {
+      const result = await operation((stage, run) => trace.runStep(stage, run));
+      if (result.reason === ZLinkFrameworkTerminationReason.DeadlineExceeded) {
+        relocationDebug('shutdown_deadline_exceeded', { pendingSteps: trace.pendingSteps ?? [] });
+      }
+      return result;
+    } finally {
+      signal.removeEventListener('abort', onAbort);
+    }
+  });
+}
+
+class ShutdownDeadlineTrace {
+  private readonly active = new Set<{
+    stage: string;
+    meshName: string | undefined;
+    startedAtMs: number;
+  }>();
+  pendingSteps?: { stage: string; meshName: string | undefined; elapsedMs: number }[];
+
+  constructor(
+    private readonly deadlineAtMs: number,
+    readonly lease?: ZLinkTelemetryLease
+  ) {}
+
+  async runStep<T>(stage: string, operation: () => T | Promise<T>, meshName?: string): Promise<T> {
+    const startedAtMs = performance.now();
+    this.captureAtDeadline(startedAtMs);
+    if (this.pendingSteps !== undefined) return operation();
+    const step = { stage, meshName, startedAtMs };
+    this.active.add(step);
+    try {
+      return await operation();
+    } finally {
+      this.captureAtDeadline(performance.now());
+      this.active.delete(step);
+    }
+  }
+
+  captureAtDeadline(now: number, aborted = false): void {
+    if (this.pendingSteps !== undefined || (!aborted && now < this.deadlineAtMs)) return;
+    // The event loop can finish a late step before running the existing deadline timer.
+    const cutoffAtMs = Math.min(now, this.deadlineAtMs);
+    this.pendingSteps = Array.from(this.active, ({ stage, meshName, startedAtMs }) => ({
+      stage,
+      meshName,
+      elapsedMs: cutoffAtMs - startedAtMs
+    }));
+    this.active.clear();
+  }
 }
 
 /** Observes shutdown completion without owning its ordering or error policy. */
@@ -79,19 +228,35 @@ export async function traceShutdownStep<T>(
   if (!isRelocationDebugEnabled()) return operation();
   relocationDebug('shutdown_step', { stage, meshName, outcome: 'started' });
   try {
-    const result = await operation();
+    const trace = shutdownTrace.getStore();
+    const result = await (trace === undefined
+      ? operation()
+      : trace.runStep(stage, operation, meshName));
     relocationDebug('shutdown_step', { stage, meshName, outcome: 'completed' });
     return result;
   } catch (error) {
-    relocationDebug('shutdown_step', { stage, meshName, outcome: 'failed', error });
+    logDiagnostic(
+      shutdownTrace.getStore()?.lease,
+      'error',
+      'relocation',
+      '[zlink.runtime.relocation]',
+      {
+        message: 'shutdown_step',
+        detail: { stage, meshName, outcome: 'failed' },
+        error
+      }
+    );
     throw error;
   }
 }
 
 /** Emits high-cardinality resolver detail only on the existing relocation debug path. */
-export function emitActorOwnerLeaseObservation(observation: ZLinkActorOwnerLeaseObservation): void {
-  if (!isRelocationDebugEnabled()) return;
-  console.error('[zlink.runtime.relocation]', 'actor_route.owner_lease_observed', observation);
+export function emitActorOwnerLeaseObservation(
+  observation: ZLinkActorOwnerLeaseObservation,
+  lease?: ZLinkTelemetryLease
+): void {
+  if (isRelocationDebugEnabled())
+    relocationDebug('actor_route.owner_lease_observed', { ...observation }, lease);
 }
 
 /** Runtime composition port. It is intentionally absent from the public contract barrel. */
@@ -103,17 +268,19 @@ export interface ZLinkRuntimeEventPublisher {
 export class DefaultZLinkRuntimeEventPublisher implements ZLinkRuntimeEventPublisher {
   private readonly handlers: ZLinkRuntimeEventHandler<ZLinkRuntimeEvent>[] = [];
 
+  constructor(private readonly diagnosticLease?: ZLinkDiagnosticLease) {}
+
   register<TEvent extends ZLinkRuntimeEvent>(handler: ZLinkRuntimeEventHandler<TEvent>): void {
     this.handlers.push(handler as ZLinkRuntimeEventHandler<ZLinkRuntimeEvent>);
   }
 
   async publish<TEvent extends ZLinkRuntimeEvent>(event: TEvent): Promise<void> {
+    const lease = this.diagnosticLease?.();
     for (const handler of this.handlers) {
       try {
         await handler.handle(event);
       } catch (error) {
-        console.error('[monitoring-event-dispatch]', error);
-        continue;
+        logDiagnostic(lease, 'error', 'monitoring', '[monitoring-event-dispatch]', { error });
       }
     }
   }
@@ -272,7 +439,8 @@ export class ZLinkLocationMonitoringEventEmitter {
       readonly actor?: ZLinkLocationMonitoringRegistration;
       readonly route?: ZLinkLocationMonitoringRegistration;
     },
-    private readonly publisher?: ZLinkRuntimeEventPublisher
+    private readonly publisher?: ZLinkRuntimeEventPublisher,
+    private readonly diagnosticLease?: ZLinkTelemetryLease
   ) {
     for (const source of [
       registration.peer,
@@ -403,7 +571,13 @@ export class ZLinkLocationMonitoringEventEmitter {
       return;
     }
     void this.publisher.publish(event).catch((error) => {
-      console.error('[location-monitoring-event-dispatch]', error);
+      logDiagnostic(
+        this.diagnosticLease,
+        'error',
+        'monitoring',
+        '[location-monitoring-event-dispatch]',
+        { error }
+      );
     });
   }
 }

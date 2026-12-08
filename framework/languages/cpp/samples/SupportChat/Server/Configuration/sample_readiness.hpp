@@ -73,11 +73,7 @@ class spot_route_readiness_service_t final : public framework::hosted_service_t
         _worker = std::thread (
           [state, runtime = &runtime, mesh_name = _mesh_name, node_name = _node_name] () mutable {
               while (!state->stopping.load (std::memory_order_acquire)) {
-                  try {
-                      report_if_ready (state, node_name, mesh_name, runtime->snapshot (mesh_name));
-                  }
-                  catch (...) {
-                  }
+                  report_if_ready (state, node_name, mesh_name, *runtime->snapshot (mesh_name));
                   if (state->reported.load (std::memory_order_acquire))
                       return;
                   std::this_thread::sleep_for (std::chrono::milliseconds (50));

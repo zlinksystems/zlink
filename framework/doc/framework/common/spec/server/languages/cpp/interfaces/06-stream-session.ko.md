@@ -19,6 +19,13 @@ enum class stream_session_error_t {
     transport_error = 1
 };
 
+enum class disconnect_reason_t : std::uint32_t {
+    unknown = 0,
+    handshake_failed = 3,
+    transport_error = 4,
+    context_terminated = 5
+};
+
 enum class stream_close_reason_t : std::uint8_t {
     client_close = 1,
     idle_timeout = 2,
@@ -50,6 +57,7 @@ public:
 
     stream_session_error_t error() const noexcept;
     std::string_view message() const noexcept;
+    std::optional<disconnect_reason_t> disconnect_reason() const noexcept;
 };
 
 struct session_message_context_t {
@@ -57,6 +65,28 @@ struct session_message_context_t {
     message_metadata_t metadata;
     bool can_reply;
     std::shared_ptr<session_actor_t> actor; // packet의 Actor slot이 가리키는 현재 binding. 없으면 nullptr
+};
+
+struct connect_token_verification_options_t {
+    bool enabled = false;
+    std::vector<std::uint8_t> key;
+    std::optional<std::vector<std::uint8_t>> previous_key;
+    std::optional<std::uint64_t> protocol_id;
+    std::string spot_address;
+};
+
+struct connect_token_claims_t {
+    std::uint64_t client_id;
+    std::string spot_address;
+    std::chrono::system_clock::time_point issued_at;
+    std::vector<std::uint8_t> application_data;
+};
+
+class connect_tokens_t {
+public:
+    std::optional<connect_token_claims_t> try_verify(
+      std::span<const std::uint8_t> token,
+      std::uint64_t client_id) const;
 };
 
 class stream_t {
@@ -73,6 +103,7 @@ public:
     std::optional<std::string> local_address() const;
     std::optional<std::string> remote_address() const;
     session_actor_manager_t &actors();
+    connect_tokens_t connect_tokens() const;
     task_t<void> close();
     stream_send_call_t write_packet(
       const zlink::framework::message_t &payload);
@@ -111,8 +142,22 @@ public:
     stream_builder_t &set_bind_host(std::string host);
     stream_builder_t &set_advertise_host(std::string host);
     stream_builder_t &register_session(std::string session_name);
+    stream_builder_t &set_authentication(detail::stream_authentication_options_t options);
     stream_snapshot_t snapshot() const;
 };
+
+namespace detail {
+struct stream_authentication_options_t {
+    std::optional<std::string> packet_name;
+    std::optional<std::int64_t> max_concurrent;
+    std::chrono::milliseconds retry_delay{500};
+    bool queue_enabled = false;
+    std::optional<std::string> queue_key;
+    std::optional<std::string> queue_previous_key;
+    std::optional<std::int64_t> global_limit;
+    std::optional<std::string> queue_mesh_name;
+};
+}
 
 struct stream_snapshot_t {
     std::string name;
@@ -122,6 +167,7 @@ struct stream_snapshot_t {
     std::string tls_private_key_file;
     bool tls_require_client_certificate;
     std::int64_t max_message_size = 64 * 1024;
+    detail::stream_authentication_options_t authentication;
 };
 
 class stream_compression_options_builder_t {
@@ -152,6 +198,16 @@ public:
     stream_node_options_builder_t &set_heartbeat(std::chrono::milliseconds interval,
                                                  std::chrono::milliseconds timeout);
     stream_node_options_builder_t &set_idle_timeout(std::chrono::milliseconds timeout);
+    stream_node_options_builder_t &set_authentication_packet_name(std::string name);
+    stream_node_options_builder_t &set_max_concurrent_authentications(std::int64_t value);
+    stream_node_options_builder_t &set_authentication_retry_delay(std::chrono::milliseconds delay);
+    stream_node_options_builder_t &set_connect_token_verification(
+      connect_token_verification_options_t options);
+    stream_node_options_builder_t &set_admission_queue_enabled(bool value);
+    stream_node_options_builder_t &set_admission_queue_key(std::string value);
+    stream_node_options_builder_t &set_admission_queue_previous_key(std::string value);
+    stream_node_options_builder_t &set_admission_global_limit(std::int64_t value);
+    stream_node_options_builder_t &set_admission_queue_mesh_name(std::string value);
     stream_node_options_builder_t &register_session(std::string session_name);
 
     template <typename TSession>
@@ -159,6 +215,19 @@ public:
     stream_node_options_builder_t &register_session();
 };
 ```
+
+`stream_t::connect_tokens()`와 `connect_tokens_t::try_verify`는 [.NET `IZLinkConnectTokens.TryVerify`](../../dotnet/interfaces/07-stream-session.ko.md)와
+같은 계약의 C++ 표면이다. 검증 규칙, 결과 5종, 예약의 확정·해제는 그 문서가 소유하고 여기서 되풀이하지 않는다.
+C++ 관례에 맞춘 차이만 정한다. 검증이 성공하면 `connect_token_claims_t`를 담은 `std::optional`을 돌려주고 실패하면
+빈 `optional`이다(out 인자를 쓰지 않는다). .NET 문서가 `false`로 정한 조건은 모두 빈 `optional`로 대응한다.
+`protocol_id`는 uint64 전체 범위를 보존한다. `key`는 켜면 필수이며 32바이트이고, `previous_key`는 선택이며(값이 없는 `optional`이 생략) 지정하면 32바이트다. 지정한 빈 벡터는 길이 오류다.
+길이가 다르면 시작할 때 설정 오류다. 켤 때의 필수 값(키·protocol ID·Spot 주소·인증 packet 이름)과 시작 시 설정 오류는 [.NET 설정 interface](../../dotnet/interfaces/03-configuration-topology.ko.md)가 정한다.
+
+`stream_t::close()`의 task는 그 연결의 종료가 끝난 뒤(종료가 만드는 기록 포함,
+[Runtime metric §2.1](../../../06-observability/02-runtime-metrics.ko.md#21-metric을-언제-기록하는가)) 완료된다.
+단 그 연결의 callback turn(`on_connected`·`on_packet` 등) 안에서, 또는 그 turn이 시작한 비동기 작업 안에서 부르면
+종료가 그 turn 뒤에 끝나므로 기다리면 자기 turn을 기다리게 된다. 그때는 종료를 시작만 하고 task를 바로 완료한다
+(오류로 실패시키지 않는다 — callback 안에서 자기 연결을 닫는 것은 정상적인 쓰임이다). 종료 기록은 그 turn 뒤 종료 작업에서 남는다.
 
 Heartbeat interval·timeout과 idle timeout의 기본값, 검증과 유휴 종료 규칙은 [STREAM session §7](../../../04-session/01-stream-session.ko.md#7-오류-경계)이 정한다.
 
@@ -170,7 +239,9 @@ message에는 적용하지 않는다. `0`은 별도 Framework 상한을 사용�
 거부하고 server가 해당 연결을 종료한다. Server callback에는 부분 message를 전달하지 않으며, raw
 client는 wire error code를 받지 않고 연결 종료를 관측한다.
 
-`stream_error_t`는 provider-neutral error 종류와 설명만 공개한다. Native transport error code는
+`stream_error_t`는 provider-neutral error 종류와 설명을 공개한다. Core `DISCONNECTED`로 끝난 session의
+오류에서만 `disconnect_reason()`이 Core의 `zlink_disconnect_reason_t` 값을 담고, 그 밖에는 `std::nullopt`다
+([STREAM session §7](../../../04-session/01-stream-session.ko.md#7-오류-경계)). Native transport error code(errno)는
 runtime 내부 진단 정보이며 public contract에 포함하지 않는다.
 
 `on_actor_binding_replaced(...)`는 같은 Actor가 새 session에 bind된 경우 이전 session에서 한 번 실행되는
@@ -212,3 +283,5 @@ Handshake failure는 session이 만들어지기 전 runtime monitoring에만 기
 **wire 값이 계약이다.** `stream_close_reason_t`의 1~6은
 [Stream Connector §4.6](../../../../stream-connector/32-stream-connector.ko.md)의 `session-closing` payload와 같은 값이다.
 **enum을 정수로 cast해 wire 값으로 사용하지 않는다** — codec이 명시적으로 변환한다.
+
+인증 입장 설정의 기본값과 검증은 [인증 입장 제한](../../../04-session/03-authentication-admission.ko.md)이 정한다.

@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ActorRef;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.ZLinkStoreAdd;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreMissingCondition;
@@ -42,6 +43,7 @@ import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -79,7 +81,13 @@ final class ZLinkProviderCreationTerminalTest {
         assertEquals(applied(state), fixture.complete(terminal));
         assertEquals(1, fixture.provider.writes.size());
         var write = fixture.provider.writes.getFirst();
-        assertEquals(3, write.mutations().size());
+        boolean activated = state == ZLinkCreationTerminalState.CREATED;
+        assertEquals(activated ? 4 : 3, write.mutations().size());
+        assertTrue(
+                write.mutations().contains(new ZLinkStoreAdd(fixture.capacityKey("pending"), -1)));
+        assertEquals(
+                activated,
+                write.mutations().contains(new ZLinkStoreAdd(fixture.capacityKey("active"), 1)));
         var terminalPuts = fixture.provider.terminalPuts();
         assertEquals(1, terminalPuts.size());
         var terminalPut = terminalPuts.getFirst();
@@ -589,15 +597,7 @@ final class ZLinkProviderCreationTerminalTest {
     }
 
     private static Path sharedFixturePath() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate = current.resolve("runtime/protocol/golden/store-record-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared store record golden fixture was not found");
+        return ZLinkWireFiles.golden("store-record-v1.json");
     }
 
     private static <T> T await(CompletionStage<T> stage) {
@@ -673,6 +673,19 @@ final class ZLinkProviderCreationTerminalTest {
                                     await(repository.reserve(request("actor"), () -> false)))
                             .reservation();
             provider.writes.clear();
+        }
+
+        ZLinkStoreKey capacityKey(String state) {
+            String dimension = objectKind == ZLinkPlacementObjectKind.ACTOR ? "actors" : "spots";
+            return new ZLinkStoreKey(
+                    "zlink:v12:capacity\0"
+                            + descriptor.meshName()
+                            + '\0'
+                            + descriptor.rid().toHex()
+                            + '\0'
+                            + dimension
+                            + '\0'
+                            + state);
         }
 
         ZLinkObjectReservationRequest request(String id) {

@@ -4,7 +4,11 @@ using Zlink.Framework.AspNetCore;
 
 internal static class TestHostScenarioConfigurator
 {
-    public static void Configure(IServiceCollection services, TestHostOptions options)
+    public static void Configure(
+        IServiceCollection services,
+        TestHostOptions options,
+        TestHostEventSink events
+    )
     {
         switch (options.Mode)
         {
@@ -33,6 +37,10 @@ internal static class TestHostScenarioConfigurator
             case "spot-route-client":
                 ConfigureSpotRouteClient(services, options);
                 return;
+            case "actor-destroy-owner":
+            case "actor-destroy-caller":
+                ActorDestroyHost.Configure(services, options, events);
+                return;
             case "entry-spot-source":
                 ConfigureEntryRelocation(services, options, isSource: true);
                 return;
@@ -45,6 +53,10 @@ internal static class TestHostScenarioConfigurator
             case "user-spot-source":
                 ConfigureUserSpotSource(services, options);
                 return;
+            case "login-admission-queue-server":
+                LoginAdmissionQueue.Configure(services, options);
+                return;
+            case "login-admission-server":
             case "stream-raw":
                 ConfigureStreamRawNode(services, options);
                 return;
@@ -60,7 +72,6 @@ internal static class TestHostScenarioConfigurator
 
     private static void ConfigureChannelServer(IServiceCollection services, TestHostOptions options)
     {
-        services.AddSingleton(new TestHostEventSink(options.EventFilePath));
         services.AddZLinkFramework(framework =>
         {
             var meshName =
@@ -88,7 +99,6 @@ internal static class TestHostScenarioConfigurator
 
     private static void ConfigureChannelClient(IServiceCollection services, TestHostOptions options)
     {
-        services.AddSingleton(new TestHostEventSink(options.EventFilePath));
         services.AddZLinkFramework(framework =>
         {
             var meshName =
@@ -120,7 +130,6 @@ internal static class TestHostScenarioConfigurator
         TestHostOptions options
     )
     {
-        services.AddSingleton(new TestHostEventSink(options.EventFilePath));
         services.AddZLinkFramework(framework =>
         {
             var channel = framework.AddFanoutChannel(
@@ -172,7 +181,6 @@ internal static class TestHostScenarioConfigurator
 
     private static void ConfigureRouteServer(IServiceCollection services, TestHostOptions options)
     {
-        services.AddSingleton(new TestHostEventSink(options.EventFilePath));
         services.AddZLinkFramework(framework =>
         {
             var meshName =
@@ -215,7 +223,6 @@ internal static class TestHostScenarioConfigurator
         TestHostOptions options
     )
     {
-        services.AddSingleton(new TestHostEventSink(options.EventFilePath));
         services.AddZLinkFramework(framework =>
         {
             var meshName =
@@ -252,7 +259,6 @@ internal static class TestHostScenarioConfigurator
 
     private static void ConfigureRouteClient(IServiceCollection services, TestHostOptions options)
     {
-        services.AddSingleton(new TestHostEventSink(options.EventFilePath));
         services.AddZLinkFramework(framework =>
         {
             var meshName =
@@ -287,10 +293,12 @@ internal static class TestHostScenarioConfigurator
         bool isSource
     )
     {
-        services.AddSingleton(new TestHostEventSink(options.EventFilePath));
         if (!string.IsNullOrWhiteSpace(options.EventFilePath))
         {
-            services.AddSingleton(new TestHostMessageFlowListener(options.EventFilePath + ".flow"));
+            services.AddSingleton(provider => new TestHostMessageFlowListener(
+                options.EventFilePath + ".flow",
+                provider.GetRequiredService<TestHostEventSink>()
+            ));
         }
         services.AddZLinkFramework(framework =>
         {
@@ -387,11 +395,28 @@ internal static class TestHostScenarioConfigurator
         TestHostOptions options
     )
     {
-        services.AddSingleton(new TestHostEventSink(options.EventFilePath));
         services.AddSingleton<UserSpotJoinObserver>();
+        var actorId = options.ActorId ?? "cross-lang-user-spot-actor";
+        if (Environment.GetEnvironmentVariable("ZLINK_CROSS_FAIL_JOIN_COMPLETION") == "1")
+        {
+            var senderRid =
+                Environment.GetEnvironmentVariable("ZLINK_CROSS_LATE_SENDER_RID")
+                ?? throw new InvalidOperationException("Missing ZLINK_CROSS_LATE_SENDER_RID.");
+            services.AddSingleton(provider => new SealedJoinObservation(
+                provider.GetRequiredService<TestHostEventSink>(),
+                actorId,
+                senderRid
+            ));
+        }
         if (!string.IsNullOrWhiteSpace(options.EventFilePath))
         {
-            services.AddSingleton(new TestHostMessageFlowListener(options.EventFilePath + ".flow"));
+            services.AddSingleton(provider => new TestHostMessageFlowListener(
+                options.EventFilePath + ".flow",
+                provider.GetRequiredService<TestHostEventSink>(),
+                provider.GetService<SealedJoinObservation>() is { } sealedJoin
+                    ? sealedJoin.ObserveIngress
+                    : null
+            ));
         }
         services.AddZLinkFramework(framework =>
         {
@@ -403,12 +428,18 @@ internal static class TestHostScenarioConfigurator
                     "user-spot-target mode requires --redis-endpoint."
                 );
             var keyPrefix = options.RedisKeyPrefix ?? "zlink-cross-user-spot-join";
+            OutageLocationStore.ConfigureProfile(framework.ConfigureLocations(), options);
             framework.AddLocationStore(
-                new ZLinkRedisLocationStore(o =>
-                {
-                    o.ConnectionString = redisEndpoint;
-                    o.KeyPrefix = $"{keyPrefix}:location";
-                })
+                OutageLocationStore.Wrap(
+                    services,
+                    new ZLinkRedisLocationStore(o =>
+                    {
+                        o.ConnectionString = redisEndpoint;
+                        o.KeyPrefix = $"{keyPrefix}:location";
+                    }),
+                    options,
+                    false
+                )
             );
             framework.AddRelocationStore(
                 new ZLinkRedisRelocationStore(o =>
@@ -432,6 +463,8 @@ internal static class TestHostScenarioConfigurator
                         )
                 )
                 .SetPlacementWeight(100);
+            if (options.NodeRid is not null)
+                mesh.SetRoutingId(RoutingId.From(options.NodeRid));
             mesh.Channel(meshName).Server();
             var objects = mesh.Objects().Server();
             objects.AddEntrySpot<RelocationEntrySpot>();
@@ -446,6 +479,7 @@ internal static class TestHostScenarioConfigurator
         });
 
         services.AddHostedService(provider => new UserSpotTargetHostedService(
+            provider.GetRequiredService<IZLinkFrameworkRuntime>(),
             provider.GetRequiredService<IZLinkSpotManager>(),
             provider.GetRequiredService<IZLinkActorClient>(),
             provider.GetRequiredService<IZLinkRouteClient>(),
@@ -455,13 +489,12 @@ internal static class TestHostScenarioConfigurator
             provider.GetRequiredService<TestHostEventSink>(),
             options.SpotId
                 ?? throw new InvalidOperationException("user-spot-target mode requires --spot-id."),
-            options.ActorId ?? "cross-lang-user-spot-actor",
+            actorId,
             options.MeshName ?? "cross.user-spot-join",
-            options.PeerRid
-                ?? throw new InvalidOperationException(
-                    "user-spot-target mode requires --peer-rid."
-                ),
-            options.PlacementWeight ?? 0
+            options.PeerRid,
+            options.PlacementWeight ?? 0,
+            provider.GetService<SealedJoinObservation>(),
+            options.EntrySpotJoin?.RequireRestartFile()
         ));
     }
 
@@ -470,10 +503,12 @@ internal static class TestHostScenarioConfigurator
         TestHostOptions options
     )
     {
-        services.AddSingleton(new TestHostEventSink(options.EventFilePath));
         if (!string.IsNullOrWhiteSpace(options.EventFilePath))
         {
-            services.AddSingleton(new TestHostMessageFlowListener(options.EventFilePath + ".flow"));
+            services.AddSingleton(provider => new TestHostMessageFlowListener(
+                options.EventFilePath + ".flow",
+                provider.GetRequiredService<TestHostEventSink>()
+            ));
         }
         services.AddZLinkFramework(framework =>
         {
@@ -485,12 +520,18 @@ internal static class TestHostScenarioConfigurator
                     "user-spot-source mode requires --redis-endpoint."
                 );
             var keyPrefix = options.RedisKeyPrefix ?? "zlink-cross-user-spot-join";
+            OutageLocationStore.ConfigureProfile(framework.ConfigureLocations(), options);
             framework.AddLocationStore(
-                new ZLinkRedisLocationStore(o =>
-                {
-                    o.ConnectionString = redisEndpoint;
-                    o.KeyPrefix = $"{keyPrefix}:location";
-                })
+                OutageLocationStore.Wrap(
+                    services,
+                    new ZLinkRedisLocationStore(o =>
+                    {
+                        o.ConnectionString = redisEndpoint;
+                        o.KeyPrefix = $"{keyPrefix}:location";
+                    }),
+                    options,
+                    true
+                )
             );
             framework.AddRelocationStore(
                 new ZLinkRedisRelocationStore(o =>
@@ -514,7 +555,17 @@ internal static class TestHostScenarioConfigurator
                         )
                 )
                 .SetPlacementWeight(100);
+            if (options.NodeRid is not null)
+                mesh.SetRoutingId(RoutingId.From(options.NodeRid));
             mesh.Channel(meshName).Server();
+            if (
+                Environment.GetEnvironmentVariable("ZLINK_CROSS_LATE_REQUEST_TIMEOUT_MS")
+                is not null
+            )
+            {
+                mesh.Objects().Client();
+                return;
+            }
             var objects = mesh.Objects().Server();
             objects.AddEntrySpot<RelocationEntrySpot>();
             objects.AddActorFactory<RelocationActor, RelocationActorFactory>(
@@ -523,27 +574,33 @@ internal static class TestHostScenarioConfigurator
             );
         });
 
+        var actorId = options.ActorId ?? "cross-lang-user-spot-actor";
         services.AddHostedService(provider => new UserSpotSourceHostedService(
             provider.GetRequiredService<IZLinkActorManager>(),
             provider.GetRequiredService<IZLinkActorClient>(),
             provider.GetRequiredService<IZLinkRouteMeshRuntime>(),
             provider.GetRequiredService<TestHostEventSink>(),
-            options.ActorId ?? "cross-lang-user-spot-actor",
+            actorId,
             options.SpotId
                 ?? throw new InvalidOperationException("user-spot-source mode requires --spot-id."),
             options.MeshName ?? "cross.user-spot-join",
             provider.GetRequiredService<IZLinkRouteMeshRuntimeOptions>(),
-            options.PlacementWeight ?? 100
+            options.PlacementWeight ?? 100,
+            provider.GetService<OutageLocationStore>(),
+            options.StartFilePath,
+            options.EntrySpotJoin is null ? null : EntrySpotJoinOptions.RestartActorId(actorId)
         ));
     }
 
     private static void ConfigureStreamRawNode(IServiceCollection services, TestHostOptions options)
     {
-        services.AddSingleton(new TestHostEventSink(options.EventFilePath));
         services.AddSingleton<TestHostRawStreamRecorder>();
         if (!string.IsNullOrWhiteSpace(options.EventFilePath))
         {
-            services.AddSingleton(new TestHostMessageFlowListener(options.EventFilePath + ".flow"));
+            services.AddSingleton(provider => new TestHostMessageFlowListener(
+                options.EventFilePath + ".flow",
+                provider.GetRequiredService<TestHostEventSink>()
+            ));
         }
         services.AddZLinkFramework(framework =>
         {
@@ -557,14 +614,27 @@ internal static class TestHostScenarioConfigurator
                             "STREAM raw mode requires --stream-endpoint."
                         )
                 );
-                stream.AddSession<TestHostRawStreamSession>();
+                if (options.Mode == "login-admission-server")
+                {
+                    stream.AddSession<LoginAdmissionSession>();
+                    stream.AuthenticationPacketName = LoginAdmission.Setting("ZLINK_LOGIN_PACKET");
+                    stream.MaxConcurrentAuthentications = LoginAdmission.Number(
+                        "ZLINK_LOGIN_LIMIT"
+                    );
+                    stream.AuthenticationRetryDelay = TimeSpan.FromMilliseconds(
+                        LoginAdmission.Number("ZLINK_LOGIN_RETRY_MS")
+                    );
+                }
+                else
+                {
+                    stream.AddSession<TestHostRawStreamSession>();
+                }
             }
         });
     }
 
     private static void ConfigureStreamClient(IServiceCollection services, TestHostOptions options)
     {
-        services.AddSingleton(new TestHostEventSink(options.EventFilePath));
         services.AddHostedService(provider => new StreamClientStartupRequestHostedService(
             provider.GetRequiredService<TestHostEventSink>(),
             options.StreamEndpoint

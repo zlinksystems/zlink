@@ -78,9 +78,9 @@ public final class BenchClient {
                     "[source] implementation="
                             + options.implementation
                             + " trigger="
-                            + options.triggerUrl
+                            + http.url(false)
                             + " stats="
-                            + options.statsUrl
+                            + http.url(true)
                             + " target="
                             + options.targetEndpoint);
             // A byte on piped stdin requests normal cleanup. Background runners may have EOF.

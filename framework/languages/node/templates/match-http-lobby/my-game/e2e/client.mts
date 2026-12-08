@@ -405,7 +405,11 @@ async function input(a: PlayerClient, b: PlayerClient): Promise<void> {
   assert.equal(playerView(afterMoveB, mover.playerId).lastSequence, moveSequence + 1n);
   assert.equal(playerView(afterMoveB, mover.playerId).x, source.x + moveDelta * 2);
   assert.equal(playerView(afterMoveB, other.playerId).hp, target.hp);
-  await rejectAction(mover, new MoveRequest(moveDelta, 0, moveSequence + 1n), Rejection.staleSequence);
+  await rejectAction(
+    mover,
+    new MoveRequest(moveDelta, 0, moveSequence + 1n),
+    Rejection.staleSequence
+  );
 
   const beforeShot = await a.view();
   const shotSequence = playerView(beforeShot, a.playerId).lastSequence + 1n;
@@ -516,7 +520,7 @@ export async function scenario(
   lobbyEndpoint: string,
   runId: string,
   logDir: string,
-  control: NodeControl
+  control?: NodeControl
 ): Promise<void> {
   const clients: PlayerClient[] = [];
   const create = (suffix: string, playerId = `${name}-${runId}-${suffix}`): PlayerClient => {
@@ -556,7 +560,10 @@ export async function scenario(
     );
     assert.deepEqual(
       new Set(views[0].players.map((player) => `${player.x},${player.y}`)),
-      new Set([`${Game.firstSpawnX},${Game.firstSpawnY}`, `${Game.secondSpawnX},${Game.secondSpawnY}`]),
+      new Set([
+        `${Game.firstSpawnX},${Game.firstSpawnY}`,
+        `${Game.secondSpawnX},${Game.secondSpawnY}`
+      ]),
       'Rejected outsider changed the server-selected spawns in the empty Room'
     );
     return views[0];
@@ -565,13 +572,13 @@ export async function scenario(
     a: PlayerClient,
     b: PlayerClient,
     matchEndpoint = lobbyEndpoint
-  ): Promise<RoomView> =>
-    joinPair(a, b, await matchPair(matchEndpoint, a.playerId, b.playerId));
+  ): Promise<RoomView> => joinPair(a, b, await matchPair(matchEndpoint, a.playerId, b.playerId));
   const a = create('p1'),
     b = create('p2'),
     failures: unknown[] = [];
   try {
     if (name === 'lobby') {
+      assert(control, 'lobby requires an isolated run');
       const assignment = await matchPair(lobbyEndpoint, a.playerId, b.playerId);
       assert.equal(assignment.sessionEndpoint, endpoint);
       assert.match(assignment.roomId, /^room-[0-9a-f]{32}$/);
@@ -584,9 +591,7 @@ export async function scenario(
 
       const before = await b.view(),
         mark = a.messages.length;
-      await a.connector
-        .send(new PrepareRoom(initial.roomId, [a.playerId, b.playerId]))
-        .submit();
+      await a.connector.send(new PrepareRoom(initial.roomId, [a.playerId, b.playerId])).submit();
       const rejection = await a.wait<ActionRejected>(PacketNames.actionRejected, mark);
       assert.equal(rejection.reason, Rejection.packetNotAllowed);
       assert.equal(rejection.retryAfterMs, 0);
@@ -626,8 +631,8 @@ export async function scenario(
       } else if (name === 'wall') {
         await walk(a, b, a, Game.firstSpawnX, 40);
         await walk(a, b, b, Game.secondSpawnX, 40);
-        let viewA = await a.view(),
-          sequenceA = playerView(viewA, a.playerId).lastSequence + 1n;
+        let viewA = await a.view();
+        const sequenceA = playerView(viewA, a.playerId).lastSequence + 1n;
         await rejectShot(a, b, sequenceA, Rejection.blockedByWall);
         const viewB = await b.view(),
           sequenceB = playerView(viewB, b.playerId).lastSequence + 1n;
@@ -663,6 +668,7 @@ export async function scenario(
         assert.equal(restored.phase, Game.finishedPhase);
         assert.equal(restored.winner, a.playerId);
       } else if (name === 'update') {
+        assert(control, 'update requires an isolated run');
         const beforeHit = await hit(a, b, 1n, Game.initialHp - Game.shotDamage),
           before = beforeHit;
         await control.drain(before.nodeId);
@@ -678,7 +684,11 @@ export async function scenario(
         await rejectAdmission(a, outsider, before.roomId);
         await control.replace(before.nodeId);
         const fresh = await pair(create('new-a'), create('new-b'));
-        assert.equal(fresh.nodeId, before.nodeId, 'New Room is not on the replacement match node');
+        assert.equal(
+          fresh.nodeId,
+          before.nodeId,
+          'New Room is not on the replacement play node (match)'
+        );
         await hit(a, b, 2n, Game.initialHp - Game.shotDamage * 2);
         assert.deepEqual(await a.sessionInfo(), sa);
         assert.deepEqual(await b.sessionInfo(), sb);
@@ -693,5 +703,6 @@ export async function scenario(
     const results = await Promise.allSettled(clients.map((client) => client.close()));
     for (const result of results) if (result.status === 'rejected') failures.push(result.reason);
   }
-  if (failures.length) throw new AggregateError(failures, `Scenario ${name} or client cleanup failed`);
+  if (failures.length)
+    throw new AggregateError(failures, `Scenario ${name} or client cleanup failed`);
 }

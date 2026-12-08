@@ -2,6 +2,7 @@
 #include <zlink/json.hpp>
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
+#include <channel-header-v1.pb.h>
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include <zlink/framework.hpp>
 #include "runtime/channels/route_handler_invoker.hpp"
@@ -23,6 +24,7 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "../support/cpp_source_root.hpp"
 
 #include <array>
 #include <chrono>
@@ -42,6 +44,15 @@
 namespace
 {
 using namespace zlink::framework;
+using channel_header_proto_t = zlink::framework::channel::v1::ChannelHeader;
+
+std::string encode_channel_header_proto (const channel_header_proto_t &header)
+{
+    std::string bytes;
+    if (!header.SerializeToString (&bytes))
+        throw std::runtime_error ("test ChannelHeader protobuf cannot be encoded");
+    return bytes;
+}
 
 struct task_registration_probe_t
 {
@@ -1471,11 +1482,12 @@ TEST (RoutePayloadOwnership, ApplicationDispatcherConsumesTheDecodedHeader)
       spots.dispatch_mesh_record (owner, record, parts, decoded.value (), provider, serializers));
     ASSERT_TRUE (decoded);
     ASSERT_TRUE (decoded.value ());
+    auto owned_header = *decoded.value ();
     // A consumer of the parsed header must never consult its wire frame again.
     parts[0] = zlink::message_t::from (std::string ("invalid header"));
     detail::mesh_record_dispatcher_t dispatcher (provider, serializers, handlers, filters);
     ASSERT_TRUE (
-      dispatcher.dispatch (record, std::move (parts), std::move (*decoded.value ())).result ());
+      dispatcher.dispatch (record, std::move (parts), std::move (owned_header)).result ());
     EXPECT_GT (handler.references, 0);
 }
 
@@ -1629,37 +1641,39 @@ TEST (RoutePayloadOwnership, MeshIngressRepliesToInvalidRequestHeadersForEveryOw
             reply_parts = parts;
             return true;
         };
-        msg::envelope_header_t header;
-        header.channel_name = "mesh";
-        header.message_name = "request";
-        header.correlation_id = "request-correlation";
-        header.flow_id = "01890a5d-ac96-774b-bcce-b302099a8057";
-        header.flow_origin = flow_origin_t::application;
-        auto wire = codec.encode_header (header).to_string ();
-        auto invalid_flow = wire;
-        invalid_flow.replace (invalid_flow.find (*header.flow_id), 4, "ZZZZ");
-        auto invalid_flow_type = wire;
-        const auto flow_at = invalid_flow_type.find (*header.flow_id);
-        invalid_flow_type.replace (flow_at - 1, header.flow_id->size () + 2, "7");
-        auto invalid_metadata = wire;
-        const std::string empty_metadata = "\"metadata\":{}";
-        invalid_metadata.replace (invalid_metadata.find (empty_metadata), empty_metadata.size (),
-                                  "\"metadata\":[]");
-        auto invalid_content_type = wire;
-        const auto content_at = invalid_content_type.find (header.content_type);
-        invalid_content_type.replace (content_at - 1, header.content_type.size () + 2, "7");
-        auto invalid_deadline = wire;
-        const std::string deadline = "\"deadline\":null";
-        invalid_deadline.replace (invalid_deadline.find (deadline), deadline.size (),
-                                  "\"deadline\":7");
-        for (const auto &invalid : {invalid_flow, invalid_flow_type, invalid_metadata,
-                                    invalid_content_type, invalid_deadline}) {
-            SCOPED_TRACE (invalid);
+        channel_header_proto_t header;
+        header.set_kind (zlink::framework::channel::v1::REQUEST);
+        header.set_channel_name ("mesh");
+        header.set_message_name ("request");
+        header.set_content_type ("application/json");
+        header.set_correlation_id ("request-correlation");
+        header.set_flow_id ("01890a5d-ac96-774b-bcce-b302099a8057");
+        header.set_flow_origin (zlink::framework::channel::v1::APPLICATION);
+        auto invalid_flow = header;
+        invalid_flow.set_flow_id ("ZZZZ0a5d-ac96-774b-bcce-b302099a8057");
+        auto invalid_flow_type = header;
+        invalid_flow_type.set_flow_origin (
+          static_cast<zlink::framework::channel::v1::FlowOrigin> (7));
+        auto invalid_metadata = header;
+        invalid_metadata.add_metadata ()->set_value ("invalid");
+        auto invalid_content_type = header;
+        invalid_content_type.set_content_type (std::string ("application/json\0", 17));
+        auto invalid_deadline = header;
+        invalid_deadline.set_deadline (std::string ("2026-11-17\0", 11));
+        const std::vector<std::pair<std::string, channel_header_proto_t>> invalid_headers{
+          {"flow", std::move (invalid_flow)},
+          {"flow-origin", std::move (invalid_flow_type)},
+          {"metadata", std::move (invalid_metadata)},
+          {"content-type", std::move (invalid_content_type)},
+          {"deadline", std::move (invalid_deadline)}};
+        for (const auto &[name, invalid] : invalid_headers) {
+            SCOPED_TRACE (name);
             const auto previous_errors = errors.size ();
             const auto previous_replies = replies;
             reply_parts.clear ();
-            auto parts = std::vector<zlink::message_t>{zlink::message_t::from (invalid),
-                                                       zlink::message_t::from ("42")};
+            auto parts = std::vector<zlink::message_t>{
+              zlink::message_t::from (encode_channel_header_proto (invalid)),
+              zlink::message_t::from ("42")};
             auto rejected = runtime::decode_mesh_record_header (record, parts, true, options);
             EXPECT_FALSE (rejected);
             EXPECT_EQ (rejected.error_kind (), framework_error_kind_t::protocol_error);
@@ -1669,17 +1683,18 @@ TEST (RoutePayloadOwnership, MeshIngressRepliesToInvalidRequestHeadersForEveryOw
             ASSERT_EQ (errors.size (), previous_errors + 1);
             EXPECT_EQ (errors.back ().action, dispatch_error_action_t::reply_error);
             EXPECT_EQ (errors.back ().reason, dispatch_error_reason_t::invalid_frame);
-            EXPECT_EQ (errors.back ().correlation_id, header.correlation_id);
-            EXPECT_EQ (errors.back ().flow_id,
-                       invalid == invalid_metadata ? header.flow_id : std::nullopt);
+            EXPECT_EQ (errors.back ().correlation_id, header.correlation_id ());
+            EXPECT_EQ (errors.back ().flow_id, name == "metadata"
+                                                 ? std::optional<std::string> (header.flow_id ())
+                                                 : std::nullopt);
             ASSERT_EQ (reply_parts.size (), 2u);
             auto reply = codec.decode_header (msg::message_parts_t (reply_parts));
             ASSERT_TRUE (reply);
             EXPECT_EQ (reply.value ().kind, msg::message_kind_t::error);
             EXPECT_EQ (reply.value ().error_code, "protocol_error");
-            EXPECT_EQ (reply.value ().correlation_id, header.correlation_id);
-            EXPECT_EQ (reply.value ().channel_name, header.channel_name);
-            EXPECT_EQ (reply.value ().message_name, header.message_name);
+            EXPECT_EQ (reply.value ().correlation_id, header.correlation_id ());
+            EXPECT_EQ (reply.value ().channel_name, header.channel_name ());
+            EXPECT_EQ (reply.value ().message_name, header.message_name ());
         }
         // Without readable correlation there is no request to attach a reply to.
         const auto previous_replies = replies;
@@ -1766,10 +1781,8 @@ TEST (RoutePayloadOwnership, MalformedReplyRouteMatchesSharedFourLanguageContrac
 {
     namespace host = runtime::host;
     namespace msg = runtime::messaging;
-    auto root = std::filesystem::path (__FILE__).parent_path ();
-    for (int depth = 0; depth < 4; ++depth)
-        root = root.parent_path ();
-    std::ifstream fixture (root / "test/fixtures/malformed-envelope-reply-route.tsv");
+    const auto root = zlink::framework::test::repository_root ();
+    std::ifstream fixture (root / "framework/test/fixtures/malformed-envelope-reply-route.tsv");
     ASSERT_TRUE (fixture.is_open ());
     auto reply_host = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
       .mesh = {.descriptor = {.mesh_name = "header-rejection",
@@ -1791,6 +1804,47 @@ TEST (RoutePayloadOwnership, MalformedReplyRouteMatchesSharedFourLanguageContrac
         std::getline (input, request, '\t');
         std::getline (input, json, '\t');
         std::getline (input, action, '\t');
+        (void) json; // The shared table's payload column describes the legacy JSON wire format.
+        channel_header_proto_t header;
+        header.set_kind (zlink::framework::channel::v1::REQUEST);
+        header.set_channel_name ("play");
+        header.set_message_name ("String");
+        header.set_content_type ("application/json");
+        header.set_correlation_id ("reply-correlation");
+        bool malformed_wire = false;
+        if (id == "syntax" || id == "trailing-json") {
+            malformed_wire = true;
+        } else if (id == "correlation-65") {
+            header.set_correlation_id (std::string (65, 'a'));
+        } else if (id == "correlation-nonascii") {
+            header.set_correlation_id ("\xc3\xa9");
+        } else if (id == "correlation-64") {
+            header.set_correlation_id (std::string (64, 'a'));
+        } else if (id == "correlation-space") {
+            header.set_correlation_id (" ");
+        } else if (id == "correlation-control") {
+            header.set_correlation_id (std::string ("\0\x7f", 2));
+        } else if (id == "correlation-empty") {
+            header.set_correlation_id ("");
+        } else if (id == "correlation-null" || id == "correlation-number") {
+            header.clear_correlation_id ();
+        } else if (id == "content-type") {
+            header.set_content_type (std::string ("application/json\0", 17));
+        } else if (id == "send-marker") {
+            header.set_kind (static_cast<zlink::framework::channel::v1::ChannelKind> (99));
+        }
+        const bool invalid_metadata =
+          id == "metadata" || id == "correlation-64" || id == "correlation-space"
+          || id == "correlation-control" || id == "correlation-empty" || id == "correlation-null"
+          || id == "correlation-number" || id == "send-metadata" || id == "send-header-request"
+          || id == "kind-type" || id == "kind-value" || id == "kind-boolean"
+          || id == "kind-fraction" || id == "kind-overflow" || id == "marker"
+          || id == "marker-fraction";
+        if (invalid_metadata)
+            header.add_metadata ()->set_value ("invalid");
+        const auto wire =
+          malformed_wire ? std::string ("\xff", 1) : encode_channel_header_proto (header);
+        const auto expected_correlation = header.correlation_id ();
         SCOPED_TRACE (id);
         for (auto kind : request == "true" ? std::vector{host::record_kind_t::node_request,
                                                          host::record_kind_t::channel_request,
@@ -1821,7 +1875,7 @@ TEST (RoutePayloadOwnership, MalformedReplyRouteMatchesSharedFourLanguageContrac
               options, [observations] (const message_dispatch_error_event_t &event) {
                   observations->record (event);
               });
-            auto parts = std::vector<zlink::message_t>{zlink::message_t::from (json),
+            auto parts = std::vector<zlink::message_t>{zlink::message_t::from (wire),
                                                        zlink::message_t::from ("request")};
             auto result = runtime::decode_mesh_record_header (record, parts, false, options);
             EXPECT_FALSE (result);
@@ -1839,8 +1893,7 @@ TEST (RoutePayloadOwnership, MalformedReplyRouteMatchesSharedFourLanguageContrac
                 ASSERT_TRUE (reply);
                 EXPECT_EQ (reply.value ().kind, msg::message_kind_t::error);
                 EXPECT_EQ (reply.value ().error_code, "protocol_error");
-                EXPECT_EQ (reply.value ().correlation_id,
-                           nlohmann::json::parse (json).at ("correlationId").get<std::string> ());
+                EXPECT_EQ (reply.value ().correlation_id, expected_correlation);
             }
         }
         ++count;
@@ -2389,7 +2442,7 @@ TEST (RouteHandlerBoundary, CsitesInternalRequestKeepsTerminalThroughSynchronous
                                   .correlation_id = "internal-rejection"};
     std::vector<zlink::message_t> parts;
     parts.push_back (msg::envelope_codec_t{}.encode_header (header));
-    auto decoded = runtime::decode_mesh_record_header_view (record, parts, false);
+    auto decoded = runtime::decode_mesh_record_header (record, parts, false);
     ASSERT_TRUE (decoded);
     ASSERT_TRUE (decoded.value ());
     host::ready_record_t ready;
@@ -2455,4 +2508,171 @@ TEST (RouteHandlerBoundary, CsitesPublicMeshRegistrationBindsWithoutLazyCache)
     serializer_registry_t dynamic;
     (void) dynamic.get<int> ();
     EXPECT_TRUE (detail::serializer_registry_test_access_t::has_resolved_serializer<int> (dynamic));
+}
+
+namespace
+{
+struct mesh_request_handler_t
+{
+    int handle (const int &value, const route_message_context_t &)
+    {
+        if (value < 0)
+            throw std::runtime_error ("mesh request handler failure");
+        return value + 1;
+    }
+};
+
+struct mesh_async_request_handler_t
+{
+    explicit mesh_async_request_handler_t (task_completion_source_t<void> &resume) : resume (resume)
+    {
+    }
+
+    task_t<int> handle (const std::shared_ptr<int> &value)
+    {
+        co_await resume.task ();
+        co_return *value + 1;
+    }
+
+    task_completion_source_t<void> &resume;
+};
+
+class MeshTypedRequest : public ::testing::Test
+{
+  protected:
+    MeshTypedRequest ()
+    {
+        auto mesh = builder.add_route_mesh ("mesh");
+        mesh.add_route_request_handler<mesh_request_handler_t, int, int> ("sync")
+          .add_route_send_handler<csites_public_send_codec_handler_t, int> ("send");
+        mesh.channel_name ("channel")
+          .server ()
+          .add_request_handler<mesh_async_request_handler_t, std::shared_ptr<int>, int> ("async");
+        auto &handlers = detail::mesh_node_runtime_t::registrations (builder).front ()->handlers;
+        services.add_singleton<task_completion_source_t<void>> ();
+        serializers.add<int> (
+          [] (int value) {
+              if (value == 3)
+                  throw std::runtime_error ("reply codec failure");
+              return encoded_payload_t::from_string (std::to_string (value));
+          },
+          [] (const encoded_payload_t &payload) { return std::stoi (payload.to_string ()); });
+        serializers.add<std::shared_ptr<int>> (
+          [] (const auto &value) {
+              return encoded_payload_t::from_string (std::to_string (*value));
+          },
+          [this] (const encoded_payload_t &payload) {
+              auto value = std::make_shared<int> (std::stoi (payload.to_string ()));
+              decoded_request = value;
+              return value;
+          },
+          "application/x-mesh-async-test");
+        detail::serializer_registry_access_t::freeze (serializers);
+        handlers.bind_codecs (serializers);
+        context.content_type = "application/octet-stream";
+        sync = handlers.resolve ("mesh", runtime::messaging::message_kind_t::request, "sync");
+        send = handlers.resolve ("mesh", runtime::messaging::message_kind_t::command, "send");
+        async = handlers.resolve ("channel", runtime::messaging::message_kind_t::request, "async");
+    }
+
+    zlink_builder_t builder = test::runtime_failure_builder ();
+    service_collection_t services;
+    serializer_registry_t serializers;
+    route_message_context_t context{{}, zlink::routing_id_t::from ("source")};
+    std::weak_ptr<int> decoded_request;
+    const detail::route_handler_registry_t::entry_t *sync;
+    const detail::route_handler_registry_t::entry_t *send;
+    const detail::route_handler_registry_t::entry_t *async;
+};
+
+TEST_F (MeshTypedRequest, SyncRequestAllocatesNoCoroutineFrameOrCompletionState)
+{
+    ASSERT_NE (nullptr, sync);
+    ASSERT_NE (nullptr, send);
+    auto send_provider = services.build_provider ();
+    auto request_provider = services.build_provider ();
+    const auto message = zlink::message_t::from ("1");
+    const auto codec = serializers.get<int> ();
+    const auto reply_allocations = tests::count_allocations (
+      [&] { (void) detail::encoded_payload_to_raw (codec.serialize (2)); });
+
+    // The synchronous command has the same DI and decode work without a reply.
+    bool sent = false;
+    const auto send_allocations = tests::count_allocations ([&] {
+        sent =
+          send->invoker (send_provider, serializers, message, context, {}).result ().has_value ();
+    });
+    ASSERT_TRUE (sent);
+
+    std::optional<result_t<zlink::message_t>> reply;
+    const auto request_allocations = tests::count_allocations ([&] {
+        reply.emplace (
+          sync->invoker (request_provider, serializers, message, context, {}).result ());
+    });
+    ASSERT_TRUE (*reply);
+    EXPECT_EQ ("2", reply->value ().to_string ());
+    RecordProperty ("command_allocations", static_cast<int> (send_allocations));
+    RecordProperty ("reply_encoding_allocations", static_cast<int> (reply_allocations));
+    RecordProperty ("request_allocations", static_cast<int> (request_allocations));
+    EXPECT_EQ (send_allocations + reply_allocations, request_allocations)
+      << "Only handler construction, decode and reply encoding may allocate";
+}
+
+TEST_F (MeshTypedRequest, AsyncRequestRetainsDecodedValueAcrossSuspension)
+{
+    ASSERT_NE (nullptr, async);
+    auto provider = services.build_provider ();
+    auto &resume = provider.get_required<task_completion_source_t<void>> ();
+    const auto message = zlink::message_t::from ("41");
+    context.content_type = "application/x-mesh-async-test";
+    auto reply = async->invoker (provider, serializers, message, context, {});
+    ASSERT_FALSE (reply.await_ready ());
+    ASSERT_FALSE (decoded_request.expired ());
+    resume.complete (result_t<void>::success ());
+    auto result = reply.result_for (std::chrono::seconds (1));
+    ASSERT_TRUE (result && *result);
+    EXPECT_EQ ("42", result->value ().to_string ());
+    EXPECT_TRUE (decoded_request.expired ());
+}
+
+TEST_F (MeshTypedRequest, SyncRequestPreservesHandlerAndCodecFailures)
+{
+    ASSERT_NE (nullptr, sync);
+    auto provider = services.build_provider ();
+    int handler_entries = 0;
+    const auto before = [&] { ++handler_entries; };
+    auto invoke = [&] (std::string_view wire) {
+        return sync
+          ->invoker (provider, serializers, zlink::message_t::from (std::string (wire)), context,
+                     before)
+          .result ();
+    };
+
+    const auto handler_error = invoke ("-1");
+    ASSERT_FALSE (handler_error);
+    ASSERT_TRUE (handler_error.exception ());
+    try {
+        std::rethrow_exception (handler_error.exception ());
+    }
+    catch (const std::runtime_error &error) {
+        EXPECT_STREQ ("mesh request handler failure", error.what ());
+    }
+    EXPECT_EQ (1, handler_entries);
+
+    const auto decode_error = invoke ("invalid");
+    ASSERT_FALSE (decode_error);
+    ASSERT_NE (nullptr, decode_error.error ());
+    EXPECT_EQ (framework_error_kind_t::protocol_error, decode_error.error_kind ());
+    EXPECT_EQ (detail::failure_origin_t::payload_decode,
+               detail::failure_origin (*decode_error.error ()));
+    EXPECT_EQ (1, handler_entries);
+
+    const auto encode_error = invoke ("2");
+    ASSERT_FALSE (encode_error);
+    ASSERT_NE (nullptr, encode_error.error ());
+    EXPECT_EQ (framework_error_kind_t::protocol_error, encode_error.error_kind ());
+    EXPECT_EQ (detail::failure_origin_t::payload_encode,
+               detail::failure_origin (*encode_error.error ()));
+    EXPECT_EQ (2, handler_entries);
+}
 }

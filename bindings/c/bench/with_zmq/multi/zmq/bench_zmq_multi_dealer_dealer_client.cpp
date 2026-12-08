@@ -1,3 +1,4 @@
+#include "bench_zlink_multi.hpp"
 #include "perf_common.hpp"
 #include "perf_common_multi.hpp"
 #include "perf_multi_metric_header.hpp"
@@ -32,7 +33,6 @@ enum send_status_t
     send_status_fatal = 2
 };
 
-using perf_multi_client::close_client_monitors;
 using perf_multi_client::close_client_sockets;
 using perf_multi_client::is_supported_transport;
 using perf_multi_client::parse_endpoint_arg;
@@ -49,17 +49,6 @@ inline void install_signal_handlers ()
 #if defined(SIGTERM)
     std::signal (SIGTERM, on_signal);
 #endif
-}
-
-inline bool create_client_sockets (ctx_guard_t &ctx,
-                                   const std::string &transport,
-                                   const std::string &endpoint,
-                                   const multi_bench_settings_t &settings,
-                                   std::vector<void *> *sockets_out,
-                                   std::vector<ready_monitor_t> *monitors_out)
-{
-    return perf_multi_client::create_client_sockets (
-      ctx, transport, endpoint, settings, k_client_socket_type, sockets_out, monitors_out);
 }
 
 inline send_status_t send_one_message (void *socket,
@@ -181,7 +170,7 @@ inline bool run_single_size_case (const std::vector<void *> &sockets,
                                   uint32_t run_id)
 {
     const size_t payload_size = std::max<size_t> (msg_size, perf_multi_metric::header_size ());
-    const double warmup_s = static_cast<double> (std::max (0, settings.warmup_seconds));
+    const double warmup_s = static_cast<double> (resolve_comparison_warmup_seconds ());
     const double active_s = static_cast<double> (std::max (1, settings.duration_seconds));
 
     uint64_t seq = 1;
@@ -224,7 +213,10 @@ inline int run_client_benchmark (const std::string &lib_name,
         return 1;
 
     std::vector<void *> sockets;
-    if (!create_client_sockets (ctx, transport, endpoint, settings, &sockets, NULL)) {
+    const size_t max_msg_size =
+      perf_multi_client::resolve_case_max_msg_size (fallback_size, msg_sizes);
+    if (!perf_multi_client::create_client_sockets (
+          ctx, transport, endpoint, settings, k_client_socket_type, max_msg_size, &sockets, NULL)) {
         if (bench_debug_enabled ())
             std::cerr << "[multi-dealer-dealer-client] create sockets failed" << std::endl;
         close_client_sockets (&sockets);

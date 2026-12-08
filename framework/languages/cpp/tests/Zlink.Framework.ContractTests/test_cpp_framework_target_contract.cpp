@@ -67,11 +67,18 @@ int main ()
       root / "extensions/framework-locations-redis/include/zlink/locations/redis.hpp");
     const auto redis_cpp =
       read_text_file (root / "extensions/framework-locations-redis/src/redis.cpp");
-    const auto spot_runtime =
-      read_text_file (root / "framework/src/runtime/spots/spot_runtime.cpp");
-    const auto spot_runtime_header =
-      read_text_file (root / "framework/src/runtime/spots/spot_runtime.hpp");
-    const auto spot_runtime_surface = spot_runtime + spot_runtime_header;
+    const auto spot_runtime_dir = root / "framework/src/runtime/spots";
+    std::string spot_runtime;
+    for (const auto &entry : std::filesystem::directory_iterator (spot_runtime_dir)) {
+        const auto &path = entry.path ();
+        if (path.extension () == ".cpp" && path.stem ().string ().starts_with ("spot_runtime")) {
+            spot_runtime += read_text_file (path) + '\n';
+        }
+    }
+    const auto spot_runtime_header = read_text_file (spot_runtime_dir / "spot_runtime.hpp");
+    const auto spot_runtime_surface =
+      spot_runtime + spot_runtime_header
+      + read_text_file (spot_runtime_dir / "spot_runtime_internal.hpp");
     const auto actor_serial_executor =
       read_text_file (root / "framework/src/runtime/actors/actor_serial_executor.hpp");
     const auto spot_route_packets =
@@ -80,8 +87,13 @@ int main ()
       read_text_file (root / "framework/src/runtime/spots/spot_route_packets.hpp");
     const auto spot_route_dispatcher =
       read_text_file (root / "framework/src/runtime/spots/spot_route_internal_dispatcher.cpp");
-    const auto stream_host =
-      read_text_file (root / "framework/src/runtime/streams/stream_host_service.cpp");
+    const auto stream_host_core =
+      read_text_file (root / "framework/src/runtime/streams/stream_host_core.cpp");
+    const auto stream_host_session =
+      read_text_file (root / "framework/src/runtime/streams/stream_host_session.cpp");
+    const auto stream_host_transport =
+      read_text_file (root / "framework/src/runtime/streams/stream_host_transport.cpp");
+    const auto stream_host_transports = stream_host_core + stream_host_transport;
     const auto call_hpp =
       read_text_file (include_root / "zlink/framework/contracts/channels/call.hpp");
     const auto mesh_node_hpp =
@@ -134,9 +146,11 @@ int main ()
     const auto authority_key_codec =
       read_text_file (root / "framework/src/runtime/locations/authority_key_codec.hpp");
     const auto in_memory_location_store =
-      read_text_file (root / "framework/src/runtime/locations/in_memory_location_store.hpp");
+      read_text_file (root / "framework/src/runtime/locations/in_memory_location_store.hpp")
+      + read_text_file (root / "framework/src/runtime/locations/in_memory_location_store.cpp");
     const auto provider_location_repository =
-      read_text_file (root / "framework/src/runtime/locations/provider_location_repository.hpp");
+      read_text_file (root / "framework/src/runtime/locations/provider_location_repository.hpp")
+      + read_text_file (root / "framework/src/runtime/locations/provider_location_repository.cpp");
     const auto public_store_adapters =
       read_text_file (root / "framework/src/runtime/stateful/public_store_adapters.hpp");
     const auto actor_client =
@@ -145,15 +159,41 @@ int main ()
       read_text_file (root / "framework/src/runtime/utils/relocation_id_generator.hpp");
     const auto live_location_reader =
       read_text_file (root / "framework/src/runtime/locations/live_location_reader.hpp");
-    const auto app_runtime = read_text_file (root / "framework/src/runtime/host/app.cpp");
+    const auto app_host = root / "framework/src/runtime/host";
+    const auto app_runtime = read_text_file (app_host / "app.cpp")
+                             + read_text_file (app_host / "app_actor_gateway.cpp")
+                             + read_text_file (app_host / "app_framework_assembly.cpp")
+                             + read_text_file (app_host / "app_instance_spot.cpp")
+                             + read_text_file (app_host / "app_maintenance.cpp")
+                             + read_text_file (app_host / "app_store_repositories.cpp")
+                             + read_text_file (app_host / "app_internal.hpp");
     const auto dispatch_events =
       read_text_file (root / "framework/src/runtime/diagnostics/dispatch_events.hpp");
+    const auto mesh_runtime_source = root / "framework/src/runtime/mesh";
     const auto mesh_node_runtime =
-      read_text_file (root / "framework/src/runtime/mesh/mesh_node_runtime.cpp");
+      read_text_file (mesh_runtime_source / "mesh_node_runtime.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_actor_join.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_actor_sessions.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_configuration.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_peer.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_relocation.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_remote_actor_join.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_requests.cpp")
+      + read_text_file (mesh_runtime_source / "mesh_node_runtime_internal.hpp");
     const auto actor_transfer_coordinator =
       read_text_file (root / "framework/src/runtime/spots/actor_transfer_coordinator.cpp");
     const auto mesh_node_host_service =
-      read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_service.cpp");
+      read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_service.cpp")
+      + read_text_file (root
+                        / "framework/src/runtime/mesh/mesh_node_host_actor_creation_completion.cpp")
+      + read_text_file (root
+                        / "framework/src/runtime/mesh/mesh_node_host_actor_creation_target.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_actor_lifecycle.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_descriptors.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_dispatch.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_operations.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_placement.cpp")
+      + read_text_file (root / "framework/src/runtime/mesh/mesh_node_host_user_spot.cpp");
     const auto framework_message =
       read_text_file (include_root / "zlink/framework/contracts/messaging/message.hpp");
     const auto serializer_header =
@@ -173,17 +213,31 @@ int main ()
     const auto service_wire_codec_header =
       read_text_file (root / "framework/src/runtime/protocol/service_wire_codec.hpp");
     const auto generated_service_wire_constants =
-      read_text_file (root / "../../runtime/protocol/generated/cpp/service_wire_constants.hpp");
+      read_text_file (root / "../../runtime/wire/generated/cpp/service_wire_constants.hpp");
+    const auto stateful_runtime = root / "framework/src/runtime/stateful";
     const auto public_host_runtime =
-      read_text_file (root / "framework/src/runtime/stateful/public_host_runtime.cpp");
+      read_text_file (stateful_runtime / "public_host_runtime.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_authority.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_authority_activation.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_authority_batch.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_authority_recovery.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_messaging.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_relocation.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_relocation_restore.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_relocation_finish.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_relocation_finalize.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_relocation_assembly.cpp")
+      + read_text_file (stateful_runtime / "public_host_runtime_internal.hpp");
     const auto raw_stateful_dispatch =
       read_text_file (root / "framework/src/runtime/stateful/raw_stateful_dispatch.cpp");
     const auto raw_stateful_dispatch_header =
       read_text_file (root / "framework/src/runtime/stateful/raw_stateful_dispatch.hpp");
     const auto monitoring_unit =
       read_text_file (root / "tests/Zlink.Framework.UnitTests/test_cpp_framework_monitoring.cpp");
-    const auto actor_gateway_unit = read_text_file (
-      root / "tests/Zlink.Framework.UnitTests/test_cpp_framework_actor_gateway.cpp");
+    const auto unit_tests = root / "tests/Zlink.Framework.UnitTests";
+    const auto actor_gateway_unit =
+      read_text_file (unit_tests / "test_cpp_framework_actor_gateway_session_binding.cpp")
+      + read_text_file (unit_tests / "test_cpp_framework_actor_gateway_relay_dispatch.cpp");
     const auto actor_gateway_runtime =
       read_text_file (root / "framework/src/runtime/actors/actor_gateway_runtime.cpp");
     const auto message_flow_unit =
@@ -250,8 +304,8 @@ int main ()
     const auto bound_session_registration =
       app_runtime.find ("actor_gateway_runtime.on_bound_session");
     const auto local_session_route =
-      stream_host.find ("local_node->to_hex () == actor_route->node_rid.to_hex ()");
-    const auto remote_session_route = stream_host.find ("bind_application_actor_session");
+      stream_host_session.find ("local_node->to_hex () == actor_route->node_rid.to_hex ()");
+    const auto remote_session_route = stream_host_session.find ("bind_application_actor_session");
     gate.require (
       bound_session_registration != std::string::npos && local_session_route != std::string::npos
         && remote_session_route != std::string::npos && local_session_route < remote_session_route,
@@ -277,11 +331,12 @@ int main ()
                   "dispatch options still expose the no-op unhandled policy");
 
     /* IMP-CP-08 — session-owned transport failures reach the session callback. */
-    gate.require (stream_host.find ("stream_session_error_t::transport_error") != std::string::npos,
+    gate.require (stream_host_transports.find ("stream_session_error_t::transport_error")
+                    != std::string::npos,
                   "IMP-CP-08", "STREAM host does not classify a session transport failure");
-    gate.require (stream_host.find ("_runtime.dispatch_error_async (") != std::string::npos,
-                  "IMP-CP-08",
-                  "STREAM host does not dispatch a session transport failure callback");
+    gate.require (
+      stream_host_transports.find ("_runtime.dispatch_error_async (") != std::string::npos,
+      "IMP-CP-08", "STREAM host does not dispatch a session transport failure callback");
 
     /* IMP-CP-05 — automatic RouteMesh discovery uses MeshNode descriptors. */
     gate.require (
@@ -500,7 +555,7 @@ int main ()
     gate.require (framework_json_header.find ("<zlink/json_profile.hpp>") != std::string::npos,
                   "CPP-WIRE-003", "server JSON codec does not use the shared profile");
     for (const std::string required :
-         {"zlink::detail::json_profile::encode", "zlink::detail::json_profile::decode"}) {
+         {"zlink::detail::json_profile::try_encode", "zlink::detail::json_profile::try_decode"}) {
         gate.require (serializer_header.find (required) != std::string::npos, "CPP-WIRE-003",
                       "default typed serializer bypasses the JSON profile: " + required);
     }
@@ -517,16 +572,23 @@ int main ()
     gate.require (tree_contains (include_root, "route_mesh_channel_runtime_options_t"),
                   "CPP-G0-ROUTEMESH-001", "route-mesh runtime options surface is missing");
 
-    /* CPP-G0-FLOW-001 — flow correlation fields and wire marker. */
+    /* CPP-G0-FLOW-001 — flow correlation fields and the single header parser/encoder. */
     gate.require (dispatch_events.find ("flow_id") != std::string::npos, "CPP-G0-FLOW-001",
                   "internal message flow record lacks flow_id");
     gate.require (execution_hpp.find ("flow_origin_t") != std::string::npos, "CPP-G0-FLOW-001",
                   "flow_origin_t enum is missing");
     gate.require (stream_hpp.find ("has_flow_id") != std::string::npos, "CPP-G0-FLOW-001",
                   "stream header flag has_flow_id is missing");
-    gate.require (tree_contains (root / "framework/src", "0xF2")
-                    || tree_contains (root / "framework/src", "0xf2"),
-                  "CPP-G0-FLOW-001", "0xF2 envelope format marker is not encoded");
+    const auto codec_source = root / "framework/src";
+    const bool has_generated_header_codec =
+      tree_contains (codec_source, "channel-header-v1.pb.h")
+      && tree_contains (codec_source, "parse_channel_header_view")
+      && (tree_contains (codec_source, "SerializeToArray")
+          || (tree_contains (codec_source, "ByteSizeLong")
+              && tree_contains (codec_source, "GetCachedSize")
+              && tree_contains (codec_source, "SerializeWithCachedSizesToArray")));
+    gate.require (has_generated_header_codec, "CPP-G0-FLOW-001",
+                  "generated ChannelHeader protobuf codec is missing");
 
     /* CPP-CONTRACT-DIAG-001 — diagnostics exports the four exact levels. */
     for (const std::string required :
@@ -688,7 +750,7 @@ int main ()
         && duplicate_target_finalize == std::string::npos
         && source_finalizer.find ("request_actor_join_spot_route") == std::string::npos
         && source_finalizer.find ("send_to_spot (") == std::string::npos
-        && spot_route_packets_hpp.find ("__zlink.spot.actor.leave") != std::string::npos
+        && spot_route_dispatcher.find ("protocol::encode_actor_left") != std::string::npos
         && spot_route_dispatcher.find ("send_actor_leave_notification (") != std::string::npos
         && mesh_node_runtime.find ("completion_request") == std::string::npos
         && spot_runtime.find ("poll_deferred_actor_join_completions") == std::string::npos
@@ -742,11 +804,12 @@ int main ()
                       == std::string::npos
                     && mesh_node_runtime.find ("emit_backlog_enqueued_marker") == std::string::npos,
                   "E2E-CP-57", "actor bridge still emits environment-gated stderr handoff markers");
-    const auto stream_bind_begin = stream_host.find ("bind_actor_session (");
+    const auto stream_bind_begin = stream_host_session.find ("bind_actor_session (");
     const auto stream_remote_bind =
-      stream_host.find ("_mesh_node->bind_application_actor_session", stream_bind_begin);
+      stream_host_session.find ("_mesh_node->bind_application_actor_session", stream_bind_begin);
     gate.require (stream_bind_begin != std::string::npos && stream_remote_bind != std::string::npos
-                    && stream_host.find ("request_to_node", stream_bind_begin) == std::string::npos,
+                    && stream_host_session.find ("request_to_node", stream_bind_begin)
+                         == std::string::npos,
                   "E2E-CP-14", "SM-D2 Session binding still depends on a RouteMesh request path");
 
     /* IMP-CP-28 — unsupported extension placeholders are not public package surface. */
@@ -766,11 +829,14 @@ int main ()
     gate.require (execution_hpp.find ("include_native_diagnostics") == std::string::npos,
                   "IMP-CP-33", "no-op include_native_diagnostics remains public");
 
-    /* E2E-CP-33 — RL-D4 owns raw error-envelope proof; RL-D5 must not report a burst as soak. */
-    gate.require (messaging_test.find (R"("errorCode":"not_found")") != std::string::npos,
-                  "E2E-CP-33", "RL-D4 has no raw camelCase errorCode assertion");
-    gate.require (messaging_test.find ("\"errorMessage\":\"missing handler\"") != std::string::npos,
-                  "E2E-CP-33", "RL-D4 has no raw camelCase errorMessage assertion");
+    /* E2E-CP-33 — RL-D4 owns semantic error-envelope proof; RL-D5 must not report a burst as soak. */
+    gate.require (messaging_test.find ("decoded_wire_error.value ().error_code != \"not_found\"")
+                    != std::string::npos,
+                  "E2E-CP-33", "RL-D4 has no decoded errorCode assertion");
+    gate.require (
+      messaging_test.find ("decoded_wire_error.value ().error_message != \"missing handler\"")
+        != std::string::npos,
+      "E2E-CP-33", "RL-D4 has no decoded errorMessage assertion");
 
     /* IMP-CP-06 — recovery connects new targets immediately and defers missing-target removal by owner lease TTL. */
     const auto complete_recovery_snapshot =
@@ -782,15 +848,16 @@ int main ()
     const auto recovery_publisher =
       location_runtime.find ("auto pending = publish (intent, cancellation, deadline);");
     const auto recovery_accept = location_runtime.find ("static task_t<void> heartbeat_accept");
-    const auto recovery_episode = location_runtime.find ("if (recovering) {", recovery_accept);
+    const auto recovery_episode = location_runtime.find (
+      "const auto episode = recovering ? attempt->requested_outage : nullptr;", recovery_accept);
     const auto recovery_new_token = location_runtime.find (
-      "if (episode->token.lease_generation != token.lease_generation)", recovery_episode);
-    const auto recovery_start =
-      location_runtime.find ("runtime->republish_descriptors (", recovery_new_token);
-    const auto recovery_intent = location_runtime.find (
-      "location_write_intent_t::renew, attempt->cancellation", recovery_start);
+      "if (publishing || (episode && episode->token.lease_generation != token.lease_generation))",
+      recovery_episode);
+    const auto recovery_start = location_runtime.find (
+      "runtime->republish_descriptors (location_write_intent_t::renew,", recovery_new_token);
+    const auto recovery_cancel = location_runtime.find ("attempt->cancellation,", recovery_start);
     const auto recovery_submitted =
-      location_runtime.find ("co_await submitted->task ();", recovery_intent);
+      location_runtime.find ("co_await submitted->task ();", recovery_cancel);
     const auto recovery_objects =
       location_runtime.find ("return recover_execution (", recovery_submitted);
     const auto recovery_invalidation = location_auto_connect.find (
@@ -808,7 +875,7 @@ int main ()
         && recovery_owner_check != std::string::npos && recovery_republish != std::string::npos
         && recovery_publisher != std::string::npos && recovery_accept != std::string::npos
         && recovery_episode != std::string::npos && recovery_new_token != std::string::npos
-        && recovery_start != std::string::npos && recovery_intent != std::string::npos
+        && recovery_start != std::string::npos && recovery_cancel != std::string::npos
         && recovery_submitted != std::string::npos && recovery_objects != std::string::npos
         && recovery_invalidation != std::string::npos && recovery_diff != std::string::npos
         && location_auto_connect.find (
@@ -1076,6 +1143,16 @@ int main ()
         && public_host_runtime.find ("_spot_route_fences") == std::string::npos,
       "CPP-ROUTE-002", "direct-store Spot route fence is cached outside the Location Store");
 
+    const auto actor_join_finalize = read_text_file (
+      root
+      / "tests/Zlink.Framework.UnitTests/test_cpp_framework_execution_actor_join_finalize.cpp");
+    gate.require (spot_runtime.find ("__zlink.spot.actor.leave") == std::string::npos
+                    && actor_join_finalize.find ("__zlink.spot.actor.leave") == std::string::npos
+                    && spot_route_packets.find ("__zlink.spot.actor.leave") == std::string::npos
+                    && spot_route_packets_hpp.find ("__zlink.spot.actor.leave") == std::string::npos
+                    && spot_route_dispatcher.find ("__zlink.spot.actor.leave") == std::string::npos,
+                  "CPP-ROUTE-003", "ActorLeft must use infrastructure command 29 only");
+
     /* CPP-OBS-001 — Instance Spot activation must not allocate its trace DTO
      * or correlation strings while message-flow diagnostics are off. */
     gate.require (
@@ -1212,10 +1289,10 @@ int main ()
     gate.require (
       call_hpp.find ("stream_send_call_t &timeout") == std::string::npos
         && stream_runtime.find ("_submit (header, payload)") != std::string::npos
-        && stream_host.find ("_core_socket->options ().send_timeout") == std::string::npos
-        && stream_host.find ("_core_socket->send (rid).message (std::move (frame)).async ()")
+        && stream_host_core.find ("_core_socket->options ().send_timeout") == std::string::npos
+        && stream_host_core.find ("_core_socket->send (rid).message (std::move (frame)).async ()")
              != std::string::npos
-        && stream_host.find ("co_await std::move (*pending)") != std::string::npos,
+        && stream_host_core.find ("co_await std::move (*pending)") != std::string::npos,
       "CPP-CONTRACT-STREAM-001", "STREAM send still accepts or applies a timeout");
 
     /* CPP-CONTRACT-MESH-SOCKET-001 — MeshNode ReceiveTimeout follows the
@@ -1263,7 +1340,7 @@ int main ()
     /* CPP-OWN-004 — the default JSON serializer writes and reads the encoded
      * payload directly instead of round-tripping through a binding message. */
     gate.require (
-      serializer_header.find ("zlink::detail::json_profile::encode (") != std::string::npos
+      serializer_header.find ("zlink::detail::json_profile::try_encode (") != std::string::npos
         && serializer_header.find ("nlohmann::json (value)") == std::string::npos
         && serializer_header.find ("payload.to_raw ().template parse_json") == std::string::npos
         && serializer_header.find ("zlink::message_t::from_json (value)") == std::string::npos,
@@ -1367,15 +1444,15 @@ int main ()
     /* CPP-SESS-004 — replacement callback completion must schedule the close
      * with an asynchronous timer. Sleeping in the callback would hold the
      * session serial lane and prevent unrelated sessions from progressing. */
-    const auto replacement_begin = stream_host.find ("begin_actor_binding_replacement (");
+    const auto replacement_begin = stream_host_session.find ("begin_actor_binding_replacement (");
     const auto replacement_end =
       replacement_begin == std::string::npos
         ? std::string::npos
-        : stream_host.find ("register_replacement_session (", replacement_begin);
+        : stream_host_session.find ("register_replacement_session (", replacement_begin);
     const auto replacement_source =
       replacement_begin == std::string::npos || replacement_end == std::string::npos
         ? std::string{}
-        : stream_host.substr (replacement_begin, replacement_end - replacement_begin);
+        : stream_host_session.substr (replacement_begin, replacement_end - replacement_begin);
     gate.require (
       replacement_source.find ("asio::steady_timer") != std::string::npos
         && replacement_source.find ("expires_after (std::chrono::milliseconds (100))")

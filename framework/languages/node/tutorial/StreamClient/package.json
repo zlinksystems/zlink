@@ -13,8 +13,8 @@
     "prepare:local": "tsc -p tsconfig.local-connector.json && npx --yes --package=esbuild@0.25.5 esbuild ../../packages/stream-connector/src/index.ts --bundle --format=esm --platform=browser --target=es2022 --external:@zlink-systems/stream-wire --outfile=node_modules/@zlink-systems/stream-connector/dist/browser/index.mjs && npx --yes --package=esbuild@0.25.5 esbuild ../../packages/framework-codec-protobuf/src/index.ts --bundle --format=esm --platform=browser --target=es2022 --external:@zlink-systems/stream-wire --outfile=node_modules/@zlink-systems/framework-codec-protobuf/dist/browser/index.mjs"
   },
   "dependencies": {
-    "@zlink-systems/framework-codec-protobuf": "0.32.0",
-    "@zlink-systems/stream-connector": "0.32.0",
+    "@zlink-systems/framework-codec-protobuf": "0.36.0",
+    "@zlink-systems/stream-connector": "0.36.0",
     "protobufjs": "8.8.0"
   },
   "devDependencies": {

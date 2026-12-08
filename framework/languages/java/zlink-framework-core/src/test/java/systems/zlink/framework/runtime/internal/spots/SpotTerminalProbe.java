@@ -3,9 +3,9 @@ package systems.zlink.framework.runtime.internal.spots;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -32,8 +32,16 @@ public final class SpotTerminalProbe
     public int submissions;
     public java.util.function.Function<ZLinkFrameworkMultipartView, CompletionStage<Void>>
             readySend;
-    public java.util.function.BiFunction<Message, Duration, CompletionStage<List<Message>>>
-            readyRequest;
+
+    /** Physical request under an operation the caller already registered; it adds no entry. */
+    public interface ReadyRequest {
+        CompletionStage<List<Message>> apply(
+                Message payload,
+                ZLinkServiceOperationRegistry operations,
+                ZLinkServiceOperationRegistry.Operation<?> operation);
+    }
+
+    public ReadyRequest readyRequest;
     public final java.util.ArrayList<UUID> operationIds = new java.util.ArrayList<>();
 
     public SpotTerminalProbe(RuntimeException terminal, boolean missing) {
@@ -78,7 +86,7 @@ public final class SpotTerminalProbe
     }
 
     @Override
-    public CompletionStage<List<Message>> request(
+    public <T> CompletionStage<T> request(
             String spotId,
             String stableType,
             String meshName,
@@ -86,7 +94,9 @@ public final class SpotTerminalProbe
             Optional<String> packetName,
             String contentType,
             Map<String, String> metadata,
-            Duration timeout,
+            ZLinkServiceOperationRegistry operationOwner,
+            ZLinkServiceOperationRegistry.Operation<T> operation,
+            java.util.function.Function<List<Message>, T> replyDecoder,
             SpotTransportAddress readyRoute,
             SpotTransportAddressResolver resolver,
             CompletableFuture<Void> requestAdmission) {
@@ -94,12 +104,14 @@ public final class SpotTerminalProbe
         CompletionStage<List<Message>> submitted;
         if (readyRoute == null) coordinatorCalls++;
         if (readyRoute != null || !missing) {
-            submitted = java.util.Objects.requireNonNull(readyRequest).apply(payload, timeout);
+            submitted =
+                    java.util.Objects.requireNonNull(readyRequest)
+                            .apply(payload, operationOwner, operation);
         } else {
             activations++;
             payload.close();
             submitted = CompletableFuture.failedFuture(terminal);
         }
-        return resolver.observeTerminal(spotId, submitted);
+        return resolver.observeTerminal(spotId, submitted).thenApply(replyDecoder);
     }
 }

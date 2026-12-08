@@ -8,7 +8,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
     private readonly IZLinkRuntimeFailureReporter _failureReporter;
     private readonly ZLinkDrainExecutionOperations _operations;
     private readonly ZLinkLocationOptions _locationOptions;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger<ZLinkFrameworkDrainExecutor>? _logger;
+    private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly Func<Task> _stopMeshMonitoring;
     private readonly CancellationTokenSource _shutdownDeadline = new();
     private int _shutdownRequested;
@@ -26,7 +28,9 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             ZLinkDrainExecutionOperations.Create(runtime, autoConnect, locationRuntime),
             locationOptions,
             logger,
-            routeMeshRuntime.StopAsync
+            routeMeshRuntime.StopAsync,
+            runtime.TelemetrySubmission,
+            runtime.Registration.TimeProvider
         ) { }
 
     internal ZLinkFrameworkDrainExecutor(
@@ -34,13 +38,17 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         ZLinkDrainExecutionOperations operations,
         ZLinkLocationOptions locationOptions,
         ILogger<ZLinkFrameworkDrainExecutor>? logger = null,
-        Func<Task>? stopMeshMonitoring = null
+        Func<Task>? stopMeshMonitoring = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null,
+        TimeProvider? timeProvider = null
     )
     {
         _failureReporter = failureReporter;
         _operations = operations;
         _locationOptions = locationOptions;
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger;
+        _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _stopMeshMonitoring = stopMeshMonitoring ?? Noop;
     }
 
@@ -107,7 +115,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
                 _shutdownDeadline.CancelAfter(deadline);
             sealCancellationToken = _shutdownDeadline.Token;
         }
-        var absoluteDeadline = DateTimeOffset.UtcNow + deadline;
+        var absoluteDeadline = _timeProvider.GetUtcNow() + deadline;
         ulong committedUnitCount = 0;
         var relocationFence =
             intent == ZLinkFrameworkLifecycleIntent.Relocate
@@ -304,17 +312,21 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             await CleanupOwnerAsync(deadlineToken).ConfigureAwait(false);
             await _stopMeshMonitoring().ConfigureAwait(false);
             await _operations.StopRuntime(absoluteDeadline, deadlineToken).ConfigureAwait(false);
+            deadlineToken.ThrowIfCancellationRequested();
             if (_operations.HasLocationRuntime)
                 await _operations.StopLocation(deadlineToken).ConfigureAwait(false);
             return Result(null);
         }
         catch (ZLinkDrainForceException failure)
         {
-            _logger?.LogError(
-                failure,
-                "ZLink drain operation failed with '{Reason}'.",
-                failure.Reason
-            );
+            if (_logger is not null)
+                _telemetrySubmission.LogDiagnostic(
+                    _logger,
+                    LogLevel.Error,
+                    failure,
+                    "ZLink drain operation failed with '{Reason}'.",
+                    failure.Reason
+                );
             return Result(failure.Reason);
         }
         catch (OperationCanceledException)
@@ -689,7 +701,7 @@ internal sealed record ZLinkDrainExecutionOperations(
             runtime.SealApplicationAdmissionsForDrain,
             runtime.PublishDrainingToPeers,
             runtime.WaitForAcceptedOperationsForDrainAsync,
-            runtime.WaitForAcceptedActorHandoffsAsync,
+            runtime.WaitForShutdownActorHandoffsAsync,
             runtime.TryDrainSpotsAsync,
             runtime.DrainRelocationWorkloadsAsync,
             runtime.DrainStreamSessionsAsync,
@@ -700,8 +712,8 @@ internal sealed record ZLinkDrainExecutionOperations(
                 ? static _ => ValueTask.CompletedTask
                 : locationRuntime.CleanupOwnerForDrainAsync,
             runtime.GetDrainRemainderCounts,
-            runtime.StopAsync,
-            runtime.ForceStopAsync,
+            (deadline, token) => runtime.StopAsync(deadline, token, deferTelemetryRetirement: true),
+            token => runtime.ForceStopAsync(token, deferTelemetryRetirement: true),
             autoConnect is null
                 ? static _ => ValueTask.CompletedTask
                 : runtime

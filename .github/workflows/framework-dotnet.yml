@@ -84,6 +84,9 @@ env:
   FRAMEWORK_CONTRACT_TESTS: framework/languages/dotnet/tests/Zlink.Framework.ContractTests/Zlink.Framework.ContractTests.csproj
   STREAM_CONNECTOR_TESTS: framework/languages/dotnet/tests/Systems.Zlink.Stream.Connector.Tests/Systems.Zlink.Stream.Connector.Tests.csproj
   REDIS_LOCATION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.Locations.Redis.Tests/Zlink.Framework.Locations.Redis.Tests.csproj
+  ETCD_LOCATION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.Locations.Etcd.Tests/Zlink.Framework.Locations.Etcd.Tests.csproj
+  HTTP_CLIENT_TESTS: framework/languages/dotnet/tests/Zlink.HttpClient.UnitTests/Zlink.HttpClient.UnitTests.csproj
+  SCHEDULING_REGRESSION_TESTS: framework/languages/dotnet/tests/Zlink.Framework.SchedulingRegressionTests/Zlink.Framework.SchedulingRegressionTests.csproj
   ZLinkFrameworkTargetFrameworks: net8.0;net10.0
 
 # One run per ref: a newer push to the same branch/PR cancels the run still in
@@ -115,31 +118,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          binding_version=$(sed -n 's/^ZLINK_BINDING_VERSION=//p' bindings/dotnet/VERSION)
-          core_version=$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)
-          test -n "${binding_version}" || { echo "::error::binding version is missing" >&2; exit 1; }
-          test -n "${core_version}" || { echo "::error::Core version is missing" >&2; exit 1; }
-          core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
-            --version "${core_version}" \
-            --platform linux-x64 \
-            --cache-dir .artifacts/core-release)
-          package_root="${RUNNER_TEMP}/zlink-dotnet-binding"
-          mkdir -p "${package_root}"
-          dotnet pack bindings/dotnet/src/Zlink/Zlink.csproj \
-            -c Release \
-            -o "${package_root}" \
-            "-p:ZLinkCoreVersion=${core_version}" \
-            "-p:ZLinkCoreSource=local" \
-            "-p:ZLinkLinuxX64NativeRoot=${core_prefix}/lib" \
-            "-p:ZLinkCoreProvenancePath=${core_prefix}/share/zlink/core-package-provenance.json"
-          test -s "${package_root}/Zlink.${binding_version}.nupkg" || {
-            echo "::error::binding package was not created" >&2
-            exit 1
-          }
-          artifact_name="zlink-dotnet-binding-${binding_version}"
-          echo "binding_version=${binding_version}" >> "${GITHUB_OUTPUT}"
-          echo "artifact_name=${artifact_name}" >> "${GITHUB_OUTPUT}"
+        run: bash scripts/ci/framework-dotnet-pack-binding.sh
 
       - name: Upload the binding package
         uses: actions/upload-artifact@v6
@@ -160,10 +139,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PR-stage queue checks (queue_checks_only) run linux-x64 only. main queue
-        # batches add linux-arm64. Hosted macOS arm64 capacity runs out often enough
+        # PR-stage queue checks and main queue batches run linux-x64 only: batches share
+        # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
         # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || startsWith(github.ref_name, 'mergify/merge-queue/') && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"}]') }}
+        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || startsWith(github.ref_name, 'mergify/merge-queue/') && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"}]') }}
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
         include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only || startsWith(github.ref_name, 'mergify/merge-queue/')) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}}]') }}
     env:
@@ -172,6 +151,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Fetch zlink-wire
+        run: bash scripts/wire/fetch-wire.sh
 
       - name: Reject private reflection in .NET tests
         run: python3 scripts/ci/check-dotnet-test-private-access.py
@@ -199,54 +181,14 @@ jobs:
 
       - name: Prepare local dependency packages
         shell: bash
-        run: |
-          # The framework consumes the public binding package contract. During
-          # pre-release CI the package is packed from this checkout against the
-          # verified Core release instead of waiting for nuget.org publication.
-          package_root="${RUNNER_TEMP}/zlink-local-packages"
-          nuget_source="${package_root}/nuget"
-          mkdir -p "${nuget_source}"
-          binding_version=$(sed -n 's/^ZLINK_BINDING_VERSION=//p' bindings/dotnet/VERSION)
-          if [ -z "${binding_version}" ]; then
-            echo "::error::Zlink binding version not found in bindings/dotnet/VERSION" >&2
-            exit 1
-          fi
-          binding_artifact="${{ needs.prepare-dotnet-binding.outputs.artifact_name }}"
-          test -n "${binding_artifact}" || {
-            echo "::error::binding artifact name is missing" >&2
-            exit 1
-          }
-          test -s "${nuget_source}/Zlink.${binding_version}.nupkg" \
-            || { echo "::error::Downloaded Zlink ${binding_version} package is missing" >&2; exit 1; }
-          dotnet pack framework/languages/dotnet/src/Zlink.HttpClient/Zlink.HttpClient.csproj -c Release -o "${nuget_source}"
-          echo "ZLINK_LOCAL_PACKAGE_ROOT=${package_root}" >> "${GITHUB_ENV}"
-          echo "ZLinkLocalPackageRoot=${package_root}" >> "${GITHUB_ENV}"
-          echo "binding_version=${binding_version}" >> "${GITHUB_OUTPUT}"
+        run: bash scripts/ci/framework-dotnet-prepare-packages.sh "${{ needs.prepare-dotnet-binding.outputs.artifact_name }}"
         id: packages
 
       - name: Prepare the Core release runtime for this platform
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          # The released binding package carries the linux-x64 runtime only; the
-          # other RIDs run the tests against the verified Core release archive.
-          # The binding package version and the Core release it embeds differ; VERSION owns Core.
-          core_version=$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)
-          core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
-            --version "${core_version}" \
-            --platform "${{ matrix.target.core_platform }}" \
-            --cache-dir .artifacts/core-release)
-          case "${{ matrix.target.core_platform }}" in
-            windows-*) library="${core_prefix}/bin/zlink.dll" ;;
-            macos-*) library="${core_prefix}/lib/libzlink.dylib" ;;
-            *) library="${core_prefix}/lib/libzlink.so.${core_version}" ;;
-          esac
-          test -f "${library}" || { echo "::error::Core runtime not found at ${library}" >&2; ls -R "${core_prefix}" >&2; exit 1; }
-          if [ "${RUNNER_OS}" = "Windows" ]; then
-            library=$(cygpath -w "${library}")
-          fi
-          echo "ZLINK_LIBRARY_PATH=${library}" >> "${GITHUB_ENV}"
+        run: bash scripts/ci/framework-dotnet-core-runtime.sh "${{ matrix.target.core_platform }}"
 
       - name: Verify the packaged public contract
         if: ${{ matrix.target.name == 'linux-x64' }}
@@ -257,21 +199,93 @@ jobs:
         run: bash framework/languages/dotnet/scripts/verify_packaged_contract.sh
 
       - name: Restore framework solution
-        run: dotnet restore ${{ env.FRAMEWORK_SOLUTION }}
+        run: bash scripts/ci/framework-dotnet-solution.sh restore
 
       - name: Build framework solution (Debug)
-        run: dotnet build ${{ env.FRAMEWORK_SOLUTION }} -c Debug --no-restore
+        run: bash scripts/ci/framework-dotnet-solution.sh Debug
 
       - name: Build framework solution (Release)
-        run: dotnet build ${{ env.FRAMEWORK_SOLUTION }} -c Release --no-restore
+        run: bash scripts/ci/framework-dotnet-solution.sh Release
 
       # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
       - name: Start Redis for Redis-backed tests
         if: ${{ startsWith(matrix.target.name, 'linux-') }}
         uses: ./.github/actions/test-redis
 
+      - name: Install OpenSSL headers for the native UDP issuer
+        if: ${{ matrix.target.name == 'linux-x64' }}
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libssl-dev
+
+      - name: Build native UDP issuer and test reader
+        if: ${{ matrix.target.name == 'linux-x64' }}
+        shell: bash
+        env:
+          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
+        run: |
+          cmake -S core/udp -B "$ZLINK_UDP_NATIVE_DIR/build" \
+            -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+            -DCMAKE_C_FLAGS_DEBUG='-O0 -g0' -DCMAKE_CXX_FLAGS_DEBUG='-O0 -g0' \
+            -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe
+          cmake --build "$ZLINK_UDP_NATIVE_DIR/build" --parallel 2 --target zlink_udp_issuer zlink_udp_server udp_auth_probe zlink_udp_test_reader
+          cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
+
+      - name: Install OpenSSL for the native UDP issuer (macOS)
+        if: ${{ matrix.target.name == 'osx-arm64' }}
+        shell: bash
+        run: brew install openssl@3
+
+      - name: Install OpenSSL for the native UDP issuer (Windows)
+        if: ${{ matrix.target.name == 'win-x64' }}
+        shell: bash
+        run: '"$VCPKG_INSTALLATION_ROOT/vcpkg" install openssl:x64-windows'
+
+      - name: Build native UDP issuer and test reader (Windows/macOS)
+        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
+        shell: bash
+        env:
+          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native/build
+        run: |
+          build_dir="$ZLINK_UDP_NATIVE_DIR"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            OPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
+            cmake -S core/udp -B "$build_dir" \
+              -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR" \
+              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+          else
+            cmake -S core/udp -B "$build_dir" \
+              -DCMAKE_TOOLCHAIN_FILE="$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" \
+              -DVCPKG_TARGET_TRIPLET=x64-windows \
+              -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Debug \
+              -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF \
+              -DZLINK_UDP_CRYPTO=openssl -DZLINK_UDP_ASAN=OFF
+            echo "$VCPKG_INSTALLATION_ROOT/installed/x64-windows/bin" >> "$GITHUB_PATH"
+          fi
+          cmake --build "$build_dir" --config Debug --parallel 2 --target zlink_udp_issuer zlink_udp_test_reader
+          native_output_dir="$build_dir"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            native_output_dir="$build_dir/Debug"
+          fi
+          echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
+
+      - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
+        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
+
+      - name: Run native UDP issuer tests (Debug, net8.0)
+        if: ${{ matrix.target.name == 'linux-x64' }}
+        env:
+          ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true'
+
       - name: Run framework unit tests (Debug, net8.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native!=true'
 
       - name: Run framework contract tests (Debug, net8.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Debug net8.0
@@ -283,14 +297,36 @@ jobs:
         if: ${{ startsWith(matrix.target.name, 'linux-') }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.REDIS_LOCATION_TESTS }} Debug net8.0
 
+      # etcd provider tests use an in-process fake gRPC server; the live-etcd test skips
+      # without ZLINK_ETCD_ENDPOINTS (#4077).
+      - name: Run etcd Location Store tests (Debug, net8.0)
+        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Debug net8.0
+
+      # Built in CI but never run until #5865.
+      - name: Run HttpClient unit tests (Debug, net8.0)
+        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Debug net8.0
+
+      # A console program whose exit code is the number of failed regression checks (#5865).
+      - name: Run scheduling regression checks (Debug, net8.0)
+        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Debug net8.0
+
       - name: Run framework unit tests (Release, net10.0)
-        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0
+        run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Release net10.0 'native!=true'
 
       - name: Run framework contract tests (Release, net10.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_CONTRACT_TESTS }} Release net10.0
 
       - name: Run stream connector tests (Release, net10.0)
         run: bash scripts/ci/dotnet-test.sh ${{ env.STREAM_CONNECTOR_TESTS }} Release net10.0
+
+      - name: Run etcd Location Store tests (Release, net10.0)
+        run: bash scripts/ci/dotnet-test.sh ${{ env.ETCD_LOCATION_TESTS }} Release net10.0
+
+      - name: Run HttpClient unit tests (Release, net10.0)
+        run: bash scripts/ci/dotnet-test.sh ${{ env.HTTP_CLIENT_TESTS }} Release net10.0
+
+      - name: Run scheduling regression checks (Release, net10.0)
+        run: bash scripts/ci/dotnet-run-check.sh ${{ env.SCHEDULING_REGRESSION_TESTS }} Release net10.0
 
       # macOS·Windows 실패는 이 기계에서 재현되지 않는다(#17, 0.19.0). TRX에는 테스트별
       # stdout과 stack이 들어 있어 raw 로그보다 원인을 좁히기 쉽다. 실패했을 때만 올린다.
@@ -303,9 +339,11 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      - name: Stop Redis for Redis-backed tests
+      - name: Collect diagnostics and stop Redis
         if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        run: docker rm -f "${ZLINK_TEST_REDIS_CONTAINER}"
+        uses: ./.github/actions/test-redis-cleanup
+        with:
+          job-status: ${{ job.status }}
 
   framework-dotnet-gate:
     if: ${{ always() && !cancelled() && (inputs.skip_tests || needs.framework-dotnet.result == 'success') }}

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex};
 
-use crate::ffi;
+use crate::native::ffi;
 
 #[derive(Clone)]
 pub(crate) struct PollerSocketRegistration {
@@ -51,3 +51,18 @@ pub(crate) struct SocketStorage {
 }
 
 unsafe impl Send for SocketStorage {}
+
+pub(crate) struct CoreUtilities;
+
+pub(crate) struct StopwatchStorage {
+    pub(crate) handle: *mut c_void,
+}
+
+pub(crate) struct AtomicCounterStorage {
+    pub(crate) handle: *mut c_void,
+}
+
+pub(crate) struct ThreadStorage {
+    pub(crate) handle: *mut c_void,
+    pub(crate) state: *mut c_void,
+}

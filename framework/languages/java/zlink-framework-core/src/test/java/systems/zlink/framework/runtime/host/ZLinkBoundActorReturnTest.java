@@ -44,6 +44,54 @@ final class ZLinkBoundActorReturnTest {
             new CompletableFuture<>();
     private static final CompletableFuture<String> relayed = new CompletableFuture<>();
 
+    @org.junit.jupiter.api.RepeatedTest(40)
+    void existingActorJoinsEntrySpotOnAnotherNode() throws Exception {
+        joined = new CompletableFuture<>();
+        var locations = new ZLinkInMemoryLocationStore();
+        var relocations = new InMemoryRelocationStore();
+        try (var sourceHost =
+                readyHost(
+                        ZLinkFrameworkRuntimeTestAccess.start(
+                                options("entry-source", locations, relocations, null)))) {
+            var source = sourceHost.runtime();
+            var created =
+                    assertInstanceOf(
+                            ZLinkActorCreateResult.Created.class,
+                            source.actorManager()
+                                    .create("player-return", "player")
+                                    .submit()
+                                    .toCompletableFuture()
+                                    .get(WAIT.toSeconds(), TimeUnit.SECONDS));
+            assertEquals(RoutingId.from("entry-source"), created.actor().nodeRid());
+            ((systems.zlink.framework.channels.ZLinkRouteMeshRuntimeOptions)
+                            source.routeMeshRuntime())
+                    .mesh(MESH)
+                    .setPlacementWeight(0);
+            String endpoint = source.listenerStatus(ZLinkListenerKind.ROUTE_MESH, MESH).endpoint();
+            try (var targetHost =
+                            readyHost(
+                                    ZLinkFrameworkRuntimeTestAccess.start(
+                                            options(
+                                                    "entry-target",
+                                                    locations,
+                                                    relocations,
+                                                    endpoint)));
+                    var sourceReady =
+                            observe(
+                                    source.routeMeshRuntime().observe(MESH, 8),
+                                    status -> status.isReady() && status.readyPeerCount() > 0);
+                    var targetReady =
+                            observe(
+                                    targetHost.runtime().routeMeshRuntime().observe(MESH, 8),
+                                    status -> status.isReady() && status.readyPeerCount() > 0)) {
+                sourceReady.result.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                targetReady.result.get(WAIT.toSeconds(), TimeUnit.SECONDS);
+                var completion = moveTo(source, "__remote-entry-join");
+                assertEquals(RoutingId.from("entry-target"), completion.actor().nodeRid());
+            }
+        }
+    }
+
     @Test
     void boundActorReturnsToItsFirstNodeWithoutSealTimeout() throws Exception {
         joined = new CompletableFuture<>();
@@ -136,6 +184,16 @@ final class ZLinkBoundActorReturnTest {
                         assertEquals(
                                 RoutingId.from("zone-a"),
                                 moveTo(zoneB, "room-a").actor().nodeRid());
+                        // Join completion precedes the Session owner's route update.
+                        long routeDeadline = System.nanoTime() + WAIT.toNanos();
+                        while (!roomA.spot().nodeRid().equals(binding.ref().nodeRid())
+                                && System.nanoTime() - routeDeadline < 0) {
+                            Thread.sleep(1);
+                        }
+                        assertEquals(
+                                roomA.spot().nodeRid(),
+                                binding.ref().nodeRid(),
+                                "Session binding route after Join to room-a");
                         assertEquals(
                                 RoutingId.from("zone-b"),
                                 moveTo(zoneB, "room-b").actor().nodeRid());
@@ -563,10 +621,11 @@ final class ZLinkBoundActorReturnTest {
                         .submit(String.class)
                         .toCompletableFuture()
                         .get(WAIT.toSeconds(), TimeUnit.SECONDS));
+        var completion = joined.get(WAIT.toSeconds(), TimeUnit.SECONDS);
         return assertInstanceOf(
                 ZLinkActorJoinCompletion.Accepted.class,
-                joined.get(WAIT.toSeconds(), TimeUnit.SECONDS),
-                "Join to " + spotId);
+                completion,
+                () -> "Join to " + spotId + ": " + completion);
     }
 
     private static DefaultZLinkFrameworkOptions options(
@@ -751,7 +810,9 @@ final class ZLinkBoundActorReturnTest {
         @Override
         public CompletionStage<String> handle(
                 Lobby spot, Player actor, ZLinkMessageContext context, Join request) {
-            actor.context().joinSpot(request.spotId()).defer();
+            if (request.spotId().equals("__remote-entry-join"))
+                actor.context().joinEntrySpot().defer();
+            else actor.context().joinSpot(request.spotId()).defer();
             return CompletableFuture.completedFuture("scheduled");
         }
     }
@@ -761,7 +822,9 @@ final class ZLinkBoundActorReturnTest {
         @Override
         public CompletionStage<String> handle(
                 Room spot, Player actor, ZLinkMessageContext context, Join request) {
-            actor.context().joinSpot(request.spotId()).defer();
+            if (request.spotId().equals("__remote-entry-join"))
+                actor.context().joinEntrySpot().defer();
+            else actor.context().joinSpot(request.spotId()).defer();
             return CompletableFuture.completedFuture("scheduled");
         }
     }

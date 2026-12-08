@@ -32,6 +32,15 @@ class socket_public_handle_t
     bool request_destroy ();
     void clear_socket ();
 
+#ifdef ZLINK_BUILD_TESTS
+    typedef void (*acquire_hook_fn) (void *);
+    static void set_acquire_hook (acquire_hook_fn hook_, void *userdata_);
+    // Named interleaving points for deterministic close-race tests.
+    typedef void (*test_point_fn) (int, void *);
+    static void set_test_point_hook (test_point_fn hook_, void *userdata_);
+    static void test_point (int id_);
+#endif
+
   private:
     socket_public_handle_t (const socket_public_handle_t &);
     socket_public_handle_t &operator= (const socket_public_handle_t &);

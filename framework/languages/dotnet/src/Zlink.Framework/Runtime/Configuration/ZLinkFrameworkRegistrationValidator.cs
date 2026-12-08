@@ -13,6 +13,8 @@ internal static partial class ZLinkFrameworkRegistrationValidator
         ValidateDispatchOptions(registration.DispatchOptions);
 
         ValidateLocations(registration);
+        ValidateAuthenticationAdmission(registration);
+        registration.AdmissionQueue = ZLinkAdmissionQueueConfiguration.Configure(registration);
         ValidateRelocationStoreRequirement(registration);
 
         foreach (var channel in registration.Channels.Values)
@@ -48,6 +50,36 @@ internal static partial class ZLinkFrameworkRegistrationValidator
 
         registration.ActorCatalog.Build(registration.SpotNodes.Values);
         registration.Locations.CaptureStartupOptions();
+    }
+
+    private static void ValidateAuthenticationAdmission(ZLinkFrameworkRegistration registration)
+    {
+        ZLinkAuthenticationAdmissionOptions? common = null;
+        foreach (var stream in registration.StreamNodes.Values)
+        {
+            var options = stream.AuthenticationAdmission;
+            if (options.Limit <= 0)
+                throw new ZLinkConfigurationException(
+                    "MaxConcurrentAuthentications must be positive."
+                );
+            if (
+                options.RetryDelay.Ticks < TimeSpan.TicksPerMillisecond
+                || options.RetryDelay.Ticks > int.MaxValue * TimeSpan.TicksPerMillisecond
+                || options.RetryDelay.Ticks % TimeSpan.TicksPerMillisecond != 0
+            )
+                throw new ZLinkConfigurationException(
+                    "AuthenticationRetryDelay must be a whole number of milliseconds from 1 through 2147483647."
+                );
+            if (options.PacketName is { } name && string.IsNullOrWhiteSpace(name))
+                throw new ZLinkConfigurationException(
+                    "AuthenticationPacketName must not be empty."
+                );
+            if (common is not null && common != options)
+                throw new ZLinkConfigurationException(
+                    "STREAM registrations on the same host must use the same authentication admission settings."
+                );
+            common = options;
+        }
     }
 
     private static void ValidateUniqueStreamSessionTypes(ZLinkFrameworkRegistration registration)
@@ -175,6 +207,27 @@ internal static partial class ZLinkFrameworkRegistrationValidator
         ZLinkFrameworkRegistration registration
     )
     {
+        var tokens = streamNode.ConnectTokenVerification;
+        if (tokens.Enabled)
+        {
+            if (
+                tokens.Key is not { Length: 32 }
+                || tokens.PreviousKey is { Length: not 32 }
+                || tokens.ProtocolId is null
+                || tokens.SpotAddress is null
+                || !System.Net.IPEndPoint.TryParse(tokens.SpotAddress, out var spot)
+                || spot.Port == 0
+                || !StringComparer.Ordinal.Equals(spot.ToString(), tokens.SpotAddress)
+            )
+                throw new ZLinkConfigurationException(
+                    $"STREAM node '{streamNode.StreamNodeName}' has invalid connect token verification settings."
+                );
+            if (streamNode.AuthenticationAdmission.PacketName is null)
+                throw new ZLinkConfigurationException(
+                    $"STREAM node '{streamNode.StreamNodeName}' requires AuthenticationPacketName for connect token verification."
+                );
+        }
+
         if (streamNode.SocketConfig.MaxMessageSize < 0)
             throw new ZLinkConfigurationException(
                 $"STREAM node '{streamNode.StreamNodeName}' MaxMessageSize must be zero or positive."

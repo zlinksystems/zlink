@@ -44,6 +44,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 TaskCreationOptions.RunContinuationsAsynchronously
             );
             var header = ZLinkClientCallCodec.CreateEnvelope(
+                TimeProvider.System,
                 ZLinkMessageKind.Request,
                 "entry",
                 nameof(SourceDiscoveryPing)
@@ -112,6 +113,7 @@ public sealed partial class EntrySpotActorDispatchTests
     {
         public ValueTask<SourceDiscoveryPing> HandleAsync(
             SourceDiscoverySpot spot,
+            IZLinkMessageContext context,
             SourceDiscoveryPing request,
             CancellationToken cancellationToken
         )

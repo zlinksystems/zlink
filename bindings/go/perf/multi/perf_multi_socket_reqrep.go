@@ -82,22 +82,13 @@ func runMultiSocketReqRepServer(cfg multiConfig, hasRoutingID bool) {
 				)
 				autoHWMPrinted = true
 			}
-			payload, payloadErr := perfcommon.MeasurementPayload(received.Parts())
+			_, payloadErr := perfcommon.MeasurementPayload(received.Parts())
 			perfcommon.Must(payloadErr)
 			if _, valid := received.ReplyToken(); !valid || !received.HasRoutingID() {
 				_ = received.Close()
 				perfcommon.Must(fmt.Errorf("multi reqrep request missing routing ID or reply token"))
 			}
-			reply := received.Reply().Message(payload)
-			var tail *zlink.Message
-			if perfcommon.MeasurementPartCount() == 2 {
-				tail = perfcommon.NewMessageWithSize(0)
-				reply = reply.Message(tail)
-			}
-			replyErr := reply.Submit(context.Background())
-			if tail != nil {
-				_ = tail.Close()
-			}
+			replyErr := perfcommon.ReplyMeasurement(&received)
 			_ = received.Close()
 			if replyErr != nil {
 				select {
@@ -161,9 +152,8 @@ func runMultiRouterRouterReqRepClient(cfg multiConfig, endpoint string) {
 	runMultiReqRepClients(cfg, ctx, clients)
 }
 
-// Go's public request terminal blocks through reply completion, so each
-// logical request runs in its own goroutine while this loop owns completion
-// progress for every requester socket.
+// The public completion poller owns request progress. A canceled context makes
+// Reply and Admitted nonblocking checks after the poller drains completion records.
 func runMultiReqRepClients(cfg multiConfig, clientCtx *zlink.Context, clients []multiReqRepClient) {
 	defer func() {
 		for i := range clients {
@@ -187,7 +177,20 @@ func runMultiReqRepClients(cfg multiConfig, clientCtx *zlink.Context, clients []
 	if value, err := strconv.Atoi(os.Getenv("PERF_MULTI_REQREP_TIMEOUT_MS")); err == nil && value > 0 {
 		timeout = time.Duration(value) * time.Millisecond
 	}
-	result := runMultiReqRepWindow(cfg, clients, activeDeadline(cfg.duration), timeout)
+	payloads := make([][]byte, len(clients))
+	for index := range payloads {
+		payloads[index] = perfcommon.PreparePayload(cfg.msgSize)
+	}
+	activeSends, _, active := runMultiReqRepWindow(cfg, clients, payloads, activeDeadline(cfg.duration), timeout, nil)
+	if active.Count == 0 {
+		printMultiResult(cfg, active)
+		return
+	}
+	window := activeDeadline(settle + multiLatencyDuration(cfg.duration))
+	schedule := newMultiSchedule(window.ActiveAt, active.Count, cfg.duration)
+	_, pacedReceived, result := runMultiReqRepWindow(cfg, clients, payloads, window, timeout, schedule)
+	schedule.print(cfg, activeSends, active.Count, pacedReceived, false, -1)
+	result.Throughput, result.Bandwidth = active.Throughput, active.Bandwidth
 	if len(clients) > 0 {
 		socketType := zlink.SocketTypeDealer
 		if _, ok := clients[0].target.(*zlink.RouterSocket); ok {
@@ -204,23 +207,25 @@ func runMultiReqRepClients(cfg multiConfig, clientCtx *zlink.Context, clients []
 	waitForStopToken()
 }
 
-func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, window perfcommon.BenchmarkWindow, timeout time.Duration) perfcommon.Result {
+func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, payloads [][]byte, window perfcommon.BenchmarkWindow, timeout time.Duration, schedule *multiSchedule) (uint64, uint64, perfcommon.Result) {
 	stats := perfcommon.NewMultiStats()
 	type counts struct{ attempts, failures, timeouts uint64 }
 	countsByClient := make([]counts, len(clients))
-	type admission struct {
-		client int
-		err    error
-	}
 	type completion struct {
 		client      int
 		parts       []*zlink.Message
 		err         error
-		completedAt time.Time
 		completedNs int64
 	}
-	completed := make(chan completion, len(clients))
-	admitted := make(chan admission, len(clients))
+	type pendingRequest struct {
+		client     int
+		submission zlink.RequestSubmission
+		due        time.Time
+		admitted   bool
+	}
+	pending := make([]pendingRequest, 0, len(clients))
+	readyContext, cancelReady := context.WithCancel(context.Background())
+	cancelReady()
 	available := make([]bool, len(clients))
 	for index := range available {
 		available[index] = true
@@ -241,34 +246,40 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, window p
 		}
 	}
 
+	var activeSends, pacedReceived uint64
+	observeAdmission := func(due, now time.Time) {
+		if schedule != nil {
+			schedule.admit(due, now)
+		} else if now.Before(window.StopAt) {
+			activeSends++
+		}
+	}
 	submitOne := func(index int) {
 		countsByClient[index].attempts++
-		payload := perfcommon.PreparePayload(cfg.msgSize)
-		perfcommon.StampWindowPayload(payload, window.ActiveAt)
-		submit := clients[index].request().Bytes(payload)
-		if perfcommon.MeasurementPartCount() == 2 {
-			submit = submit.Bytes(nil)
+		payload := payloads[index]
+		phase := perfcommon.PhaseActive
+		due := time.Time{}
+		if schedule != nil {
+			phase = schedule.phase(time.Now())
+			due = schedule.reserve()
 		}
+		perfcommon.StampPayloadPhase(payload, phase)
+		submit := perfcommon.MeasurementParts(clients[index].request(), payload)
 		submission, err := submit.Timeout(timeout).Submit(context.Background())
 		if err != nil {
 			countsByClient[index].failures++
 			perfcommon.Must(err)
 		}
 		totalOutstanding++
-		go func() {
-			parts, err := submission.Reply(context.Background())
-			completed <- completion{
-				client: index, parts: parts, err: err,
-				completedAt: time.Now(), completedNs: perfcommon.MonotonicNowNs(),
-			}
-		}()
+		request := pendingRequest{client: index, submission: submission, due: due}
 		if submission.Result() == zlink.SubmitBackpressured {
 			available[index] = false
 			pendingAdmissions++
-			go func() {
-				admitted <- admission{client: index, err: submission.Admitted(context.Background())}
-			}()
+		} else {
+			request.admitted = true
+			observeAdmission(due, time.Now())
 		}
+		pending = append(pending, request)
 	}
 
 	processCompletion := func(done completion) {
@@ -287,10 +298,9 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, window p
 			perfcommon.Must(done.err)
 		}
 		reply, payloadErr := perfcommon.MeasurementPayload(done.parts)
-		if payloadErr == nil && done.completedAt.Before(window.StopAt) {
-			if latency, valid := perfcommon.LatencyNsFromMessageAt(
-				reply, cfg.msgSize, perfcommon.PhaseActive, done.completedNs); valid {
-				stats.AddLatencyNs(latency / 2.0)
+		if payloadErr == nil {
+			if recordMultiReceive(stats, reply.Data(), cfg.msgSize, done.completedNs, window, schedule != nil, 2) {
+				pacedReceived++
 			}
 		}
 		zlink.MultipartClose(done.parts)
@@ -298,34 +308,41 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, window p
 
 	drainReady := func() bool {
 		progressed := false
-		for {
-			select {
-			case ready := <-admitted:
-				pendingAdmissions--
-				if ready.err != nil {
-					perfcommon.Must(ready.err)
+		keep := 0
+		for _, request := range pending {
+			if !request.admitted {
+				err := request.submission.Admitted(readyContext)
+				if err == nil {
+					pendingAdmissions--
+					request.admitted = true
+					available[request.client] = true
+					observeAdmission(request.due, time.Now())
+					progressed = true
+				} else if !errors.Is(err, context.Canceled) {
+					perfcommon.Must(err)
 				}
-				available[ready.client] = true
-				progressed = true
-			case done := <-completed:
-				processCompletion(done)
-				progressed = true
-			default:
-				return progressed
 			}
+			parts, err := request.submission.Reply(readyContext)
+			if errors.Is(err, context.Canceled) {
+				pending[keep] = request
+				keep++
+				continue
+			}
+			processCompletion(completion{
+				client: request.client, parts: parts, err: err,
+				completedNs: perfcommon.MonotonicNowNs(),
+			})
+			progressed = true
 		}
+		pending = pending[:keep]
+		return progressed
 	}
 
 	waitForProgress := func(deadline time.Time, progressed bool) {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
-			return
-		}
+		remaining := multiWait(time.Now(), deadline)
 		if completionPoller != nil {
 			if progressed {
 				remaining = 0
-			} else if remaining > 50*time.Millisecond {
-				remaining = 50 * time.Millisecond
 			}
 			_, pollErr := completionPoller.Wait(completionEvents, remaining)
 			perfcommon.Must(pollErr)
@@ -334,33 +351,31 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, window p
 		if progressed {
 			return
 		}
-		select {
-		case ready := <-admitted:
-			pendingAdmissions--
-			if ready.err != nil {
-				perfcommon.Must(ready.err)
-			}
-			available[ready.client] = true
-		case done := <-completed:
-			processCompletion(done)
-		case <-time.After(remaining):
-		}
+		time.Sleep(remaining)
 	}
 
+	next := 0
 	for time.Now().Before(window.StopAt) {
-		for index := range clients {
-			if !time.Now().Before(window.StopAt) {
+		submitted := false
+		for range clients {
+			now := time.Now()
+			if !now.Before(window.StopAt) || (schedule != nil && !schedule.due(now)) {
 				break
 			}
-			if !available[index] {
-				continue
+			index := next
+			next = (next + 1) % len(clients)
+			if available[index] {
+				submitOne(index)
+				submitted = true
 			}
-			submitOne(index)
 		}
 		progressed := drainReady()
-		// Even an immediately admitted round gives the public completion poller
-		// a nonblocking turn so request replies and WRITABLE retries are drained.
-		waitForProgress(window.StopAt, progressed)
+		until := window.StopAt
+		now := time.Now()
+		if schedule != nil && !schedule.due(now) && schedule.next().Before(until) {
+			until = schedule.next()
+		}
+		waitForProgress(until, progressed || submitted)
 	}
 
 	drainTimeout := max(1000*time.Millisecond, timeout*4)
@@ -386,5 +401,5 @@ func runMultiReqRepWindow(cfg multiConfig, clients []multiReqRepClient, window p
 	}
 	fmt.Fprintf(os.Stderr, "REQREP_COUNTS,%s,%s,%d,attempts=%d,failures=%d,timeouts=%d\n",
 		cfg.pattern, cfg.transport, cfg.msgSize, total.attempts, total.failures, total.timeouts)
-	return stats.Snapshot(cfg.duration, cfg.msgSize)
+	return activeSends, pacedReceived, stats.Snapshot(cfg.duration, cfg.msgSize)
 }

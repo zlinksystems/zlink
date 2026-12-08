@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.locations;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.*;
@@ -44,6 +45,8 @@ final class ZLinkAuthorityRecoveryContractTest {
     private static final class ProbeStore implements ZLinkLocationStore {
         final ZLinkLocationStore inner;
         final List<ZLinkStoreWriteRequest> writes = new ArrayList<>();
+        final List<String> scanPrefixes = new ArrayList<>();
+        int scannedItems;
         boolean failScan;
         boolean expireContinuation;
         Runnable onExpire;
@@ -80,8 +83,16 @@ final class ZLinkAuthorityRecoveryContractTest {
                 if (onExpire != null) onExpire.run();
                 return CompletableFuture.completedFuture(new ZLinkStoreScanExpired());
             }
+            scanPrefixes.add(request.prefix());
             return inner.scan(
-                    new ZLinkStoreScanRequest(request.prefix(), request.cursor(), 1), cancellation);
+                            new ZLinkStoreScanRequest(request.prefix(), request.cursor(), 1),
+                            cancellation)
+                    .thenApply(
+                            result -> {
+                                if (result instanceof ZLinkStoreScanPageResult page)
+                                    scannedItems += page.value().items().size();
+                                return result;
+                            });
         }
     }
 
@@ -474,13 +485,25 @@ final class ZLinkAuthorityRecoveryContractTest {
         if (provider) {
             assertEquals(1, f.probe.writes.size());
             var batch = f.probe.writes.getFirst();
-            assertEquals(4, batch.conditions().size());
-            assertEquals(2, batch.mutations().size());
+            assertEquals(3, batch.conditions().size());
+            var authorityKey = ZLinkProviderAuthorityRepositoryTestAccess.authorityKey(key);
+            var capacityKey =
+                    new ZLinkStoreKey(
+                            "zlink:v12:capacity\0"
+                                    + f.node.meshName()
+                                    + '\0'
+                                    + f.node.rid().toHex()
+                                    + "\0actors\0active");
+            assertTrue(
+                    batch.conditions()
+                            .contains(
+                                    new ZLinkStoreVersionCondition(
+                                            authorityKey,
+                                            new ZLinkStoreVersion(updated.storeVersion()))));
             assertEquals(
-                    List.of(
-                            new ZLinkStoreDelete(
-                                    ZLinkProviderAuthorityRepositoryTestAccess.authorityKey(key))),
-                    batch.mutations().stream().filter(ZLinkStoreDelete.class::isInstance).toList());
+                    Set.of(new ZLinkStoreDelete(authorityKey), new ZLinkStoreAdd(capacityKey, -1)),
+                    Set.copyOf(batch.mutations()));
+            assertEquals(2, batch.mutations().size());
         }
     }
 
@@ -510,12 +533,28 @@ final class ZLinkAuthorityRecoveryContractTest {
         }
     }
 
+    @Test
+    void spotMembershipSnapshotReadsOnlyActorAuthorities() {
+        var f = new Fixture(true);
+        String key = ZLinkAuthorityKeyCodec.spot("room");
+        var before = f.spot("room");
+        var unrelated = f.spot("unrelated-spot");
+        f.actor("unrelated-actor", "unrelated-spot", unrelated.objectGeneration());
+        f.probe.scanPrefixes.clear();
+        f.probe.scannedItems = 0;
+        assertTrue(f.cleanup(key, before));
+        assertFalse(f.probe.scanPrefixes.isEmpty());
+        for (String prefix : f.probe.scanPrefixes) assertEquals("authority\0actor\0", prefix);
+        assertEquals(1, f.probe.scannedItems);
+    }
+
     @RepeatedTest(value = 100, name = "{displayName} [{currentRepetition}/{totalRepetitions}]")
     void expiredOrFailedMembershipScanIsNeverZeroRows() {
         var f = new Fixture(true);
         String key = ZLinkAuthorityKeyCodec.spot("room");
         var before = f.spot("room");
-        f.spot("unrelated");
+        f.actor("unrelated-a", "other-room", 1);
+        f.actor("unrelated-b", "other-room", 1);
         f.probe.failScan = true;
         assertThrows(CompletionException.class, () -> f.cleanup(key, before));
         assertEquals(before.storeVersion(), f.read(key).storeVersion());

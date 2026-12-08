@@ -6,6 +6,9 @@
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/channels/channel_reply_writer.hpp"
+#include "runtime/spots/instance_spot_application.hpp"
+#include "channel-header-v1.pb.h"
 
 #include <service_wire_pilot_codec.hpp>
 #include <service_wire_codec.hpp>
@@ -976,6 +979,55 @@ static void test_native_service_wire_length_boundaries_and_goldens ()
       protocol::encode_application_payload (traced_multipart_with_flow), multipart_golden);
 }
 
+static void test_instance_spot_application_envelope ()
+{
+    using messaging::message_kind_t;
+    const std::string name = "$zlink.admission-queue.enqueue";
+    const std::string flow = "018f0ca4-7e70-7c01-bba2-d41c203c1654";
+    const std::vector<std::uint8_t> json{'{', '}'};
+    const auto frame = messaging::encode_instance_spot_application (
+      {.kind = message_kind_t::request,
+       .channel_name = "unrelated-channel",
+       .message_name = name,
+       .content_type = "application/json",
+       .flow_id = messaging::header_text_t (flow),
+       .flow_origin = zlink::framework::flow_origin_t::application},
+      zlink::message_t::from (json));
+    assert (frame.packet_name () == protocol::framework_multipart_packet_name);
+    const auto bytes = protocol::encode_application_payload (frame);
+    assert (bytes.front () == 1);
+    const auto request = messaging::decode_instance_spot_application (
+      protocol::decode_application_payload (bytes), message_kind_t::request, true);
+    assert (request);
+    assert (request.value ().header.message_name == name);
+    assert (request.value ().header.channel_name == "unrelated-channel");
+    assert (request.value ().header.content_type == "application/json");
+    assert (request.value ().header.flow_id && *request.value ().header.flow_id == flow);
+    assert (request.value ().header.flow_origin == zlink::framework::flow_origin_t::application);
+    assert (request.value ().body.to_bytes () == json);
+
+    const zlink::framework::detail::channel_reply_writer_t replies;
+    const auto reply = messaging::encode_instance_spot_application (
+      replies.create_reply_header (message_kind_t::response, {}, request.value ().header),
+      zlink::message_t::from (json));
+    const auto decoded_reply = messaging::decode_instance_spot_application (
+      protocol::decode_application_payload (protocol::encode_application_payload (reply)),
+      message_kind_t::response);
+    assert (decoded_reply && decoded_reply.value ().header.message_name == name + ".reply");
+    assert (decoded_reply.value ().body.to_bytes () == json);
+    assert (!messaging::decode_instance_spot_application (reply, message_kind_t::request));
+
+    protocol::application_payload_t::multipart_t missing_body;
+    missing_body.push_back (messaging::envelope_codec_t{}.encode_header (request.value ().header));
+    assert (!messaging::decode_instance_spot_application (
+      protocol::application_payload_t::from_parts (std::move (missing_body)),
+      message_kind_t::request));
+    const auto recovered = messaging::decode_instance_spot_application (
+      {name, "application/json", json}, message_kind_t::request);
+    assert (recovered && recovered.value ().header.message_name == name);
+    assert (recovered.value ().body.to_bytes () == json);
+}
+
 // Existing codec accessors expose both container and native payload identity.
 static void test_moved_multipart_ownership ()
 {
@@ -1202,91 +1254,8 @@ int main (int argc, char **argv)
         assert (full_range.binding_generation == UINT64_MAX);
     }
 
-    {
-        std::ifstream input (ZLINK_CLIENT_SERVER_METADATA_FIXTURE_PATH);
-        assert (input.good ());
-        const auto fixture = nlohmann::json::parse (input);
-        messaging::envelope_codec_t codec;
-        for (const bool invalid_key : {false, true}) {
-            messaging::envelope_header_t outgoing;
-            outgoing.kind = messaging::message_kind_t::command;
-            outgoing.channel_name = "metadata";
-            outgoing.message_name = "probe";
-            const std::string invalid_utf8 ("\xed\xa0\x80", 3);
-            outgoing.metadata = invalid_key
-                                  ? std::map<std::string, std::string>{{invalid_utf8, "value"}}
-                                  : std::map<std::string, std::string>{{"key", invalid_utf8}};
-            bool rejected = false;
-            try {
-                (void) codec.encode_header (outgoing);
-            }
-            catch (const zlink::framework::framework_exception_t &error) {
-                rejected =
-                  error.kind () == zlink::framework::framework_error_kind_t::protocol_error;
-            }
-            assert (rejected);
-        }
-        for (const auto &test : fixture.at ("cases")) {
-            nlohmann::json wire = {{"formatMarker", 242},
-                                   {"kind", 3},
-                                   {"channelName", "metadata"},
-                                   {"messageName", "probe"}};
-            if (test.contains ("metadata"))
-                wire["metadata"] = test["metadata"];
-            auto received = wire.dump ();
-            if (test.contains ("receivedEncoded")) {
-                auto received_header = wire;
-                received_header.erase ("metadata");
-                received = received_header.dump ();
-                received.pop_back ();
-                received +=
-                  ",\"metadata\":" + test.at ("receivedEncoded").get<std::string> () + "}";
-            }
-            const auto decoded = codec.decode_header (zlink::message_t::from (received), false);
-            const bool valid = test.at ("valid");
-            assert (static_cast<bool> (decoded) == valid);
-            if (valid) {
-                const auto encoded = codec.encode_header (decoded.value ()).to_string ();
-                const auto position = encoded.find ("\"metadata\":");
-                assert (position != std::string::npos);
-                const auto canonical = test.at ("encoded").get<std::string> ();
-                assert (encoded.compare (position + 11, canonical.size (), canonical) == 0);
-                assert (canonical.size () == test.at ("encodedSize").get<std::size_t> ());
-                const auto escaped =
-                  codec.decode_header (zlink::message_t::from (wire.dump (-1, ' ', true)), false);
-                assert (escaped && escaped.value ().metadata == decoded.value ().metadata);
-            } else {
-                assert (decoded.error_kind ()
-                        == zlink::framework::framework_error_kind_t::protocol_error);
-            }
-            if (!test.contains ("metadata") || !test["metadata"].is_object ())
-                continue;
-            messaging::envelope_header_t outgoing;
-            outgoing.kind = messaging::message_kind_t::command;
-            outgoing.channel_name = "metadata";
-            outgoing.message_name = "probe";
-            bool strings = true;
-            for (const auto &[key, value] : test["metadata"].items ()) {
-                if (!value.is_string ()) {
-                    strings = false;
-                    break;
-                }
-                outgoing.metadata.emplace (key, value.get<std::string> ());
-            }
-            if (!strings)
-                continue;
-            bool rejected = false;
-            try {
-                (void) codec.encode_header (outgoing);
-            }
-            catch (const zlink::framework::framework_exception_t &error) {
-                rejected =
-                  error.kind () == zlink::framework::framework_error_kind_t::protocol_error;
-            }
-            assert (rejected != valid);
-        }
-    }
     test_application_payload_wire_bytes ();
+    test_instance_spot_application_envelope ();
     test_retained_multipart_wire_bytes ();
     test_moved_multipart_ownership ();
     test_native_service_headers ();
@@ -1607,27 +1576,26 @@ int main (int argc, char **argv)
         assert (decode_rejected);
     }
 
-    // Channel error envelopes use the shared JSON wire (spec 51).  An Error
-    // reply must name one of the canonical framework error codes; accepting a
-    // missing or invented code would turn malformed remote input into a
-    // fabricated application failure.
+    // The channel-header contract does not require or restrict errorCode on decode.
     const messaging::envelope_codec_t envelope_codec;
-    const auto invalid_error_header = [&] (std::string_view error_code) {
-        return envelope_codec.decode_header (zlink::message_t::from (
-          std::string{"{\"formatMarker\":242,\"kind\":5,\"channelName\":\"test\",\"messageName\":"
-                      "\"reply\",\"contentType\":\"application/"
-                      "json\",\"correlationId\":\"request-1\",\"deadline\":null,\"topic\":null,"}
-          + std::string (error_code)
-          + ",\"errorMessage\":\"failed\",\"source\":null,\"metadata\":{}}"));
+    const auto invalid_error_header = [&] (std::optional<std::string> error_code) {
+        zlink::framework::channel::v1::ChannelHeader wire;
+        // channel-header-v1.proto: ERROR = 5. Windows headers define ERROR as a macro,
+        // so name the value the way envelope_codec.cpp does (cast from the number).
+        wire.set_kind (static_cast<zlink::framework::channel::v1::ChannelKind> (5));
+        wire.set_channel_name ("test");
+        wire.set_message_name ("reply");
+        wire.set_content_type ("application/json");
+        wire.set_correlation_id ("request-1");
+        wire.set_error_message ("failed");
+        if (error_code)
+            wire.set_error_code (*error_code);
+        return envelope_codec.decode_header (zlink::message_t::from (wire.SerializeAsString ()));
     };
-    const auto missing_error_code = invalid_error_header (R"("errorCode":null)");
-    assert (!missing_error_code
-            && missing_error_code.error_kind ()
-                 == zlink::framework::framework_error_kind_t::protocol_error);
-    const auto unknown_error_code = invalid_error_header (R"("errorCode":"invented_error")");
-    assert (!unknown_error_code
-            && unknown_error_code.error_kind ()
-                 == zlink::framework::framework_error_kind_t::protocol_error);
+    const auto missing_error_code = invalid_error_header (std::nullopt);
+    assert (missing_error_code);
+    const auto unknown_error_code = invalid_error_header ("invented_error");
+    assert (unknown_error_code);
     const protocol::spot_route_fence_t spot_fence{
       {'s', 'p', 'o', 't'}, 3, {'n', 'o', 'd', 'e'}, 5, 7, 8};
     const auto spot_request = protocol::decode_spot_message_header (

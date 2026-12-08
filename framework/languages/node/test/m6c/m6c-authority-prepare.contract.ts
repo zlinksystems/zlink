@@ -74,6 +74,10 @@ const prepare: ServiceMaintenanceRelocationPrepare = {
 async function fixture() {
   const incoming: unknown[] = [];
   const submissions: unknown[] = [];
+  let resolveAuthorityObservation!: () => void;
+  const authorityObservation = new Promise<void>((resolve) => {
+    resolveAuthorityObservation = resolve;
+  });
   const router = {
     setRoutingId() {},
     setReceiveFlowState() {},
@@ -99,6 +103,14 @@ async function fixture() {
     applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
     bindingPort: { createHost: () => ({ createRouter: () => router, close() {} }) } as never
   });
+  const observePeerRoute = raw.observePeerRoute.bind(raw);
+  raw.observePeerRoute = (nodeRoutingId, lifecycleGeneration) => {
+    const observation = observePeerRoute(nodeRoutingId, lifecycleGeneration);
+    if (nodeRoutingId === 'target' && lifecycleGeneration === 11n && observation.ready === false) {
+      resolveAuthorityObservation();
+    }
+    return observation;
+  };
   raw.start();
   raw.connectPeerByRoutingId('inproc://target', 'target', 'default', 7n);
   await raw.observeSelectedRoutes();
@@ -134,6 +146,7 @@ async function fixture() {
     host,
     requests,
     submissions,
+    authorityObservation,
     close() {
       requests.close();
       raw.close();
@@ -145,7 +158,7 @@ for (const path of ['host PREPARE', 'backend PREPARE'] as const) {
     test(`${path}: authority G waits past older admitted peer until ${ending}`, async () => {
       const f = await fixture();
       try {
-        const timeoutMs = ending === 'removed' ? 1000 : 30;
+        const timeoutMs = 1_000;
         let settled = false;
         const pending =
           path === 'host PREPARE'
@@ -168,6 +181,7 @@ for (const path of ['host PREPARE', 'backend PREPARE'] as const) {
             settled = true;
           }
         );
+        await f.authorityObservation;
         await turn();
         assert.equal(settled, false, 'PREPARE must remain pending for the authority generation');
         assert.equal(f.submissions.length, 0, 'older admitted generation must receive no PREPARE');

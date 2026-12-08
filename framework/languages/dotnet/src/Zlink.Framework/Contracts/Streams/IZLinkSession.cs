@@ -86,8 +86,37 @@ public interface IZLinkSessionContext
 
     IZLinkSessionHandlerRegistry Handlers { get; }
 
+    IZLinkConnectTokens ConnectTokens => ZLinkDisabledConnectTokens.Instance;
+
     ValueTask CloseAsync();
 }
+
+public interface IZLinkConnectTokens
+{
+    bool TryVerify(ReadOnlySpan<byte> token, ulong clientId, out ZLinkConnectTokenClaims claims);
+}
+
+file sealed class ZLinkDisabledConnectTokens : IZLinkConnectTokens
+{
+    internal static readonly ZLinkDisabledConnectTokens Instance = new();
+
+    public bool TryVerify(
+        ReadOnlySpan<byte> token,
+        ulong clientId,
+        out ZLinkConnectTokenClaims claims
+    )
+    {
+        claims = default;
+        return false;
+    }
+}
+
+public readonly record struct ZLinkConnectTokenClaims(
+    ulong ClientId,
+    string SpotAddress,
+    DateTimeOffset IssuedAt,
+    ReadOnlyMemory<byte> ApplicationData
+);
 
 public interface IZLinkSessionSendCall : IZLinkMetadataCall<IZLinkSessionSendCall>
 {

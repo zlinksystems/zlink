@@ -1,5 +1,6 @@
 """Regression tests for retryable native ownership transitions."""
 
+import asyncio
 import errno
 from unittest.mock import Mock, patch
 
@@ -11,7 +12,7 @@ from zlink._runtime.eventing import monitor as monitor_runtime
 from zlink._runtime.eventing import poller as poller_runtime
 from zlink._runtime.eventing import timer as timer_runtime
 from zlink._runtime.handles import native_support
-from zlink._runtime.sockets import socket_base, socket_base_impl
+from zlink._runtime.sockets import socket_base
 
 
 class _NativeCloseStub:
@@ -79,7 +80,7 @@ def test_socket_resource_exit_returns_native_busy_without_waiting():
     with pytest.raises(zlink.CloseError) as raised:
         socket.__exit__(None, None, None)
     assert raised.value.result == zlink.CloseResult.BUSY
-    assert raised.value.native_errno == errno.EBUSY
+    assert raised.value.internal_errno == errno.EBUSY
     assert handle.calls == 1
 
 
@@ -94,16 +95,38 @@ def test_socket_resource_exit_does_not_retry_non_busy_close_error():
     handle.close.assert_called_once_with()
 
 
-def test_completion_owner_is_shutdown_before_each_native_close_attempt():
-    handle = _RetryableHandle()
-    socket = _socket_with_handle(socket_base_impl.DealerSocket, handle)
-    completion = Mock()
-    socket._completion_owner = completion
-    with pytest.raises(zlink.CloseError):
-        socket.close()
-    completion.shutdown.assert_called_once_with()
-    socket.close()
-    assert completion.shutdown.call_count == 2
+def test_async_send_still_works_after_busy_close():
+    async def exercise():
+        with (
+            zlink.create_context() as context,
+            zlink.create_pair_socket(context) as sender,
+            zlink.create_pair_socket(context) as receiver,
+            zlink.create_received() as received,
+        ):
+            receiver.options.receive_timeout_ms = 1000
+            endpoint = "inproc://send-after-busy-close"
+            receiver.bind(endpoint)
+            sender.connect(endpoint)
+
+            # Inject the Core close result at the ABI boundary so the test
+            # does not depend on catching a native call during admission.
+            native = socket_base.lib()
+            with (
+                patch.object(native, "zlink_close", return_value=zlink.CloseResult.BUSY),
+                patch.object(native, "zlink_errno", return_value=errno.EBUSY),
+                pytest.raises(zlink.CloseError) as raised,
+            ):
+                sender.close()
+            assert raised.value.result == zlink.CloseResult.BUSY
+            assert raised.value.internal_errno == errno.EBUSY
+
+            payload = b"send after busy close"
+            submission = sender.send().message(payload).submit()
+            await asyncio.wait_for(submission.admitted, timeout=1)
+            assert receiver.recv_into(received)
+            assert received.to_bytes_list() == [payload]
+
+    asyncio.run(exercise())
 
 
 @pytest.mark.parametrize(

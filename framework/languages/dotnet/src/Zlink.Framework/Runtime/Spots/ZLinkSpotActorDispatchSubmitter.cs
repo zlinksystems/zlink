@@ -20,6 +20,7 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
         RoutingId? sourceSessionRid
     )
     {
+        ZLinkMessageParts.ThrowIfClosedApplicationMessage(payload, nameof(payload));
         var receivedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
         var ownedPayload = payload.Copy();
 
@@ -65,6 +66,7 @@ internal sealed class ZLinkSpotActorDispatchSubmitter(
         RoutingId? sourceSessionRid
     )
     {
+        ZLinkMessageParts.ThrowIfClosedApplicationMessage(payload, nameof(payload));
         var receivedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
         var ownedPayload = payload.Copy();
 

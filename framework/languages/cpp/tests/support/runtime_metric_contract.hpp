@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 #include "../Zlink.Framework.UnitTests/metric_test_reader.hpp"
+#include "cpp_source_root.hpp"
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <filesystem>
@@ -12,11 +13,8 @@ namespace metric_test
 inline const nlohmann::json &metric_contract ()
 {
     static const auto fixture = [] {
-        auto root =
-          std::filesystem::weakly_canonical (std::filesystem::path (__FILE__)).parent_path ();
-        for (unsigned i = 0; i != 4; ++i)
-            root = root.parent_path ();
-        std::ifstream input (root / "runtime/protocol/fixtures/runtime-metrics-v1.json");
+        std::ifstream input (zlink::framework::test::repository_root ()
+                             / "framework/runtime/protocol/fixtures/runtime-metrics-v1.json");
         if (!input)
             throw std::runtime_error ("runtime metric fixture is missing");
         return nlohmann::json::parse (input).at ("metrics");

@@ -7,10 +7,12 @@ const zlink = require('@zlink-systems/zlink');
 const {
   createPayload,
   createRunId,
+  HEADER_SIZE,
   sleepImmediate,
   stampPayload
 } = require('../common/perf_metrics');
 const { configureTlsServer } = require('../common/perf_tls');
+const { resolveMultiConnectReadyTimeoutMs } = require('../common/perf_args');
 const { parseMultiArgs } = require('./perf_multi_common');
 const {
   applyContextPolicy,
@@ -19,8 +21,15 @@ const {
   measurementParts,
   trySocketPublish
 } = require('./perf_multi_runtime');
-const { STOP_TOKEN_BYTES } = require('../perf_stop_token');
+const {
+  PHASE_ACTIVE,
+  PHASE_LATENCY,
+  PHASE_WARMUP,
+  PUBSUB_DRAIN_LIMIT_SECONDS,
+  targetRate
+} = require('./perf_multi_pubsub_measurement');
 const TOPIC = 'bench';
+const monotonicNs = () => process.hrtime.bigint();
 
 async function main() {
   const options = parseMultiArgs(process.argv.slice(2));
@@ -42,8 +51,54 @@ async function main() {
     console.log(`READY,${options.endpoint}`);
 
     let activeDone = false;
+    let catchUpReceiptNs = 0n;
+    const commandQueue = [];
+    const commandWaiters = [];
+    let inputClosed = false;
     rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-    for await (const line of rl) {
+    rl.on('line', (line) => {
+      if (line === `PHASE_CATCHUP,${options.msgSize}`) {
+        if (catchUpReceiptNs === 0n) catchUpReceiptNs = monotonicNs();
+        return;
+      }
+      const resolve = commandWaiters.shift();
+      if (resolve) resolve(line);
+      else commandQueue.push(line);
+    });
+    rl.on('close', () => {
+      inputClosed = true;
+      while (commandWaiters.length > 0) commandWaiters.shift()(null);
+    });
+    const nextCommand = () => commandQueue.length > 0
+      ? Promise.resolve(commandQueue.shift())
+      : inputClosed ? Promise.resolve(null)
+        : new Promise((resolve) => commandWaiters.push(resolve));
+    const waitForPhaseCommand = async (phase, timeoutMs, parse) => {
+      let timer;
+      const waitForCommand = async () => {
+        while (true) {
+          const command = await nextCommand();
+          if (command === null || command === 'STOP' || command === 'QUIT') return null;
+          const value = parse(command);
+          if (value !== null) return value;
+        }
+      };
+      try {
+        return await Promise.race([
+          waitForCommand(),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`PUBSUB timed out waiting for ${phase}`)),
+              timeoutMs);
+          })
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const drainWaitMs = PUBSUB_DRAIN_LIMIT_SECONDS * 1000 + resolveMultiConnectReadyTimeoutMs();
+    while (true) {
+      const line = await nextCommand();
+      if (line === null) break;
       if (line !== `START,${options.msgSize}` || activeDone) {
         if (line === 'STOP' || line === 'QUIT') {
           break;
@@ -55,29 +110,71 @@ async function main() {
       const activeStopNs = process.hrtime.bigint() + BigInt(Math.floor(options.duration * 1_000_000_000));
       let seq = 1n;
       while (process.hrtime.bigint() < activeStopNs) {
-        stampPayload(payload, { phase: 1, runId, msgSize: options.msgSize, seq });
+        stampPayload(payload, { phase: PHASE_ACTIVE, runId, msgSize: options.msgSize, seq });
         while (!trySocketPublish(pub, TOPIC, measurementRecord)) {
           await sleepImmediate();
         }
         seq += 1n;
       }
-      // PERF_MULTI_TEST_POLICY § 1.3.1 (stop token) / C
-      // bindings/c/perf/multi/src/perf_multi_pubsub_server.cpp:265-268 and
-      // publish_stop_token (~113-144): signal active-phase end with ONE
-      // wire-level stop token on the active topic (blocking publish,
-      // deadline ignored, retry only through transient backpressure — C
-      // loops on EAGAIN/EWOULDBLOCK without polling). No phase=2 burst —
-      // in-flight payloads naturally precede the token, which wakes the
-      // subscriber's `-1` poller wait. Mirrors the already-fixed cpp
-      // perf_pubsub_server.cpp publish_stop_token.
-      while (!trySocketPublish(pub, TOPIC, [STOP_TOKEN_BYTES])) {
+      const activeMarker = createPayload(HEADER_SIZE);
+      stampPayload(activeMarker, {
+        phase: PHASE_ACTIVE, runId, msgSize: options.msgSize, seq: 0n, sentTsNs: 0n
+      });
+      while (!trySocketPublish(pub, TOPIC, measurementParts(activeMarker))) {
         await sleepImmediate();
       }
-      // Keep the PUB socket open until the runner sends STOP (after the
-      // measuring client has exited). Closing here with linger=0 would
-      // drop the in-flight stop token before the 100 subscribers receive
-      // it, so the C-faithful wire-stop-token contract requires we stay
-      // alive for delivery (the runner's STOP is the shutdown edge).
+      console.log(`PHASE_DONE,${options.msgSize},${PHASE_ACTIVE}`);
+      const activeReceived = await waitForPhaseCommand('PHASE_PACED', drainWaitMs, (command) => {
+        const match = /^PHASE_PACED,([0-9]+),([0-9]+)$/.exec(command);
+        return match && Number(match[1]) === options.msgSize ? Number(match[2]) : null;
+      });
+      if (activeReceived === null) return;
+
+      const latencySeconds = Math.max(1,
+        Number(process.env.PERF_MULTI_LATENCY_DURATION_SECONDS) || options.duration);
+      const rate = targetRate(activeReceived, options.duration);
+      if (rate <= 0) throw new Error('PUBSUB active receiver count is zero');
+      const epochNs = monotonicNs();
+      const latencyDurationNs = BigInt(Math.floor(latencySeconds * 1e9));
+      const catchUpDeadlineNs = epochNs + latencyDurationNs;
+      const phaseDeadlineNs = catchUpDeadlineNs + latencyDurationNs;
+      let accepted = 0;
+      let pacedSeq = 1n;
+      while (monotonicNs() < phaseDeadlineNs) {
+        const nowNs = monotonicNs();
+        const caughtUp = catchUpReceiptNs >= epochNs && catchUpReceiptNs <= catchUpDeadlineNs;
+        const endNs = caughtUp ? catchUpReceiptNs + latencyDurationNs : phaseDeadlineNs;
+        if (nowNs >= endNs) break;
+        const nextNs = epochNs + BigInt(Math.floor(accepted * 1_000_000_000 / rate));
+        if (nowNs < nextNs) {
+          const waitMs = Math.floor(Number(nextNs - nowNs) / 1_000_000);
+          if (waitMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, Math.min(50, waitMs)));
+          } else {
+            await sleepImmediate();
+          }
+          continue;
+        }
+        stampPayload(payload, {
+          phase: caughtUp && nowNs >= catchUpReceiptNs ? PHASE_LATENCY : PHASE_WARMUP,
+          runId,
+          msgSize: options.msgSize,
+          seq: pacedSeq
+        });
+        while (!trySocketPublish(pub, TOPIC, measurementRecord)) await sleepImmediate();
+        pacedSeq += 1n;
+        accepted += 1;
+      }
+      const latencyMarker = createPayload(HEADER_SIZE);
+      stampPayload(latencyMarker, {
+        phase: PHASE_LATENCY, runId, msgSize: options.msgSize, seq: 0n, sentTsNs: 0n
+      });
+      while (!trySocketPublish(pub, TOPIC, measurementParts(latencyMarker))) await sleepImmediate();
+      console.log(`PHASE_DONE,${options.msgSize},${PHASE_LATENCY}`);
+      const completion = `PHASE_COMPLETE,${options.msgSize}`;
+      if (await waitForPhaseCommand('PHASE_COMPLETE', drainWaitMs + latencySeconds * 1000,
+        (command) => command === completion || command.startsWith(`${completion},`) ? true : null
+      ) === null) return;
       activeDone = true;
     }
   } finally {

@@ -30,27 +30,29 @@ final class SocketSendPlane {
     }
 
     void sendMessageFrame(RoutingId routingId, Message message, SendFlag flag) {
+        MemorySegment handle = socket.socketCore().submitHandle();
         Objects.requireNonNull(routingId, "routingId");
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(flag, "flag");
         ensureBlockingSendAllowed(flag);
-        WholeSubmitter submitter = sendSubmitter(routingId, flag.getValue());
+        WholeSubmitter submitter = sendSubmitter(handle, routingId, flag.getValue());
         PartAttempt attempt = isDontWait(flag)
             ? submitTrackedNoWait(submitter, message)
-            : socket.socketCore().withNativeCall(
-                () -> submitSingleAttempt(submitter, message));
+            : submitSingleAttempt(submitter, message);
         requireSuccess(attempt);
     }
 
     SendResult sendMessageFrameNoWaitResult(RoutingId routingId,
                                              Message message) {
+        MemorySegment handle = socket.socketCore().submitHandle();
         Objects.requireNonNull(routingId, "routingId");
         Objects.requireNonNull(message, "message");
         return sendResult(submitTrackedNoWait(
-            sendSubmitter(routingId, SendFlag.DONTWAIT.getValue()), message));
+            sendSubmitter(handle, routingId, SendFlag.DONTWAIT.getValue()), message));
     }
 
     boolean send(byte[] routingIdBytes, Message part, SendFlag flags) {
+        MemorySegment handle = socket.socketCore().submitHandle();
         Objects.requireNonNull(routingIdBytes, "routingIdBytes");
         Objects.requireNonNull(part, "part");
         Objects.requireNonNull(flags, "flags");
@@ -58,10 +60,9 @@ final class SocketSendPlane {
         RoutingId target = RoutingId.from(routingIdBytes);
         PartAttempt attempt = isDontWait(flags)
             ? submitTrackedNoWait(
-                sendSubmitter(target, flags.getValue()), part)
-            : socket.socketCore().withNativeCall(() ->
-                submitSingleAttempt(sendSubmitter(target, flags.getValue()),
-                    part));
+                sendSubmitter(handle, target, flags.getValue()), part)
+            : submitSingleAttempt(sendSubmitter(handle, target, flags.getValue()),
+                part);
         if (attempt.result() == SubmitResult.OK.value()) {
             return true;
         }
@@ -75,15 +76,15 @@ final class SocketSendPlane {
     }
 
     void send(int rid, Message part, SendFlag flags) {
+        MemorySegment handle = socket.socketCore().submitHandle();
         Objects.requireNonNull(part, "part");
         Objects.requireNonNull(flags, "flags");
         ensureBlockingSendAllowed(flags);
         RoutingId target = RoutingId.from(Integer.toUnsignedLong(rid));
-        WholeSubmitter submitter = sendSubmitter(target, flags.getValue());
+        WholeSubmitter submitter = sendSubmitter(handle, target, flags.getValue());
         PartAttempt attempt = isDontWait(flags)
             ? submitTrackedNoWait(submitter, part)
-            : socket.socketCore().withNativeCall(
-                () -> submitSingleAttempt(submitter, part));
+            : submitSingleAttempt(submitter, part);
         requireSuccess(attempt);
     }
 
@@ -94,6 +95,7 @@ final class SocketSendPlane {
 
     int sendCopied(int rid, MemorySegment payload, int length, int sendFlags) {
         Objects.requireNonNull(payload, "payload");
+        MemorySegment handle = socket.socketCore().submitHandle();
         SendFlag flag = SendFlag.fromValue(sendFlags);
         ensureBlockingSendAllowed(flag);
         SendScratch scratch = sendScratch.get();
@@ -119,20 +121,18 @@ final class SocketSendPlane {
                         (context, idOut) -> {
                             submitted[0] = true;
                             return Native.sendRidNoWaitCritical(
-                                socket.handle(), nativeTarget, nativeMsg, 1L,
+                                handle, nativeTarget, nativeMsg, 1L,
                                 flag.getValue(), context, idOut);
                         });
                 attempt = new PartAttempt(tracked.result(), tracked.errno());
             } else {
-                attempt = socket.socketCore().withNativeCall(() -> {
-                    submitted[0] = true;
-                    int result = Native.sendRid(socket.handle(), nativeTarget,
-                        nativeMsg, 1L, flag.getValue(), MemorySegment.NULL,
-                        MemorySegment.NULL);
-                    int errno = result == SubmitResult.OK.value()
-                        ? 0 : Native.errno();
-                    return new PartAttempt(result, errno);
-                });
+                submitted[0] = true;
+                int result = Native.sendRid(handle, nativeTarget,
+                    nativeMsg, 1L, flag.getValue(), MemorySegment.NULL,
+                    MemorySegment.NULL);
+                int errno = result == SubmitResult.OK.value()
+                    ? 0 : Native.errno();
+                attempt = new PartAttempt(result, errno);
             }
             requireSuccess(attempt);
         } finally {
@@ -147,44 +147,44 @@ final class SocketSendPlane {
     }
 
     void publishMessageFrame(String topicId, Message message, SendFlag flags) {
+        MemorySegment handle = socket.socketCore().submitHandle();
         Objects.requireNonNull(topicId, "topicId");
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(flags, "flags");
         ensureBlockingSendAllowed(flags);
-        requireSuccess(socket.socketCore().withNativeCall(() ->
-            submitSingleAttempt(
-                publishSubmitter(topicId, flags.getValue()), message)));
+        requireSuccess(submitSingleAttempt(
+            publishSubmitter(handle, topicId, flags.getValue()), message));
     }
 
     SendResult publishMessageFrameNoWaitResult(String topicId,
                                                 Message message) {
+        MemorySegment handle = socket.socketCore().submitHandle();
         Objects.requireNonNull(topicId, "topicId");
         Objects.requireNonNull(message, "message");
-        return sendResult(socket.socketCore().withNativeCall(() ->
-            submitSingleAttempt(publishSubmitter(topicId,
-                SendFlag.DONTWAIT.getValue()), message)));
+        return sendResult(submitSingleAttempt(publishSubmitter(handle, topicId,
+            SendFlag.DONTWAIT.getValue()), message));
     }
 
     void sendMessageFrame(Message message, SendFlag flag) {
+        MemorySegment handle = socket.socketCore().submitHandle();
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(flag, "flag");
         ensureBlockingSendAllowed(flag);
-        WholeSubmitter submitter = sendSubmitter(null, flag.getValue());
+        WholeSubmitter submitter = sendSubmitter(handle, null, flag.getValue());
         PartAttempt attempt = isDontWait(flag)
             ? submitTrackedNoWait(submitter, message)
-            : socket.socketCore().withNativeCall(
-                () -> submitSingleAttempt(submitter, message));
+            : submitSingleAttempt(submitter, message);
         requireSuccess(attempt);
     }
 
     boolean sendMessageFrameNoWaitResult(Message message, SendFlag flag) {
+        MemorySegment handle = socket.socketCore().submitHandle();
         Objects.requireNonNull(message, "message");
         Objects.requireNonNull(flag, "flag");
-        WholeSubmitter submitter = sendSubmitter(null, flag.getValue());
+        WholeSubmitter submitter = sendSubmitter(handle, null, flag.getValue());
         PartAttempt attempt = isDontWait(flag)
             ? submitTrackedNoWait(submitter, message)
-            : socket.socketCore().withNativeCall(
-                () -> submitSingleAttempt(submitter, message));
+            : submitSingleAttempt(submitter, message);
         if (attempt.result() == SubmitResult.OK.value()) {
             return true;
         }
@@ -198,75 +198,78 @@ final class SocketSendPlane {
     }
 
     SendResult sendMessageFrameNoWaitResult(Message message) {
+        MemorySegment handle = socket.socketCore().submitHandle();
         Objects.requireNonNull(message, "message");
         return sendResult(submitTrackedNoWait(
-            sendSubmitter(null, SendFlag.DONTWAIT.getValue()), message));
+            sendSubmitter(handle, null, SendFlag.DONTWAIT.getValue()), message));
     }
 
     void sendParts(RoutingId routingId, List<Message> parts,
                    SendFlag flags, boolean nonBlocking) {
-        socket.ensureOpen();
+        // Multipart sends keep the local IllegalStateException on a closed socket (unchanged public behavior).
+        MemorySegment handle = socket.socketCore().ensureOpen();
         validateParts(parts);
         ensureBlockingSendAllowed(flags);
-        WholeSubmitter submitter = sendSubmitter(routingId, flags.getValue());
+        WholeSubmitter submitter = sendSubmitter(handle, routingId, flags.getValue());
         PartAttempt attempt = isDontWait(flags)
             ? submitTrackedNoWait(submitter, parts)
-            : socket.socketCore().withNativeCall(
-                () -> submitPartsAttempt(submitter, parts));
+            : submitPartsAttempt(submitter, parts);
         requireSuccess(attempt);
     }
 
     SendResult sendNoWaitPartsResult(RoutingId routingId,
                                      List<Message> parts) {
-        socket.ensureOpen();
+        MemorySegment handle = socket.socketCore().ensureOpen();
         validateParts(parts);
         return sendResult(submitTrackedNoWait(
-            sendSubmitter(routingId, SendFlag.DONTWAIT.getValue()), parts));
+            sendSubmitter(handle, routingId, SendFlag.DONTWAIT.getValue()), parts));
     }
 
     void publishParts(String topicId, List<Message> parts,
                       SendFlag flags) {
+        MemorySegment handle = socket.socketCore().submitHandle();
         validateParts(parts);
         ensureBlockingSendAllowed(flags);
-        requireSuccess(socket.socketCore().withNativeCall(() ->
-            submitPartsAttempt(
-                publishSubmitter(topicId, flags.getValue()), parts)));
+        requireSuccess(submitPartsAttempt(
+            publishSubmitter(handle, topicId, flags.getValue()), parts));
     }
 
     SendResult publishNoWaitPartsResult(String topicId,
                                         List<Message> parts) {
+        MemorySegment handle = socket.socketCore().submitHandle();
         validateParts(parts);
-        return sendResult(socket.socketCore().withNativeCall(() ->
-            submitPartsAttempt(publishSubmitter(topicId,
-                SendFlag.DONTWAIT.getValue()), parts)));
+        return sendResult(submitPartsAttempt(publishSubmitter(handle, topicId,
+            SendFlag.DONTWAIT.getValue()), parts));
     }
 
-    private WholeSubmitter sendSubmitter(RoutingId routingId, int flags) {
+    private WholeSubmitter sendSubmitter(MemorySegment handle, RoutingId routingId,
+                                         int flags) {
         SendScratch scratch = sendScratch.get();
         MemorySegment nativeRoutingId = routingId == null
             ? MemorySegment.NULL : nativeRoutingId(scratch, routingId);
         boolean critical = (flags & SendFlag.DONTWAIT.getValue()) != 0;
         if (nativeRoutingId.address() == 0L) {
             return (parts, count, context, idOut) -> critical
-                ? Native.sendNoWaitCritical(socket.handle(), parts, count,
+                ? Native.sendNoWaitCritical(handle, parts, count,
                     flags, context, idOut)
-                : Native.send(socket.handle(), parts, count, flags, context,
+                : Native.send(handle, parts, count, flags, context,
                     idOut);
         }
         return (parts, count, context, idOut) -> critical
-            ? Native.sendRidNoWaitCritical(socket.handle(), nativeRoutingId,
+            ? Native.sendRidNoWaitCritical(handle, nativeRoutingId,
                 parts, count, flags, context, idOut)
-            : Native.sendRid(socket.handle(), nativeRoutingId, parts, count,
+            : Native.sendRid(handle, nativeRoutingId, parts, count,
                 flags, context, idOut);
     }
 
-    private WholeSubmitter publishSubmitter(String topicId, int flags) {
+    private WholeSubmitter publishSubmitter(MemorySegment handle, String topicId,
+                                            int flags) {
         MemorySegment nativeTopic = nativeTopic(sendScratch.get(), topicId);
         boolean critical = (flags & SendFlag.DONTWAIT.getValue()) != 0;
         return (parts, count, context, idOut) -> critical
-            ? Native.publishNoWaitCritical(socket.handle(), nativeTopic,
+            ? Native.publishNoWaitCritical(handle, nativeTopic,
                 parts, count, flags)
-            : Native.publish(socket.handle(), nativeTopic, parts, count,
+            : Native.publish(handle, nativeTopic, parts, count,
                 flags);
     }
 
@@ -299,7 +302,7 @@ final class SocketSendPlane {
             return new PartAttempt(result, errno);
         } finally {
             if (!submitted && moved > 0) {
-                NativeMessage.multipartClose(nativeParts, moved);
+                restoreMovedParts(parts, nativeParts, partSize, moved);
             }
         }
     }
@@ -340,8 +343,23 @@ final class SocketSendPlane {
             return new PartAttempt(attempt.result(), attempt.errno());
         } finally {
             if (!nativeCalled[0] && moved > 0) {
-                NativeMessage.multipartClose(nativeParts, moved);
+                restoreMovedParts(parts, nativeParts, partSize, moved);
             }
+        }
+    }
+
+    private static void restoreMovedParts(List<Message> parts,
+                                          MemorySegment nativeParts,
+                                          long partSize, int moved) {
+        try {
+            for (int i = moved - 1; i >= 0; i--) {
+                Message part = parts.get(i);
+                InternalAccess.messageRestoreFromNative(part,
+                    nativeParts.asSlice(partSize * i, partSize), part.more(),
+                    null);
+            }
+        } finally {
+            NativeMessage.multipartClose(nativeParts, moved);
         }
     }
 

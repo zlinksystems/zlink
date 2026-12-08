@@ -1,7 +1,5 @@
-#include "perf_common.hpp"
-#include "perf_common_multi.hpp"
+#include "bench_zlink_multi.hpp"
 #include "perf_multi_metric_header.hpp"
-#include "bench_multi_resource.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -116,7 +114,7 @@ inline bool publish_once (void *server,
         return false;
     if (!perf_multi_metric::stamp_payload (payload.data (), send_size, k_metric_run_id, phase,
                                            current_msg_size, (*seq)++,
-                                           perf_multi_metric::now_us ())) {
+                                           perf_multi_metric::now_ns ())) {
         return false;
     }
 
@@ -125,8 +123,9 @@ inline bool publish_once (void *server,
         return false;
     std::memcpy (zlink_msg_data (&payload_part), payload.data (), send_size);
 
-    if (::zlink_std_compat_publish (server, k_pubsub_topic, &payload_part, 1, ZLINK_DONTWAIT)
-        == ZLINK_SUBMIT_OK) {
+    const zlink_submit_result_t publish_rc =
+      ::zlink_publish (server, k_pubsub_topic, &payload_part, 1, ZLINK_DONTWAIT);
+    if (publish_rc == ZLINK_SUBMIT_OK) {
         if (bench_debug_enabled ()
             && g_debug_pub_logs.fetch_add (1, std::memory_order_acq_rel) < 8) {
             std::cerr << "[multi-pubsub-server] publish ok phase="
@@ -135,8 +134,6 @@ inline bool publish_once (void *server,
         }
         return true;
     }
-
-    zlink_msg_close (&payload_part);
 
     const int err = zlink_errno ();
     if (err == EAGAIN) {
@@ -202,7 +199,7 @@ inline std::vector<one_way_phase_t> build_one_way_phases (const multi_bench_sett
     if (msg_sizes.empty ())
         return phases;
 
-    const double warmup_s = static_cast<double> (std::max (0, settings.warmup_seconds));
+    const double warmup_s = static_cast<double> (resolve_comparison_warmup_seconds ());
     const double active_s = static_cast<double> (std::max (1, settings.duration_seconds));
 
     for (size_t i = 0; i < msg_sizes.size (); ++i) {

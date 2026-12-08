@@ -335,6 +335,12 @@ Caller는 target RID, predicate, factory class 또는 placement callback을 지�
 
 Terminal submit을 시작할 때 end-to-end [deadline](../00-foundation/02-glossary.ko.md#deadline) 하나를 고정한다. 이 deadline은
 resolve, reservation, factory 실행과 Ready barrier 전체에 적용된다.
+Deadline까지 생성 terminal(Ready commit의 Store 응답 포함)이 확정되지 않으면 caller는 deadline에
+`DeadlineExceeded`로 끝나며 Store 응답을 기다리지 않는다. Deadline 전에 보낸 commit이 deadline 뒤에
+accepted되어도 그 caller의 결과는 바꾸지 않고, Store에 들어간 authority와 terminal record도 되돌리거나 다시 쓰지
+않는다. Actor가 실제로 생성됐는지는 Store authority가 정하며 이후 `Find`·create가 Store를 읽어 판정한다
+([Submit과 완료 §9](../01-execution/01-submit-and-completion.ko.md#9-request-completion--완료-경쟁과-timeout-budget)의
+timeout이 원격 업무를 되돌리지 않는 규칙과 같다).
 
 다음 .NET 발췌는 fluent call에서 required 값과 optional 값을 나누는 방법을 보여준다.
 
@@ -446,8 +452,9 @@ Exclusive `Create`를 실행할 때 같은 type의 Ready Actor가 이미 있으�
 Owner가 끝난(강제 종료 등) Actor record는 [Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 해제 규칙을 따른다.
 
 `GetOrCreate`는 같은 type의 Ready Actor가 있으면 새 reservation과 callback 실행 없이
-현재 incarnation을 `Existing`으로 반환한다. 같은 type의 Actor가 Creating이면 그
-상태가 끝날 때까지 bounded backoff로 authority를 다시 확인한다. 동일한 ActorId에
+현재 incarnation을 `Existing`으로 반환한다. 같은 type의 Actor가 Creating이거나 destroy가
+진행 중이면 그 상태가 끝날 때까지 bounded backoff로 authority를 다시 확인한다. Destroy가 끝나
+authority가 없어지면 남은 deadline 안에서 새 incarnation의 생성을 경쟁한다. 동일한 ActorId에
 여러 process가 동시에 `GetOrCreate`를 호출해도 Location Store의
 [reservation](../00-foundation/02-glossary.ko.md#reservation-id) CAS에 성공한 caller만 생성 실행을
 소유한다.
@@ -488,7 +495,10 @@ Destroy는 membership 이동이 아니다. 따라서 성공 과정에서 `OnLeav
 
 Framework는 다음 순서로 destroy를 진행한다.
 
-1. 새로운 payload admission을 닫는다.
+1. 새로운 payload admission을 닫고, Location Store의 Actor authority record를 `Closing`으로
+   바꾼다. 이 변경은 현재 `objectGeneration`과 owner를 보존하는 CAS 한 번이다. 다른 node는 이
+   상태로 destroy가 진행 중임을 관찰한다(`GetOrCreate`의 대기는 [§6.5](#65-create와-getorcreate의-차이), `Create`의 결과는
+   [Location runtime §7](../05-location-relocation/01-location-runtime.ko.md#7-actor와-user-spot을-만든다) 결과 표의 `Closing` 행).
 2. 진행 중인 lifecycle 작업을 정리한다.
 3. Session binding을 제거한다.
 4. Location ownership과 registry entry를 제거한다.
@@ -496,10 +506,45 @@ Framework는 다음 순서로 destroy를 진행한다.
 | 상태 | Destroy 결과 |
 |---|---|
 | 같은 incarnation이 이미 없다. | Idempotent `false`를 반환한다. |
+| 같은 incarnation의 destroy가 진행 중이다. | Owner node에서 호출했으면 진행 중인 destroy의 terminal에 합류해 같은 결과를 받는다. 다른 node에서 호출했으면 아래 결과 관찰 표를 따른다. |
 | 같은 ActorId의 다른 generation이 있다. | `InvalidOperation`으로 끝난다. |
 | Actor가 이동을 위한 seal 상태다. | `Unavailable`로 끝난다. |
 
 Framework는 current `ActorRef`를 다시 찾아 새 incarnation을 종료하지 않는다.
+
+**Actor가 자신의 handler turn에서 자기 destroy를 호출하면, 그 incarnation의 종료 요청이 수락된 시점(1단계의
+`Closing` CAS 성공)에 반환한다.** 남은 2~4단계는 그 turn이 끝난 뒤 owner가 진행한다. 같은 turn이 자기 turn의
+종료를 기다리는 순환을 막기 위해서다. 2~4단계의 성공·실패는 owner가 그 incarnation의 destroy terminal에
+확정하고, 같은 incarnation에 대한 이후 destroy 호출은 위 표대로 그 terminal에 합류해 결과를 받는다. 남은
+단계가 실패해도 authority는 `Closing`으로 남아 새 작업을 받지 않으며, record 해제는
+[Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)이 정한다.
+
+**1단계 `Closing` CAS가 실패하면 그 destroy는 그 실패로 끝나고 incarnation은 destroy 전 상태로 돌아간다.**
+authority는 그대로 `Ready`이며 Actor는 새 작업을 계속 받는다. 이 시도가 닫은 admission과 teardown 표시는 되돌리고,
+같은 incarnation에 대한 다음 destroy 호출은 이 실패에 합류하지 않고 1단계부터 새로 시도한다. 시도를 되돌리기 전에
+합류한 호출은 같은 실패를 받는다.
+
+Destroy는 Actor의 owner node만 실행한다. Owner가 아닌 node에서 destroy를 호출하면 그 node는
+authority record가 가리키는 owner에게 command 27 `actorDestroy`
+([wire command 표](../02-channel-transport/06-wire-protocol.ko.md#3-command-space))를 보낸다.
+이 command는 응답이 없는 infrastructure command이며, body는 `correlation`과 `ActorRef`의 ActorId·generation·owner fence를 담은 actor route fence다(규범 schema의 `actorDestroy`).
+Owner는 받은 incarnation에 대해 위 순서의 destroy를 시작하거나, 같은 incarnation의 destroy가
+진행 중이면 그 destroy에 합류한다. Generation이 다르거나 seal 상태인 경우의 처리는 위 표와 같다.
+
+호출한 node는 owner의 응답을 기다리지 않고 Location Store의 authority로 terminal을 관찰한다. 결과는
+command를 보내기 전에 읽은 authority와 그 뒤의 관찰로 정한다.
+
+| 관찰 | 결과 |
+|---|---|
+| 보내기 전에 읽은 authority가 이미 다른 generation이다. | Command를 보내지 않고 `InvalidOperation`으로 끝난다. |
+| 보내기 전에 읽은 authority가 seal 상태다. | Command를 보내지 않고 `Unavailable`로 끝난다. |
+| 보낸 뒤 그 generation의 authority가 없어지거나 더 큰 generation으로 바뀐다. | `true`로 끝난다. Generation은 되돌아가지 않으므로 그 incarnation의 destroy가 끝난 것이다. |
+| Deadline까지 그 generation의 authority가 남아 있다. | 호출의 기존 deadline 결과로 끝난다. Owner의 destroy 실패 사유는 응답이 없어 전달되지 않는다. |
+
+호출한 node는 owner가 살아 있는 Actor의 authority를 직접 지우지 않는다 — destroy 단계의 소유자는
+owner 하나다. Owner가 없거나 owner lease가 끝난 Actor record는
+[Location runtime §6.1](../05-location-relocation/01-location-runtime.ko.md#61-read와-cas)의 해제 규칙을 따른다.
+Destroy가 `Closing`까지 진행된 뒤 owner가 끝난 record도 그 규칙이 해제한다.
 
 ## 7. Session binding
 
@@ -612,7 +657,9 @@ Gate·Yield·Actor claim과 self-request의 관찰은
   cleanup 뒤 새 reservation을 경쟁하며 앞선 application reply를 공유하지 않는다.
 - 같은 source Node RID·lifecycle generation·`OperationId`로 다시 보낸 create는 original deadline 뒤
   5분 안에서는 처음과 같은 semantic 결과(`Created`·`Rejected`·`Failed`와 optional reply)를 받고,
-  그 뒤 Ready authority가 없으면 새 reservation으로 다시 생성된다.
+  그 뒤 Ready authority가 없으면 새 reservation으로 다시 생성된다. 처음 caller가 deadline에
+  `DeadlineExceeded`로 끝난 뒤 terminal이 accepted된 경우에는 재전송이 저장된 terminal의 결과를 받으므로 처음
+  결과와 다를 수 있다(`DeadlineExceeded`는 terminal record가 아니다).
 - `Rejected`·`Failed` 뒤에는 `Find`가 Actor를 찾지 못하고 reserved capacity가 반환된다.
 - Durable lifecycle operation(Actor create·join, session bind)은 [Submit과 완료 §5](../01-execution/01-submit-and-completion.ko.md#5-backpressure와-오류-분류)의
   판정 순서를 따르며 binding request를 0번 또는 1번 시작한다. 검증에는 선택 route가 준비된 상태에서 무관한

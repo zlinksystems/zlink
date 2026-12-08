@@ -64,15 +64,16 @@ final class DefaultZLinkStreamWaitCall implements ZLinkStreamWaitCall {
     public CompletionStage<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> submit() {
         if (connector instanceof DefaultZLinkStreamConnector concrete) {
             return ZLinkStreamWaitFailure.asValidationFailure(
-                    concrete.awaitMessage(name, predicate)
-                            .toCompletableFuture()
-                            .orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS),
+                    ZLinkStreamExecutionResources.withTimeout(
+                            concrete,
+                            concrete.awaitMessage(name, predicate).toCompletableFuture(),
+                            timeout.toMillis(),
+                            TimeUnit.MILLISECONDS),
                     "No '" + name + "' message arrived within " + timeout + ".");
         }
         CompletableFuture<ZLinkStreamMessage<ZLinkStreamEncodedPayload>> result =
                 new CompletableFuture<>();
-        AutoCloseable[] subscription = new AutoCloseable[1];
-        subscription[0] =
+        AutoCloseable subscription =
                 connector.on(
                         name,
                         message -> {
@@ -90,9 +91,10 @@ final class DefaultZLinkStreamWaitCall implements ZLinkStreamWaitCall {
                             }
                             return CompletableFuture.completedFuture(null);
                         });
-        result.whenComplete((ignored, error) -> ZLinkStreamCleanup.close(subscription[0]));
+        result.whenComplete((ignored, error) -> ZLinkStreamCleanup.close(subscription));
         return ZLinkStreamWaitFailure.asValidationFailure(
-                result.orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS),
+                ZLinkStreamExecutionResources.withTimeout(
+                        connector, result, timeout.toMillis(), TimeUnit.MILLISECONDS),
                 "No '" + name + "' message arrived within " + timeout + ".");
     }
 

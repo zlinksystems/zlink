@@ -4,22 +4,139 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.IntStream;
 
 final class ZLinkInMemoryProviderLocationStoreTest {
     private static final ZLinkStoreCancellation ACTIVE = () -> false;
+
+    @Test
+    void acceptsMaximumUniqueBatchKeysAndRejectsOneMore() throws Exception {
+        var store = new ZLinkInMemoryProviderLocationStore(Clock.systemUTC());
+        List<ZLinkStoreMutation> keys =
+                IntStream.range(0, ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS + 1)
+                        .mapToObj(
+                                index ->
+                                        (ZLinkStoreMutation)
+                                                new ZLinkStorePut(
+                                                        new ZLinkStoreKey("key-" + index),
+                                                        new byte[] {1},
+                                                        null))
+                        .toList();
+        var applied =
+                assertInstanceOf(
+                        ZLinkStoreWriteApplied.class,
+                        store.write(
+                                        new ZLinkStoreWriteRequest(
+                                                List.of(),
+                                                keys.subList(
+                                                        0,
+                                                        ZLinkLocationStoreLimits
+                                                                .MAXIMUM_BATCH_KEYS)),
+                                        ACTIVE)
+                                .toCompletableFuture()
+                                .get());
+        assertEquals(ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS, applied.putVersions().size());
+        var tooManyKeys =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () -> store.write(new ZLinkStoreWriteRequest(List.of(), keys), ACTIVE));
+        assertEquals(
+                "write exceeds " + ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS + " keys",
+                tooManyKeys.getMessage());
+    }
+
+    @Test
+    void batchCountsVersionConditionBytesAtTheEncodedBatchBoundary() throws Exception {
+        var store = new ZLinkInMemoryProviderLocationStore(Clock.systemUTC());
+        var versionKeyValue = "v";
+        var versionKey = new ZLinkStoreKey(versionKeyValue);
+        var seeded =
+                assertInstanceOf(
+                        ZLinkStoreWriteApplied.class,
+                        store.write(
+                                        new ZLinkStoreWriteRequest(
+                                                List.of(),
+                                                List.of(
+                                                        new ZLinkStorePut(
+                                                                versionKey, new byte[] {1}, null))),
+                                        ACTIVE)
+                                .toCompletableFuture()
+                                .get());
+        var version = seeded.putVersions().get(versionKey);
+        var condition = new ZLinkStoreVersionCondition(versionKey, version);
+        var mutationKeyValues = List.of("a", "b", "c", "d");
+        int quarterBatchBytes =
+                Math.toIntExact(ZLinkLocationStoreLimits.MAXIMUM_ENCODED_BATCH_BYTES / 4);
+        long encodedKeyBytes =
+                versionKeyValue.getBytes(StandardCharsets.UTF_8).length
+                        + mutationKeyValues.stream()
+                                .mapToLong(key -> key.getBytes(StandardCharsets.UTF_8).length)
+                                .sum();
+        int remainingBytes =
+                Math.toIntExact(
+                        ZLinkLocationStoreLimits.MAXIMUM_ENCODED_BATCH_BYTES
+                                - encodedKeyBytes
+                                - version.value().getBytes(StandardCharsets.UTF_8).length
+                                - 3L * quarterBatchBytes);
+        List<ZLinkStoreMutation> mutations =
+                List.of(
+                        new ZLinkStorePut(
+                                new ZLinkStoreKey(mutationKeyValues.get(0)),
+                                new byte[quarterBatchBytes],
+                                null),
+                        new ZLinkStorePut(
+                                new ZLinkStoreKey(mutationKeyValues.get(1)),
+                                new byte[quarterBatchBytes],
+                                null),
+                        new ZLinkStorePut(
+                                new ZLinkStoreKey(mutationKeyValues.get(2)),
+                                new byte[quarterBatchBytes],
+                                null),
+                        new ZLinkStorePut(
+                                new ZLinkStoreKey(mutationKeyValues.get(3)),
+                                new byte[remainingBytes],
+                                null));
+        assertInstanceOf(
+                ZLinkStoreWriteApplied.class,
+                store.write(new ZLinkStoreWriteRequest(List.of(condition), mutations), ACTIVE)
+                        .toCompletableFuture()
+                        .get());
+
+        var oversized = new ArrayList<>(mutations);
+        oversized.set(
+                3,
+                new ZLinkStorePut(
+                        new ZLinkStoreKey(mutationKeyValues.get(3)),
+                        new byte[remainingBytes + 1],
+                        null));
+        var tooManyBytes =
+                assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                                store.write(
+                                        new ZLinkStoreWriteRequest(List.of(condition), oversized),
+                                        ACTIVE));
+        assertTrue(
+                tooManyBytes.getMessage().matches("write exceeds [0-9]+ MiB"),
+                tooManyBytes.getMessage());
+    }
 
     @Test
     void putAndReadKeepIndependentByteSnapshots() throws Exception {

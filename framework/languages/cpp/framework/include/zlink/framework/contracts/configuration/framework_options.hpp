@@ -591,13 +591,8 @@ class client_server_channel_builder_t
     void connect_client (std::string endpoint)
     {
         detail::require_non_blank (endpoint, "client/server client endpoint is required");
-        client_connections ().connect (std::move (endpoint));
+        _options->client_endpoint_connections[_channel_name].connect (std::move (endpoint));
         apply_channel ();
-    }
-
-    endpoint_connections_t client_connections ()
-    {
-        return _options->client_endpoint_connections[_channel_name];
     }
 
     void add_server_handler_group (std::string group_name)
@@ -617,8 +612,11 @@ class client_server_channel_builder_t
         const auto server_bind_host_override = _server_bind_host_override;
         const auto server_weight = _server_weight;
         const auto client_enabled = _client_enabled;
-        const auto client_endpoints =
-          _options->client_endpoint_connections[_channel_name].list_connections ();
+        const auto &connections = options->client_endpoint_connections;
+        const auto endpoints = connections.find (channel_name);
+        const auto client_endpoints = endpoints == connections.end ()
+                                        ? std::vector<std::string>{}
+                                        : endpoints->second.list_connections ();
         if (server_port) {
             _options->client_server_server_actions[channel_name] =
               [options, server_port, server_bind_host_override,
@@ -922,7 +920,7 @@ class fanout_channel_builder_t
 
     endpoint_connections_t subscriber_connections ()
     {
-        return _options->subscriber_endpoint_connections[_channel_name];
+        return _options->subscriber_endpoint_connections.try_emplace (_channel_name).first->second;
     }
 
     fanout_channel_builder_t &use_handler_group (std::string group_name)
@@ -951,8 +949,11 @@ class fanout_channel_builder_t
         const auto no_drop = _no_drop;
         const auto send_timeout = _send_timeout.value_or (detail::default_fanout_send_timeout);
         const auto subscriber_enabled = _subscriber_enabled;
-        const auto subscriber_endpoints =
-          _options->subscriber_endpoint_connections[_channel_name].list_connections ();
+        const auto &connections = options->subscriber_endpoint_connections;
+        const auto endpoints = connections.find (channel_name);
+        const auto subscriber_endpoints = endpoints == connections.end ()
+                                            ? std::vector<std::string>{}
+                                            : endpoints->second.list_connections ();
         const auto subscriber_uses_discovery =
           _options->fanout_channels_with_automatic_subscriber.contains (channel_name);
         const auto subscription_topics = [&] {
@@ -996,8 +997,8 @@ class fanout_channel_builder_t
                   if (routing_id) {
                       publisher.set_routing_id (*routing_id);
                   } else if (automatic_routing_id_prefix) {
-                      publisher.set_routing_id (zlink::routing_id_t::from (
-                        *automatic_routing_id_prefix + "-" + detail::new_uuid_v4 ()));
+                      publisher.set_routing_id (
+                        detail::new_automatic_routing_id (*automatic_routing_id_prefix));
                   }
                   const auto endpoint =
                     publisher_port
@@ -1275,6 +1276,70 @@ class stream_node_options_builder_t
         return *this;
     }
 
+    stream_node_options_builder_t &set_authentication_packet_name (std::string name)
+    {
+        _authentication.packet_name = std::move (name);
+        apply ();
+        return *this;
+    }
+
+    stream_node_options_builder_t &set_max_concurrent_authentications (std::int64_t value)
+    {
+        _authentication.max_concurrent = value;
+        apply ();
+        return *this;
+    }
+
+    stream_node_options_builder_t &set_authentication_retry_delay (std::chrono::milliseconds delay)
+    {
+        _authentication.retry_delay = delay;
+        apply ();
+        return *this;
+    }
+
+    stream_node_options_builder_t &
+    set_connect_token_verification (connect_token_verification_options_t options)
+    {
+        _authentication.connect_token_verification = std::move (options);
+        apply ();
+        return *this;
+    }
+
+    stream_node_options_builder_t &set_admission_queue_enabled (bool value)
+    {
+        _authentication.queue_enabled = value;
+        apply ();
+        return *this;
+    }
+
+    stream_node_options_builder_t &set_admission_queue_key (std::string value)
+    {
+        _authentication.queue_key = std::move (value);
+        apply ();
+        return *this;
+    }
+
+    stream_node_options_builder_t &set_admission_queue_previous_key (std::string value)
+    {
+        _authentication.queue_previous_key = std::move (value);
+        apply ();
+        return *this;
+    }
+
+    stream_node_options_builder_t &set_admission_global_limit (std::int64_t value)
+    {
+        _authentication.global_limit = value;
+        apply ();
+        return *this;
+    }
+
+    stream_node_options_builder_t &set_admission_queue_mesh_name (std::string value)
+    {
+        _authentication.queue_mesh_name = std::move (value);
+        apply ();
+        return *this;
+    }
+
     stream_node_options_builder_t &set_tls_server (std::string certificate_file,
                                                    std::string private_key_file,
                                                    bool require_client_certificate = false)
@@ -1359,6 +1424,7 @@ class stream_node_options_builder_t
         const auto session_name = _session_name;
         const auto max_message_size = _socket_config.max_message_size;
         const auto liveness = _liveness;
+        const auto authentication = _authentication;
         const auto tls_certificate_file = _tls_certificate_file;
         const auto tls_private_key_file = _tls_private_key_file;
         const auto tls_require_client_certificate = _tls_require_client_certificate;
@@ -1368,10 +1434,11 @@ class stream_node_options_builder_t
           "stream_node:" + stream_name,
           [stream_name, endpoint, port, bind_host_override, options, session_name, max_message_size,
            tls_certificate_file, tls_private_key_file, tls_require_client_certificate,
-           advertise_host_override, liveness] (zlink_builder_t &zlink) {
+           advertise_host_override, liveness, authentication] (zlink_builder_t &zlink) {
               auto stream = zlink.stream (stream_name);
               stream.set_max_message_size (max_message_size);
               stream.set_liveness (liveness);
+              stream.set_authentication (authentication);
               if (port) {
                   stream.bind ("tcp://" + bind_host_override.value_or (options->bind_host) + ":"
                                + std::to_string (*port));
@@ -1405,6 +1472,7 @@ class stream_node_options_builder_t
     std::string _tls_private_key_file;
     stream_socket_config_t _socket_config;
     detail::stream_liveness_options_t _liveness;
+    detail::stream_authentication_options_t _authentication;
     bool _tls_require_client_certificate = false;
     bool _session_configured = false;
 };

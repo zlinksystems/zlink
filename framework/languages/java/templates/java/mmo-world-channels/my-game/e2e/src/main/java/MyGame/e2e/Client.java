@@ -35,7 +35,6 @@ public final class Client implements AutoCloseable {
                                 Duration.ofSeconds(MESSAGE_SECONDS),
                                 d.maxReconnectAttempts(),
                                 d.connectTimeout(),
-                                d.maxSendPayloadSize(),
                                 d.heartbeatEnabled(),
                                 d.heartbeatInterval(),
                                 d.heartbeatTimeout(),
@@ -68,7 +67,8 @@ public final class Client implements AutoCloseable {
                         message -> {
                             var payload = message.payload();
                             history.add(payload);
-                            if (payload instanceof ChannelView channelView) channelViews.add(channelView);
+                            if (payload instanceof ChannelView channelView)
+                                channelViews.add(channelView);
                             queue.add(payload);
                             return CompletableFuture.completedFuture(null);
                         }));

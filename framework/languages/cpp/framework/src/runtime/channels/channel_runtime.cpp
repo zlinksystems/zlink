@@ -37,9 +37,6 @@
 namespace zlink::framework::detail
 {
 
-namespace
-{
-
 task_t<std::optional<runtime::spot_address_t>>
 resolve_request_spot_address (const std::shared_ptr<channel_runtime_state_t> &state,
                               const std::shared_ptr<runtime::spot_address_resolver_t> &resolver,
@@ -92,6 +89,9 @@ resolve_request_spot_address (const std::shared_ptr<channel_runtime_state_t> &st
         return pending;
     });
 }
+
+namespace
+{
 
 bool is_internal_spot_route_packet (std::string_view packet_name)
 {
@@ -781,17 +781,16 @@ void channel_runtime_t::bind_mesh_node_transport (
       .run_checked ([&] {
           auto transport = std::make_shared<const channel_runtime_state_t::mesh_node_transport_t> (
             channel_runtime_state_t::mesh_node_transport_t{std::move (send), std::move (request)});
+          const channel_runtime_state_t::node_transport_index_t::entry_t entry{
+            mesh_name, std::move (transport),
+            &runtime::messaging::client_call_codec_t::encode_service_payload_parts};
           _state->publish_node_transports ([&] (auto &index) {
               // A publication can retry, so the change copies its inputs.
               const auto found = index.nodes.find (mesh_name);
               if (found == index.nodes.end ()
                   || !std::holds_alternative<std::shared_ptr<route_channel_runtime_t>> (
                     found->second.transport))
-                  index.nodes.insert_or_assign (
-                    mesh_name,
-                    channel_runtime_state_t::node_transport_index_t::entry_t{
-                      transport, prepare_request_channel (mesh_name),
-                      &runtime::messaging::client_call_codec_t::encode_service_payload_parts});
+                  index.nodes.insert_or_assign (mesh_name, entry);
           });
       })
       .get ();
@@ -883,11 +882,6 @@ void channel_runtime_t::mark_auto_connect_active ()
     _state->lane.run_checked ([&] { _state->auto_connect_active = true; }).get ();
 }
 
-bool channel_runtime_t::auto_connect_active () const
-{
-    return _state->lane.run_checked ([&] { return _state->auto_connect_active; }).get ();
-}
-
 void channel_runtime_t::drain () noexcept
 {
     _state->lane.run_checked ([&] { outbound_request_controller_t (*_state).drain (); }).get ();
@@ -968,21 +962,6 @@ namespace zlink::framework
 
 namespace
 {
-
-void invalidate_stale_spot_route (runtime::spot_address_resolver_t &resolver,
-                                  std::string_view target,
-                                  const framework_exception_t *error)
-{
-    // Routing §2.2: only a stale route result invalidates the next call's cache.
-    if (error
-        && (error->kind () == framework_error_kind_t::not_found
-            || error->kind () == framework_error_kind_t::unavailable
-            || detail::failure_code (*error)
-                 == static_cast<std::uint32_t> (
-                   runtime::protocol::framework_error_code::spotGenerationStale))
-        && detail::error_origin (*error) != detail::error_origin_t::application)
-        resolver.invalidate_spot_address (target);
-}
 
 channel_capability_snapshot_t &capability_snapshot (detail::capability_builder_state_t &state)
 {
@@ -1895,11 +1874,12 @@ void route_client_t::submit_request_reply_message_erased (
     const auto deadline = request_started + effective_timeout;
     {
         runtime::messaging::client_call_codec_t codec;
-        // The endpoint and serializer plans already own the wire names.
-        // Only per-request fields belong in the deferred envelope header.
+        // Preserve the selected route and packet names in the deferred header.
         auto header = codec.create_envelope (
           runtime::messaging::message_kind_t::request, {}, {},
           runtime::messaging::remaining_request_timeout (deadline), std::nullopt, std::nullopt, {});
+        header.channel_name = runtime::messaging::header_text_t::view (decode.router_channel_id);
+        header.message_name = runtime::messaging::header_text_t::view (decode.packet_name);
         header.metadata = metadata;
         if (detail::message_flow_tracer_t (state->runtime->dispatch)
               .enabled_for (message_flow_outcome_t::sent)) {
@@ -1919,10 +1899,11 @@ void route_client_t::submit_request_reply_message_erased (
               });
         }
         auto [payload, type_plan] = encode_payload (*state->serializers);
-        parts = (codec.*endpoint->second.encode_request) (
-          std::move (header), std::move (payload), std::move (type_plan),
-          std::shared_ptr<const detail::prepared_header_fragment_t> (index,
-                                                                     &endpoint->second.channel));
+        auto channel_fields =
+          std::shared_ptr<const std::string> (index, &endpoint->second.request_channel_fields);
+        parts = (codec.*endpoint->second.encode_request) (std::move (header), std::move (payload),
+                                                          std::move (type_plan),
+                                                          std::move (channel_fields));
     }
     const auto ambient_guard = detail::enter_ambient_context (ambient_context);
     try {
@@ -2385,7 +2366,7 @@ task_t<void> route_client_t::submit_spot_id_send_erased (
               address->spot_generation, packet_name, message_type, std::move (encode_payload),
               metadata);
         }
-        invalidate_stale_spot_route (*resolver, target, submitted.error ());
+        runtime::invalidate_stale_spot_route (*resolver, target, submitted.error ());
         // The resolved transport already classified its failure; publish it unchanged.
         submitted.value ();
     }
@@ -2431,7 +2412,7 @@ task_t<void> route_client_t::submit_spot_id_request_reply_message_erased (
         receiver = receiver.project<encoded_payload_t> (
           [resolver, target] (const result_t<encoded_payload_t> &terminal) {
               if (!terminal) {
-                  invalidate_stale_spot_route (*resolver, target, terminal.error ());
+                  runtime::invalidate_stale_spot_route (*resolver, target, terminal.error ());
                   return detail::result_access_t::failure<encoded_payload_t> (
                     terminal.exception ());
               }
@@ -2451,49 +2432,10 @@ task_t<void> route_client_t::submit_spot_id_request_reply_message_erased (
                 throw framework_exception_t (framework_error_kind_t::not_configured,
                                              "Instance Spot activation runtime is not configured");
             }
-            const auto admission = receiver.admitted->task ();
-            const auto remaining_timeout = [&deadline] {
-                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds> (
-                  deadline - std::chrono::steady_clock::now ());
-                if (remaining <= std::chrono::milliseconds::zero ())
-                    throw framework_exception_t (framework_error_kind_t::deadline_exceeded,
-                                                 "Instance Spot request deadline elapsed");
-                return remaining;
-            };
-            for (;;) {
-                const auto remaining = remaining_timeout ();
-                try {
-                    auto pending = activate (target, intent, address, packet_name, request_type,
-                                             encode_payload, remaining, metadata);
-                    auto accepted = pending.admitted ();
-                    detail::observe_task_terminal (
-                      accepted, [source = receiver.admitted] (const auto &terminal) {
-                          source->complete (terminal);
-                      });
-                    receiver.complete (
-                      result_t<encoded_payload_t>::success (detail::encoded_payload_from_raw (
-                        co_await detail::request_task_access_t::physical_reply (pending))));
-                    co_return;
-                }
-                catch (const framework_exception_t &error) {
-                    // §9 follows authority only for a refusal before target admission.
-                    if (!admission.await_ready () || !detail::task_result_access_t::read (admission)
-                        || (detail::failure_code (error)
-                              != static_cast<std::uint32_t> (
-                                runtime::protocol::framework_error_code::spotMoving)
-                            && detail::failure_code (error)
-                                 != static_cast<std::uint32_t> (
-                                   runtime::protocol::framework_error_code::actorLocationStale)
-                            && detail::failure_code (error)
-                                 != static_cast<std::uint32_t> (
-                                   runtime::protocol::framework_error_code::spotGenerationStale)))
-                        throw;
-                }
-                resolver->invalidate_spot_address (target);
-                (void) remaining_timeout ();
-                address = co_await detail::resolve_request_spot_address (state->runtime, resolver,
-                                                                         target, true, deadline);
-            }
+            co_await detail::request_instance_activation_t::run (
+              state->runtime, resolver, std::move (activate), target, intent, std::move (address),
+              packet_name, encode_payload, deadline, metadata, receiver);
+            co_return;
         }
         if (!address) {
             throw framework_exception_t (framework_error_kind_t::not_found,

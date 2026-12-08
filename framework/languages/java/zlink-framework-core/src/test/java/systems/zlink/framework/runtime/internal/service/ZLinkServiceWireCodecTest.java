@@ -10,6 +10,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -89,15 +90,6 @@ final class ZLinkServiceWireCodecTest {
     }
 
     private static Path sharedFixturePath() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate =
-                    current.resolve("runtime/protocol/golden/service-decoder-fixtures-v1.json");
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared service decoder fixture was not found");
+        return ZLinkWireFiles.golden("service-decoder-fixtures-v1.json");
     }
 }

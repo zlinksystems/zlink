@@ -68,6 +68,11 @@ public final class BenchHttpApplication implements AutoCloseable {
         return new BenchHttpApplication(trigger, stats);
     }
 
+    public String url(boolean stats) {
+        InetSocketAddress address = (stats ? statsServer : triggerServer).getAddress();
+        return "http://" + address.getAddress().getHostAddress() + ":" + address.getPort();
+    }
+
     private static HttpServer create(String url) throws IOException {
         URI parsed = URI.create(url);
         HttpServer server = HttpServer.create(

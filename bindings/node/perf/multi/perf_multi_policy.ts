@@ -58,7 +58,7 @@ const POLICY_TRANSPORTS = {
 function patternMsgSizes(patternName, requestedSizes) {
   const allowed = patternName === 'STREAM'
     ? [64, 256, 1024, 65536]
-    : [64, 256, 1024, 4096, 65536, 131072];
+    : [64, 256, 1024, 4096, 16384, 65536];
   return requestedSizes.filter((size) => allowed.includes(size));
 }
 

@@ -1,7 +1,10 @@
 package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
+import systems.zlink.framework.runtime.internal.relocation.ZLinkAuthorityUnsettledAtStopException;
+import systems.zlink.framework.runtime.spots.ZLinkRelocationTransitionClient.AuthoritySettlement;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -11,6 +14,8 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -29,13 +34,16 @@ final class ZLinkRelocationHandOff {
 
     /** Reports source cleanup failures without changing the confirmed target owner. */
     static CompletionStage<Void> completeSourceCleanup(
+            ZLinkTelemetryOwner.Host telemetryHost,
             List<? extends Supplier<? extends CompletionStage<Void>>> operations) {
         return ZLinkHandlerStages.completeAll(operations)
                 .exceptionally(
                         failure -> {
-                            LOGGER.log(
+                            ZLinkTelemetryOwner.log(
+                                    telemetryHost,
+                                    LOGGER,
                                     Level.WARNING,
-                                    "Relocation source cleanup failed:",
+                                    () -> "Relocation source cleanup failed:",
                                     unwrap(failure));
                             return null;
                         });
@@ -59,7 +67,7 @@ final class ZLinkRelocationHandOff {
     static CompletionStage<ZLinkRelocationTransitionClient.Settlement> run(
             ZLinkRelocationTransitionClient client,
             ZLinkSpotRetireControl.StageRequest request,
-            java.util.function.Function<
+            Function<
                             CompletionStage<ZLinkRelocationTransitionClient.AuthoritySettlement>,
                             CompletionStage<Void>>
                     relayCapturedIngress,
@@ -71,7 +79,7 @@ final class ZLinkRelocationHandOff {
     static CompletionStage<ZLinkRelocationTransitionClient.Settlement> run(
             ZLinkRelocationTransitionClient client,
             ZLinkSpotRetireControl.StageRequest request,
-            java.util.function.Function<
+            Function<
                             CompletionStage<ZLinkRelocationTransitionClient.AuthoritySettlement>,
                             CompletionStage<Void>>
                     relayCapturedIngress,
@@ -90,7 +98,7 @@ final class ZLinkRelocationHandOff {
     static CompletionStage<ZLinkRelocationTransitionClient.Settlement> run(
             ZLinkRelocationTransitionClient client,
             ZLinkSpotRetireControl.StageRequest request,
-            java.util.function.Function<
+            Function<
                             CompletionStage<ZLinkRelocationTransitionClient.AuthoritySettlement>,
                             CompletionStage<Void>>
                     relayCapturedIngress,
@@ -104,7 +112,7 @@ final class ZLinkRelocationHandOff {
     static CompletionStage<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> runToReady(
             ZLinkRelocationTransitionClient client,
             ZLinkSpotRetireControl.StageRequest request,
-            java.util.function.Function<
+            Function<
                             CompletionStage<ZLinkRelocationTransitionClient.AuthoritySettlement>,
                             CompletionStage<Void>>
                     relayCapturedIngress,
@@ -122,13 +130,66 @@ final class ZLinkRelocationHandOff {
     static CompletionStage<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> runToReady(
             ZLinkRelocationTransitionClient client,
             ZLinkSpotRetireControl.StageRequest request,
-            java.util.function.Function<
+            Function<
                             CompletionStage<ZLinkRelocationTransitionClient.AuthoritySettlement>,
                             CompletionStage<Void>>
                     relayCapturedIngress,
             Duration timeout,
             Instant restoreDeadline,
             ZLinkRelocationMetricOperation metrics) {
+        return runToReady(
+                client, request, relayCapturedIngress, timeout, restoreDeadline, metrics, null);
+    }
+
+    static CompletionStage<CompletionStage<ZLinkRelocationTransitionClient.Settlement>> runToReady(
+            ZLinkRelocationTransitionClient client,
+            ZLinkSpotRetireControl.StageRequest request,
+            Function<CompletionStage<AuthoritySettlement>, CompletionStage<Void>>
+                    relayCapturedIngress,
+            Duration timeout,
+            Instant restoreDeadline,
+            ZLinkRelocationMetricOperation metrics,
+            Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline) {
+        return runToAuthorityReady(
+                        client,
+                        request,
+                        relayCapturedIngress,
+                        timeout,
+                        restoreDeadline,
+                        metrics,
+                        onStopDeadline)
+                .thenApply(ready -> ready.thenApply(AuthoritySettlement::outcome));
+    }
+
+    static CompletionStage<AuthoritySettlement> runWithAuthority(
+            ZLinkRelocationTransitionClient client,
+            ZLinkSpotRetireControl.StageRequest request,
+            Supplier<CompletionStage<Void>> relayCapturedIngress,
+            Duration timeout,
+            Instant restoreDeadline,
+            ZLinkRelocationMetricOperation metrics) {
+        return runToAuthorityReady(
+                        client,
+                        request,
+                        ignored -> relayCapturedIngress.get(),
+                        timeout,
+                        restoreDeadline,
+                        metrics,
+                        null)
+                .thenCompose(stage -> stage);
+    }
+
+    private static CompletionStage<CompletionStage<AuthoritySettlement>> runToAuthorityReady(
+            ZLinkRelocationTransitionClient client,
+            ZLinkSpotRetireControl.StageRequest request,
+            Function<
+                            CompletionStage<ZLinkRelocationTransitionClient.AuthoritySettlement>,
+                            CompletionStage<Void>>
+                    relayCapturedIngress,
+            Duration timeout,
+            Instant restoreDeadline,
+            ZLinkRelocationMetricOperation metrics,
+            Consumer<ZLinkAuthorityUnsettledAtStopException> onStopDeadline) {
         Objects.requireNonNull(client, "client");
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(relayCapturedIngress, "relayCapturedIngress");
@@ -149,13 +210,14 @@ final class ZLinkRelocationHandOff {
                                 relay = CompletableFuture.failedFuture(failure);
                             }
                             CompletionStage<Void> capturedRelay = relay;
-                            CompletionStage<ZLinkRelocationTransitionClient.Settlement> settlement =
+                            CompletionStage<AuthoritySettlement> settlement =
                                     ZLinkHandlerStages.fromStageSupplier(
                                                     () ->
                                                             client.settleAuthority(
                                                                     targetRid,
                                                                     request.fence(),
-                                                                    restoreDeadline))
+                                                                    restoreDeadline,
+                                                                    onStopDeadline))
                                             .whenComplete(
                                                     (result, failure) -> {
                                                         if (failure == null)
@@ -172,11 +234,7 @@ final class ZLinkRelocationHandOff {
                                                                     .toCompletableFuture()
                                                                     .cancel(false);
                                                         }
-                                                    })
-                                            .thenApply(
-                                                    ZLinkRelocationTransitionClient
-                                                                    .AuthoritySettlement
-                                                            ::outcome);
+                                                    });
                             CompletionStage<Void> boundary =
                                     capturedRelay.thenCompose(
                                             ignored -> {
@@ -184,7 +242,7 @@ final class ZLinkRelocationHandOff {
                                                         .handle(
                                                                 (result, failure) ->
                                                                         failure != null
-                                                                                || result
+                                                                                || result.outcome()
                                                                                         != ZLinkRelocationTransitionClient
                                                                                                 .Settlement
                                                                                                 .TARGET_COMMITTED)
@@ -200,7 +258,7 @@ final class ZLinkRelocationHandOff {
                                                 settlement.whenComplete(
                                                         (result, failure) -> {
                                                             if (failure != null
-                                                                    || result
+                                                                    || result.outcome()
                                                                             != ZLinkRelocationTransitionClient
                                                                                     .Settlement
                                                                                     .TARGET_COMMITTED) {
@@ -218,17 +276,22 @@ final class ZLinkRelocationHandOff {
                                         if (failure != null
                                                 && !(unwrap(failure)
                                                         instanceof CancellationException)) {
-                                            LOGGER.warning(
-                                                    "Relocation relay or CUTOVER submit"
-                                                            + " failed; authority settlement"
-                                                            + " decides the unit: "
-                                                            + unwrap(failure));
+                                            ZLinkTelemetryOwner.log(
+                                                    metrics.telemetryHost(),
+                                                    LOGGER,
+                                                    Level.WARNING,
+                                                    () ->
+                                                            "Relocation relay or CUTOVER submit"
+                                                                    + " failed; authority settlement"
+                                                                    + " decides the unit: "
+                                                                    + unwrap(failure),
+                                                    null);
                                         }
                                     });
                             return settlement
                                     .thenCompose(
                                             result ->
-                                                    result
+                                                    result.outcome()
                                                                     == ZLinkRelocationTransitionClient
                                                                             .Settlement
                                                                             .TARGET_COMMITTED
@@ -242,11 +305,13 @@ final class ZLinkRelocationHandOff {
                                                 // its
                                                 // retained work has resumed, not at the Store
                                                 // fence.
-                                                if (result
+                                                var outcome =
+                                                        result == null ? null : result.outcome();
+                                                if (outcome
                                                         != ZLinkRelocationTransitionClient
                                                                 .Settlement.SOURCE_PRESERVED)
                                                     metrics.complete(
-                                                            result,
+                                                            outcome,
                                                             failure != null
                                                                     && client.sourceStopped());
                                             });

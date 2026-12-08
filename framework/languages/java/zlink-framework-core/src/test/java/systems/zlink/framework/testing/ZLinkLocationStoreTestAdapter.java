@@ -3,6 +3,7 @@ package systems.zlink.framework.testing;
 import systems.zlink.framework.locations.*;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
 
 import java.time.Duration;
 import java.util.Optional;
@@ -175,7 +176,12 @@ public abstract class ZLinkLocationStoreTestAdapter implements ZLinkLocationRepo
 
     @Override
     public CompletionStage<ZLinkAggregateCommitResult> commitAggregate(
-            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+            ZLinkAggregateFence fence,
+            java.util.List<ZLinkRelocationReplyRow> acceptedReplies,
+            ZLinkStoreCancellation cancellation,
+            String representativeKey,
+            long targetAttemptGeneration,
+            String representativeStoreVersion) {
         return unsupported();
     }
 

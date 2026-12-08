@@ -242,7 +242,8 @@ inline bool run_server_loop (void *ctx,
         std::cout << "PHASE_DONE," << size << ',' << perf_multi_metric::phase_active << std::endl;
         size_t received = 0;
         if (!perf_multi_handshake::wait_for_start (&g_paced_gate, size,
-                                                   settings.connect_ready_timeout_ms,
+                                                   perf_multi_measurement::pubsub_drain_limit_ms
+                                                     + settings.connect_ready_timeout_ms,
                                                    perf_multi_metric::phase_active, &received))
             return false;
         const uint64_t epoch = perf_multi_metric::now_ns ();
@@ -281,9 +282,7 @@ inline bool run_server_loop (void *ctx,
             if (now_ns >= end_ns)
                 break;
             if (!schedule.due (now_ns)) {
-                const uint64_t wait_ns = std::min (end_ns, schedule.next_ns ()) - now_ns;
-                const long wait_ms =
-                  static_cast<long> (std::min<uint64_t> (50, wait_ns / 1000000ULL));
+                const int wait_ms = schedule.wait_ms (now_ns, end_ns);
                 if (wait_ms > 0 && perf_socket_poll (NULL, 0, wait_ms) < 0
                     && zlink_errno () != EINTR)
                     return false;
@@ -304,7 +303,9 @@ inline bool run_server_loop (void *ctx,
         std::cout << "PHASE_DONE," << size << ',' << perf_multi_metric::phase_latency << std::endl;
         size_t paced_received = 0;
         if (!perf_multi_handshake::wait_for_start (
-              &g_paced_gate, size, settings.connect_ready_timeout_ms,
+              &g_paced_gate, size,
+              perf_multi_measurement::pubsub_drain_limit_ms + settings.connect_ready_timeout_ms
+                + settings.latency_duration_seconds * 1000,
               perf_multi_metric::phase_latency, &paced_received))
             return false;
         perf_multi_measurement::print_diagnostic (

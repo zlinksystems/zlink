@@ -33,9 +33,6 @@ class CommonSocketOptions(Protocol):
         ipv6: Whether IPv6 connections are enabled.
         tcp_no_delay: Whether Nagle's algorithm is disabled (``TCP_NODELAY``).
         tcp_keepalive: Whether TCP keep-alive probes are enabled.
-        heartbeat_interval_ms: Interval, in ms, between heartbeat pings on an idle connection.
-        heartbeat_ttl_ms: How long, in ms, the remote keeps the connection alive without a heartbeat.
-        heartbeat_timeout_ms: How long, in ms, to wait for a heartbeat reply before treating the connection as dead.
         max_message_size: Maximum inbound message size in bytes; -1 means no limit.
         backlog: Maximum length of the pending-connection queue on a bound endpoint.
         reconnect_interval_ms: Base delay, in ms, before reconnecting a broken connection.
@@ -56,9 +53,6 @@ class CommonSocketOptions(Protocol):
     ipv6 = _contract_property()
     tcp_no_delay = _contract_property()
     tcp_keepalive = _contract_property()
-    heartbeat_interval_ms = _contract_property()
-    heartbeat_ttl_ms = _contract_property()
-    heartbeat_timeout_ms = _contract_property()
     max_message_size = _contract_property()
     backlog = _contract_property()
     reconnect_interval_ms = _contract_property()
@@ -74,7 +68,7 @@ class DealerSocketOptions(Protocol):
 
     Attributes:
         probe: Whether to send an empty probe on connect so the peer learns this socket's routing id.
-        weight: This peer's relative load-balancing weight (0-100).
+        weight: This peer's relative load-balancing weight (0..10000).
         request_timeout_ms: How long, in ms, a DEALER request waits for a reply.
     """
 
@@ -153,7 +147,7 @@ class RouterSocketOptions(Protocol):
         handover: Whether a new peer reusing an existing routing id takes it over.
         probe: Whether to send an empty probe on connect so the peer learns this socket's routing id.
         connect_routing_id: The routing id assigned to the next outgoing connection.
-        weight: This peer's relative load-balancing weight (0-100).
+        weight: This peer's relative load-balancing weight (0..10000).
         request_timeout_ms: How long, in ms, a ROUTER request waits for a reply.
     """
 

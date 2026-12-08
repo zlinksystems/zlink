@@ -89,7 +89,33 @@ final class PerfMetricsCollector {
                 config.transport(), config.size(), 0.0d, 0.0d, 0.0d,
                 0.0d, 0.0d);
         }
-        // Merge per-thread reservoirs.
+        long[] merged = sortedLatencySamples();
+        double throughput = totalCount / (double) config.durationSeconds();
+        double bandwidth = throughput * config.size()
+            * (PerfMeasurement.isEchoPattern(config.suite(), config.pattern())
+                ? 2.0d : 1.0d)
+            / 1_000_000.0d;
+        long totalSampleCount = singleThreaded
+            ? singleSampleCount
+            : sampleCount.sum();
+        long totalSum = singleThreaded ? singleSum : sum.sum();
+        double mean = totalSampleCount == 0
+            ? 0.0d
+            : (totalSum / (double) totalSampleCount) / latencyDivisor;
+        double p95 = merged.length == 0
+            ? mean : percentile(merged, 0.95d) / latencyDivisor;
+        double p99 = merged.length == 0
+            ? mean : percentile(merged, 0.99d) / latencyDivisor;
+        return new PerfUtil.Result("ok", "-", config.pattern(), config.transport(),
+            config.size(), throughput, bandwidth, mean, p95, p99);
+    }
+
+    double[] latencyPercentilesNanos(double[] percentiles) {
+        long[] samples = sortedLatencySamples();
+        return Arrays.stream(percentiles).map(p -> percentile(samples, p)).toArray();
+    }
+
+    private long[] sortedLatencySamples() {
         List<ThreadReservoir> snapshot;
         if (singleThreaded) {
             snapshot = singleReservoir == null
@@ -115,24 +141,7 @@ final class PerfMetricsCollector {
             offset += reservoirSamples.length;
         }
         Arrays.sort(merged);
-        double throughput = totalCount / (double) config.durationSeconds();
-        double bandwidth = throughput * config.size()
-            * (PerfMeasurement.isEchoPattern(config.suite(), config.pattern())
-                ? 2.0d : 1.0d)
-            / 1_000_000.0d;
-        long totalSampleCount = singleThreaded
-            ? singleSampleCount
-            : sampleCount.sum();
-        long totalSum = singleThreaded ? singleSum : sum.sum();
-        double mean = totalSampleCount == 0
-            ? 0.0d
-            : (totalSum / (double) totalSampleCount) / latencyDivisor;
-        double p95 = merged.length == 0
-            ? mean : percentile(merged, 0.95d) / latencyDivisor;
-        double p99 = merged.length == 0
-            ? mean : percentile(merged, 0.99d) / latencyDivisor;
-        return new PerfUtil.Result("ok", "-", config.pattern(), config.transport(),
-            config.size(), throughput, bandwidth, mean, p95, p99);
+        return merged;
     }
 
     private ThreadReservoir singleReservoir() {

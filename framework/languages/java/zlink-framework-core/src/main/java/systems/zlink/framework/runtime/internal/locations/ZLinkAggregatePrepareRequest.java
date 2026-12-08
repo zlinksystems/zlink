@@ -1,10 +1,13 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Function;
 
 public record ZLinkAggregatePrepareRequest(
         UUID aggregateId,
@@ -15,6 +18,25 @@ public record ZLinkAggregatePrepareRequest(
         long targetDescriptorLifecycleGeneration,
         ZLinkPlacementCapacityBundle capacityBundle,
         ZLinkLocationOwnerToken targetOwner) {
+    public ZLinkAggregatePrepareRequest(
+            UUID aggregateId,
+            long aggregateGeneration,
+            List<ZLinkAggregateParticipant> participants,
+            ZLinkMeshNodeDescriptorKey targetDescriptor,
+            long targetDescriptorLifecycleGeneration,
+            ZLinkPlacementCapacityBundle capacityBundle,
+            ZLinkLocationOwnerToken targetOwner) {
+        this(
+                aggregateId,
+                aggregateGeneration,
+                participants,
+                ZLinkAggregateInventoryStore.digest(participants),
+                targetDescriptor,
+                targetDescriptorLifecycleGeneration,
+                capacityBundle,
+                targetOwner);
+    }
+
     public ZLinkAggregatePrepareRequest {
         Objects.requireNonNull(aggregateId, "aggregateId");
         if (aggregateId.getMostSignificantBits() == 0L
@@ -25,9 +47,6 @@ public record ZLinkAggregatePrepareRequest(
             throw new IllegalArgumentException("aggregateGeneration must be positive");
         }
         participants = List.copyOf(Objects.requireNonNull(participants, "participants"));
-        if (participants.isEmpty()) {
-            throw new IllegalArgumentException("participants must contain at least one entry");
-        }
         inventoryDigest = Objects.requireNonNull(inventoryDigest, "inventoryDigest").clone();
         if (inventoryDigest.length != 32) {
             throw new IllegalArgumentException("inventoryDigest must contain exactly 32 bytes");
@@ -48,11 +67,45 @@ public record ZLinkAggregatePrepareRequest(
                         "participants must be sorted by UTF-8 key bytes and unique");
             }
             previous = current;
-            if (participant.authorityPayload().length > 1024 * 1024
-                    || participant.membershipMutation().length > 1024 * 1024) {
-                throw new IllegalArgumentException("aggregate participant value exceeds 1 MiB");
+        }
+    }
+
+    public int participantIndex(String authorityKey) {
+        int start = 0;
+        int end = participants.size();
+        while (start < end) {
+            int index = (start + end) >>> 1;
+            int order =
+                    ZLinkAggregateInventoryStore.compareKeys(
+                            participants.get(index).authorityKey(), authorityKey);
+            if (order == 0) return index;
+            if (order < 0) start = index + 1;
+            else end = index;
+        }
+        return -1;
+    }
+
+    public int representativeIndex() {
+        return representativeIndex(participants, ZLinkAggregateParticipant::authorityKey);
+    }
+
+    /** A Spot is the root of its aggregate. Otherwise use the first canonical Actor key. */
+    public static <T> int representativeIndex(List<T> participants, Function<T, String> key) {
+        int selected = 0;
+        String selectedKey = key.apply(participants.getFirst());
+        boolean selectedSpot = ZLinkAuthorityKeyCodec.isSpot(selectedKey);
+        for (int index = 1; index < participants.size(); index++) {
+            String candidate = key.apply(participants.get(index));
+            boolean candidateSpot = ZLinkAuthorityKeyCodec.isSpot(candidate);
+            // Canonical authority keys contain only ASCII, including their escaped identities.
+            if ((candidateSpot && !selectedSpot)
+                    || (candidateSpot == selectedSpot && candidate.compareTo(selectedKey) < 0)) {
+                selected = index;
+                selectedKey = candidate;
+                selectedSpot = candidateSpot;
             }
         }
+        return selected;
     }
 
     @Override

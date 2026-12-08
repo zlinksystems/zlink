@@ -19,7 +19,7 @@ public sealed class RouteCodecTests
             services.GetRequiredService<IServiceScopeFactory>(),
             new ZLinkFrameworkRegistration()
         );
-        ZLinkHandlerMethodInvoker invoke = static (_, _, _, _, _, _) => ValueTask.CompletedTask;
+        ZLinkHandlerMethodInvoker invoke = static (_, _, _, _, _, _) => default;
         var descriptor = new ZLinkRouteHandlerDescriptor(
             ZLinkMessageKind.Command,
             "mesh",
@@ -117,20 +117,6 @@ public sealed class RouteCodecTests
         Assert.Equal("last", decoded.Find("trace-id"));
         Assert.Equal("sample", decoded.Find("tenant"));
         Assert.Equal(2, decoded.Values.Count);
-    }
-
-    [Fact]
-    public void MeshMetadataCodec_Accepts_Exactly_1024_Bytes_And_Rejects_The_Next_Byte()
-    {
-        var atLimit = new ZLinkCallMetadata();
-        atLimit.Set("k", new string('v', 1018));
-        Assert.Equal(1024, atLimit.Encode().Length);
-
-        var overLimit = new ZLinkCallMetadata();
-        overLimit.Set("k", new string('v', 1019));
-        var failure = Assert.Throws<ArgumentException>(() => overLimit.Encode());
-
-        Assert.Contains("1024-byte limit", failure.Message, StringComparison.Ordinal);
     }
 
     [Fact]

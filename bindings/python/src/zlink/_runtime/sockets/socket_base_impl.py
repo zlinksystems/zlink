@@ -15,7 +15,7 @@ from ..options.option_mapping import (
     create_pub_socket_options,
     create_router_socket_options,
 )
-from ..._native.ffi import ZlinkMsg, ZlinkRoutingId, lib
+from ..._native.ffi import ZlinkMsg, ZlinkRouterRoute, ZlinkRoutingId, lib
 from ..handles.native_support import (
     _copy_routing_id,
     _decode_topic_text,
@@ -31,14 +31,20 @@ from ...contracts.errors.errors import (
     RecvError,
     SubmitError,
 )
-from ...contracts.errors.codes import ConfigResult, ConnectResult
+from ...contracts.errors.codes import ConfigResult, ConnectResult, ErrorCode
 from ...contracts.sockets.routed_socket_contracts import RouterRoute
 from ..messaging.message_materializer import (
     Message,
     ReceivedMessage,
+    _OwnedReceivedMessage,
+    _NativeReceivedMessage,
     SubscriptionEvent,
 )
-from ..messaging.request_reply import _clone_payload, _timeout_to_ms
+from ..messaging.native_parts import (
+    _consume_submitted_messages,
+    _materialize_native_parts,
+)
+from ..messaging.request_reply import _timeout_to_ms
 from ..messaging.routed_async import CompletionOwner
 from .socket_base import (
     _BindSocket,
@@ -46,7 +52,6 @@ from .socket_base import (
     _EndpointSocket,
     _MessageSocket,
     _PublisherOptionSocket,
-    _PublisherSocket,
     _RoutingIdSocket,
     _RoutedMessageSocket,
     _RouterOptionSocket,
@@ -54,7 +59,6 @@ from .socket_base import (
     _StreamOptionSocket,
     _SubscriberOptionSocket,
     _SubscriberSocket,
-    _close_native_parts,
     _grow_topic_receive_buffer,
     _native_extension,
     _new_topic_receive_buffer,
@@ -66,25 +70,7 @@ from .socket_base import (
 _NO_PAYLOAD = object()
 
 
-_native_publisher_send_op_func = (
-    getattr(_native_extension, "publisher_send_op", None)
-    if _native_extension is not None
-    else None
-)
-_native_router_recv_owner_func = (
-    getattr(_native_extension, "router_recv_owner", None)
-    if _native_extension is not None
-    else None
-)
-_native_router_routes_snapshot_func = (
-    getattr(_native_extension, "router_routes_snapshot", None)
-    if _native_extension is not None
-    else None
-)
-def _native_publisher_send_op(socket, topic):
-    if _native_publisher_send_op_func is None:
-        return None
-    return _NativePublisherSendOp(socket, topic)
+_native_publish_payload_sync = getattr(_native_extension, "publish_payload_sync", None)
 
 
 class _PublishOpBase:
@@ -148,9 +134,7 @@ class _ManagedSendOp:
 
     def __init__(self, socket, routing_id=None):
         self._socket = socket
-        self._routing_id = (
-            None if routing_id is None else _validated_routing_id_bytes(routing_id)
-        )
+        self._routing_id = routing_id
         self._payload = _NO_PAYLOAD
         self._parts = None
         self._submitted = False
@@ -159,11 +143,11 @@ class _ManagedSendOp:
         if self._submitted:
             raise SubmitError(SubmitResult.INVALID_STATE, 0)
         if self._parts is not None:
-            self._parts.append(payload)
+            self._parts = (*self._parts, payload)
         elif self._payload is _NO_PAYLOAD:
             self._payload = payload
         else:
-            self._parts = [self._payload, payload]
+            self._parts = (self._payload, payload)
             self._payload = _NO_PAYLOAD
         return self
 
@@ -173,14 +157,14 @@ class _ManagedSendOp:
         if not payloads:
             return self
         if self._parts is not None:
-            self._parts.extend(payloads)
+            self._parts = (*self._parts, *payloads)
         elif self._payload is _NO_PAYLOAD:
             if len(payloads) == 1:
                 self._payload = payloads[0]
             else:
-                self._parts = list(payloads)
+                self._parts = payloads
         else:
-            self._parts = [self._payload, *payloads]
+            self._parts = (self._payload, *payloads)
             self._payload = _NO_PAYLOAD
         return self
 
@@ -198,18 +182,14 @@ class _ManagedSendOp:
             raise SubmitError(SubmitResult.INVALID_STATE, 0)
         payload = self._payload_or_raise()
         self._submitted = True
-        result, admitted = self._socket._completion_owner.submit_send(
-            self._routing_id, payload
-        )
-        return SendSubmission(result, admitted)
+        return self._socket._submit_send(self._routing_id, payload, False)
 
     def submit_sync(self) -> None:
         if self._submitted:
             raise SubmitError(SubmitResult.INVALID_STATE, 0)
-        self._payload_or_raise()
+        payload = self._payload_or_raise()
         self._submitted = True
-        payload = self._parts if self._parts is not None else self._payload
-        self._socket._completion_owner.submit_send_sync(self._routing_id, payload)
+        self._socket._submit_send(self._routing_id, payload, True)
 
 
 class _PublisherSendOp(_PublishOpBase):
@@ -234,17 +214,22 @@ class _PublisherSendOp(_PublishOpBase):
             if not bridged:
                 raise SubmitError(SubmitResult.BACKPRESSURED, errno.EAGAIN)
             return None
-        native_parts = _clone_payload(payload)
-        part_count = len(native_parts)
-        rc = lib().zlink_publish(
-            self._socket._handle,
-            topic_bytes,
-            native_parts,
-            part_count,
-            int(self._flags),
-        )
+        native_parts = _materialize_native_parts(payload)
+        if _native_extension is not None:
+            rc, internal_errno, _ = _native_extension.submit_storage(
+                self._socket._handle, None, native_parts, int(self._flags),
+                0, None, 0, topic_bytes,
+            )
+        else:
+            rc, internal_errno = _submit_parts(
+                native_parts,
+                lambda parts, count: lib().zlink_publish(
+                    self._socket._handle, topic_bytes, parts, count, int(self._flags)
+                ),
+            )
+        _consume_submitted_messages(payload, rc)
         if rc != 0:
-            _raise_result_error(SubmitError, SubmitResult, rc, lib().zlink_errno())
+            _raise_result_error(SubmitError, SubmitResult, rc, internal_errno)
         return None
 
 
@@ -254,7 +239,7 @@ class _NativePublisherSendOp(_PublishOpBase):
     __slots__ = ("_handle", "_topic")
 
     def __init__(self, socket, topic):
-        super().__init__(socket)
+        _PublishOpBase.__init__(self, socket)
         self._handle = int(socket._socket_handle.handle)
         self._topic = topic
 
@@ -263,11 +248,24 @@ class _NativePublisherSendOp(_PublishOpBase):
             raise SubmitError(SubmitResult.INVALID_STATE, 0)
         payload = self._payload_or_raise()
         self._submitted = True
-        has_native_message = (
-            isinstance(payload, Message)
-            if self._parts is None
-            else any(isinstance(part, Message) for part in self._parts)
-        )
+        if self._parts is None:
+            has_native_message = not (
+                type(payload) is bytes
+                or type(payload) is bytearray
+                or type(payload) is memoryview
+            ) and isinstance(payload, Message)
+        else:
+            has_native_message = False
+            for part in self._parts:
+                if (
+                    type(part) is bytes
+                    or type(part) is bytearray
+                    or type(part) is memoryview
+                ):
+                    continue
+                if isinstance(part, Message):
+                    has_native_message = True
+                    break
         if has_native_message:
             fallback = _PublisherSendOp(self._socket, self._topic)
             if self._parts is not None:
@@ -277,32 +275,25 @@ class _NativePublisherSendOp(_PublishOpBase):
             fallback.flags(self._flags)
             return fallback.submit()
 
-        native = _native_publisher_send_op_func(self._handle, self._topic)
-        if self._parts is not None:
-            native.messages(*self._parts)
-        else:
-            native.message(payload)
-        native.flags(self._flags)
-        submitted = native.submit()
-        if not submitted:
-            raise SubmitError(SubmitResult.BACKPRESSURED, errno.EAGAIN)
-        return None
+        return _native_publish_payload_sync(
+            self._handle, self._topic, payload, self._parts is not None, self._flags
+        )
 
 
 class _RequestOp:
     """Builder exposing awaitable and blocking request terminals."""
 
     __slots__ = (
-        "_op_submit",
-        "_op_submit_sync",
+        "_socket",
+        "_target",
         "_parts",
         "_timeout",
         "_submitted",
     )
 
-    def __init__(self, op_submit, op_submit_sync):
-        self._op_submit = op_submit
-        self._op_submit_sync = op_submit_sync
+    def __init__(self, socket, target):
+        self._socket = socket
+        self._target = target
         self._parts = []
         self._timeout = 0
         self._submitted = False
@@ -331,9 +322,11 @@ class _RequestOp:
         if not self._parts:
             raise SubmitError(SubmitResult.INVALID_ARGUMENT, 0)
         self._submitted = True
-        result, admitted, reply = self._op_submit(
+        timeout_ms = _timeout_to_ms(self._timeout)
+        result, admitted, reply = self._socket._completion_owner.submit_request(
+            self._target,
             self._parts,
-            _timeout_to_ms(self._timeout),
+            timeout_ms,
         )
         return RequestSubmission(result, admitted, reply)
 
@@ -343,10 +336,16 @@ class _RequestOp:
         if not self._parts:
             raise SubmitError(SubmitResult.INVALID_ARGUMENT, 0)
         self._submitted = True
-        return self._op_submit_sync(
+        timeout_ms = _timeout_to_ms(self._timeout)
+        return self._socket._completion_owner.submit_request_sync(
+            self._target,
             self._parts,
-            _timeout_to_ms(self._timeout),
+            timeout_ms,
         )
+
+
+if _native_extension is not None:
+    _native_extension.install_request_op(_RequestOp)
 
 
 class _ReplyOp:
@@ -380,33 +379,56 @@ class _ReplyOp:
         return self._op_callback(self._parts)
 
 
+_managed_send_op = getattr(_native_extension, "managed_send_op", _ManagedSendOp)
+_managed_reply_op = getattr(_native_extension, "managed_reply_op", None)
+
+
+if _native_extension is not None:
+    _SendSocket = _native_extension.SocketSendMixin
+else:
+
+    class _SendSocket:
+        """``send()`` for sockets that need no routing target."""
+
+        def send(self):
+            return _managed_send_op(self)
+
+
 class _CompletionSocket:
     """Lifecycle glue for one socket-local pull completion owner."""
 
     def _init_completion_socket(self):
         self._completion_owner = CompletionOwner(self)
 
+    def _send_to(self, routing_id):
+        target = None if routing_id is None else _validated_routing_id_bytes(routing_id)
+        return _managed_send_op(self, target)
+
+    def _submit_send(self, target, payload, synchronous):
+        if synchronous:
+            return self._completion_owner.submit_send_sync(target, payload)
+        result, admitted = self._completion_owner.submit_send(target, payload)
+        return SendSubmission(result, admitted)
+
     def close(self):
+        super().close()
         owner = getattr(self, "_completion_owner", None)
         if owner is not None:
+            # Core owns the close/submit race: only a successful close ends the owner.
             owner.shutdown()
-        super().close()
-        if owner is not None:
             owner.finish_shutdown()
 
 
-class PairSocket(_CompletionSocket, _EndpointSocket, _MessageSocket):
+class PairSocket(_SendSocket, _CompletionSocket, _EndpointSocket, _MessageSocket):
     _socket_type_value = SocketType.PAIR
 
     def __init__(self, context):
         super().__init__(context)
         self._init_completion_socket()
 
-    def send(self):
-        return _ManagedSendOp(self)
-
 
 class DealerSocket(
+    _SendSocket,
     _CompletionSocket,
     _EndpointSocket,
     _DealerOptionSocket,
@@ -419,18 +441,8 @@ class DealerSocket(
         super().__init__(context)
         self._init_completion_socket()
 
-    def send(self):
-        return _ManagedSendOp(self)
-
     def request(self):
-        return _RequestOp(
-            lambda parts, timeout_ms: self._completion_owner.submit_request(
-                None, parts, timeout_ms
-            ),
-            lambda parts, timeout_ms: (
-                self._completion_owner.submit_request_sync(None, parts, timeout_ms)
-            ),
-        )
+        return _RequestOp(self, None)
 
 class RouterSocket(
     _CompletionSocket,
@@ -451,51 +463,44 @@ class RouterSocket(
         return create_router_socket_options(self)
 
     def send(self, routing_id):
-        return _ManagedSendOp(self, routing_id)
+        return self._send_to(routing_id)
 
     def request(self, peer_rid):
-        return _RequestOp(
-            lambda parts, timeout_ms: self._completion_owner.submit_request(
-                peer_rid, parts, timeout_ms
-            ),
-            lambda parts, timeout_ms: (
-                self._completion_owner.submit_request_sync(peer_rid, parts, timeout_ms)
-            ),
-        )
+        return _RequestOp(self, peer_rid)
 
     def reply(self, routing_id, token):
         if not _reply_token_owner_matches(token, self._reply_owner):
             raise SubmitError(SubmitResult.INVALID_ARGUMENT, errno.EINVAL)
+        if _managed_reply_op is not None:
+            return _managed_reply_op(self, routing_id, token)
         return _ReplyOp(lambda parts: self._reply_payload(routing_id, token, parts))
 
     def _reply_payload(self, routing_id, token, payload):
-        native_parts = _clone_payload(payload)
+        handle = self._handle
+        if handle is None:
+            raise SubmitError(SubmitResult.TERMINATED, ErrorCode.ETERM)
         if _native_extension is not None:
-            try:
-                target = _validated_routing_id_bytes(routing_id)
-            except BaseException:
-                _close_native_parts(native_parts)
-                raise
-            rc, native_errno, _ = _native_extension.submit_storage(
-                self._handle, target, native_parts, 0, 0, None,
+            target = _validated_routing_id_bytes(routing_id)
+            native_parts = _materialize_native_parts(payload)
+            rc, internal_errno, _ = _native_extension.submit_storage(
+                handle, target, native_parts, 0, 0, None,
                 _reply_token_value(token),
             )
-            if rc != int(SubmitResult.OK):
-                _raise_result_error(SubmitError, SubmitResult, rc, native_errno)
-            return
-        native_rid = _copy_routing_id(routing_id)
-        rc, native_errno = _submit_parts(
-            native_parts,
-            lambda parts_ptr, part_count: lib().zlink_reply(
-                self._handle,
-                ctypes.byref(native_rid),
-                ctypes.c_uint64(_reply_token_value(token)),
-                parts_ptr,
-                part_count,
-            ),
-        )
+        else:
+            native_rid = _copy_routing_id(routing_id)
+            rc, internal_errno = _submit_parts(
+                _materialize_native_parts(payload),
+                lambda parts_ptr, part_count: lib().zlink_reply(
+                    handle,
+                    ctypes.byref(native_rid),
+                    ctypes.c_uint64(_reply_token_value(token)),
+                    parts_ptr,
+                    part_count,
+                ),
+            )
+        _consume_submitted_messages(payload, rc)
         if rc != int(SubmitResult.OK):
-            _raise_result_error(SubmitError, SubmitResult, rc, native_errno)
+            _raise_result_error(SubmitError, SubmitResult, rc, internal_errno)
 
     def _replace_router_received(
         self, received, owner, routing_id, token_value, route_generation=0
@@ -521,16 +526,21 @@ class RouterSocket(
 
         :returns: A list of :class:`RouterRoute`.
         """
-        if _native_router_routes_snapshot_func is None:
-            raise NotImplementedError(
-                "routes_snapshot requires the zlink native extension"
-            )
-        rc, err, rows = _native_router_routes_snapshot_func(int(self._handle))
-        if int(rc) != 0:
-            _raise_result_error(ConfigError, ConfigResult, rc, err)
+        native = lib()
+        handle = self._handle
+        count = ctypes.c_size_t()
+        capacity = 16
+        while True:
+            rows = (ZlinkRouterRoute * capacity)()
+            rc = native.zlink_router_routes_snapshot(handle, rows, capacity, ctypes.byref(count))
+            if rc != ConfigResult.BUFFER_TOO_SMALL or count.value <= capacity:
+                break
+            capacity = count.value
+        if rc != ConfigResult.OK:
+            _raise_result_error(ConfigError, ConfigResult, rc, native.zlink_errno())
         return [
-            RouterRoute(RoutingId.from_(routing), int(generation))
-            for routing, generation in rows
+            RouterRoute(_routing_id_bytes(row.rid), row.route_generation)
+            for row in rows[:count.value]
         ]
 
     def recv_into(self, received, *, flags=0):
@@ -549,22 +559,9 @@ class RouterSocket(
         if _native_extension is not None:
             return _native_extension.router_recv_into(
                 self._socket_handle.handle, int(flags), received,
-                ReceivedMessage, RoutingId, self, _reply_token_from_native,
+                _OwnedReceivedMessage, _NativeReceivedMessage, RoutingId,
+                self, _reply_token_from_native,
             )
-        if _native_router_recv_owner_func is not None:
-            result = _native_router_recv_owner_func(
-                int(self._socket_handle.handle), int(flags)
-            )
-            if result is False:
-                return False
-            rc, err, routing, token_value, owner, route_generation = result
-            if int(rc) != 0:
-                _raise_result_error(RecvError, RecvResult, rc, err)
-            routing_id = RoutingId.from_(routing) if routing is not None else None
-            self._replace_router_received(
-                received, owner, routing_id, int(token_value), int(route_generation)
-            )
-            return True
         try:
             source_rid = ctypes.POINTER(ZlinkRoutingId)()
             token_value = ctypes.c_uint64()
@@ -599,12 +596,14 @@ class RouterSocket(
             if int(flags) & 1 and ex.result == RecvResult.NO_DATA:
                 return False
             raise
+        route_generation = lib().zlink_router_recv_route_generation(self._handle)
         routing_id = _routing_id_bytes(source_rid.contents) if source_rid else None
         self._replace_router_received(
             received,
             _ReceivedPartsOwner(native_parts, part_count.value),
             routing_id,
             int(token_value.value),
+            route_generation,
         )
         return True
 
@@ -622,7 +621,7 @@ class StreamSocket(
         self._init_completion_socket()
 
     def send(self, routing_id):
-        return _ManagedSendOp(self, routing_id)
+        return self._send_to(routing_id)
 
     def disconnect_rid(self, peer_rid):
         native = _copy_routing_id(peer_rid)
@@ -686,6 +685,16 @@ class StreamSocket(
                 out._finish_receive()
 
 
+_PublishOperation = (
+    _NativePublisherSendOp if _native_publish_payload_sync is not None else _PublisherSendOp
+)
+
+
+class _PublisherSocket(_Socket):
+    def publish(self, topic):
+        return _PublishOperation(self, topic)
+
+
 class PubSocket(
     _EndpointSocket,
     _PublisherOptionSocket,
@@ -696,12 +705,6 @@ class PubSocket(
     @property
     def pub_options(self):
         return create_pub_socket_options(self)
-
-    def publish(self, topic):
-        native = _native_publisher_send_op(self, topic)
-        if native is not None:
-            return native
-        return _PublisherSendOp(self, topic)
 
 
 class SubSocket(
@@ -722,12 +725,6 @@ class XPubSocket(
     @property
     def pub_options(self):
         return create_pub_socket_options(self)
-
-    def publish(self, topic):
-        native = _native_publisher_send_op(self, topic)
-        if native is not None:
-            return native
-        return _PublisherSendOp(self, topic)
 
     def _subscription_event(self, flags):
         routing_id = ctypes.POINTER(ZlinkRoutingId)()
@@ -762,14 +759,11 @@ class XPubSocket(
             subscribed=bool(subscribed.value),
         )
 
-    def _receive_subscription_event(self, *, flags=0):
-        return self._subscription_event(flags)
-
-    def receive_subscription_event_into(self, event, *, flags=0):
+    def receive_subscription_event_into(self, event: SubscriptionEvent, *, flags=0) -> bool:
         if event is None or not hasattr(event, "_adopt_from"):
             raise TypeError("event must be a SubscriptionEvent")
         try:
-            fresh = self._receive_subscription_event(flags=flags)
+            fresh = self._subscription_event(flags)
         except RecvError as ex:
             if (int(flags) & 1) and ex.result == RecvResult.NO_DATA:
                 return False

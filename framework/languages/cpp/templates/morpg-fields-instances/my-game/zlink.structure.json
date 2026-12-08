@@ -6,14 +6,16 @@
   "run": {
     "commands": {
       "sh": [
+        "./run-server.sh",
         "./run-e2e.sh --build-only",
         "./run-e2e.sh",
         "./run-e2e.sh --scenario field,dungeon,reconnect,update"
       ],
       "powershell": [
-        "pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly",
-        "pwsh -NoProfile -File ./run-e2e.ps1",
-        "pwsh -NoProfile -File ./run-e2e.ps1 -Scenario field,dungeon,reconnect,update"
+        ".\\run-server.cmd",
+        ".\\run-e2e.cmd -BuildOnly",
+        ".\\run-e2e.cmd",
+        ".\\run-e2e.cmd -Scenario field,dungeon,reconnect,update"
       ]
     },
     "scenarios": [
@@ -33,31 +35,31 @@
     {
       "id": "session",
       "role": "session",
-      "title": "session",
+      "title": "Session node",
       "config": "server/config/session.json"
     },
     {
       "id": "fieldA",
       "role": "field",
-      "title": "fieldA",
+      "title": "Play node A (field)",
       "config": "server/config/fieldA.json"
     },
     {
       "id": "fieldB",
       "role": "field",
-      "title": "fieldB",
+      "title": "Play node B (field)",
       "config": "server/config/fieldB.json"
     },
     {
       "id": "instanceA",
       "role": "instance",
-      "title": "instanceA",
+      "title": "Play node A (dungeon)",
       "config": "server/config/instanceA.json"
     },
     {
       "id": "instanceB",
       "role": "instance",
-      "title": "instanceB",
+      "title": "Play node B (dungeon)",
       "config": "server/config/instanceB.json"
     },
     {

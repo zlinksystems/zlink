@@ -41,7 +41,7 @@ internal sealed class ZLinkActorHandoffState(
     private bool _deferredJoinAwaitingTarget;
     private TaskCompletionSource<ZLinkRemoteActorJoinReply>? _preparation;
     private TaskCompletionSource? _sourceCompletion;
-    private SourceMembershipLeave? _sourceMembershipLeave;
+    private Action? _releaseSourceMembershipNotice;
     private DurablePrefix? _canonicalMaintenanceDrain;
 
     private sealed record DurablePrefix(
@@ -57,23 +57,35 @@ internal sealed class ZLinkActorHandoffState(
     // projection of that lane-owned fact, not a second execution permission.
     internal bool DurablePrefixCanRun => !_deferredJoinCapture;
 
-    internal Task AdmitDurablePrefix(string handoffId, Func<ZLinkActorHandoffFrame, Task> admit)
+    internal Task AdmitDurablePrefix(
+        string handoffId,
+        Func<ZLinkActorHandoffFrame, Task> admit,
+        long? acceptedThrough = null
+    )
     {
         return AwaitStateLane(
             _lane.RunAsync(() =>
             {
-                if (
-                    !string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
-                    || _targetPhase != ZLinkActorTargetHandoffPhase.Replaying
-                )
+                if (!string.Equals(_handoffId, handoffId, StringComparison.Ordinal))
                     throw new InvalidOperationException(
                         "Actor durable prefix has no active target."
                     );
                 if (_canonicalMaintenanceDrain is { } previous)
                     return previous.Terminal;
+                if (_targetPhase != ZLinkActorTargetHandoffPhase.Replaying)
+                    throw new InvalidOperationException(
+                        "Actor durable prefix has no replay phase."
+                    );
                 var terminals = new List<Task>(_frames.Count);
-                foreach (var frame in _frames)
+                var ordered = acceptedThrough is { } through
+                    ? _frames
+                        .OrderBy(frame => RelocationQueueGroup(frame, through))
+                        .ThenBy(static frame => frame.ArrivalIndex)
+                    : (IEnumerable<ZLinkActorHandoffFrame>)_frames;
+                foreach (var frame in ordered)
+                {
                     terminals.Add(admit(frame));
+                }
                 var terminal = Task.WhenAll(terminals);
                 ObserveTerminal(terminal);
                 _canonicalMaintenanceDrain = new DurablePrefix(terminal, admit);
@@ -82,6 +94,13 @@ internal sealed class ZLinkActorHandoffState(
                 return terminal;
             })
         );
+    }
+
+    private static int RelocationQueueGroup(ZLinkActorHandoffFrame frame, long acceptedThrough)
+    {
+        if (frame.ArrivalIndex <= acceptedThrough)
+            return 0;
+        return frame.RouteContext.MessageFollowHopCount != 0 ? 1 : 2;
     }
 
     internal Task TargetActivation =>
@@ -126,7 +145,7 @@ internal sealed class ZLinkActorHandoffState(
     /// <summary>
     /// The SafeToShutdown obligation token for the relocation unit currently
     /// sealed on this Actor (spec 30 §11). The owning source runtime sets
-    /// this atomically with <see cref="SealCapture(IDisposable, string)"/>; this class releases it
+    /// this atomically with <see cref="SealCapture(IDisposable, Action)"/>; this class releases it
     /// exactly once, in <see cref="ClearMessageFollowRouteLocked"/>, which
     /// every source exit path — commit-then-S4, abort and reset — already
     /// funnels through. A fresh <see cref="BeginCapture"/> can start before
@@ -159,11 +178,9 @@ internal sealed class ZLinkActorHandoffState(
                         is ZLinkActorSourceHandoffPhase.Capturing
                             or ZLinkActorSourceHandoffPhase.AbortRestoring
                             or ZLinkActorSourceHandoffPhase.MessageFollowCommitted
+                    || IsTargetHandoffActiveLocked()
                     || _targetPhase
-                        is ZLinkActorTargetHandoffPhase.Importing
-                            or ZLinkActorTargetHandoffPhase.Replaying
-                            or ZLinkActorTargetHandoffPhase.AdmissionOpenDraining
-                            or ZLinkActorTargetHandoffPhase.Failed
+                        is ZLinkActorTargetHandoffPhase.Failed
                             or ZLinkActorTargetHandoffPhase.Quarantined
                 )
                     throw new InvalidOperationException(
@@ -302,7 +319,9 @@ internal sealed class ZLinkActorHandoffState(
 
     private bool IsTargetHandoffActiveLocked() =>
         IsTargetAdmissionClosedLocked()
-        || _targetPhase == ZLinkActorTargetHandoffPhase.AdmissionOpenDraining;
+        || _targetPhase == ZLinkActorTargetHandoffPhase.AdmissionOpenDraining
+        || _targetPhase == ZLinkActorTargetHandoffPhase.Completed
+            && _targetCompletion is { Task.IsCompleted: false };
 
     private bool IsTargetAdmissionClosedLocked() =>
         _targetPhase
@@ -397,7 +416,7 @@ internal sealed class ZLinkActorHandoffState(
                         $"Actor '{actorId}' does not have a source migration to complete."
                     );
                 _sourcePhase = ZLinkActorSourceHandoffPhase.Retired;
-                ClearSourceMembershipLeave();
+                _releaseSourceMembershipNotice = null;
                 completion = _sourceCompletion;
                 _sourceCompletion = null;
                 return completion;
@@ -475,42 +494,10 @@ internal sealed class ZLinkActorHandoffState(
         return completion.WaitAsync(cancellationToken);
     }
 
-    // A leave notification can precede local cutover completion (target fallback
-    // CAS). Track its lifecycle completion independently of the source relay lane.
-    internal Task? SourceMembershipLeaveCompletion =>
-        AwaitStateLane(_lane.RunAsync(() => _sourceMembershipLeave?.Completion.Task));
-
-    internal TaskCompletionSource? TryBeginSourceMembershipLeave(string handoffId)
+    private void ReleaseSourceMembershipNotice()
     {
-        return AwaitStateLane(
-            _lane.RunAsync(() =>
-            {
-                if (
-                    _sourceMembershipLeave is { } pending
-                    && pending.HandoffId == handoffId
-                    && !pending.NotificationStarted
-                )
-                {
-                    pending.NotificationStarted = true;
-                    return pending.Completion;
-                }
-                return null;
-            })
-        );
-    }
-
-    private void ClearSourceMembershipLeave()
-    {
-        _sourceMembershipLeave?.Completion.TrySetCanceled();
-        _sourceMembershipLeave = null;
-    }
-
-    private sealed class SourceMembershipLeave(string handoffId)
-    {
-        internal string HandoffId { get; } = handoffId;
-        internal bool NotificationStarted { get; set; }
-        internal TaskCompletionSource Completion { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _releaseSourceMembershipNotice?.Invoke();
+        _releaseSourceMembershipNotice = null;
     }
 
     public ZLinkActorHandoffCaptureResult TryCapture(ZLinkSpotActorFrame frame) =>
@@ -528,6 +515,24 @@ internal sealed class ZLinkActorHandoffState(
             _lane.RunAsync(() => TryCaptureOnStateLane(frame, prepareState, prepareCapture))
         );
     }
+
+    internal ZLinkActorHandoffCaptureResult TryCaptureTargetRequest(
+        string handoffId,
+        ZLinkSpotActorFrame frame,
+        ZLinkFrameworkRuntime runtime
+    ) =>
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+                _handoffId == handoffId && IsTargetAdmissionClosedLocked()
+                    ? TryCaptureOnStateLane(
+                        frame,
+                        runtime,
+                        static (rt, fr) =>
+                            ZLinkActorInboundPipeline.EnsureRelocationReplyRoute(rt, fr)
+                    )
+                    : ZLinkActorHandoffCaptureResult.NotSealed
+            )
+        );
 
     private ZLinkActorHandoffCaptureResult TryCaptureOnStateLane<TState>(
         ZLinkSpotActorFrame frame,
@@ -889,6 +894,28 @@ internal sealed class ZLinkActorHandoffState(
                 _arrivalIndex = checked(previousSequence + 1);
                 _importedFrameCount = _frames.Count;
                 _sourceTrailingImported = true;
+            })
+        );
+    }
+
+    internal void SetPreparationForTesting(
+        string handoffId,
+        TaskCompletionSource<ZLinkRemoteActorJoinReply> preparation
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(handoffId);
+        ArgumentNullException.ThrowIfNull(preparation);
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+            {
+                if (
+                    !string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
+                    || _targetPhase != ZLinkActorTargetHandoffPhase.Importing
+                )
+                    throw new InvalidOperationException(
+                        $"Actor '{actorId}' handoff preparation can only be set for an importing handoff."
+                    );
+                _preparation = preparation;
             })
         );
     }
@@ -1267,7 +1294,31 @@ internal sealed class ZLinkActorHandoffState(
         );
     }
 
+    internal void OpenTransferredActorDispatch(string handoffId)
+    {
+        AwaitStateLane(
+            _lane.RunAsync(() =>
+            {
+                if (
+                    !string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
+                    || !TryOpenTargetDispatchLocked()
+                )
+                    throw new InvalidOperationException(
+                        $"Actor '{actorId}' has no dispatch to open."
+                    );
+            })
+        );
+    }
+
     private bool TryCompleteTargetHandoffLocked(string handoffId)
+    {
+        if (!TryOpenTargetDispatchLocked())
+            return false;
+        ReleaseTargetCompletionLocked(handoffId);
+        return true;
+    }
+
+    private bool TryOpenTargetDispatchLocked()
     {
         if (_targetPhase == ZLinkActorTargetHandoffPhase.Completed)
         {
@@ -1275,7 +1326,6 @@ internal sealed class ZLinkActorHandoffState(
                 _canonicalMaintenanceDrain = null;
             _canonicalMaintenanceReplayReservations.Clear();
             _targetReplayCompletion?.TrySetResult();
-            ReleaseTargetCompletionLocked(handoffId);
             return true;
         }
         if (
@@ -1294,7 +1344,6 @@ internal sealed class ZLinkActorHandoffState(
         _sourceTrailingImported = false;
         _canonicalMaintenanceReplayReservations.Clear();
         _targetReplayCompletion?.TrySetResult();
-        ReleaseTargetCompletionLocked(handoffId);
         return true;
     }
 
@@ -1350,12 +1399,18 @@ internal sealed class ZLinkActorHandoffState(
     /// </summary>
     internal void SealCapture(
         IDisposable shutdownToken,
-        string? sourceMembershipLeaveHandoffId = null
+        Action? releaseSourceMembershipNotice = null
+    ) => AwaitStateLane(SealCaptureAsync(shutdownToken, releaseSourceMembershipNotice));
+
+    internal async ValueTask SealCaptureAsync(
+        IDisposable shutdownToken,
+        Action? releaseSourceMembershipNotice,
+        Func<ValueTask>? registerSourceMembershipNotice = null
     )
     {
         ArgumentNullException.ThrowIfNull(shutdownToken);
-        AwaitStateLane(
-            _lane.RunAsync(() =>
+        var registration = await _lane
+            .RunAsync<ValueTask>(() =>
             {
                 if (!CanSealCaptureLocked())
                 {
@@ -1365,13 +1420,13 @@ internal sealed class ZLinkActorHandoffState(
                     );
                 }
                 _sourceCaptureSealed = true;
-                if (sourceMembershipLeaveHandoffId is not null)
-                    _sourceMembershipLeave = new SourceMembershipLeave(
-                        sourceMembershipLeaveHandoffId
-                    );
+                _releaseSourceMembershipNotice = releaseSourceMembershipNotice;
                 SetPendingShutdownToken(shutdownToken);
+                // Submit on this turn so an abort queues release after registration.
+                return registerSourceMembershipNotice?.Invoke() ?? ValueTask.CompletedTask;
             })
-        );
+            .ConfigureAwait(false);
+        await registration.ConfigureAwait(false);
     }
 
     //  Shared by both SealCapture overloads: a capture may be sealed exactly
@@ -1592,18 +1647,21 @@ internal sealed class ZLinkActorHandoffState(
                         is not (
                             ZLinkActorTargetHandoffPhase.AuthorityCommitted
                             or ZLinkActorTargetHandoffPhase.Replaying
+                            or ZLinkActorTargetHandoffPhase.Completed
                         )
                 )
                     throw new InvalidOperationException(
                         $"Actor '{actorId}' has no committed canonical maintenance import."
                     );
+                if (_targetPhase == ZLinkActorTargetHandoffPhase.Completed)
+                    return [];
                 _targetPhase = ZLinkActorTargetHandoffPhase.Replaying;
                 return _frames.ToArray();
             })
         );
     }
 
-    internal bool IsCanonicalMaintenanceReplayComplete(string handoffId)
+    internal bool IsTargetDispatchOpen(string handoffId)
     {
         return AwaitStateLane(
             _lane.RunAsync(() =>
@@ -1775,7 +1833,7 @@ internal sealed class ZLinkActorHandoffState(
                     // the authority cutover. They must reserve execution before
                     // direct ingress that observed the new owner, even when the
                     // network delivers the direct frame first.
-                    .OrderBy(static frame => frame.RouteContext.MessageFollowHopCount == 0 ? 1 : 0)
+                    .OrderBy(frame => RelocationQueueGroup(frame, queuedThroughArrivalIndex))
                     .ThenBy(static frame => frame.ArrivalIndex)
                     .ToArray();
                 // ACK removes the frame before DispatchReplayAsync necessarily
@@ -1874,25 +1932,6 @@ internal sealed class ZLinkActorHandoffState(
                     completedReservations.Select(static reservation => reservation.Task)
                 );
                 return claimed.Reservations;
-            })
-        );
-    }
-
-    internal void RegisterCanonicalMaintenanceDrain(string handoffId, Task drain)
-    {
-        ArgumentNullException.ThrowIfNull(drain);
-        AwaitStateLane(
-            _lane.RunAsync(() =>
-            {
-                if (
-                    !string.Equals(_handoffId, handoffId, StringComparison.Ordinal)
-                    || _targetPhase != ZLinkActorTargetHandoffPhase.AdmissionOpenDraining
-                    || _canonicalMaintenanceDrain is not null
-                )
-                    throw new InvalidOperationException(
-                        $"Actor '{actorId}' cannot register the canonical drain."
-                    );
-                _canonicalMaintenanceDrain = new DurablePrefix(drain);
             })
         );
     }
@@ -2214,7 +2253,7 @@ internal sealed class ZLinkActorHandoffState(
                     .ToArray();
                 _sourcePhase = ZLinkActorSourceHandoffPhase.Retired;
                 _staleSourceActor = sourceActor;
-                ClearSourceMembershipLeave();
+                ReleaseSourceMembershipNotice();
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
                 _frames.Clear();
@@ -2241,7 +2280,7 @@ internal sealed class ZLinkActorHandoffState(
                 $"Actor '{actorId}' abort restore still has queued frames."
             );
         _sourcePhase = ZLinkActorSourceHandoffPhase.Idle;
-        ClearSourceMembershipLeave();
+        ReleaseSourceMembershipNotice();
         _sourceIngressAdmission.ReleaseAll();
         _sourceHoldAdmission.ReleaseAll();
         _sourceHoldFrames.Clear();
@@ -2324,7 +2363,7 @@ internal sealed class ZLinkActorHandoffState(
             _lane.RunAsync(() =>
             {
                 _sourcePhase = ZLinkActorSourceHandoffPhase.Idle;
-                ClearSourceMembershipLeave();
+                ReleaseSourceMembershipNotice();
                 _targetPhase = ZLinkActorTargetHandoffPhase.Idle;
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();
@@ -2366,7 +2405,7 @@ internal sealed class ZLinkActorHandoffState(
             {
                 preparation = _preparation;
                 _sourcePhase = ZLinkActorSourceHandoffPhase.Idle;
-                ClearSourceMembershipLeave();
+                ReleaseSourceMembershipNotice();
                 _targetPhase = ZLinkActorTargetHandoffPhase.Idle;
                 _sourceIngressAdmission.ReleaseAll();
                 _sourceHoldAdmission.ReleaseAll();

@@ -4,9 +4,9 @@
 
 Every server process in this project is a stateful ZLink node. Before writing code, decide which kind you are editing.
 
-- A game node is not a REST server. A player's state is owned by one session-bound Actor (or the Spot that owns a shared value). Load it once on connect; do not read the database while handling a request.
+- A game node is not a REST server. A player's state is owned by one session-bound Actor (or the Spot that owns a shared value). Load the balance once before the first admission or match request. Use the Actor or Spot state for gameplay requests.
 - Write only results to the database, one transaction per round. Check duplicate requests in Actor or Spot memory.
-- While a game is running, a Spot handler never awaits a remote request or a database reply: the await holds the Spot's turn and stops every message and timer in it. When a round ends, the Spot writes the results of all its Actors in one transaction, then tells each Actor after the commit.
+- While a game is running, a Spot handler never awaits a remote request or a database reply: the await holds the Spot's turn and stops every message and timer in it. When a round ends, the Spot sends one `CommitRound` with all seat balances to the API node. Publish results after the commit.
 - Values many players see live in node memory or one owning Spot; values many requests update are applied by that one owning Spot. A process that does not own a value sends a request to its owner instead of writing it.
 - Spots and Actors already process one message at a time. Do not guard their state with locks, semaphores or process-wide static stores, and do not update memory from database commit hooks; the writer updates its owner's memory after commit, others send a message to the owner.
 - Split roles so the game can scale out from day one: game nodes host lobby and room Spots and player Actors and are the only processes you add; a shared node hosts only game-wide Instance Spots (matchmaking, game-wide values), and game nodes do not register those factories. Send and request by Spot ID only; placement is configuration. Keep shared-Spot values recoverable from room resends or a database read at startup.
@@ -23,7 +23,7 @@ Details: [Stateful game nodes and the HTTP lobby](https://docs.zlink.systems/dot
 
 ## Project overview
 
-This C#/.NET 8 project is a board table server example in which players sit at a shared Table and play hands against each other. It runs a Session gateway for connections, Table hosts A and B, and Redis for location and relocation state. `Directory.Packages.props` pins the ZLink Framework and connector packages to `0.32.0`.
+This C#/.NET 8 project is a board table server example in which players sit at a shared Table and play hands against each other. It runs a Session gateway for connections, Table hosts A and B, a matchmaker node for the Pool, an API node for player records, and Redis. `Directory.Packages.props` pins the ZLink Framework and connector packages to `0.35.0`.
 
 The project layout and feature procedure below describe where to add gameplay. The [README](README.md) covers prerequisites, deployment, and known issues in the public packages. [zlink.structure.json](zlink.structure.json) describes the initial node composition and scenarios; Framework and Redis manage object placement at runtime.
 
@@ -31,12 +31,14 @@ The project layout and feature procedure below describe where to add gameplay. T
 
 ## Development commands
 
-Default builds and e2e run nodes and the client in Docker without a host SDK. Run these commands from this directory.
+Run one scenario with `./run-e2e.sh --scenario reconnect`. Close the connection only after receiving the reply to the last request. The server may miss a send that is immediately followed by close.
+
+Default builds and e2e run nodes and the client in Docker without a host SDK. Run these commands from this directory. Start the foreground server with `./run-server.sh` or `.\run-server.cmd`. A scenario run in a second terminal attaches after `Server ready`. Ctrl+C stops the server and clears `.logs/server.json`.
 
 ```powershell
 pwsh -NoProfile -File ./run-e2e.ps1 -BuildOnly
 pwsh -NoProfile -File ./run-e2e.ps1
-pwsh -NoProfile -File ./run-e2e.ps1 -Scenario table,reconnect,update
+pwsh -NoProfile -File ./run-e2e.ps1 -Scenario table,reconnect,match,match-cancel,persist,update
 pwsh -NoProfile -File ./run-e2e.ps1 -CheckStructure
 ```
 
@@ -45,7 +47,7 @@ Bash provides the same workflow:
 ```bash
 ./run-e2e.sh --build-only
 ./run-e2e.sh
-./run-e2e.sh --scenario table,reconnect,update
+./run-e2e.sh --scenario table,reconnect,match,match-cancel,persist,update
 ./run-e2e.sh --check-structure
 ```
 
@@ -59,9 +61,15 @@ For host process debugging, install the .NET 8 SDK and add `--local` or `-Local`
 
 ### Entry and tables
 
-An Actor is a game state object addressed by ID; `PlayerActor` in `server/MyGame.Table/PlayerActor.cs` holds only the player's identity and the bound Session, with no game state. A Spot is a state object that accepts Actors and executes shared game rules; `TableSpot` in `server/MyGame.Table/TableSpot.cs` owns seats, chips, the deck, cards, turns, and the pot, and decides admission in `OnActorJoinAsync`. Game rules and settlement belong in `TableSpot`, not in the Actor.
+An Actor is a game state object addressed by ID; `PlayerActor` in `server/MyGame.Table/PlayerActor.cs` holds the player's bound Session, loaded balance, and matchmaking progress. The relocation adapter preserves Actor state. A Spot is a state object that accepts Actors and executes shared game rules; `TableSpot` in `server/MyGame.Table/TableSpot.cs` owns seats, chips, the deck, cards, turns, and the pot, and decides admission in `OnActorJoinAsync`. Game rules and settlement belong in `TableSpot`, not in the Actor.
 
-`server/MyGame.Table/Program.cs` registers the Entry Spot, the Actor factory, and the Table factory. `server/MyGame.Table/TableEntry.cs` receives the first packet and joins the Actor to a Table, and `server/MyGame.Table/Handlers.cs` holds the Table handlers and the delivery handlers that forward pushes to the client. When changing node composition, update registrations, `server/config/`, and the descriptor together so the structure check validates the same composition.
+`server/MyGame.Table/Program.cs` registers the Entry Spot and factories for Player Actors, Tables, and the `RoomProvisioner` Instance Spot. `server/MyGame.Table/TableEntry.cs` receives the first packet and joins the Actor to a Table, and `server/MyGame.Table/Handlers.cs` holds the Table handlers and the delivery handlers that forward pushes to the client. When changing node composition, update registrations, `server/config/`, and the descriptor together so the structure check validates the same composition.
+
+### Matchmaker and API node
+
+`server/MyGame.Matchmaker/PoolSpot.cs` owns the matchmaking queue and offers an assignment after the `RoomProvisioner` answers `PrepareRoom` with `RoomPrepared`. Keep ticket decisions in the Pool and seat decisions in the Table.
+
+`server/MyGame.Api/RedisPlayerRecords.cs` loads player balances and atomically writes each round with its idempotency marker. Play nodes discover the API through the shared Location Store and call it over `my-game-player-records`. The capability port and channel adapter are in `server/MyGame.Table/PlayerRecords.cs`.
 
 ### Shared contracts and hosting
 
@@ -69,13 +77,13 @@ An Actor is a game state object addressed by ID; `PlayerActor` in `server/MyGame
 
 ### E2E client
 
-`e2e/MyGame.E2E/GameClient.cs` connects through the public connector, and `e2e/MyGame.E2E/Scenarios.cs` checks results observable by the client. `e2e/MyGame.E2E/TableRun.cs` manages processes and infrastructure for each run, while `e2e/MyGame.E2E/StructureCheck.cs` validates composition. Verify new gameplay through received client results; the project includes no separate unit-test project or formatter configuration.
+`e2e/MyGame.E2E/GameClient.cs` connects through the public connector, and `e2e/MyGame.E2E/Scenarios.cs` checks results observable by the client. `e2e/MyGame.E2E/TableRun.cs` manages processes and infrastructure for each run, while `e2e/MyGame.E2E/StructureCheck.cs` validates composition. Verify new gameplay through received client results; use the [C# formatting procedure](README.md#c-formatting) before submitting changes.
 
 ## ZLink concepts in this project
 
 ### RouteMesh
 
-A RouteMesh connects nodes that exchange messages between processes; this project uses `GameNames.WorldMesh`. The project registers no application channels, so `channels` in `zlink.structure.json` is empty. [Channel messaging](https://docs.zlink.systems/dotnet/guide/server/20-channel-messaging/) describes registration and calls.
+A RouteMesh connects nodes that exchange messages between processes; this project uses `GameNames.WorldMesh`. The API serves `my-game-player-records` as a client-server channel and play nodes connect as clients. [Channel messaging](https://docs.zlink.systems/dotnet/guide/server/20-channel-messaging/) describes registration and calls.
 
 ### Spots and Actors
 
@@ -101,10 +109,10 @@ Relocation changes an object's execution host; drain moves a host's workload els
 
 Requests in the example game follow this path. Reading the code along this path before adding or transferring a feature locates the places to change.
 
-1. The client connects to the Session node over STREAM and sends the first packet, `JoinTableRequest`. `PlayerSession` checks the first packet type, calls `GetOrCreate` for the Player Actor by `playerId`, binds it to the Session, and relays the original packet.
-2. A new Actor starts in the Entry Spot `TableEntry`. `EnterTableHandler` checks the identity, calls `GetOrCreate` for the Table, and requests `JoinSpot(...).Defer()`.
+1. For direct entry, the client connects to the Session node over STREAM and sends `JoinTableRequest`. `PlayerSession` checks the first packet type, calls `GetOrCreate` for the Player Actor by `playerId`, binds it to the Session, and relays the original packet.
+2. A new Actor starts in the Entry Spot `TableEntry`. `EnterTableHandler` checks the identity. For first entry, it calls `GetOrCreate` for the Table and asks the Actor to load its balance and submit `JoinSpot(...).Defer()`. Entry rejects a reconnect with `not-seated`.
 3. `TableSpot.OnActorJoinAsync` assigns a seat or rejects a full table. `OnJoinedActorAsync` sends `TableView` to every seated player by player ID, and `TableViewDelivery` forwards it through each Actor's bound Session. A rejected join reaches the client as `ActionRejected` from `PlayerActor.OnJoinCompletedAsync`.
-4. `StartHandRequest` and `BetRequest` reach the Table's handlers (`StartHandler`, `BetHandler`). Rejections go through the requester's bound Session; deals, views, and the `HandResult` settlement go to each player by player ID and are forwarded by the delivery handlers.
+4. `StartHandRequest` and `BetRequest` reach the Table's handlers (`StartHandler`, `BetHandler`). Rejections go through the requester's bound Session; deals and views go to each player by ID. The Table sends `HandResult` after the API confirms `CommitRound`. Delivery handlers forward these messages to the bound Sessions.
 5. When the same player reconnects, `PlayerSession` binds the existing Actor to the new Session, and `ReconnectHandler` checks the identity and resends the current table state and the player's own cards.
 6. To replace a node, `drain` in `NodeControl` requests relocation. Framework takes the table state from `TableRelocation` and restores it on another node.
 
@@ -119,6 +127,8 @@ Before adding a rule, run the build and e2e with the [Development commands](#dev
 ### Add a game rule
 
 1. Add typed request and result records in `server/MyGame.Shared/Contracts.cs`. Put shared integer limits and rejection reason strings there. Clients send requested actions; `TableSpot` validates them and calculates the resulting state.
+   - Use nullable reference types such as `string?` or nullable value types such as `long?`. To allow omission, declare a constructor parameter default.
+   - Encode 64-bit integers as decimal strings in JSON. Browser clients also send strings, for example `"handNumber": "42"`. [Message value rules](https://docs.zlink.systems/dotnet/guide/server/20-channel-messaging/#12-message-value-rules)
 2. Add domain state and its decisions in `server/MyGame.Table/TableSpot.cs`. `TableState` and `PlayerSeat` hold the table state, and `TableSpot` is the only decision location for seats, chips, cards, turns, and settlement. `TableRelocation` captures this state. If a new rule depends on time, use a monotonic clock owned by `TableSpot`, pass a test clock only through its constructor, and store remaining milliseconds in relocation state.
 3. Add a packet to the client allowlist in `server/MyGame.Session/PlayerSession.cs` only when clients are allowed to send it. The allowlist contains client-to-server requests; internal and server-originated packets receive `packet-not-allowed`.
 4. Add client-observable checks in `e2e/MyGame.E2E/Scenarios.cs`. Keep `table`, `reconnect`, and `update` behavior, and update the scenario table in the [README](README.md) and `run.scenarios` in `zlink.structure.json` together when adding a scenario ID.
@@ -133,7 +143,7 @@ To rename roles such as Table, update the type names, `GameNames`, `server/confi
 
 Use public NuGet packages at the centrally pinned versions, and keep project references between this project's own modules. Process typed messages with the default Framework JSON serializer so processes use the same contract. Limit direct serialization in relocation adapters to application state, keeping management of Framework execution state separate from game state.
 
-Manage each game fact in the object responsible for changing it. Seats, chips, cards, the turn, and the pot belong to `TableSpot`; `PlayerActor` holds only identity and the binding. Send to the player ID of a Table seat, and keep no copy of Actor references. Deliver replies inside a request handler through the `BoundSession` of the Actor the handler receives, and deliver other pushes by player ID through the public Actor client to a delivery handler that forwards them to the bound Session. Sessions forward packets after authentication and binding; the Table decides game outcomes.
+Manage each game fact in the object responsible for changing it. Seats, chips, cards, the turn, and the pot belong to `TableSpot`; `PlayerActor` carries the last committed balance for admission and updates it from the settlement the Table sends. Send to the player ID of a Table seat, and keep no copy of Actor references. Deliver replies inside a request handler through the `BoundSession` of the Actor the handler receives, and deliver other pushes by player ID through the public Actor client to a delivery handler that forwards them to the bound Session. Sessions forward packets after authentication and binding; the Table decides game outcomes.
 
 ### Asynchronous execution and lifecycle
 
@@ -143,6 +153,8 @@ Create tables with `GetOrCreate` and move Actors with `JoinSpot(...).Defer()` an
 
 ### Reconnection and failure handling
 
+Set `reconnect: true` in `JoinTableRequest` when resuming a previously assigned seat. The Actor’s existing Table membership handles the request. Entry responds with `ActionRejected` (`not-seated`) when membership is missing. Discard the previous table ID and return to table selection. Omit `reconnect` or send `false` for first entry.
+
 Reconnect with the same Actor ID and bind the new Session to continue using the existing seat and game state. Framework manages current placement, so do not add an application route cache or reset game state during reconnect. Backpressure is the behavior that delays or rejects calls when processing capacity is unavailable; observe the public results described in the [Backpressure guide](https://docs.zlink.systems/dotnet/guide/server/33-backpressure/).
 
 Investigate Framework failures using actual replies, events, and lifecycle results. Internal APIs, reflection, raw frames, private codecs, extra pollers, fixed sleeps, transport retries, increased deadlines, and weakened assertions do not verify the failing public operation and must not be added as fixes. Write code comments in English and exclude execution and build artifacts in `.logs/`, `bin/`, and `obj/` from commits.
@@ -151,9 +163,11 @@ Investigate Framework failures using actual replies, events, and lifecycle resul
 
 ### Logs for each run
 
+`ServerHost.cs` holds `.logs/server.lock` while it runs and publishes the STREAM endpoint in `.logs/server.json` after startup. `run-e2e` uses the running server for `table`, `reconnect`, `match`, `match-cancel`, and `persist`. The `update` scenario and the fresh-deployment check within `reconnect` run in isolation. Ctrl+C removes the endpoint file and stops the nodes and any Redis instance started by the runner. Set `ZLINK_REDIS_TEST_ENDPOINT=host:port` to use an existing Redis instance in local or foreground mode.
+
 Preserve the first failing run and read its logs before deciding whether to run it again. An intermittent failure is an observed defect; a subsequent pass does not invalidate it. `.logs/run-<id>/` contains effective settings written by `TableRun.cs` at node startup and logs for each node.
 
-Settings files are `session.json`, `table-a.json`, and `table-b.json`; a replaced node uses the `-replacement` suffix, such as `table-a-replacement`. `ManagedProcess.cs` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`. Redis logs are `redis-start.log`, `redis-port.log`, `redis.log`, and `redis-stop.log`; local build output is in `.logs/build.log`. Docker build, Redis, and outer cleanup logs are in `.logs/docker-<project>/`.
+Settings files are `api.json`, `matchmaker.json`, `session.json`, `table-a.json`, and `table-b.json`; a replaced node uses the `-replacement` suffix, such as `table-a-replacement`. `ManagedProcess.cs` records diagnostic stderr in `<node>.err.log` and readiness/control stdout in `<node>.out.log`. Redis logs are `redis-start.log`, `redis-port.log`, `redis.log`, and `redis-stop.log`; local build output is in `.logs/run-build-<id>/build.log`. Docker build, Redis, and outer cleanup logs are in `.logs/docker-<project>/`.
 
 ### Diagnostic levels
 
@@ -187,7 +201,7 @@ The value applies to child processes started from that environment; preserve std
 export ZLINK_DEBUG_FRAMEWORK_SPOT_DISCOVERY=1
 ```
 
-`ZLINK_DEBUG_FRAMEWORK_SPOT_DISCOVERY` is a version-specific diagnostic switch in the public `0.32.0` package, so do not use it as a routing API. Let the runner clean up its own processes and Compose project, preserve cleanup failures, and avoid stopping unrelated processes or containers.
+`ZLINK_DEBUG_FRAMEWORK_SPOT_DISCOVERY` is a version-specific diagnostic switch in the public `0.35.0` package, so do not use it as a routing API. Let the runner clean up its own processes and Compose project, preserve cleanup failures, and avoid stopping unrelated processes or containers.
 
 ## Reporting ZLink defects
 
@@ -234,3 +248,11 @@ gh issue create --repo zlink-systems/zlink --title "<area>: <observed failure>" 
 ```
 
 Put the language and the failing behavior in the title (for example, `framework(dotnet): Spot startup fails with empty SpotId`). Record the filed issue number in the README Known issues so the project keeps the place to re-verify when a fixed package is released.
+
+## Client connection
+
+The [README client connection section](README.md#client-connection) owns the shared client installation table and minimal C# example. The Session `players` listener defaults to `ws://127.0.0.1:0` in `server/config/session.json` (WebSocket root path `/`, OS-assigned port). Use its actual STREAM address from `READY`; mesh and Redis are internal endpoints. External clients need a running deployment with a reachable interface and exposed port; HTTPS web clients require `wss://`.
+
+Send `JoinTableRequest(playerId, tableId)` first and receive `TableView` as a push. Register push handlers before sending with `Send(...).Async(ct)`; do not turn admission into request/reply. Request `SessionInfoRequest` only after Actor binding. Retain the default typed JSON path and validate identity before binding when adding authentication.
+
+Match connector versions to `Directory.Packages.props` `PackageVersion` entries `Zlink.Framework` and `Zlink.Stream.Connector` (`Version` attributes); check examples against the public connector source and pinned package. Preserve the endpoint, HTTP preconditions, packet names, and push/reply distinction when updating the README.

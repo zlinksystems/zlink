@@ -1,9 +1,15 @@
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation } from '../foundation/operation-registry';
 import { inspectRuntime } from '../internal-observation';
-import { type ActorRef, type RoutingId, ZLinkFrameworkException } from '../../contracts';
+import {
+  type ActorRef,
+  type RoutingId,
+  type ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException
+} from '../../contracts';
 
 import type { Message } from '../../contracts/Common/Message';
+import { ZLINK_MESSAGE_FOLLOW_MAX_HOPS } from '../../contracts/Configuration/InternalDefaults';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import { zlinkDefaultLocationOptions } from '../../contracts/Locations/Options';
 import { releaseApplicationJobPermitForDurableHandoff } from '../application-jobs/application-job-queue-scope';
@@ -14,7 +20,6 @@ import {
   type MessageFollowSuppressionFence
 } from '../foundation/message-follow-suppression-registry';
 import type { ZLinkMessageFollowOrigin } from '../foundation/service-runtime-contracts';
-import { RELOCATION_REPLY_RETENTION_MS } from '../foundation/service-stateful-registry';
 import type { ServiceActorRouteFence } from '../foundation/service-stateful-wire-codec';
 import { OPERATION_IDENTITY_BYTES } from '../foundation/operation-identity';
 import { UINT64_BYTES } from '@zlink-systems/stream-wire';
@@ -31,6 +36,7 @@ import {
 } from '../routing-id';
 import type { ZLinkSpotRouteTarget } from '../spots/spot-routing-internal';
 import { decodeActorRequestDeadlineUnixMs, decodeStreamHeader } from '../streams/protocol';
+import { RELOCATION_REPLY_RETENTION_MS } from '../locations/relocation-reply-store';
 import {
   actorMessageFollowContext,
   actorMessageFollowPayloadChecksum,
@@ -42,7 +48,6 @@ import {
   messageFollowOwnerNodeRid,
   ownerFence,
   verifyActorMessageFollowPayload,
-  ZLINK_MESSAGE_FOLLOW_MAX_HOPS,
   type ZLinkActorMessageFollowContext,
   type ZLinkActorMessageFollowOwnerFence
 } from './actor-message-follow-context';
@@ -95,17 +100,12 @@ export interface ZLinkActorHandoffRequestSource {
 export type ZLinkActorHandoffTerminalAck =
   'terminalReceived' | 'alreadyTerminal' | 'notAcknowledged';
 
-export interface ZLinkActorHandoffTerminalAcceptance {
-  readonly status: ZLinkActorHandoffTerminalAck;
-  readonly source?: ZLinkActorHandoffRequestSource;
-}
-
 export interface ZLinkActorHandoffResult {
   readonly index: number;
   readonly ok: boolean;
   readonly response?: unknown;
   readonly error?: string;
-  readonly errorKind?: ZLinkFrameworkInternalErrorKind;
+  readonly errorKind?: ZLinkFrameworkInternalErrorKind | ZLinkFrameworkErrorKind;
 }
 
 export type ZLinkActorHandoffDispatch = (
@@ -135,6 +135,7 @@ export interface ZLinkActorHandoffPrefixAdmission {
 export interface ZLinkActorHandoffPrefixRecord {
   readonly onWithdrawable?: (withdraw: () => boolean) => void;
   readonly drain: (dispatch: ZLinkActorHandoffDispatch) => Promise<void>;
+  readonly reject: (error: unknown) => void;
   readonly preparation?: {
     prepare(signal: AbortSignal): Promise<void>;
     cancel(): void;
@@ -156,7 +157,8 @@ export type ZLinkActorHandoffPrefixQueue = (
 interface PendingPacket {
   withdraw?: () => boolean;
   readonly origin: ApplicationJobOrigin;
-  readonly packet: ZLinkActorHandoffPacket;
+  packet: ZLinkActorHandoffPacket;
+  confirmation?: Promise<void>;
   readonly resolve?: (value: unknown) => void;
   readonly reject?: (reason: unknown) => void;
 }
@@ -196,7 +198,6 @@ interface ReplyRoute {
   deadline?: ReturnType<typeof setTimeout>;
   targetNodeRid?: RoutingId;
   targetAuthorityOwnerGeneration?: bigint;
-  delivered: boolean;
 }
 
 interface ActiveHandoff {
@@ -334,7 +335,6 @@ export class ZLinkActorHandoffCoordinator {
   private readonly staleGenerations = new Map<string, Map<bigint, bigint>>();
   private readonly staleActorRefs = new Map<string, Map<string, bigint>>();
   private readonly messageFollowDurationMs: number;
-  private nextReplyRouteId = 0n;
   private readonly replyRoutes = new Map<string, ReplyRoute>();
 
   constructor(private readonly options: ZLinkActorHandoffCoordinatorOptions) {
@@ -345,6 +345,10 @@ export class ZLinkActorHandoffCoordinator {
 
   begin(actorId: string, oldGeneration: bigint): void {
     this.startHandoff(actorId, oldGeneration, 'relocating');
+  }
+
+  acceptsDepartedRoute(fence: ServiceActorRouteFence): boolean {
+    return this.findMessageFollowRoute(fence.actor.actorId, undefined, fence) !== undefined;
   }
 
   beginProvisional(actorId: string, oldGeneration: bigint): void {
@@ -516,32 +520,53 @@ export class ZLinkActorHandoffCoordinator {
     queue: ZLinkActorHandoffPrefixQueue,
     preparation: ZLinkActorHandoffReplayPreparation | undefined,
     start: Promise<void>,
-    onResult: (packet: ZLinkActorHandoffPacket, result: ZLinkActorHandoffResult) => void
+    onResult: (
+      packet: ZLinkActorHandoffPacket,
+      result: ZLinkActorHandoffResult
+    ) => Promise<void> | void
   ): ZLinkActorHandoffPrefixAdmission {
-    this.beginProvisional(actorId, objectGeneration);
+    if (!this.isProvisional(actorId)) this.beginProvisional(actorId, objectGeneration);
     const handoff = this.requireActive(actorId);
+    if (handoff.oldGeneration !== objectGeneration) {
+      throw new Error(`Actor '${actorId}' target handoff ObjectGeneration changed.`);
+    }
+    const reportResult = (
+      packet: ZLinkActorHandoffPacket,
+      result: ZLinkActorHandoffResult
+    ): void => {
+      const release = handoff.prefixRelease;
+      const delivery = onResult(packet, result);
+      if (release === undefined || delivery === undefined) return;
+      // Result delivery belongs to the existing prefix terminal, outside the FIFO turn.
+      release.inFlight += 1;
+      void Promise.resolve(delivery).then(
+        () => this.completePrefixBatch(actorId, handoff, release),
+        (error: unknown) => {
+          release.errors.push(error);
+          this.completePrefixBatch(actorId, handoff, release);
+        }
+      );
+    };
+    // The captured and relayed source work precedes all target-local arrivals.
+    const temporary = handoff.pending.splice(0);
+    handoff.nextIndex = 0;
     for (const packet of packets) {
       handoff.pending.push({
         packet,
         origin: 'remote',
         resolve: (response) => {
           if (response !== RELOCATED_REQUEST_OWNED_BY_REQUESTER) {
-            onResult(packet, { index: packet.index, ok: true, response });
+            reportResult(packet, { index: packet.index, ok: true, response });
           }
         },
-        reject: (error) =>
-          onResult(packet, {
-            index: packet.index,
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-            errorKind:
-              error instanceof ZLinkFrameworkException
-                ? internalFrameworkErrorKind(error)
-                : undefined
-          })
+        reject: (error) => reportResult(packet, handoffFailure(packet.index, error))
       });
       handoff.nextIndex = Math.max(handoff.nextIndex, packet.index + 1);
       handoff.pendingBytes += packetBytes(packet);
+    }
+    for (const record of temporary) {
+      record.packet = { ...record.packet, index: handoff.nextIndex++ };
+      handoff.pending.push(record);
     }
     return this.admitHandoffPrefix(actorId, handoff, queue, preparation, start);
   }
@@ -639,13 +664,19 @@ export class ZLinkActorHandoffCoordinator {
     };
     return {
       onWithdrawable: (withdraw) => {
-        pending.withdraw = withdraw;
+        pending.withdraw =
+          pending.confirmation === undefined
+            ? withdraw
+            : () => pending.confirmation === undefined && withdraw();
       },
       payloadBytes: packetBytes(pending.packet),
+      reject: (error) => this.failReleasedPending(pending, error),
       preparation: {
         prepare: async (signal) => {
           try {
             await waitForHandoffReplayStart(release.start, signal);
+            if (pending.confirmation !== undefined)
+              await waitForHandoffReplayStart(pending.confirmation, signal);
             if (release.preparation !== undefined) {
               const next = await release.preparation(signal, pending.origin);
               if (signal.aborted) {
@@ -763,10 +794,7 @@ export class ZLinkActorHandoffCoordinator {
           `Actor '${actorId}' provisional packet handoff has no replay target.`
         );
         for (const pending of handoff.pending) {
-          if (pending.packet.source !== undefined) {
-            this.removeReplyRoute(pending.packet.source.replyRouteId);
-          }
-          pending.reject?.(error);
+          this.failReleasedPending(pending, error);
         }
         throw error;
       }
@@ -804,21 +832,13 @@ export class ZLinkActorHandoffCoordinator {
         return admission === undefined ? operation() : admission(operation);
       }
     );
-    if (pending.packet.source !== undefined) {
-      this.removeReplyRoute(pending.packet.source.replyRouteId);
-    }
+    this.removeReplyRoute(pending.packet.source);
     const result = results[0]!;
     if (result.ok === true) {
       pending.resolve?.(result.response);
       return;
     }
-    const error =
-      result.errorKind === undefined
-        ? new Error(result.error ?? 'Actor provisional packet replay failed.')
-        : createInternalFrameworkException(
-            result.errorKind,
-            result.error ?? 'Actor provisional packet replay failed.'
-          );
+    const error = handoffError(result, 'Actor provisional packet replay failed.');
     if (pending.reject !== undefined) {
       pending.reject(error);
       return;
@@ -827,9 +847,7 @@ export class ZLinkActorHandoffCoordinator {
   }
 
   private failReleasedPending(pending: PendingPacket, error: unknown): void {
-    if (pending.packet.source !== undefined) {
-      this.removeReplyRoute(pending.packet.source.replyRouteId);
-    }
+    this.removeReplyRoute(pending.packet.source);
     pending.reject?.(error);
   }
 
@@ -846,18 +864,13 @@ export class ZLinkActorHandoffCoordinator {
     handoff.pendingBytes = 0;
   }
 
-  cancel(actorId: string): void {
+  cancel(actorId: string, reason?: unknown): void {
     const handoff = this.active.get(actorId);
     if (handoff === undefined) return;
     if (handoff.phase === 'releasing') return;
     this.active.delete(actorId);
-    const error = new Error(`Actor '${actorId}' transfer was canceled.`);
-    for (const pending of handoff.pending) {
-      if (pending.packet.source !== undefined) {
-        this.removeReplyRoute(pending.packet.source.replyRouteId);
-      }
-      pending.reject?.(error);
-    }
+    const error = reason ?? new Error(`Actor '${actorId}' transfer was canceled.`);
+    for (const pending of handoff.pending) this.failReleasedPending(pending, error);
   }
 
   capture(
@@ -871,7 +884,8 @@ export class ZLinkActorHandoffCoordinator {
     messageFollowOrigin?: ZLinkMessageFollowOrigin,
     provisionalReplay?: ZLinkActorHandoffDispatch,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>
+    requestOperation?: PendingOperation<unknown>,
+    confirmTarget?: () => Promise<void>
   ): Promise<unknown> | undefined {
     let incomingContext = actorMessageFollowContext(fallbackActorRef);
     const originalDeadlineUnixMs =
@@ -884,6 +898,7 @@ export class ZLinkActorHandoffCoordinator {
     // An exact departed tenure belongs to its committed route, even while the
     // same Actor incarnation is performing a later Join on this node.
     const handoff = followRoute === undefined ? this.active.get(actorId) : undefined;
+    if (confirmTarget !== undefined && handoff === undefined) return undefined;
     if (
       incomingContext === undefined &&
       followRoute !== undefined &&
@@ -902,6 +917,7 @@ export class ZLinkActorHandoffCoordinator {
       if (
         handoff.phase === 'releasing' &&
         handoff.prefixRelease !== undefined &&
+        handoff.prefixRelease.startOpen &&
         handoff.pending.at(-1)?.withdraw === undefined
       )
         return undefined;
@@ -971,20 +987,30 @@ export class ZLinkActorHandoffCoordinator {
         return Promise.resolve(undefined);
       }
       const result = new Promise((resolve, reject) => {
-        const original = messageFollowOrigin?.requestSource;
-        const originalRidHex =
-          original === undefined ? undefined : routingIdWireHex(original.nodeRid);
+        if (confirmTarget !== undefined) {
+          const pending: PendingPacket = { packet, origin, resolve, reject };
+          handoff.pending.push(pending);
+          // The pending slot already owns its position. Store and request-source
+          // I/O run outside the Actor FIFO, even if activation is still sealed.
+          const confirmation = Promise.resolve()
+            .then(confirmTarget)
+            .then(() => {
+              const source = originalHandoffRequestSource(messageFollowOrigin);
+              if (source !== undefined) Object.assign(pending.packet, { source });
+              onAdmitted?.();
+              pending.confirmation = undefined;
+            });
+          pending.confirmation = confirmation;
+          void confirmation.catch(reject);
+          return;
+        }
+        const original = originalHandoffRequestSource(messageFollowOrigin);
         const source =
-          original === undefined
-            ? this.captureRequestSource(handoff.sourceEvidence, context.replyRouteId)
-            : {
-                ownerId: original.ownerId,
-                ownerLeaseGeneration: original.leaseGeneration.toString(),
-                nodeRid: String(original.nodeRid),
-                ...(originalRidHex === undefined ? {} : { nodeRidHex: originalRidHex }),
-                nodeGeneration: original.nodeGeneration.toString(),
-                replyRouteId: messageFollowOrigin!.originalReplyRouteId.toString()
-              };
+          original ??
+          this.captureRequestSource(
+            handoff.sourceEvidence,
+            requestOperation?.id ?? this.requests.registry.allocateId()
+          );
         const requestPacket = { ...packet, source };
         if (original !== undefined) {
           handoff.pending.push({ packet: requestPacket, origin, resolve, reject });
@@ -997,16 +1023,34 @@ export class ZLinkActorHandoffCoordinator {
           sourceEvidence: handoff.sourceEvidence,
           sourceOwner: handoff.sourceOwner,
           resolve,
-          reject,
-          delivered: false
+          reject
         };
-        route.deadline = setTimeout(() => {
-          if (this.replyRoutes.get(source.replyRouteId) !== route) return;
-          this.replyRoutes.delete(source.replyRouteId);
-          if (!route.delivered)
-            route.reject(new Error('Relocation reply route retention expired.'));
-        }, RELOCATION_REPLY_RETENTION_MS);
-        route.deadline.unref();
+        if (requestOperation !== undefined) {
+          const settle = (finish: () => void) => {
+            if (this.replyRoutes.get(source.replyRouteId) !== route) return;
+            this.removeReplyRoute(source);
+            finish();
+          };
+          void requestOperation.promise.then(
+            (value) => settle(() => route.resolve(value)),
+            (error) => settle(() => route.reject(error))
+          );
+        } else if (context.deadlineUnixMs !== undefined) {
+          route.deadline = setTimeout(
+            () => {
+              this.removeReplyRoute(source);
+              route.reject(actorDeadlineExceeded(actorId));
+            },
+            Math.max(0, context.deadlineUnixMs - Date.now())
+          );
+          route.deadline.unref();
+        } else {
+          route.deadline = setTimeout(() => {
+            this.removeReplyRoute(source);
+            route.reject(actorLocationStale(actorId));
+          }, RELOCATION_REPLY_RETENTION_MS);
+          route.deadline.unref();
+        }
         this.replyRoutes.set(source.replyRouteId, route);
         handoff.pending.push({
           packet: requestPacket,
@@ -1016,7 +1060,7 @@ export class ZLinkActorHandoffCoordinator {
         });
       });
       releaseApplicationJobPermitForDurableHandoff();
-      onAdmitted?.();
+      if (confirmTarget === undefined) onAdmitted?.();
       if (handoff.prefixRelease !== undefined) {
         try {
           this.admitPendingPrefix(actorId, handoff, handoff.prefixRelease);
@@ -1153,12 +1197,6 @@ export class ZLinkActorHandoffCoordinator {
     const committedTargetOwner =
       targetOwnerFence === null ? null : requireExactTargetOwnerFence(actorId, targetOwnerFence);
     this.active.delete(actorId);
-    // Location runtime §10: a later owner has no source-local Follow route.
-    if (committedTargetOwner === null) {
-      const unavailable = actorLocationStale(actorId);
-      for (const pending of handoff.pending) this.failReleasedPending(pending, unavailable);
-      return;
-    }
     const byIndex = new Map(results.map((result) => [result.index, result]));
     for (let i = 0; i <= handoff.snapshotIndex; i++) {
       const pending = handoff.pending[i];
@@ -1179,6 +1217,15 @@ export class ZLinkActorHandoffCoordinator {
       }
     }
 
+    // Location runtime §10: a later owner has no source-local Follow route for the tail.
+    if (committedTargetOwner === null) {
+      const unavailable = actorLocationStale(actorId);
+      for (let i = handoff.snapshotIndex + 1; i < handoff.pending.length; i++) {
+        this.failReleasedPending(handoff.pending[i], unavailable);
+      }
+      return;
+    }
+
     const followRoute = this.installMessageFollowRoute(
       actorId,
       handoff.oldGeneration,
@@ -1190,9 +1237,7 @@ export class ZLinkActorHandoffCoordinator {
       targetActorRef
     );
     for (const pending of handoff.pending) {
-      const source = pending.packet.source;
-      if (source === undefined) continue;
-      const route = this.replyRoutes.get(source.replyRouteId);
+      const route = this.replyRouteForSource(pending.packet.source);
       if (route !== undefined) {
         route.targetNodeRid = target.targetNodeRid;
         route.targetAuthorityOwnerGeneration = BigInt(
@@ -1202,9 +1247,7 @@ export class ZLinkActorHandoffCoordinator {
     }
     for (let i = handoff.snapshotIndex + 1; i < handoff.pending.length; i++) {
       const pending = handoff.pending[i];
-      if (pending.packet.source !== undefined) {
-        this.removeReplyRoute(pending.packet.source.replyRouteId);
-      }
+      this.removeReplyRoute(pending.packet.source);
       void this.enqueueMessageFollow(followRoute, actorId, pending.packet).then(
         (value) => {
           pending.resolve?.(value);
@@ -1267,81 +1310,83 @@ export class ZLinkActorHandoffCoordinator {
       packet.messageFollowContext.operationId,
       source.replyRouteId,
       source,
-      result,
+      () => result,
       sourceNodeRid,
       targetAuthorityOwnerGeneration,
       actorId
-    ).status;
+    );
   }
 
   acceptRelocatedTerminalRelay(
     operationId: string,
     replyRouteId: string,
     source: ZLinkActorHandoffRequestSource | undefined,
-    result: ZLinkActorHandoffResult,
+    readResult: () => ZLinkActorHandoffResult,
     sourceNodeRid: RoutingId,
     targetAuthorityOwnerGeneration: bigint | undefined,
     actorId?: string
-  ): ZLinkActorHandoffTerminalAcceptance {
-    if (replyRouteId.length === 0) return { status: 'notAcknowledged' };
+  ): ZLinkActorHandoffTerminalAck {
     const route = this.replyRoutes.get(replyRouteId);
-    if (route === undefined) return { status: 'notAcknowledged' };
+    if (route === undefined || route.operationId !== operationId) {
+      return source === undefined ? 'alreadyTerminal' : 'notAcknowledged';
+    }
     const exactSource = source ?? route.source;
     if (
       !requestSourcesEqual(route.source, exactSource) ||
       (actorId !== undefined && route.actorId !== actorId) ||
-      route.operationId !== operationId ||
       route.targetNodeRid === undefined ||
       !routingIdsEqual(route.targetNodeRid, sourceNodeRid) ||
       route.targetAuthorityOwnerGeneration === undefined ||
       (targetAuthorityOwnerGeneration !== undefined &&
         route.targetAuthorityOwnerGeneration !== targetAuthorityOwnerGeneration)
     ) {
-      return { status: 'notAcknowledged' };
+      return 'notAcknowledged';
     }
     try {
       if (this.options.validateReplySource(route.sourceEvidence) !== true) {
-        return { status: 'notAcknowledged' };
+        return 'notAcknowledged';
       }
     } catch {
-      return { status: 'notAcknowledged' };
+      return 'notAcknowledged';
     }
-    if (route.delivered) {
-      return { status: 'alreadyTerminal', source: terminalRequestSource(route) };
-    }
-    route.delivered = true;
+    const result = readResult();
+    this.removeReplyRoute(route.source);
     if (result.ok) {
       route.resolve(result.response);
     } else if (result.errorKind === ZLinkFrameworkInternalErrorKind.DeadlineExceeded) {
       route.reject(actorDeadlineExceeded(route.actorId));
     } else {
-      route.reject(new Error(result.error ?? 'Actor handoff replay failed.'));
+      route.reject(handoffError(result, 'Actor handoff replay failed.'));
     }
-    return { status: 'terminalReceived', source: terminalRequestSource(route) };
+    return 'terminalReceived';
   }
 
   private captureRequestSource(
     source: ReplySourceEvidence,
-    replyRouteId?: string
+    replyRouteId: bigint
   ): ZLinkActorHandoffRequestSource {
-    if (replyRouteId === undefined) {
-      this.nextReplyRouteId += 1n;
-      replyRouteId = this.nextReplyRouteId.toString();
-    }
     return {
       ownerId: source.ownerId,
       ownerLeaseGeneration: source.ownerLeaseGeneration.toString(),
       nodeRid: source.nodeRid,
       nodeGeneration: source.nodeGeneration.toString(),
-      replyRouteId
+      replyRouteId: replyRouteId.toString()
     };
   }
 
-  private removeReplyRoute(replyRouteId: string): void {
-    const route = this.replyRoutes.get(replyRouteId);
+  private replyRouteForSource(
+    source: ZLinkActorHandoffRequestSource | undefined
+  ): ReplyRoute | undefined {
+    if (source === undefined) return undefined;
+    const route = this.replyRoutes.get(source.replyRouteId);
+    return route?.source === source ? route : undefined;
+  }
+
+  private removeReplyRoute(source: ZLinkActorHandoffRequestSource | undefined): void {
+    const route = this.replyRouteForSource(source);
     if (route === undefined) return;
     if (route.deadline !== undefined) clearTimeout(route.deadline);
-    this.replyRoutes.delete(replyRouteId);
+    this.replyRoutes.delete(route.source.replyRouteId);
   }
 
   private reportRequestFrame(actorId: string, packet: ZLinkActorHandoffPacket): void {
@@ -1556,6 +1601,16 @@ export class ZLinkActorHandoffCoordinator {
     deadlineUnixMs?: number,
     origin?: ZLinkMessageFollowOrigin
   ): ZLinkActorMessageFollowContext {
+    // Native ingress has already validated this fence. A target hold can start
+    // before the Actor's committed owner generation is published locally.
+    const acceptedOwner =
+      origin?.target?.actor.generation === generation &&
+      origin.target.authorityOwnerGeneration.toString() !== sourceOwner.authorityOwnerGeneration
+        ? ownerFence({
+            ...sourceOwner,
+            authorityOwnerGeneration: origin.target.authorityOwnerGeneration
+          })
+        : sourceOwner;
     let operationId: string;
     if (origin === undefined) {
       operationId = createMessageFollowId();
@@ -1571,8 +1626,8 @@ export class ZLinkActorHandoffCoordinator {
     return Object.freeze({
       operationId,
       objectGeneration: generation.toString(),
-      sourceOwner,
-      targetOwner: sourceOwner,
+      sourceOwner: acceptedOwner,
+      targetOwner: acceptedOwner,
       deadlineUnixMs,
       correlationId: request ? createMessageFollowId() : undefined,
       replyRouteId: request
@@ -1582,7 +1637,7 @@ export class ZLinkActorHandoffCoordinator {
         : undefined,
       request,
       hopCount: 0,
-      visitedOwners: Object.freeze([messageFollowOwnerFenceKey(sourceOwner)]),
+      visitedOwners: Object.freeze([messageFollowOwnerFenceKey(acceptedOwner)]),
       payloadChecksumSha256: actorMessageFollowPayloadChecksum(parts)
     });
   }
@@ -1927,18 +1982,33 @@ export async function replayActorHandoffBacklog(
       );
       results.push({ index: packet.index, ok: true, response });
     } catch (error) {
-      results.push({
-        index: packet.index,
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-        errorKind:
-          error instanceof ZLinkFrameworkException ? internalFrameworkErrorKind(error) : undefined
-      });
+      results.push(handoffFailure(packet.index, error));
     } finally {
       decoded.parts.forEach((part) => part.close());
     }
   }
   return results;
+}
+
+function handoffFailure(index: number, error: unknown): ZLinkActorHandoffResult {
+  return {
+    index,
+    ok: false,
+    error: error instanceof Error ? error.message : String(error),
+    errorKind:
+      error instanceof ZLinkFrameworkException
+        ? (internalFrameworkErrorKind(error) ?? error.kind)
+        : undefined
+  };
+}
+
+function handoffError(result: ZLinkActorHandoffResult, fallback: string): Error {
+  const message = result.error ?? fallback;
+  const kind = result.errorKind;
+  if (kind === undefined) return new Error(message);
+  return typeof kind === 'number'
+    ? new ZLinkFrameworkException(kind, message)
+    : createInternalFrameworkException(kind, message);
 }
 
 function encodePacket(
@@ -1991,6 +2061,22 @@ function encodePacket(
       configurable: true
     });
   return packet;
+}
+
+export function originalHandoffRequestSource(
+  origin: ZLinkMessageFollowOrigin | undefined
+): ZLinkActorHandoffRequestSource | undefined {
+  const source = origin?.requestSource;
+  if (source === undefined) return undefined;
+  const nodeRidHex = routingIdWireHex(source.nodeRid);
+  return {
+    ownerId: source.ownerId,
+    ownerLeaseGeneration: source.leaseGeneration.toString(),
+    nodeRid: String(source.nodeRid),
+    ...(nodeRidHex === undefined ? {} : { nodeRidHex }),
+    nodeGeneration: source.nodeGeneration.toString(),
+    replyRouteId: origin!.originalReplyRouteId.toString()
+  };
 }
 
 function optionalBigInt(value: string | undefined): bigint | undefined {
@@ -2062,16 +2148,6 @@ function requestSourcesEqual(
     /^[1-9][0-9]*$/.test(actual.ownerLeaseGeneration) &&
     /^[1-9][0-9]*$/.test(actual.nodeGeneration)
   );
-}
-
-function terminalRequestSource(route: ReplyRoute): ZLinkActorHandoffRequestSource {
-  return Object.freeze({
-    ...route.source,
-    // The durable packet keeps its legacy text field. The local ACK path can
-    // restore the exact binary RID from the captured owner fence without
-    // changing that packet wire shape.
-    nodeRid: messageFollowOwnerNodeRid(route.sourceOwner)
-  });
 }
 
 function actorLocationStale(actorId: string): ZLinkFrameworkException {

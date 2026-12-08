@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Handlers;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Locations;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -43,7 +44,7 @@ internal sealed class ZLinkActorRuntimeState(
     private ZLinkActorBoundSession? _boundSession;
     private ZLinkPendingActorSessionRoute? _pendingSessionRoute;
     private ZLinkSourceSessionRelocation? _sourceSessionRelocation;
-    private TaskCompletionSource<Exception?>? _teardownAttempt;
+    private TeardownAttempt? _teardownAttempt;
     private readonly IServiceProvider _services = services ?? EmptyServices;
     private ZLinkActorHandlerActivation? _handlerActivation;
     private bool _handlerActivationClosed;
@@ -97,7 +98,13 @@ internal sealed class ZLinkActorRuntimeState(
 
     public ZLinkSpotActivation? Activation { get; private set; }
 
-    public ZLinkActorContext? Context { get; private set; }
+    private volatile ZLinkActorContext? _context;
+
+    public ZLinkActorContext? Context
+    {
+        get => _context;
+        private set => _context = value;
+    }
 
     public IZLinkActor? Actor { get; private set; }
 
@@ -167,11 +174,14 @@ internal sealed class ZLinkActorRuntimeState(
         return RunState(() =>
         {
             CloseHandlerActivationCore();
-            var barrier = _dispatchMailbox.CloseAdmissionAndReserveLifecycleBarrier();
+            var previous = _terminalLifecycleCompletion;
+            var barrier = previous is null
+                ? _dispatchMailbox.CloseAdmissionAndReserveLifecycleBarrier()
+                : null;
             Task<T> completion;
             using (ExecutionContext.SuppressFlow())
                 completion = Task.Run(() =>
-                    CompleteHandlerActivationAsyncCoreAsync(barrier, terminalTransition)
+                    CompleteHandlerActivationAsyncCoreAsync(barrier, previous, terminalTransition)
                 );
             _terminalLifecycleCompletion = completion;
             return new ZLinkActorHandlerTerminalCompletion<T>(completion, requiresDispatchRelease);
@@ -211,7 +221,8 @@ internal sealed class ZLinkActorRuntimeState(
     }
 
     private async Task<T> CompleteHandlerActivationAsyncCoreAsync<T>(
-        ZLinkActorSerialExecutor.BarrierReservation barrier,
+        ZLinkActorSerialExecutor.BarrierReservation? barrier,
+        Task? previous,
         Func<ValueTask<T>> terminalTransition
     )
     {
@@ -220,15 +231,21 @@ internal sealed class ZLinkActorRuntimeState(
         // must not run while the managed Actor mailbox turn remains claimed.
         try
         {
-            using (await barrier.ClaimAsync().ConfigureAwait(false)) { }
-            await barrier.Completion.ConfigureAwait(false);
+            if (barrier is not null)
+            {
+                using (await barrier.ClaimAsync().ConfigureAwait(false)) { }
+                await barrier.Completion.ConfigureAwait(false);
+            }
+            else
+                await previous!.ConfigureAwait(false);
             var result = await terminalTransition().ConfigureAwait(false);
             await DisposeHandlerActivationAsync().ConfigureAwait(false);
             return result;
         }
         finally
         {
-            await _dispatchMailbox.ReleaseExecutionPlacementAsync().ConfigureAwait(false);
+            if (barrier is not null)
+                await _dispatchMailbox.ReleaseExecutionPlacementAsync().ConfigureAwait(false);
         }
     }
 
@@ -353,9 +370,31 @@ internal sealed class ZLinkActorRuntimeState(
     private volatile ZLinkActorDestroyPhase _destroyPhase;
     private volatile bool _reservedCreationPending;
     internal int _deferredJoinPending;
+    private JoinCompletionSeal? _joinCompletionSeal;
 
-    public bool IsDispatchBlocked =>
-        _destroyPhase != ZLinkActorDestroyPhase.None || _reservedCreationPending;
+    internal void SealFailedJoinCompletion(Exception failure) =>
+        Volatile.Write(ref _joinCompletionSeal, new JoinCompletionSeal(failure));
+
+    internal void EnsureJoinCompletionAvailable()
+    {
+        if (Volatile.Read(ref _joinCompletionSeal) is { } seal)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"Actor '{ActorId}' is sealed after Join completion failed.",
+                innerException: seal
+            )
+            {
+                Origin = ZLinkErrorOrigin.Framework,
+            };
+    }
+
+    internal static bool IsJoinCompletionRefusal(ZLinkFrameworkException failure) =>
+        failure.InnerException is JoinCompletionSeal;
+
+    private sealed class JoinCompletionSeal(Exception cause)
+        : Exception("Join completion failed.", cause);
+
+    public bool IsDispatchBlocked => DispatchBlockKind() is not null;
 
     public bool IsTeardownPending => _destroyPhase != ZLinkActorDestroyPhase.None;
 
@@ -540,6 +579,7 @@ internal sealed class ZLinkActorRuntimeState(
             return Context;
 
         Interlocked.Exchange(ref _contextInvalidated, 0);
+        Volatile.Write(ref _joinCompletionSeal, null);
         Context = createContext();
         EnsureActorMetric();
         return Context;
@@ -1316,7 +1356,8 @@ internal sealed class ZLinkActorRuntimeState(
         var teardownAttempt = _teardownAttempt;
         Handoff.AbortRuntimeGeneration(failure);
         _ = TransitionLocalInstanceCore(ZLinkActorTerminalTransition.Destroyed, null);
-        teardownAttempt?.TrySetResult(failure);
+        teardownAttempt?.Closing?.TrySetResult(failure);
+        teardownAttempt?.Terminal.TrySetResult(failure);
     }
 
     public void RetireMigratedActorInstance(ZLinkBackendActorRef sourceActor) =>
@@ -1463,8 +1504,29 @@ internal sealed class ZLinkActorRuntimeState(
             RetiredLocalActorRef = null;
     }
 
+    internal async ValueTask WaitForPriorDestroyAsync(
+        ulong generation,
+        CancellationToken cancellationToken
+    )
+    {
+        var terminal = await ExecuteLockedAsync(
+                () =>
+                    NativeActorRef is { } current && current.Generation != generation
+                        ? _teardownAttempt?.Terminal.Task
+                        : null,
+                cancellationToken
+            )
+            .ConfigureAwait(false);
+        if (
+            terminal is not null
+            && await terminal.WaitAsync(cancellationToken).ConfigureAwait(false) is { } failure
+        )
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
     internal ZLinkActorTeardownOperation BeginOrJoinTeardownAttemptOnLane(
-        ZLinkBackendActorRef nativeActor
+        ZLinkBackendActorRef nativeActor,
+        bool publishClosing = false
     )
     {
         // Actor model §6.8: an absent incarnation is idempotent; a replacement
@@ -1477,16 +1539,24 @@ internal sealed class ZLinkActorRuntimeState(
                 $"Actor '{ActorId}' teardown does not match the current incarnation."
             );
         if (_teardownAttempt is { } existing)
-            return new ZLinkActorTeardownOperation(existing.Task, false, false);
+            return new ZLinkActorTeardownOperation(
+                existing.Terminal.Task,
+                false,
+                false,
+                existing.Closing?.Task
+            );
 
-        CloseHandlerActivationCore();
-        FenceRuntimeGeneration(ZLinkObjectExecutionStatus.Stopped);
+        var closingPending = publishClosing && _destroyPhase == ZLinkActorDestroyPhase.None;
+        if (!closingPending)
+            FenceTeardownExecution();
         var nativeAlreadyDestroyed = false;
         switch (_destroyPhase)
         {
             case ZLinkActorDestroyPhase.None:
             case ZLinkActorDestroyPhase.DestroyingNative:
-                _destroyPhase = ZLinkActorDestroyPhase.DestroyingNative;
+                _destroyPhase = closingPending
+                    ? ZLinkActorDestroyPhase.PublishingClosing
+                    : ZLinkActorDestroyPhase.DestroyingNative;
                 break;
             case ZLinkActorDestroyPhase.NativeDestroyed:
                 _destroyPhase = ZLinkActorDestroyPhase.ReleasingOwnership;
@@ -1498,10 +1568,46 @@ internal sealed class ZLinkActorRuntimeState(
                 );
         }
 
-        _teardownAttempt = new TaskCompletionSource<Exception?>(
-            TaskCreationOptions.RunContinuationsAsynchronously
+        _teardownAttempt = new TeardownAttempt(closingPending);
+        return new ZLinkActorTeardownOperation(
+            _teardownAttempt.Terminal.Task,
+            true,
+            nativeAlreadyDestroyed,
+            _teardownAttempt.Closing?.Task
         );
-        return new ZLinkActorTeardownOperation(_teardownAttempt.Task, true, nativeAlreadyDestroyed);
+    }
+
+    internal void FinishClosingOnLane(ZLinkActorTeardownOperation operation, Exception? failure)
+    {
+        EnsureCurrentTeardownAttempt(operation);
+        var attempt = _teardownAttempt!;
+        if (failure is null)
+        {
+            FenceTeardownExecution();
+            _destroyPhase = ZLinkActorDestroyPhase.DestroyingNative;
+        }
+        else
+        {
+            _destroyPhase = ZLinkActorDestroyPhase.None;
+            _teardownAttempt = null;
+            attempt.Terminal.TrySetResult(failure);
+        }
+        attempt.Closing!.TrySetResult(failure);
+    }
+
+    private void FenceTeardownExecution()
+    {
+        CloseHandlerActivationCore();
+        FenceRuntimeGeneration(ZLinkObjectExecutionStatus.Stopped);
+    }
+
+    private sealed class TeardownAttempt(bool closingPending)
+    {
+        public TaskCompletionSource<Exception?> Terminal { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public TaskCompletionSource<Exception?>? Closing { get; } =
+            closingPending ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null;
     }
 
     public void MarkNativeDestroyed(ZLinkActorTeardownOperation operation)
@@ -1515,7 +1621,8 @@ internal sealed class ZLinkActorRuntimeState(
     public void FailTeardownAttempt(
         ZLinkActorTeardownOperation operation,
         bool nativeDestroyed,
-        Exception failure
+        Exception failure,
+        bool keepTerminal = false
     )
     {
         EnsureCurrentTeardownAttempt(operation);
@@ -1523,8 +1630,9 @@ internal sealed class ZLinkActorRuntimeState(
             _destroyPhase = ZLinkActorDestroyPhase.NativeDestroyed;
         else
             _destroyPhase = ZLinkActorDestroyPhase.DestroyingNative;
-        var completion = _teardownAttempt!;
-        _teardownAttempt = null;
+        var completion = _teardownAttempt!.Terminal;
+        if (!keepTerminal)
+            _teardownAttempt = null;
         completion.TrySetResult(failure);
     }
 
@@ -1537,7 +1645,7 @@ internal sealed class ZLinkActorRuntimeState(
     )
     {
         EnsureCurrentTeardownAttempt(operation);
-        var completion = _teardownAttempt!;
+        var completion = _teardownAttempt!.Terminal;
         var boundSession = ClearAfterDestroyOnLane();
         completion.TrySetResult(null);
         return boundSession;
@@ -1547,16 +1655,16 @@ internal sealed class ZLinkActorRuntimeState(
     {
         if (
             _teardownAttempt is null
-            || !ReferenceEquals(_teardownAttempt.Task, operation.Completion)
+            || !ReferenceEquals(_teardownAttempt.Terminal.Task, operation.Completion)
         )
             throw new InvalidOperationException(
                 $"Actor '{ActorId}' teardown operation is no longer current."
             );
     }
 
-    public void EnsureContextValid()
+    public void EnsureContextValid(IZLinkActorContext context)
     {
-        if (ContextInvalidated)
+        if (ContextInvalidated || !ReferenceEquals(Context, context))
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Actor context for '{ActorId}' cannot start an operation after owner cutover."
@@ -1786,14 +1894,37 @@ internal sealed class ZLinkActorRuntimeState(
             .ConfigureAwait(false);
     }
 
+    internal ValueTask AdmitDispatchAsync(
+        Func<CancellationToken, ValueTask> operation,
+        Action<Exception?> release,
+        CancellationToken cancellationToken
+    )
+    {
+        EnsureDispatchNotBlocked();
+        EnsureJoinCompletionAvailable();
+        return _dispatchMailbox.AdmitDispatchAsync(
+            async ct =>
+            {
+                EnsureDispatchAvailable();
+                EnsureJoinCompletionAvailable();
+                using var dispatch = EnterDispatch();
+                await operation(ct).ConfigureAwait(false);
+            },
+            release,
+            cancellationToken
+        );
+    }
+
     public async ValueTask ExecuteDispatchAsync(
         Func<CancellationToken, ValueTask> operation,
         CancellationToken cancellationToken
     )
     {
-        EnsureReusable();
+        EnsureDispatchNotBlocked();
+        EnsureJoinCompletionAvailable();
         using var turn = await _dispatchMailbox.EnterAsync(cancellationToken).ConfigureAwait(false);
         EnsureDispatchAvailable();
+        EnsureJoinCompletionAvailable();
         using var dispatch = EnterDispatch();
         await operation(cancellationToken).ConfigureAwait(false);
     }
@@ -1806,7 +1937,8 @@ internal sealed class ZLinkActorRuntimeState(
         ZLinkSpotRelocationActorQueueReservation? replayReservation = null
     )
     {
-        EnsureReusable();
+        EnsureDispatchNotBlocked();
+        EnsureJoinCompletionAvailable();
         if (replayReservation is not null)
         {
             T result = default!;
@@ -1816,6 +1948,7 @@ internal sealed class ZLinkActorRuntimeState(
                     async ct =>
                     {
                         EnsureDispatchAvailable(allowRelocationReplay);
+                        EnsureJoinCompletionAvailable();
                         using var dispatch = EnterDispatch();
                         result = await operation(ct).ConfigureAwait(false);
                     },
@@ -1828,8 +1961,20 @@ internal sealed class ZLinkActorRuntimeState(
             .EnterAsync(cancellationToken, countAsPendingRequest)
             .ConfigureAwait(false);
         EnsureDispatchAvailable(allowRelocationReplay);
+        EnsureJoinCompletionAvailable();
         using var dispatch = EnterDispatch();
         return await operation(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async ValueTask ExecuteSessionDisconnectAsync(
+        Func<CancellationToken, ValueTask> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        // Session–Actor binding §7 orders the notification after accepted Actor work.
+        using var turn = await _dispatchMailbox.EnterAsync(cancellationToken).ConfigureAwait(false);
+        EnsureDispatchAvailable();
+        await operation(cancellationToken).ConfigureAwait(false);
     }
 
     public async ValueTask ExecuteLifecycleAsync(
@@ -1842,6 +1987,28 @@ internal sealed class ZLinkActorRuntimeState(
             .ConfigureAwait(false);
         EnsureDispatchAvailable();
         await operation(cancellationToken).ConfigureAwait(false);
+    }
+
+    internal async ValueTask<T> ExecuteLifecycleCallbackAsync<T>(
+        Func<CancellationToken, ValueTask<T>> operation,
+        CancellationToken cancellationToken
+    )
+    {
+        using var turn = await _dispatchMailbox
+            .EnterLifecycleAsync(cancellationToken)
+            .ConfigureAwait(false);
+        EnsureDispatchAvailable();
+        return Activation is { } activation
+            ? await activation
+                ._serial.ExecuteActorLifecycleAsync(ActorId, InvokeCallbackAsync, cancellationToken)
+                .ConfigureAwait(false)
+            : await InvokeCallbackAsync(cancellationToken).ConfigureAwait(false);
+
+        async ValueTask<T> InvokeCallbackAsync(CancellationToken ct)
+        {
+            using var dispatch = EnterDispatch();
+            return await operation(ct).ConfigureAwait(false);
+        }
     }
 
     public async ValueTask ExecuteRelocationCompletionAsync(
@@ -1868,17 +2035,38 @@ internal sealed class ZLinkActorRuntimeState(
 
     private void EnsureDispatchAvailable(bool allowRelocationReplay = false)
     {
-        if (
-            IsLocationExecutionAllowed
-            && !IsDispatchBlocked
-            && (allowRelocationReplay || !Handoff.BlocksLocalDispatch)
-        )
+        EnsureDispatchNotBlocked();
+        if (IsLocationExecutionAllowed && (allowRelocationReplay || !Handoff.BlocksLocalDispatch))
             return;
 
         throw new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.NotFound,
             $"Actor '{ActorId}' is not available while its lifecycle transition is active."
         );
+    }
+
+    internal ZLinkFrameworkException? DispatchBlockFailure(ulong? requestedGeneration = null) =>
+        DispatchBlockKind(requestedGeneration) is { } kind
+            ? new ZLinkFrameworkException(kind, $"Actor '{ActorId}' is not accepting dispatch.")
+            : null;
+
+    private ZLinkFrameworkErrorKind? DispatchBlockKind(ulong? requestedGeneration = null)
+    {
+        var phase = _destroyPhase;
+        if (phase == ZLinkActorDestroyPhase.None && !_reservedCreationPending)
+            return null;
+
+        return
+            phase == ZLinkActorDestroyPhase.PublishingClosing
+            && (requestedGeneration is null || NativeActorRef?.Generation == requestedGeneration)
+            ? ZLinkFrameworkErrorKind.Unavailable
+            : ZLinkFrameworkErrorKind.NotFound;
+    }
+
+    private void EnsureDispatchNotBlocked()
+    {
+        if (DispatchBlockFailure() is { } failure)
+            throw failure;
     }
 
     private void EnsureReusable()
@@ -1989,6 +2177,7 @@ internal sealed class ZLinkActorRuntimeState(
 internal enum ZLinkActorDestroyPhase
 {
     None,
+    PublishingClosing,
     DestroyingNative,
     NativeDestroyed,
     ReleasingOwnership,
@@ -1997,7 +2186,8 @@ internal enum ZLinkActorDestroyPhase
 internal readonly record struct ZLinkActorTeardownOperation(
     Task<Exception?> Completion,
     bool OwnsExecution,
-    bool NativeAlreadyDestroyed
+    bool NativeAlreadyDestroyed,
+    Task<Exception?>? Closing = null
 );
 
 internal readonly record struct ZLinkActorHandlerTerminalCompletion<T>(

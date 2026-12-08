@@ -1,0 +1,67 @@
+package systems.zlink.framework.locationprovider.internal;
+
+import systems.zlink.framework.locationprovider.ZLinkStoreAdd;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStorePut;
+import systems.zlink.framework.locationprovider.ZLinkStoreSumAtMostCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreValueCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+
+import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+
+/** Limits shared by Framework Location Store repositories and providers. */
+public final class ZLinkLocationStoreLimits {
+    /** Maximum unique keys referenced by one conditional Location Store batch. */
+    public static final int MAXIMUM_BATCH_KEYS = 2048;
+
+    public static final int MAXIMUM_SCAN_ITEMS = 1000;
+    public static final long MAXIMUM_ENCODED_BATCH_BYTES = 4L * 1024 * 1024;
+
+    private ZLinkLocationStoreLimits() {}
+
+    public enum BatchLimit {
+        WITHIN_LIMITS,
+        TOO_MANY_KEYS,
+        TOO_MANY_BYTES
+    }
+
+    public static BatchLimit batchLimit(ZLinkStoreWriteRequest request) {
+        var keys = new HashSet<ZLinkStoreKey>();
+        long bytes = 0;
+        for (var condition : request.conditions()) {
+            for (var key : condition.keys()) {
+                bytes += utf8Length(key.value());
+                keys.add(key);
+            }
+            if (condition instanceof ZLinkStoreVersionCondition version) {
+                bytes += utf8Length(version.expected().value());
+            } else if (condition instanceof ZLinkStoreValueCondition value) {
+                bytes += value.expected().length;
+            } else if (condition instanceof ZLinkStoreSumAtMostCondition sum) {
+                bytes += Long.toString(sum.delta()).length() + Long.toString(sum.limit()).length();
+            }
+        }
+        for (var mutation : request.mutations()) {
+            var key = mutation.key();
+            bytes += utf8Length(key.value());
+            keys.add(key);
+            if (mutation instanceof ZLinkStorePut put) {
+                bytes += put.bytes().length;
+            } else if (mutation instanceof ZLinkStoreAdd add) {
+                bytes += Long.toString(add.delta()).length();
+            }
+        }
+        if (keys.size() > MAXIMUM_BATCH_KEYS) {
+            return BatchLimit.TOO_MANY_KEYS;
+        }
+        return bytes > MAXIMUM_ENCODED_BATCH_BYTES
+                ? BatchLimit.TOO_MANY_BYTES
+                : BatchLimit.WITHIN_LIMITS;
+    }
+
+    private static int utf8Length(String value) {
+        return value.getBytes(StandardCharsets.UTF_8).length;
+    }
+}

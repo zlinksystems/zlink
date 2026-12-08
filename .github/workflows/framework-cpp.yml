@@ -40,6 +40,24 @@ on:
 #      - "scripts/local-package/cpp/**"
 #      - "scripts/local-package/sync-version.py"
   workflow_dispatch:
+    inputs:
+      queue_checks_only:
+        # PR verification dispatch (ci-rules, 2026-11-27): Linux queue checks only, no Windows job.
+        description: Run the checks used to admit a pull request (Linux only).
+        required: false
+        type: boolean
+        default: false
+      windows_test_regex:
+        # Flaky closing rule (supervisor guide 5, 2026-11-30): repeat one Windows test under its own CI conditions.
+        description: Windows only - run just the ctest tests matching this regex instead of the unit and contract labels.
+        required: false
+        type: string
+        default: ''
+      windows_test_repeat:
+        description: Windows only - with windows_test_regex, repeat until the first failure up to this many runs.
+        required: false
+        type: number
+        default: 1
   workflow_call:
     inputs:
       skip_tests:
@@ -54,6 +72,13 @@ on:
         default: false
       queue_checks_only:
         description: Run the checks used to admit a pull request to the merge queue.
+        required: false
+        type: boolean
+        default: false
+      warm_cache:
+        description: >-
+          Cache warming from main. Build and test failures do not fail the job,
+          because the main-cache action saves only after a successful job.
         required: false
         type: boolean
         default: false
@@ -79,13 +104,6 @@ concurrency:
 
 env:
   APT_CACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/apt
-  VCPKG_INSTALLED_DIR: ${{ github.workspace }}/.cache/framework-cpp/vcpkg-installed
-  # vcpkg binary archives live next to the installed tree in the same main-owned cache,
-  # so a vcpkg.json change rebuilds only the ports it touches.
-  VCPKG_ARCHIVE_DIR: ${{ github.workspace }}/.cache/framework-cpp/vcpkg-archives
-  # Also the host triplet: gRPC codegen tools then reuse the same release-only
-  # packages instead of rebuilding every dependency for x64-linux (debug + release).
-  ZLINK_VCPKG_TRIPLET: x64-linux-zlink-release
   ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}/.artifacts/framework-cpp-ci
   SCCACHE_DIR: ${{ github.workspace }}/.cache/framework-cpp/sccache
   SCCACHE_CACHE_SIZE: 2G
@@ -94,9 +112,9 @@ env:
   # A compile whose sccache server stops answering mid-build compiles locally
   # instead of failing the gate (#3810: the server can stop after the setup check).
   SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
-  # GitHub-hosted runners have 4 cores; the self-hosted build PC has 20 shared by
-  # up to six concurrent jobs.
-  BUILD_PARALLEL: ${{ vars.ZLINK_CPP_BUILD_PARALLEL || '2' }}
+  # The self-hosted build PC has 20 cores shared by concurrent jobs. Each job's
+  # first step turns this into BUILD_PARALLEL for the runner it got.
+  BUILD_PARALLEL_SELF_HOSTED: ${{ vars.ZLINK_CPP_BUILD_PARALLEL || '2' }}
 
 jobs:
   framework-cpp:
@@ -107,12 +125,33 @@ jobs:
     # manual runs and main cache warming never run untrusted fork code.
     runs-on: ${{ inputs.single_worker && 'ubuntu-24.04' || inputs.skip_tests && (vars.ZLINK_LINUX_RUNNER && fromJSON(vars.ZLINK_LINUX_RUNNER) || 'ubuntu-24.04') || vars.ZLINK_CPP_LINUX_RUNNER && fromJSON(vars.ZLINK_CPP_LINUX_RUNNER) || 'ubuntu-24.04' }}
     steps:
+      # GitHub-hosted runners have 4 cores and 16 GB. The largest Framework test
+      # translation units take up to about 5.6 GB each, so the self-hosted value
+      # runs a hosted runner out of memory and GitHub loses the runner (#5177).
+      - name: Choose build parallelism for this runner
+        shell: bash
+        run: |
+          if [[ "${RUNNER_ENVIRONMENT}" == github-hosted ]]; then
+            echo "BUILD_PARALLEL=2" >> "${GITHUB_ENV}"
+          else
+            echo "BUILD_PARALLEL=${BUILD_PARALLEL_SELF_HOSTED}" >> "${GITHUB_ENV}"
+          fi
+
       - name: Confirm unchanged language
         if: ${{ inputs.skip_tests }}
         run: echo "No changed cpp paths; tests are not required."
 
       - uses: actions/checkout@v5
         if: ${{ !inputs.skip_tests }}
+
+      - name: Fetch the zlink-wire generated module
+        if: ${{ !inputs.skip_tests }}
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
+
+      - name: Report oversized Framework C++ test sources
+        if: ${{ !inputs.skip_tests }}
+        run: python3 scripts/ci/framework-cpp-build-report.py test-lines
 
       - name: Setup Node.js for conformance validation
         if: ${{ !inputs.skip_tests }}
@@ -138,32 +177,26 @@ jobs:
           set -euo pipefail
           mkdir -p "${APT_CACHE_DIR}"
           sudo install -d -o _apt -g root -m 0755 "${APT_CACHE_DIR}/partial"
+          # This job installs Ubuntu archive packages only. The hosted image's
+          # packages.microsoft.com source intermittently answers 403, and apt-get
+          # update then fails the job before any build step runs.
+          if [[ "${RUNNER_ENVIRONMENT}" == github-hosted ]]; then
+            { grep -l -r packages.microsoft.com /etc/apt/sources.list.d/ || true; } | xargs -r sudo rm -f
+          fi
           # Self-hosted WSL runners share one dpkg lock; wait for it instead of failing.
           sudo apt-get -o DPkg::Lock::Timeout=600 update
+          # Core is built separately with system OpenSSL.
           sudo apt-get -o DPkg::Lock::Timeout=600 \
             -o Dir::Cache::archives="${APT_CACHE_DIR}" \
             -o APT::Keep-Downloaded-Packages=true \
             -o Binary::apt::APT::Keep-Downloaded-Packages=true \
             install -y \
-              build-essential cmake ninja-build git pkg-config curl \
-              libboost-all-dev libgtest-dev libgmock-dev liblz4-dev \
-              nlohmann-json3-dev libssl-dev \
-              protobuf-compiler libprotobuf-dev
+              build-essential cmake ninja-build git pkg-config curl openssl libssl-dev time
 
-      # Install OpenTelemetry and the async Redis client with its libuv CMake
-      # config from the vcpkg graph. Other ports stay on the system toolchain path.
       - name: Resolve the runner vcpkg
         if: ${{ !inputs.skip_tests }}
         id: vcpkg
-        run: |
-          set -euo pipefail
-          vcpkg_root="${VCPKG_INSTALLATION_ROOT:-/usr/local/share/vcpkg}"
-          test -x "${vcpkg_root}/vcpkg"
-          test -f "${vcpkg_root}/scripts/buildsystems/vcpkg.cmake"
-          revision="$(git -C "${vcpkg_root}" rev-parse HEAD 2>/dev/null \
-            || "${vcpkg_root}/vcpkg" version | head -n 1 | sha256sum | cut -d' ' -f1)"
-          echo "VCPKG_ROOT=${vcpkg_root}" >> "${GITHUB_ENV}"
-          echo "revision=${revision}" >> "${GITHUB_OUTPUT}"
+        run: bash scripts/ci/framework-cpp-vcpkg.sh resolve
 
       - name: Cache Framework C++ vcpkg dependencies
         if: ${{ !inputs.skip_tests }}
@@ -173,38 +206,19 @@ jobs:
           path: |
             ${{ env.VCPKG_INSTALLED_DIR }}
             ${{ env.VCPKG_ARCHIVE_DIR }}
-          key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json', 'framework/languages/cpp/cmake/vcpkg-triplets/x64-linux-zlink-release.cmake') }}-v3
+          key: ${{ steps.vcpkg.outputs.cache-key }}
           # An older cache restores the binary archives; vcpkg then builds only changed ports.
-          restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-
+          # The hosted image updates its vcpkg checkout often, so the fallback prefix
+          # stops before the revision that the exact key carries.
+          restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install Framework C++ vcpkg dependencies
         if: ${{ !inputs.skip_tests && (steps.linux-vcpkg-cache.outputs.cache-hit != 'true') }}
-        run: |
-          set -euo pipefail
-          # Self-hosted runners and local builds share VCPKG_ROOT. vcpkg gives up on its
-          # buildtrees lock after about a second, so wait while another vcpkg holds it;
-          # any other failure still fails the step.
-          log="${RUNNER_TEMP}/vcpkg-install.log"
-          for attempt in $(seq 1 60); do
-            # The system toolchain disables manifest installation; install the
-            # etcd feature's gRPC dependency explicitly for this test job.
-            mkdir -p "${VCPKG_ARCHIVE_DIR}"
-            if VCPKG_BINARY_SOURCES="clear;files,${VCPKG_ARCHIVE_DIR},readwrite" \
-              "${VCPKG_ROOT}/vcpkg" install \
-              "opentelemetry-cpp:${ZLINK_VCPKG_TRIPLET}" \
-              "redis-plus-plus[async-std]:${ZLINK_VCPKG_TRIPLET}" \
-              "grpc:${ZLINK_VCPKG_TRIPLET}" \
-              --overlay-triplets="${GITHUB_WORKSPACE}/framework/languages/cpp/cmake/vcpkg-triplets" \
-              --host-triplet="${ZLINK_VCPKG_TRIPLET}" \
-              --x-install-root="${VCPKG_INSTALLED_DIR}" \
-              --clean-after-build 2>&1 | tee "${log}"; then
-              exit 0
-            fi
-            grep -q 'failed to take lock' "${log}" || exit 1
-            echo "vcpkg lock held by another build; waiting (${attempt}/60)"
-            sleep 30
-          done
-          exit 1
+        run: bash scripts/ci/framework-cpp-vcpkg.sh install
+
+      - name: Verify vcpkg versions against the manifest and Conan locks
+        if: ${{ !inputs.skip_tests }}
+        run: bash scripts/ci/framework-cpp-vcpkg.sh verify
 
       - name: Build the checkout Core package
         if: ${{ !inputs.skip_tests }}
@@ -222,17 +236,19 @@ jobs:
             -DWITH_DOCS=OFF
           cmake --build "${RUNNER_TEMP}/framework-cpp-core-build" \
             --parallel "${BUILD_PARALLEL}" --target install
+          # Core does not ship the UDP issuer; the Framework finds it as the
+          # zlink::udp_issuer package under the same local package root.
+          cmake -S core/udp -B "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DZLINK_UDP_CRYPTO=openssl \
+            -DCMAKE_INSTALL_PREFIX="${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-udp-issuer"
+          cmake --build "${RUNNER_TEMP}/framework-cpp-udp-issuer-build" \
+            --parallel "${BUILD_PARALLEL}" --target install
 
       - name: Build the checkout C++ binding package
         if: ${{ !inputs.skip_tests }}
         env:
           ZLINK_BINDING_BUILD_JOBS: "2"
-        run: |
-          set -euo pipefail
-          core_version="$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)"
-          bash scripts/local-package/cpp/build-wsl.sh \
-            --core-prefix \
-            "${ZLINK_LOCAL_PACKAGE_ROOT}/install/zlink-core/${core_version}"
+        run: bash scripts/ci/framework-cpp-build-binding.sh
 
       - name: Give this runner its own sccache server
         if: ${{ !inputs.skip_tests }}
@@ -242,6 +258,23 @@ jobs:
           # share one server that dies when the job that started it ends.
           port="$((4300 + $(printf %s "${RUNNER_NAME}" | cksum | cut -d' ' -f1) % 1000))"
           echo "SCCACHE_SERVER_PORT=${port}" >> "${GITHUB_ENV}"
+
+      # The cache key hashes absolute paths. A version bump moves the checkout packages'
+      # install/<package>/<version> roots, and every translation unit that includes their
+      # headers then misses even when the headers are unchanged (#6699, sccache 0.19:
+      # 20/20 misses after a version-only move, 20/20 hits with these base directories).
+      # The server reads them when it starts, so this runs before the first compile.
+      - name: Strip versioned package roots and the checkout root from sccache keys
+        if: ${{ !inputs.skip_tests }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          roots=("${GITHUB_WORKSPACE}")
+          for root in "${ZLINK_LOCAL_PACKAGE_ROOT}"/install/*/[0-9]*.[0-9]*.[0-9]*/; do
+            roots+=("${root%/}")
+          done
+          (IFS=:; echo "SCCACHE_BASEDIRS=${roots[*]}") | tee -a "${GITHUB_ENV}"
 
       - name: Setup sccache
         if: ${{ !inputs.skip_tests }}
@@ -262,27 +295,16 @@ jobs:
           restore-keys: framework-cpp-sccache-${{ runner.os }}-${{ runner.arch }}-ubuntu24-gcc-sccache019-v1-
 
       - name: Configure and build Framework C++ tests
+        continue-on-error: ${{ inputs.warm_cache == true }}
+        id: framework-cpp-build
         if: ${{ !inputs.skip_tests }}
         working-directory: framework/languages/cpp
-        run: |
-          set -euo pipefail
-          cmake --preset linux-ninja-release \
-            -DVCPKG_MANIFEST_FEATURES=etcd \
-            -DVCPKG_TARGET_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
-            -DVCPKG_HOST_TRIPLET="${ZLINK_VCPKG_TRIPLET}" \
-            -DVCPKG_OVERLAY_TRIPLETS="${GITHUB_WORKSPACE}/framework/languages/cpp/cmake/vcpkg-triplets" \
-            -DZLINK_FRAMEWORK_CPP_WITH_ETCD=ON \
-            -DZLINK_FRAMEWORK_CPP_TEST_PROBES=ON \
-            -DZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK=OFF \
-            -DCMAKE_C_COMPILER_LAUNCHER="${ZLINK_SCCACHE_LAUNCHER}" \
-            -DCMAKE_CXX_COMPILER_LAUNCHER="${ZLINK_SCCACHE_LAUNCHER}" \
-            -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/.github/workflows/framework-cpp-system-toolchain.cmake" \
-            -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF \
-            -DZLINK_FRAMEWORK_CPP_BUILD_CROSS_LANGUAGE=OFF
-          cmake --build --preset linux-ninja-release --parallel "${BUILD_PARALLEL}"
-          if [[ -n "${ZLINK_SCCACHE_LAUNCHER}" ]]; then
-            sccache --show-stats
-          fi
+        run: bash ../../../scripts/ci/framework-cpp-configure-build.sh
+
+      - name: Report Framework C++ compile RSS
+        if: ${{ always() && !cancelled() && steps.framework-cpp-build.outcome != 'skipped' && !inputs.skip_tests }}
+        continue-on-error: true
+        run: python3 scripts/ci/framework-cpp-build-report.py tu-rss "${RUNNER_TEMP}/framework-cpp-tu-rss.tsv"
 
       # Redis-backed tests fail instead of skipping once the job provides Redis (#4542).
       - name: Start Redis for Redis-backed tests
@@ -290,20 +312,14 @@ jobs:
         uses: ./.github/actions/test-redis
 
       - name: Run Framework C++ unit and contract tests
+        continue-on-error: ${{ inputs.warm_cache == true }}
         if: ${{ !inputs.skip_tests }}
         working-directory: framework/languages/cpp
         env:
           ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
-        run: |
-          # No test is excluded. sample_parity and layout_contract were once
-          # believed to fail on main; they pass, and both read only the source
-          # tree, so BUILD_SAMPLES=OFF above does not change their result.
-          parallel_args=()
-          if [[ "${ZLINK_SINGLE_WORKER}" == "true" ]]; then
-            parallel_args=(--parallel 1)
-          fi
-          ctest --preset linux-ninja-release "${parallel_args[@]}" \
-            -L '^(unit|contract)$'
+          # The engine e2e and connector package tests run on schedule and nightly stress (#5865).
+          ZLINK_CPP_NIGHTLY: ${{ github.event_name == 'schedule' || inputs.single_worker }}
+        run: bash ../../../scripts/ci/framework-cpp-test.sh
 
       # Nightly only (#4082): the etcd Location Store 4x4 cross-language
       # conformance run reuses this job's etcd-enabled static build on the
@@ -369,14 +385,33 @@ jobs:
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
           npm ci
 
+      - name: Prepare the isolated host clock guest
+        if: ${{ !inputs.skip_tests && inputs.single_worker }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 busybox-static dropbear-bin linux-image-virtual cpio zstd kmod openssh-client
+          kernel=$(find /boot -maxdepth 1 -name 'vmlinuz-*' | sort -V | tail -1)
+          version=${kernel##*/vmlinuz-}
+          sudo cat "$kernel" > "${RUNNER_TEMP}/clock-kernel"
+          bash scripts/etcd/prepare-clock-vm.sh "${RUNNER_TEMP}/clock-vm" \
+            "${RUNNER_TEMP}/clock-kernel" / "$version" /usr/bin/busybox /
+          node - "${RUNNER_TEMP}/clock-vm/config.json" <<'NODE'
+          const fs = require('node:fs');
+          const file = process.argv[2];
+          const config = JSON.parse(fs.readFileSync(file, 'utf8'));
+          config.accel = 'tcg';
+          fs.writeFileSync(file, JSON.stringify(config, null, 2));
+          NODE
+          echo "ZLINK_CLOCK_VM_CONFIG=${RUNNER_TEMP}/clock-vm/config.json" >> "$GITHUB_ENV"
+
       - name: Run the etcd 4x4 cross-language conformance
         if: ${{ !inputs.skip_tests && inputs.single_worker }}
         run: |
           set -euo pipefail
           mkdir -p "${ZLINK_LOCAL_PACKAGE_ROOT}/nuget" "${ZLINK_LOCAL_PACKAGE_ROOT}/maven"
           CMAKE_BUILD_PARALLEL_LEVEL="${BUILD_PARALLEL}" bash scripts/etcd/build-and-run-4x4.sh \
-            framework/languages/cpp/build/linux-ninja-release "${RUNNER_TEMP}/etcd-4x4" \
-            --allow-unverified
+            framework/languages/cpp/build/linux-ninja-release "${RUNNER_TEMP}/etcd-4x4"
 
       - name: Upload etcd 4x4 logs
         if: ${{ always() && !inputs.skip_tests && inputs.single_worker }}
@@ -386,9 +421,11 @@ jobs:
           path: ${{ runner.temp }}/etcd-4x4/logs
           if-no-files-found: ignore
 
-      - name: Stop Redis for Redis-backed tests
+      - name: Collect diagnostics and stop Redis
         if: always() && env.ZLINK_TEST_REDIS_CONTAINER != ''
-        run: docker rm -f "${ZLINK_TEST_REDIS_CONTAINER}"
+        uses: ./.github/actions/test-redis-cleanup
+        with:
+          job-status: ${{ job.status }}
 
   framework-cpp-windows:
     name: win-x64 / Framework C++ unit and contract tests
@@ -400,8 +437,19 @@ jobs:
       VCPKG_INSTALLED_DIR: ${{ github.workspace }}\.cache\framework-cpp\vcpkg-installed
       ZLINK_LOCAL_PACKAGE_ROOT: ${{ github.workspace }}\.artifacts\windows
     steps:
+      # Same memory limit as the Linux job: hosted runners get 2 parallel builds (#5177).
+      - name: Choose build parallelism for this runner
+        shell: pwsh
+        run: |
+          $value = if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') { '2' } else { $env:BUILD_PARALLEL_SELF_HOSTED }
+          "BUILD_PARALLEL=$value" >> $env:GITHUB_ENV
+
       - name: Checkout repository
         uses: actions/checkout@v5
+
+      - name: Fetch the zlink-wire generated module
+        shell: bash
+        run: bash scripts/wire/fetch-wire.sh
 
       - name: Setup Python
         uses: actions/setup-python@v6
@@ -445,12 +493,13 @@ jobs:
         with:
           path: ${{ env.VCPKG_INSTALLED_DIR }}
           key: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.vcpkg.outputs.revision }}-${{ hashFiles('framework/languages/cpp/vcpkg.json') }}-v1
+          restore-keys: framework-cpp-vcpkg-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install Framework C++ dependencies
         if: steps.vcpkg-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          & (Join-Path $env:VCPKG_ROOT "vcpkg.exe") install `
+          & ./scripts/ci/vcpkg-install.ps1 `
             --x-manifest-root="framework/languages/cpp" `
             --x-install-root="$env:VCPKG_INSTALLED_DIR" `
             --triplet=x64-windows `
@@ -458,6 +507,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             throw "vcpkg install failed with exit code $LASTEXITCODE"
           }
+
+      - name: Verify vcpkg versions against the manifest and Conan locks
+        shell: pwsh
+        run: |
+          python scripts/ci/framework-cpp-verify-dependencies.py "$env:VCPKG_INSTALLED_DIR/vcpkg/status" x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "Framework C++ dependency version check failed" }
 
       - name: Fetch the Core release package
         id: core
@@ -501,6 +556,7 @@ jobs:
         uses: ./.github/actions/msvc-sccache
 
       - name: Configure and build Framework C++ tests
+        continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
         run: |
           $buildDir = Join-Path $env:RUNNER_TEMP "framework-cpp-windows-build"
@@ -521,6 +577,7 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "FRAMEWORK_CPP_BUILD_DIR=$buildDir"
 
       - name: Verify Framework C++ tests are registered
+        continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
         run: |
           $listing = @(& ctest `
@@ -544,6 +601,7 @@ jobs:
           Write-Host "Registered Framework C++ unit/contract tests: $testCount"
 
       - name: Assert gtest binaries register their cases
+        continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
         run: |
           # ctest counts registered tests, not the cases a binary runs. A
@@ -574,13 +632,18 @@ jobs:
           }
 
       - name: Run Framework C++ unit and contract tests
+        continue-on-error: ${{ inputs.warm_cache == true }}
         shell: pwsh
         run: |
+          $selection = @('-L', '^(unit|contract)$')
+          if ('${{ inputs.windows_test_regex }}' -ne '') {
+            $selection = @('-R', '${{ inputs.windows_test_regex }}', '--repeat', "until-fail:${{ inputs.windows_test_repeat }}")
+          }
           ctest `
             --test-dir $env:FRAMEWORK_CPP_BUILD_DIR `
             -C Release `
             --output-on-failure `
-            -L "^(unit|contract)$"
+            @selection
           if ($LASTEXITCODE -ne 0) {
             throw "Framework C++ tests failed with exit code $LASTEXITCODE"
           }

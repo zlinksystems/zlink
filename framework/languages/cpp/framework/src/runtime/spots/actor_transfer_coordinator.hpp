@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -34,16 +35,20 @@ struct serial_application_record_t;
 namespace zlink::framework::detail
 {
 
+class lane_completion_waiter_t;
+
 inline constexpr std::size_t max_pending_handoff_requests = 1024;
 
 enum class actor_move_phase_t
 {
     source_reserved,
     local,
+    local_completion_failed,
     source_remote,
-    target_pending,
     target_committing,
-    reconcile
+    target_committed, // Target authority is committed; Join completion still owns the barrier.
+    reconcile,
+    remote_join_completion_sealed // Commit has ended. The Actor route owns the seal's lifetime.
 };
 
 struct pending_actor_admission_t
@@ -55,7 +60,7 @@ struct pending_actor_admission_t
     // Only command-28's canonical non-entry branch creates this admission.
     // Legacy/maintenance transfers may use the same coordinator, but do not
     // carry the durable routed-Join recovery contract.
-    bool canonical_user_spot_join = false;
+    bool canonical_application_join = false;
     std::chrono::steady_clock::time_point deadline;
     std::uint64_t completion_operation_id_high = 0;
     std::uint64_t completion_operation_id_low = 0;
@@ -82,7 +87,7 @@ struct pending_actor_admission_t
 
 struct handoff_packet_t;
 
-struct expired_actor_admission_t
+struct discarded_actor_admission_t
 {
     std::string transfer_id;
     pending_actor_admission_t admission;
@@ -91,7 +96,7 @@ struct expired_actor_admission_t
 
 struct actor_transfer_cleanup_snapshot_t
 {
-    std::vector<expired_actor_admission_t> expired_admissions;
+    std::vector<discarded_actor_admission_t> expired_admissions;
     std::vector<std::string> blocked_dispatch_keys;
 };
 
@@ -191,7 +196,8 @@ enum class handoff_append_result_t
 {
     appended,
     not_moving,
-    duplicate_request
+    duplicate_request,
+    join_completion_failed
 };
 
 struct actor_transfer_dispatch_state_snapshot_t
@@ -223,13 +229,26 @@ class actor_transfer_coordinator_t
       std::string actor_key,
       zlink::routing_id_t node,
       runtime::protocol::actor_route_fence_t source_fence = {}) const;
-    task_t<bool> matches_source_remote_transfer_async (std::string actor_key,
+    struct remote_source_transfer_t
+    {
+        std::string transfer_id;
+        std::uint64_t previous_owner_generation;
+    };
+    task_t<std::optional<remote_source_transfer_t>>
+    remote_source_transfer_async (std::string actor_key) const;
+    task_t<bool> matches_remote_source_transfer_async (std::string actor_key,
                                                        std::string transfer_id) const;
     task_t<std::optional<pending_actor_admission_t>>
     admission_async (std::string transfer_id) const;
-    task_t<begin_commit_result_t> begin_commit_async (std::string transfer_id,
-                                                      actor_ref_t source_actor,
-                                                      spot_id_t target_spot_id);
+    task_t<result_t<void>> take_join_preparation_async (
+      std::string transfer_id, std::string reservation_token,
+      std::chrono::steady_clock::time_point received_at,
+      std::chrono::steady_clock::time_point deadline);
+    task_t<bool> begin_commit_async (std::string transfer_id,
+                                     actor_ref_t source_actor,
+                                     spot_id_t target_spot_id,
+                                     std::chrono::steady_clock::time_point deadline,
+                                     std::stop_token cancellation);
     task_t<backlog_result_t> complete_commit_and_take_backlog_async (std::string transfer_id,
                                                                      actor_ref_t source_actor,
                                                                      spot_id_t target_spot_id);
@@ -240,14 +259,28 @@ class actor_transfer_coordinator_t
     // The reservation may carry the transfer ID that the deferred join will
     // use, so packets preserved before transfer-out already emit their
     // handoff markers under the final transfer correlation.
-    task_t<void> wait_for_source_completion (std::string actor_key);
+    task_t<void> wait_for_source_completion (
+      std::string actor_key,
+      std::function<task_t<std::shared_ptr<lane_completion_waiter_t>> ()> retired_source = {});
+    std::shared_ptr<lane_completion_waiter_t>
+    source_cleanup_completion (const std::string &actor_key, const std::string &transfer_id);
     task_t<void> wait_for_source_completions ();
-    result_t<void> try_reserve_source (const std::string &actor_key, std::string transfer_id = {});
+    result_t<void> try_reserve_source (const std::string &actor_key,
+                                       std::string transfer_id = {},
+                                       bool pending_relocation_request = false);
     result_t<void> try_begin_local (const std::string &actor_key);
+    // A committed target returns the backlog it retired, including an empty
+    // backlog when no packet was retained. A local Join keeps its sealed prefix.
+    task_t<backlog_result_t> seal_failed_join_completion (std::string actor_key,
+                                                          std::string committed_handoff_id = {});
+    task_t<void> retire_remote_join_seal_async (std::string actor_key);
     result_t<void> try_begin_source_remote (const std::string &actor_key,
-                                            std::string transfer_id = {});
-    std::vector<handoff_packet_t> cancel_move (const std::string &actor_key,
-                                               std::string expected_source_transfer = {});
+                                            std::string transfer_id = {},
+                                            std::uint64_t previous_owner_generation = 0);
+    std::vector<handoff_packet_t>
+    cancel_move (const std::string &actor_key,
+                 std::string expected_source_transfer = {},
+                 const lane_completion_waiter_t *source_cleanup = nullptr);
     void mark_reconcile (const std::string &actor_key,
                          std::chrono::steady_clock::duration bound,
                          std::optional<reconcile_target_context_t> context = std::nullopt);
@@ -270,12 +303,16 @@ class actor_transfer_coordinator_t
     actor_move_completion_t
     finish_move_replay (const std::string &actor_key,
                         std::function<void (std::vector<handoff_packet_t>)> accept_prefix = {},
-                        std::string expected_source_transfer = {});
+                        std::string expected_source_transfer = {},
+                        const lane_completion_waiter_t *source_cleanup = nullptr);
+    // Lifecycle operations are blocked by a move in progress. A committed
+    // target seal rejects application packets until its Actor route retires.
     bool blocks_dispatch (const std::string &actor_key) const;
     task_t<bool> blocks_dispatch_async (std::string actor_key) const;
     std::optional<actor_move_phase_t> phase (const std::string &actor_key) const;
     std::optional<std::string> transfer_id (const std::string &actor_key) const;
-    bool matches_source_remote_transfer (const std::string &actor_key,
+    bool reserved_with_pending_relocation_request (const std::string &actor_key) const;
+    bool matches_remote_source_transfer (const std::string &actor_key,
                                          const std::string &transfer_id) const;
 
     // In-flight handoff (spot-actor spec §10). Packets are preserved in arrival
@@ -293,9 +330,8 @@ class actor_transfer_coordinator_t
       std::function<bool ()> submit = {},
       const runtime::protocol::actor_route_fence_t *prepared_authority = nullptr,
       std::uint64_t prepared_generation = 0);
-    // Stages one source-retained batch without allowing live target traffic to
-    // interleave between its packets. The exact committing transfer owns the
-    // append or the whole batch is rejected.
+    // Stages one retained source batch ahead of target arrivals. Only the
+    // exact committing transfer can stage the batch.
     bool stage_commit_backlog (const std::string &transfer_id,
                                std::vector<handoff_packet_t> backlog);
     void prepend_source_suffix (const std::string &actor_key, std::vector<handoff_packet_t> suffix);
@@ -364,13 +400,17 @@ class actor_transfer_coordinator_t
                            const runtime::protocol::actor_route_fence_t &source_fence,
                            const runtime::protocol::actor_route_fence_t &target_fence);
 
-    // Decides whether a new Join attempt may start its admission. A newer
-    // attempt displaces an older one that has not reached commit authority;
-    // the displaced attempt releases its lifecycle position with it.
-    bool admit_attempt (const std::string &actor_key,
-                        const std::string &transfer_id,
-                        std::vector<handoff_packet_t> &discarded_backlog);
-    bool try_add_admission (std::string transfer_id, pending_actor_admission_t admission);
+    result_t<void> try_add_admission (std::string transfer_id,
+                                      pending_actor_admission_t admission,
+                                      std::string *displaced_transfer = nullptr,
+                                      std::vector<handoff_packet_t> *discarded_backlog = nullptr,
+                                      const std::atomic_bool *admission_seal = nullptr);
+    task_t<result_t<void>>
+    try_add_admission_async (std::string transfer_id,
+                             pending_actor_admission_t admission,
+                             std::string &displaced_transfer,
+                             std::vector<handoff_packet_t> &discarded_backlog,
+                             const std::atomic_bool *admission_seal = nullptr);
     std::optional<pending_actor_admission_t> admission (const std::string &transfer_id) const;
     // True iff transfer_id is still the move actor_key is tracking. A
     // caller that unlocks around external side effects (e.g. the joined
@@ -397,6 +437,9 @@ class actor_transfer_coordinator_t
     complete_commit_and_take_backlog (const std::string &transfer_id,
                                       const actor_ref_t &source_actor,
                                       const spot_id_t &target_spot_id);
+    bool mark_target_committed (const std::string &transfer_id,
+                                const actor_ref_t &source_actor,
+                                const spot_id_t &target_spot_id);
     bool stage_session_relocation_route (const std::string &transfer_id,
                                          std::vector<std::uint8_t> route,
                                          std::string actor_type,
@@ -406,12 +449,16 @@ class actor_transfer_coordinator_t
                                                std::uint64_t previous_authority_owner_generation,
                                                std::uint64_t target_authority_owner_generation);
     std::optional<pending_actor_admission_t>
-    session_relocation_admission (const std::string &transfer_id) const;
+    session_relocation_admission (const std::string &transfer_id);
     std::vector<handoff_packet_t> fail_commit (const std::string &transfer_id, bool reconcile);
     void complete_commit (const std::string &transfer_id);
+    using pending_restore_t =
+      std::function<bool (const std::string &, const pending_actor_admission_t &)>;
     task_t<actor_transfer_cleanup_snapshot_t>
     cleanup_expired_async (std::chrono::steady_clock::time_point now,
-                           std::vector<std::string> blocked_candidates);
+                           std::vector<std::string> blocked_candidates,
+                           pending_restore_t has_pending_restore = {});
+    task_t<std::vector<discarded_actor_admission_t>> discard_unclaimed_admissions_async ();
     std::size_t pending_count () const;
     // True when an admission expiry, a reconcile, or a Message Follow route
     // removal may be due at now. The coordinator keeps an early bound of its
@@ -425,6 +472,12 @@ class actor_transfer_coordinator_t
 
   private:
     friend struct actor_transfer_coordinator_test_access_t;
+    bool try_add_admission_on_lane (std::string transfer_id,
+                                    pending_actor_admission_t admission,
+                                    std::string *displaced_transfer,
+                                    std::vector<handoff_packet_t> *discarded_backlog);
+    pending_actor_admission_t *
+    session_relocation_admission_on_lane (const std::string &transfer_id);
     std::optional<actor_message_follow_target_t> message_follow_target_on_lane (
       const std::string &actor_key,
       const runtime::protocol::actor_route_fence_t &source_fence) const;
@@ -432,7 +485,7 @@ class actor_transfer_coordinator_t
       const std::string &actor_key,
       const zlink::routing_id_t &node,
       const runtime::protocol::actor_route_fence_t &source_fence) const;
-    bool matches_source_remote_transfer_on_lane (const std::string &actor_key,
+    bool matches_remote_source_transfer_on_lane (const std::string &actor_key,
                                                  const std::string &transfer_id) const;
     std::optional<pending_actor_admission_t>
     admission_on_lane (const std::string &transfer_id) const;
@@ -442,7 +495,9 @@ class actor_transfer_coordinator_t
                                    const runtime::protocol::actor_route_fence_t &target_fence);
     begin_commit_result_t begin_commit_on_lane (const std::string &transfer_id,
                                                 const actor_ref_t &source_actor,
-                                                const spot_id_t &target_spot_id);
+                                                const spot_id_t &target_spot_id,
+                                                std::chrono::steady_clock::time_point deadline,
+                                                std::stop_token cancellation);
     backlog_result_t complete_commit_and_take_backlog_on_lane (const std::string &transfer_id,
                                                                const actor_ref_t &source_actor,
                                                                const spot_id_t &target_spot_id);
@@ -453,7 +508,7 @@ class actor_transfer_coordinator_t
         actor_move_phase_t phase;
         std::string transfer_id;
         std::optional<std::chrono::steady_clock::time_point> transfer_started_at;
-        std::shared_ptr<task_completion_source_t<void>> close_completion;
+        std::shared_ptr<lane_completion_waiter_t> close_completion;
         // reconcile is entered for a genuinely ambiguous outcome (e.g. the
         // FINALIZE/cutover submission itself failed, so the source cannot
         // tell whether the target ever received it) where nothing today
@@ -466,15 +521,17 @@ class actor_transfer_coordinator_t
         // handler can adopt the target route (spec 28) without a second
         // Location Store resolver lookup for the target's spot address.
         std::optional<reconcile_target_context_t> reconcile_context;
+        bool pending_relocation_request_at_reservation = false;
+        std::chrono::steady_clock::time_point join_completion_sealed_at;
+        std::uint64_t previous_owner_generation = 0;
     };
 
-    static bool is_source_remote (const move_state_t &move) noexcept
+    static bool is_remote_source_transfer (const move_state_t &move) noexcept
     {
-        return move.phase == actor_move_phase_t::source_remote;
+        return is_source_move (move) && move.phase != actor_move_phase_t::source_reserved;
     }
     static bool is_source_move (const move_state_t &move) noexcept;
-    static std::shared_ptr<task_completion_source_t<void>>
-    close_completion_on_lane (move_state_t &move);
+    static std::shared_ptr<lane_completion_waiter_t> close_completion_on_lane (move_state_t &move);
 
     struct message_follow_route_t
     {
@@ -498,8 +555,14 @@ class actor_transfer_coordinator_t
       const runtime::protocol::actor_route_fence_t &source_fence,
       std::chrono::steady_clock::time_point now) const;
     actor_transfer_cleanup_snapshot_t
-    cleanup_expired_on_lane (std::chrono::steady_clock::time_point now,
-                             const std::vector<std::string> &blocked_candidates);
+    cleanup_expired_on_lane (
+      std::chrono::steady_clock::time_point now,
+      const std::vector<std::string> &blocked_candidates,
+      const pending_restore_t &has_pending_restore);
+    std::vector<discarded_actor_admission_t>
+    take_unclaimed_admissions_on_lane (
+      std::optional<std::chrono::steady_clock::time_point> now,
+      const pending_restore_t &has_pending_restore = {});
     actor_transfer_dispatch_state_snapshot_t
     project_dispatch_state_unlocked (const std::string &actor_key,
                                      const runtime::protocol::actor_route_fence_t *source_fence,
@@ -509,9 +572,11 @@ class actor_transfer_coordinator_t
     handoff_append_result_t try_append_backlog_unlocked (const std::string &actor_key,
                                                          handoff_packet_t &packet);
 
-    void erase_move_on_lane (const std::string &actor_key);
+    void erase_move_on_lane (const std::string &actor_key,
+                             const lane_completion_waiter_t *source_cleanup = nullptr);
 
-    bool blocks_dispatch_on_lane (const std::string &actor_key) const;
+    const move_state_t *blocking_move_on_lane (const std::string &actor_key) const;
+    bool has_blocking_transfer_on_lane (const std::string &actor_key) const;
     bool has_message_follow_route_on_lane (const std::string &actor_key) const;
     bool matches_source_reservation_on_lane (const std::string &actor_key,
                                              const std::string &transfer_id) const;
@@ -535,7 +600,12 @@ class actor_transfer_coordinator_t
     std::chrono::steady_clock::rep next_due_on_lane () const;
     std::function<void ()> _activity_handler;
     std::map<std::string, move_state_t> _moves;
-    std::map<std::string, pending_actor_admission_t> _admissions;
+    struct admission_entry_t
+    {
+        pending_actor_admission_t admission;
+        std::vector<handoff_packet_t> backlog;
+    };
+    std::map<std::string, admission_entry_t> _admissions;
     std::map<std::string, pending_actor_admission_t> _completed_admissions;
     std::map<std::string, std::vector<handoff_packet_t>> _backlogs;
     std::map<std::string, std::vector<message_follow_route_t>> _message_follow_routes;

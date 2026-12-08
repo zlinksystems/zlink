@@ -20,7 +20,7 @@
 #include <string>
 #include <vector>
 
-static const std::vector<size_t> MSG_SIZES = {64, 256, 1024, 65536, 131072, 262144};
+static const std::vector<size_t> MSG_SIZES = {64, 256, 1024, 4096, 16384, 65536};
 static const std::vector<std::string> TRANSPORTS = {"tcp", "inproc", "ipc"};
 static const std::vector<std::string> STREAM_TRANSPORTS = {"tcp", "tls", "ws", "wss"};
 

@@ -32,6 +32,7 @@ for s in $SAMPLES; do
 done
 ( dotnet_env; run dotnet-zoneworld-2 framework/languages/dotnet bash samples/ZoneWorld/run_sample.sh )
 TMPDIR=/dev/shm/zlink-tmp-node run node-npmtest framework/languages/node npm test
+TMPDIR=/dev/shm/zlink-tmp-node run node-context-contract framework/languages/node npm run verify:context-contract
 run node-unity-bundle-check . git diff --quiet -- framework/languages/unity
 TMPDIR=/dev/shm/zlink-tmp-node run node-sample-tests framework/languages/node npm run test:samples
 # Node npm test builds the connector dist consumed by JavaNodeStreamInteropTest;

@@ -1,6 +1,6 @@
 {
   "name": "@zlink-systems/zlink",
-  "version": "1.25.0",
+  "version": "1.29.0",
   "description": "zlink Node.js bindings \u2014 high-performance async messaging library",
   "license": "MPL-2.0",
   "author": "Zlink Systems",

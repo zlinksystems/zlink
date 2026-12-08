@@ -10,7 +10,7 @@
       "package_id": "da39a3ee5e6b4b0d3255bfef95601890afd80709"
     },
     {
-      "ref": "hiredis/1.3.1#9812ceaa0bdc98a1d38c636dfd60ea66",
+      "ref": "hiredis/1.3.0#e39b0954c9bf2bac589b762bba5c5dce",
       "package_id": "701e05b82e6ce160a2ed3a7b9dc0189d2899173c"
     },
     {
@@ -44,6 +44,10 @@
     {
       "ref": "redis-plus-plus/1.3.15#9005bf48a2341005269458ea999203d5",
       "package_id": "8092a3b193b1f866b3de271154e8da0dac7fe7b0"
+    },
+    {
+      "ref": "yyjson/0.12.0#6726456725e38fd67327e8590f5135c9",
+      "package_id": "227cd8a99b8b5ca7095d81e009d6a67b62daabb7"
     },
     {
       "ref": "zlib/1.4#f51abf05ab684e2283b6d4c1243b624f",

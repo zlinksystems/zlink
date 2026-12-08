@@ -24,10 +24,7 @@ public sealed class StoreRecordGoldenTests
     [Fact]
     public void StoreRecordGolden_key_derivation_and_value_vectors_decode_as_pinned()
     {
-        var fixturePath = Path.Combine(
-            Common.FrameworkTestEnvironment.GetRepoRoot(),
-            "framework/runtime/protocol/golden/store-record-v1.json"
-        );
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/store-record-v1.json");
         using var fixture = JsonDocument.Parse(File.ReadAllText(fixturePath));
         var root = fixture.RootElement;
         var prefix = root.GetProperty("prefixExample").GetString()!;
@@ -123,10 +120,7 @@ public sealed class StoreRecordGoldenTests
     [Fact]
     public void StoreRecordGolden_creation_content_references_accept_and_reject_as_pinned()
     {
-        var fixturePath = Path.Combine(
-            Common.FrameworkTestEnvironment.GetRepoRoot(),
-            "framework/runtime/protocol/golden/store-record-v1.json"
-        );
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/store-record-v1.json");
         using var fixture = JsonDocument.Parse(File.ReadAllText(fixturePath));
         var creation = fixture.RootElement.GetProperty("creationContentReference");
 
@@ -184,10 +178,7 @@ public sealed class StoreRecordGoldenTests
     [Fact]
     public void StoreRecordGolden_dotnet_production_key_builders_match_golden()
     {
-        var fixturePath = Path.Combine(
-            Common.FrameworkTestEnvironment.GetRepoRoot(),
-            "framework/runtime/protocol/golden/store-record-v1.json"
-        );
+        var fixturePath = Common.FrameworkTestEnvironment.GetWirePath("golden/store-record-v1.json");
         using var fixture = JsonDocument.Parse(File.ReadAllText(fixturePath));
         var root = fixture.RootElement;
         var byRecord = root.GetProperty("keyDerivation")

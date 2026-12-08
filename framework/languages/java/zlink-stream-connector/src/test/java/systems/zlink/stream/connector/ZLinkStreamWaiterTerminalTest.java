@@ -91,7 +91,7 @@ final class ZLinkStreamWaiterTerminalTest {
                             queue.addMessage(message, () -> null, () -> 0, false);
                         });
         try {
-            // Complete the same source that orTimeout completes, without a clock or timer.
+            // Complete the waiter directly to simulate the timer firing.
             if (cancel) {
                 assertTrue(publicResult.cancel(false));
             } else {

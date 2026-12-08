@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.binding;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.SendOperation;
 import systems.zlink.contracts.sockets.SendFlags;
+import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
@@ -16,6 +17,11 @@ import java.util.Map;
 import java.util.Optional;
 
 final class ZLinkJavaStreamFraming {
+    private static final byte[] HEARTBEAT_PING_FRAME =
+            ZLinkStreamFrameCodec.encode(ZLinkStreamHeader.HEARTBEAT_PING, new byte[0]);
+    private static final byte[] HEARTBEAT_PONG_FRAME =
+            ZLinkStreamFrameCodec.encode(ZLinkStreamHeader.HEARTBEAT_PONG, new byte[0]);
+
     private ZLinkJavaStreamFraming() {}
 
     static boolean submit(
@@ -61,29 +67,30 @@ final class ZLinkJavaStreamFraming {
         if (parts == null || parts.size() != 1) {
             throw new IllegalArgumentException("stream frame requires exactly one payload part");
         }
-        return Message.from(
-                ZLinkStreamFrameCodec.encode(
-                        ZLinkStreamHeaderCodec.encode(header), parts.get(0).toByteArray()));
+        Message body = parts.getFirst();
+        ZLinkPayloadEncoding.requireOpenMessage(body);
+        if (body.size() == 0) {
+            if (header == ZLinkStreamHeader.HEARTBEAT_PING)
+                return Message.from(HEARTBEAT_PING_FRAME);
+            if (header == ZLinkStreamHeader.HEARTBEAT_PONG)
+                return Message.from(HEARTBEAT_PONG_FRAME);
+        }
+        return ZLinkStreamFrameCodec.encode(ZLinkStreamHeaderCodec.encode(header), body.dataBuffer());
     }
 
     static Message withActorSlot(List<Message> parts, int actorSlot) {
         if (parts == null || parts.size() != 1) {
             throw new IllegalArgumentException("bound Actor push requires one STREAM frame");
         }
-        ZLinkStreamFrameCodec.DecodedFrame decoded =
-                ZLinkStreamFrameCodec.tryDecode(parts.getFirst().toByteArray())
-                        .orElseThrow(
-                                () ->
-                                        new IllegalArgumentException(
-                                                "bound Actor push is not a STREAM frame"));
-        ZLinkStreamHeader header =
-                ZLinkStreamHeaderCodec.decodeOrPlain(decoded.header()).withActorSlot(actorSlot);
-        return Message.from(ZLinkStreamFrameCodec.encode(header, decoded.body()));
+        return ZLinkStreamFrameCodec.withActorSlot(parts.getFirst().dataBuffer(), actorSlot);
     }
 
     private static StreamPayload streamPayload(String packetName, List<Message> parts) {
         if (parts == null || parts.isEmpty()) {
             throw new IllegalArgumentException("stream payload requires at least one part");
+        }
+        for (Message part : parts) {
+            ZLinkPayloadEncoding.requireOpenMessage(part);
         }
         if (packetName != null) {
             return new StreamPayload(packetName, parts.get(0).toByteArray());

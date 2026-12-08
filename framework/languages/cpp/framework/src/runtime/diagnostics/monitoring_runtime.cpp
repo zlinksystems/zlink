@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "monitoring_runtime.hpp"
+#include "runtime/diagnostics/process_telemetry_delivery.hpp"
 
 #include <opentelemetry/metrics/provider.h>
 #include <opentelemetry/metrics/sync_instruments.h>
 
 #include <algorithm>
+#include <chrono>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace
@@ -141,8 +144,6 @@ const char *actor_event_name (actor_event_kind_t event) noexcept
 const char *drain_state_name (drain_state_t state) noexcept
 {
     switch (state) {
-        case drain_state_t::serving:
-            return "serving";
         case drain_state_t::draining:
             return "draining";
         case drain_state_t::stopped:
@@ -255,9 +256,8 @@ void monitoring_runtime_t::log (log_level_t level,
                                 std::string identifier,
                                 std::vector<log_field_t> fields) const noexcept
 {
-    if (!_state || !_state->diagnostics_logger.is_enabled (level)) {
+    if (!_state)
         return;
-    }
     try {
         _state->diagnostics_logger.log_with_fields (level, std::move (identifier),
                                                     std::move (fields));
@@ -415,10 +415,26 @@ void monitoring_runtime_t::publish_metric (metric_event_payload_t event) const
     instrument->record (event);
 }
 
-void monitoring_runtime_t::publish_drain (drain_event_t event) const
+void monitoring_runtime_t::publish_unfinished_join_deliveries (std::size_t count,
+                                                               std::string deliveries) const
 {
-    log (log_level_t::info, "zlink.runtime.host.termination_changed",
-         {{monitoring_field::state, drain_state_name (event.state)}});
+    log (log_level_t::error, "zlink.runtime.spot.join_drain_unfinished",
+         {{"pending_count", std::to_string (count)}, {"deliveries", std::move (deliveries)}});
+}
+
+void monitoring_runtime_t::publish_drain (drain_state_t state) const noexcept
+{
+    if (!_state)
+        return;
+    constexpr auto identifier = "zlink.runtime.host.termination_changed";
+    try {
+        diagnostic_event_sink_t::log_host_termination (
+          _state->diagnostics_logger, identifier,
+          {{monitoring_field::state, drain_state_name (state)}});
+    }
+    catch (...) {
+        telemetry_failure_count ().fetch_add (1, std::memory_order_relaxed);
+    }
 }
 
 } // namespace zlink::framework::detail

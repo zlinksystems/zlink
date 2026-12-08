@@ -1140,7 +1140,6 @@ final class ZLinkDefaultSpotContextTest {
                     new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.spot()),
                     executionMode,
                     false,
-                    null,
                     relocationCoordinationMode);
         }
 
@@ -1186,6 +1185,27 @@ final class ZLinkDefaultSpotContextTest {
                                     ignored -> {}));
             context.bind(spot, activation);
             return context;
+        }
+
+        private final AtomicReference<ZLinkSpotCloseCoordinator> retainedClose =
+                new AtomicReference<>();
+
+        @Override
+        void retainClosingCoordinator(
+                String spotId,
+                long objectGeneration,
+                long ownerGeneration,
+                ZLinkSpotCloseCoordinator coordinator) {
+            assertTrue(retainedClose.compareAndSet(null, coordinator));
+        }
+
+        @Override
+        void releaseClosingCoordinator(
+                String spotId,
+                long objectGeneration,
+                long ownerGeneration,
+                ZLinkSpotCloseCoordinator coordinator) {
+            assertTrue(retainedClose.compareAndSet(coordinator, null));
         }
 
         @Override
@@ -1285,6 +1305,7 @@ final class ZLinkDefaultSpotContextTest {
                 String actorId,
                 long payloadBytes,
                 Supplier<CompletionStage<Void>> operation,
+                Runnable release,
                 CompletableFuture<Void> admission,
                 systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived header,
                 Message payload) {

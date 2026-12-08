@@ -30,6 +30,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobReceiveFlowController;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectType;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
@@ -57,6 +58,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -492,7 +494,8 @@ final class ZLinkChannelSocketRegistry {
                 });
         if (requestTimeout != null) {
             long remaining = requestTimeout.toNanos() - (requestNanoTime.getAsLong() - started);
-            admission.orTimeout(Math.max(0, remaining), TimeUnit.NANOSECONDS);
+            ZLinkExecutionSubmission.orTimeout(
+                    admission, Math.max(0, remaining), TimeUnit.NANOSECONDS);
         }
         ZLinkCompletionBridge.forwardCancellation(result, admission);
         return result;
@@ -543,46 +546,24 @@ final class ZLinkChannelSocketRegistry {
             String channelName,
             RoutingId targetNodeRid,
             Supplier<ZLinkInternalSpotNode> bridgeOwner,
-            Duration timeoutOverride,
-            Duration defaultTimeout,
-            BiFunction<ZLinkBackendSpotRouteBridge, Duration, CompletionStage<T>> bridgeSubmit,
-            BiFunction<ZLinkInternalSpotNode, Duration, CompletionStage<T>> nodeSubmit) {
-        long started =
-                ZLinkRequestCalls.startTime(timeoutOverride, defaultTimeout, requestNanoTime);
+            Function<ZLinkBackendSpotRouteBridge, CompletionStage<T>> bridgeSubmit,
+            Function<ZLinkInternalSpotNode, CompletionStage<T>> nodeSubmit) {
         return selectAndSubmit(
                 () -> {
-                    Duration timeout =
-                            requestTimeoutCore(channelName, timeoutOverride, defaultTimeout);
                     if (bridgeOwner != null) {
                         ZLinkInternalSpotNode localNode = bridgeOwner.get();
                         if (localNode != null && localNode.routingId().equals(targetNodeRid)) {
-                            return nodeSubmission(
-                                    localNode,
-                                    () ->
-                                            nodeSubmit.apply(
-                                                    localNode,
-                                                    ZLinkRequestCalls.remainingTimeout(
-                                                            timeout, started, requestNanoTime)));
+                            return nodeSubmission(localNode, () -> nodeSubmit.apply(localNode));
                         }
                     }
                     ChannelRegistration registration = registrations.get(channelName);
                     if (registration != null && registration.kind() == ChannelKind.ROUTE_MESH) {
                         var bridge = requireSpotRouteBridgeCore(channelName, bridgeOwner);
-                        return () ->
-                                bridgeSubmit.apply(
-                                        bridge,
-                                        ZLinkRequestCalls.remainingTimeout(
-                                                timeout, started, requestNanoTime));
+                        return () -> bridgeSubmit.apply(bridge);
                     }
                     ZLinkInternalSpotNode node = spotRouterNodes.get(channelName);
                     if (node != null) {
-                        return nodeSubmission(
-                                node,
-                                () ->
-                                        nodeSubmit.apply(
-                                                node,
-                                                ZLinkRequestCalls.remainingTimeout(
-                                                        timeout, started, requestNanoTime)));
+                        return nodeSubmission(node, () -> nodeSubmit.apply(node));
                     }
                     throw new ZLinkConfigurationException(
                             "route mesh channel is not configured: " + channelName);
@@ -611,8 +592,8 @@ final class ZLinkChannelSocketRegistry {
         return () -> {
             if (owner.isOnLane()) return submission.get();
             var flow = ZLinkFlowContext.current();
-            if (!ZLinkBlockingCalls.isRuntimeExecutionContext()) {
-                return owner.awaitTurn(() -> ZLinkFlowContext.call(flow, submission));
+            if (ZLinkBlockingCalls.mayWaitForLaneTurn()) {
+                return owner.awaitResult(() -> ZLinkFlowContext.call(flow, submission));
             }
             return owner.runNowOrQueue(() -> ZLinkFlowContext.call(flow, submission))
                     .thenCompose(stage -> stage);
@@ -653,22 +634,49 @@ final class ZLinkChannelSocketRegistry {
                 };
         try {
             // Release selection ownership before entering the selected node's operation turn.
+            if (selectorOwner != null
+                    && !selectorOwner.isOnLane()
+                    && !ZLinkBlockingCalls.mayWaitForLaneTurn()) {
+                return selectorOwner
+                        .runNowOrQueue(work)
+                        .exceptionally(
+                                failure ->
+                                        () -> failedSubmission(flow, rejectedSubmission, failure))
+                        .thenCompose(
+                                submission -> runSubmission(flow, rejectedSubmission, submission));
+            }
             var submission =
                     selectorOwner == null || selectorOwner.isOnLane()
                             ? work.get()
                             : selectorOwner.awaitTurn(work);
-            try (var ignored =
-                    flow == null ? ZLinkFlowContext.suppress() : ZLinkFlowContext.enter(flow)) {
-                return submission.get();
-            }
+            return runSubmission(flow, rejectedSubmission, submission);
         } catch (RuntimeException | Error failure) {
-            Throwable cause =
-                    failure instanceof CompletionException && failure.getCause() != null
-                            ? failure.getCause()
-                            : failure;
-            rejectSubmission(flow, rejectedSubmission, cause);
-            return java.util.concurrent.CompletableFuture.failedFuture(cause);
+            return failedSubmission(flow, rejectedSubmission, failure);
         }
+    }
+
+    private static <T> CompletionStage<T> runSubmission(
+            ZLinkFlowContext.State flow,
+            java.util.function.Consumer<Throwable> rejectedSubmission,
+            Supplier<CompletionStage<T>> submission) {
+        try (var ignored =
+                flow == null ? ZLinkFlowContext.suppress() : ZLinkFlowContext.enter(flow)) {
+            return submission.get();
+        } catch (RuntimeException | Error failure) {
+            return failedSubmission(flow, rejectedSubmission, failure);
+        }
+    }
+
+    private static <T> CompletionStage<T> failedSubmission(
+            ZLinkFlowContext.State flow,
+            java.util.function.Consumer<Throwable> rejectedSubmission,
+            Throwable failure) {
+        Throwable cause =
+                failure instanceof CompletionException && failure.getCause() != null
+                        ? failure.getCause()
+                        : failure;
+        rejectSubmission(flow, rejectedSubmission, cause);
+        return java.util.concurrent.CompletableFuture.failedFuture(cause);
     }
 
     private static void rejectSubmission(

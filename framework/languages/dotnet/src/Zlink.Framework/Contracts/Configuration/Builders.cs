@@ -15,6 +15,8 @@ public interface IZLinkStreamCompressionBuilder
 
 public interface IZLinkStreamNodeBuilder
 {
+    ZLinkConnectTokenVerificationOptions ConnectTokenVerification { get; set; }
+
     IZLinkStreamNodeBuilder Bind(string endpoint);
 
     IZLinkStreamNodeBuilder Bind(int port = 0);
@@ -29,6 +31,17 @@ public interface IZLinkStreamNodeBuilder
 
     IZLinkStreamNodeBuilder SetIdleTimeout(TimeSpan timeout);
 
+    string? AuthenticationPacketName { get; set; }
+
+    int MaxConcurrentAuthentications { get; set; }
+    bool AdmissionQueueEnabled { get; set; }
+    string? AdmissionQueueKey { get; set; }
+    string? AdmissionQueuePreviousKey { get; set; }
+    int? AdmissionGlobalLimit { get; set; }
+    string? AdmissionQueueMeshName { get; set; }
+
+    TimeSpan AuthenticationRetryDelay { get; set; }
+
     IZLinkStreamSocketConfig ConfigureSocket();
 
     IZLinkStreamNodeBuilder EnableActorDispatch();
@@ -41,6 +54,17 @@ public interface IZLinkStreamNodeBuilder
 
     IZLinkStreamNodeBuilder AddSession<TSession>()
         where TSession : class, IZLinkSession;
+}
+
+public sealed record ZLinkConnectTokenVerificationOptions(
+    bool Enabled = false,
+    byte[]? Key = null,
+    byte[]? PreviousKey = null,
+    ulong? ProtocolId = null,
+    string? SpotAddress = null
+)
+{
+    public override string ToString() => nameof(ZLinkConnectTokenVerificationOptions);
 }
 
 public interface IZLinkFanoutChannelBuilder

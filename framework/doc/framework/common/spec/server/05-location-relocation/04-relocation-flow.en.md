@@ -74,7 +74,11 @@ change.
 
 Relocation isn't object deletion and recreation, so `ObjectGeneration` is preserved. The
 order in which owner changed within the same object incarnation is distinguished by
-[`AuthorityOwnerGeneration`](../00-foundation/02-glossary.en.md#authority-owner-generation). Whether
+[`AuthorityOwnerGeneration`](../00-foundation/02-glossary.en.md#authority-owner-generation). **An Actor's membership epoch is ordered only within one owner tenure (the same `ObjectGeneration` and
+`AuthorityOwnerGeneration`).** Relocation doesn't carry the epoch, and the target counts it again from the initial
+value in the new owner tenure. Wherever an epoch is compared, the comparison first checks that both values belong to
+the same owner tenure; an epoch from another tenure isn't compared by magnitude and is rejected because that tenure
+isn't current. Whether
 several control messages belong to the same move is distinguished by a non-zero
 relocation identity the runtime creates. This identity consists of the `RelocationId`, a
 non-zero value unique per target preparation attempt within one `RelocationId` —
@@ -166,8 +170,7 @@ The effective size of one transmitted chunk is the smallest of three values — 
 setting `RelocationPayloadChunkLimit` (encoded size of one chunk, default 256 KiB), the
 effective receive chunk limit the target advertised in a reply that already exists
 before the seal, and the effective in-flight budget of §5.3. On a path where no such
-negotiation reply exists (such as `JoinEntrySpot`, which has no approval round trip),
-the source uses a conservative 32 KiB chunk size that is safe in any deployment.
+negotiation reply exists, the source uses a conservative 32 KiB chunk size that is safe in any deployment.
 
 The source doesn't put the existing queue prefix and timers fixed by capture on the
 relay lane again. Relay must not recreate this saved-work reference, and the target must
@@ -247,6 +250,8 @@ preparation without opening application dispatch**. The `ready to receive relay`
 for this means only that this preparation is finished — it doesn't mean an owner change
 or an open queue.
 
+The target does not read the source owner lease from the Location Store separately when it receives the Restore request. The §4.5 CAS decides whether the source is still a valid owner. That CAS uses the Store versions of the inventory the source sealed as its condition. If the source lease has ended, the CAS fails or the `Preserve` fence of [Location runtime §10](01-location-runtime.en.md#10-when-a-store-response-isnt-received) settles the owner. (#4718)
+
 ### 4.4 Ordered Relay and One-Way Cutover
 
 After the source receives the target's ready-to-receive-relay reply, it relays only the
@@ -257,7 +262,8 @@ serializes the relay, it inserts a one-way cutover control as `[send]` after eve
 message accepted so far. Cutover tells the target that **all pre-boundary relay has been
 sent, so it may proceed with the Location Store owner CAS, queue merge, and application
 dispatch opening**. The cutover control carries the `RelocationId`, the count of relay
-records sent before the boundary, and the CRC-32C checksum of that whole relay. The
+records sent before the boundary, and the CRC-32C checksum of that whole relay (the checksum input is defined by the
+[wire protocol CRC-32C convention](../02-channel-transport/06-wire-protocol.en.md#crc-32c-convention-and-capability)). The
 target sends no cutover reply. New messages keep arriving while this control is being
 sent, but they enter the post-boundary span, so cutover doesn't wait for mailbox drain.
 
@@ -293,11 +299,14 @@ match, the target proceeds with CAS and queue opening.
 The end of the cutover wait never permits CAS or application dispatch without verified cutover. The target records a `cutover_timeout` Warning. A late or duplicate cutover does not change the authority approved by the Store.
 
 **Target staging before a verified cutover ends with whichever is settled first: a confirmed source `Preserve`, expiry of the target lease, the target host's shutdown [admission seal](../00-foundation/02-glossary.en.md#admission-seal), or the [Location runtime §5.1](01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage) discard record of the target User Spot; the staging is then discarded.** The order of the shutdown seal or discard record and cutover verification is settled once, at the execution boundary that owns that target attempt. If the seal or discard record is settled first, the same attempt does not start a Restore, cutover acceptance, or CAS afterwards. The [Location runtime §5.1](01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage) latch delivers the discard record to the attempts that Spot accepted. If the discard record is settled before the relay-ready reply reaches the accepted state, the target sends an explicit failure reply (`Unavailable`) as in §4.3, and the source follows the explicit-failure restore path of §4.3 and §9. If cutover verification is settled first, neither shutdown nor discard discards that attempt, and the CAS result follows [Location runtime §10](01-location-runtime.en.md#10-when-a-store-response-isnt-received). After the relay-ready reply reaches the accepted state, or on a path whose result is unknown, the source does not resume before `Preserve` succeeds in either case.
+For an Actor Join, the result kind of a Restore that arrives after this discard follows [Spot and Actor model §4.2](../03-spot-actor/05-spot-actor-membership.en.md#42-the-order-for-joining-an-actor-to-a-spot-on-a-different-node).
 
 The source can still receive a message that arrives late at the old address after this
 boundary. Before owner change it relays it to the temporary queue; after owner change it
 delivers it through the path by which the previous owner forwards it to the new owner on
 its behalf, [Message Follow](../00-foundation/02-glossary.en.md#message-follow) (§10).
+
+A Ready Instance Spot `send` (command 39) takes the same path. When the source relays it before owner change, it leaves the operation ID, reply route and metadata unchanged and sends command 39 as received to the target attempt over the same TCP connection as the boundary and cutover. Only the destination node RID and node generation change, and no new command or field is added. A Ready command 39 has no original deadline field, so the relayed message neither creates nor preserves a deadline of its own. Empty metadata and absent metadata are relayed as the same value. The target applies the temporary queue check of [Spot model §3.1](../03-spot-actor/01-spot-model.en.md#31-during-relocation-the-temporary-queue-is-checked-first) to this message too and puts it in the queue before the owner lookup. A message of this kind that arrives after the boundary is not counted in the record count or checksum of the pre-boundary relay. A Ready Instance Spot `request` (command 39) that arrives in the same interval is not relayed. The source ends it once with `Unavailable` on the reply route it received, and the caller retries with the same operation ID. A request after the boundary has no durable reply row (the accepted set of §9.3), so the target has no basis to return its result to the original requester.
 
 When the source lease expires, the source stops dispatch for that unit and discards retained work. Each
 pending request without an observed terminal receives `Unavailable` once on its original reply route,
@@ -592,6 +601,8 @@ per adapter.
 | `SpotWide` User Spot | Changes Spot and cutover-time member Actor owner/membership in one conditional batch. | With `ApplicationSignaled`, runs the relocation-ready completion callback before opening the target queue. |
 | Instance Spot | Moves Spot owner, state, queue, and timers. Has no Actor or Session stage. | Opens the queue after target Restore and applies `OnClosing(RelocationOut)` to the source. |
 
+How a callback failure after the cross-node Actor Join commit affects the Join result and target publication is defined by [Spot–Actor membership](../03-spot-actor/05-spot-actor-membership.en.md#actor-join-completion).
+
 Each API's target selection, membership callback, and completion payload are defined by
 the Spot document and the document covering how an Actor belongs to a Spot; host
 operation mode and final result are
@@ -616,6 +627,7 @@ defined by [Complete Host Relocation Flow](05-host-relocation-flow.en.md).
 | Target process terminates after CAS succeeds | Target authority is kept, but the object is unavailable | Doesn't roll back to source or automatically resume on another target. |
 | No route update within `SessionRelocationSealTimeout` | Target owner, Session connection closed | Session owner closes the physical connection and cleans binding, held messages, and seal. A late update is ignored with only a Warning. |
 | Caller cancellation | Shared relocation keeps following the current phase's rule | Ends only that waiter. Authority settlement under [Location runtime §6.1 and §10](01-location-runtime.en.md#61-read-and-cas), not cutover submit or cancellation, determines source restoration. |
+| The same object's previous relocation is past the owner switch (`activated`) but has not finished (`cleaning`, or `completed` recorded but the publication not yet released) | Target owner of the previous relocation | A new Actor Join (cross-node or on the same node) or User Spot authority transfer does not fail. Within the remaining deadline of the starting API it waits for the previous relocation's terminal phase, then starts capture. It adds no timer or retry count. The node that starts the new Join is the object's current owner, which is the previous relocation's target owner, so it wakes when that node's target flow for the previous relocation reaches a terminal state (an in-process completion signal) and then rereads the Store for the normal capture decision. If the Store still holds the previous relocation record but this node has no such target flow (after a restart, for example), it does not wait and ends with `Unavailable`. If the previous relocation has not ended by the deadline, the result is `DeadlineExceeded`. This wait does not delay the target's application dispatch opening (§4.6). The previous relocation ends right after the target opens dispatch, without waiting for the handler terminal of replayed send or event records or for delivery of captured request results (the [Location runtime §9.3](01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed) rows) (§4.6). Host `Relocate` does not wait and follows the `Blocked/OperationInProgress` rule of the [host relocation flow](05-host-relocation-flow.en.md). |
 | Source shutdown races relocation | Whichever operation sealed first | If relocation is already past owner transition, performs only Message Follow cleanup. If shutdown sealed first, no new relocation starts. |
 | Cutover submit result is unknown | Store authority confirmation | Source and target keep dispatch closed until the approval in [§4.4](#44-ordered-relay-and-one-way-cutover) is confirmed. |
 
@@ -740,6 +752,7 @@ test.
 
 **Normal handoff and chunk transfer**
 
+- If a bound session push inside the Join completion callback on the target Actor of a cross-node Actor Join fails, the Join result stays `Accepted` and target publication completes.
 - Actor, `PerActor`/`SpotWide` User Spot, and Instance Spot use the same target-only CAS
   boundary.
 - The source keeps relaying old-address messages to the target without waiting for the

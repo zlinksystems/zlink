@@ -43,7 +43,12 @@ ZLINK_EXPORT zlink_close_result_t zlink_close (void *s_);
 typedef enum zlink_stream_option_t
 {
     ZLINK_STREAM_OPT_NOTIFY    = 0x3501, // RAW mode 연결·해제 알림 record (int 0|1)
-    ZLINK_STREAM_OPT_RECV_MODE = 0x3502  // zlink_stream_recv_mode_t, 첫 bind 전 설정
+    ZLINK_STREAM_OPT_RECV_MODE = 0x3502, // zlink_stream_recv_mode_t, 첫 bind 전 설정
+    ZLINK_STREAM_OPT_UDP_PRIVATE_KEY          = 0x3503, // udp:// 현재 접속 토큰 키 32 byte, bind 전 필수
+    ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY = 0x3504, // udp:// 이전 키 32 byte, NULL·0으로 해제
+    ZLINK_STREAM_OPT_UDP_PROTOCOL_ID          = 0x3505, // udp:// protocol ID (uint64_t, host order), bind 전 필수
+    ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY  = 0x3506, // 읽기 전용 uint32_t, §4.1
+    ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS       = 0x3507  // udp:// 접속 토큰의 서버 주소(문자열 host:port), 와일드카드 bind면 필수
 } zlink_stream_option_t;
 
 typedef enum zlink_stream_recv_mode_t {
@@ -129,6 +134,60 @@ peer 연결의 종료를 요청한다. 성공 시 이 입력 슬롯도 소비된
 
 연결을 찾을 수 없으면 `ZLINK_SUBMIT_NOT_CONNECTED`를 반환한다. 전체 결과 대응은
 [errno map](../03-errors.ko.md#result와-errno-대응)을 따른다.
+
+### 4.1 UDP endpoint와 비신뢰 송신
+
+STREAM은 `udp://host:port`에도 bind한다. UDP 연결 하나가 STREAM 연결 하나이고 routing ID 하나를 받는다.
+UDP는 PACKET 수신 모드에서만 쓴다. RAW mode에서 `udp://`를 bind하면 endpoint side effect 없이
+`ZLINK_BIND_NOT_SUPPORTED`+`ENOTSUP`이다. 접속 토큰과 연결 계층의 규칙은 Framework UDP 전송 스펙(zlink-docs
+`zlink/draft/framework/server/02-udp-transport.md` §3)이 소유한다.
+
+- **bind 전 option:** `ZLINK_STREAM_OPT_UDP_PRIVATE_KEY`(정확히 32 byte)와 `ZLINK_STREAM_OPT_UDP_PROTOCOL_ID`(`uint64_t`)는 필수이다.
+  둘 중 하나가 없으면 `udp://` bind는 `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`이다. `ZLINK_STREAM_OPT_UDP_PREVIOUS_PRIVATE_KEY`는 키 교대 중에만 설정하고
+  NULL과 길이 0으로 해제한다. 키 길이가 32가 아니면 `ZLINK_CONFIG_INVALID_ARGUMENT`+`EINVAL`이다. 키 값은 로그·진단·getter로 내보내지 않는다.
+  값은 Framework의 접속 토큰 발급·검증 설정과 같은 키와 protocol ID이다.
+  `ZLINK_STREAM_OPT_UDP_PUBLIC_ADDRESS`는 client가 받는 접속 토큰에 적힌 서버 주소(`host:port`)이다. 토큰의 주소 목록에 이 값이 없으면 연결을 받지 않는다.
+  bind 주소(`udp://0.0.0.0:port` 등)와 다를 수 있어 따로 받는다. Framework는 이 값을 Spot 주소(Framework UDP 전송 스펙 §3.1의 `SpotAddress`) 한 곳에서 넘기고 사본을 두지 않는다.
+  bind 주소가 와일드카드(`0.0.0.0`·`::`)인데 이 option이 없으면 `udp://` bind는 `ZLINK_BIND_INVALID_ARGUMENT`+`EINVAL`이다. 구체적인 bind 주소면 없을 때 bind 주소를 쓴다.
+- **신뢰 채널:** 연결 계층의 신뢰 채널(yojimbo 채널 0) 메시지 하나에 [§6.1](#61-wire-framing)의 PACKET frame 하나를 바이트 그대로 싣는다.
+  수신·송신·완료·연결 종료 계약은 TCP 연결과 같다(`zlink_send_rid`, `zlink_stream_recv_packet`).
+- **이벤트:** 토큰을 받아 연결되면 `ZLINK_EVENT_ACCEPTED`와 `ZLINK_EVENT_CONNECTION_READY`, 끊기면 `ZLINK_EVENT_DISCONNECTED`이다.
+  서버가 관측한 토큰 검증 실패는 routing ID 없는 `ZLINK_EVENT_HANDSHAKE_FAILED_AUTH`이다.
+
+```c
+ZLINK_EXPORT zlink_submit_result_t zlink_stream_send_unreliable (
+  void *stream_, const zlink_routing_id_t *target_rid_, uint8_t channel_,
+  uint16_t binding_generation_, uint16_t header_length_,
+  const void *body_, size_t body_size_);
+```
+
+`body_`는 PACKET frame의 `header | payload`이고 `header_length_`가 그 경계이다. 성공하면 호출 안에서 사본을 만든다.
+연결 계층의 비신뢰 채널(yojimbo 채널 1)에 big-endian `version:u8=1 | channel:u8 | seq:u32 | binding_generation:u16 | header_len:u16 | header | payload`로 싣는다
+(Framework UDP 전송 스펙 §3.3과 같은 배치). 연결마다 `channel_`별로 보내지 않은 최신 1건만 남기고, 새 호출이 옛 것을 바꾼다.
+남은 1건은 다음 서버 송신 틱에 나간다(틱 주기는 연결 계층 설정이 소유한다, Framework UDP 전송 스펙 §3.4). `channel_`은 0~255 모두 쓸 수 있고 연결마다 채널 수 상한은 따로 두지 않는다. 대기 메모리는 연결마다 최대 256 × (890 + 10) byte이다.
+`seq`는 연결마다 채널별로 0에서 시작해 1씩 늘고 `2^32`에서 0으로 돈다. 받는 쪽 core는 채널의 첫 packet을 그대로 받고, 그 뒤로는 `(seq - 마지막으로 받은 seq) mod 2^32`가 1 이상 `2^31` 미만일 때만 새 packet으로 받는다(serial number arithmetic). 같거나 오래된 packet은 버린다. 받은 packet은 PACKET frame으로 복원해 일반 수신 경로로 넘긴다.
+신뢰 채널과 비신뢰 채널 사이에는 순서가 없다.
+
+`ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY`는 `body_size_`의 최대값을 돌려준다. 값은 연결 계층 비신뢰 메시지의 인라인 상한 900 byte에서
+비신뢰 prefix 10 byte를 뺀 890이다(`core/udp/server/message.hpp` `InlinePayloadBytes`, `core/udp/channel/channel.hpp` `PrefixBytes`; 상수 소유자는 이 두 곳).
+Framework UDP 전송 스펙의 권장 출발점 1000 byte보다 작은 이유는 연결 계층 packet 1200 byte(`maxPacketSize`) 안에 netcode·yojimbo 헤더와 묶음 여유를 남기기 때문이다.
+
+| 경우 | 결과 | errno |
+|---|---|---|
+| 큐에 넣음(같은 채널의 보내지 않은 옛 것을 바꾼 경우 포함) | `ZLINK_SUBMIT_OK` | — |
+| `stream_`이 STREAM handle이 아니거나 닫힘 | `ZLINK_SUBMIT_INVALID_HANDLE` | `EFAULT` |
+| `body_size_` > `ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY` | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EMSGSIZE` |
+| `body_`가 NULL, `body_size_ == 0`, `header_length_ == 0` 또는 `header_length_ > body_size_` | `ZLINK_SUBMIT_INVALID_ARGUMENT` | `EINVAL` |
+| `target_rid_`의 연결이 없거나 종료 중 | `ZLINK_SUBMIT_NOT_CONNECTED` | `ENOTCONN` |
+| `target_rid_`가 UDP가 아닌 연결(`tcp`·`tls`·`ws`·`wss`) | `ZLINK_SUBMIT_NOT_SUPPORTED` | `ENOTSUP` |
+| context 종료 | `ZLINK_SUBMIT_TERMINATED` | `ETERM` |
+| `ZLINK_HAVE_UDP` 없이 빌드한 core에서 호출 | `ZLINK_SUBMIT_NOT_SUPPORTED` | `ENOTSUP` |
+
+`ZLINK_HAVE_UDP` 없이 빌드한 core에서 `udp://` bind는 다른 미지원 transport와 같이 `ZLINK_BIND_NOT_SUPPORTED`+`EPROTONOSUPPORT`이고([소켓 공통 bind](README.ko.md)), UDP stream option 설정·조회는 `ZLINK_CONFIG_NOT_SUPPORTED`+`ENOTSUP`이다.
+
+UDP가 아닌 연결의 비신뢰 송신 계약(쓰기 직전까지 채널별 최신 큐, 비신뢰 frame 종류)은 Framework가 소유한다(Framework UDP 전송 스펙 §4.1).
+큐 대기 시간 상한은 두지 않는다. 채널별 최신 1건만 남고 다음 송신 틱에 나가므로 상한이 따로 버릴 packet이 없다.
+송신 예산(§3.4)을 넣을 때 다시 판정한다.
 
 ## 5. Raw receive
 
@@ -225,6 +284,39 @@ queue에는 영향을 주지 않는다.
 Queue는 `RCVHWM`을 따르며 가득 차면 pipe read를 멈춰 backpressure를 전파한다. Packet을
 조용히 버리거나 별도 무제한 queue를 만들지 않는다.
 
+### 6.4 Packet 수신 정보: 비신뢰 packet의 channel과 binding 세대
+
+```c
+typedef struct zlink_stream_udp_message_info_t
+{
+    uint32_t size;               // caller가 sizeof(zlink_stream_udp_message_info_t)로 채운다
+    uint32_t sequence;           // 비신뢰 packet의 채널별 seq(§4.1)
+    uint16_t binding_generation; // 송신자가 prefix에 실은 binding 세대
+    uint8_t channel;             // 비신뢰 채널 번호
+    uint8_t unreliable;          // 0: 신뢰 경로, 1: 비신뢰 경로
+} zlink_stream_udp_message_info_t;
+
+ZLINK_EXPORT zlink_config_result_t zlink_stream_get_udp_message_info (
+  const zlink_msg_t *header_, zlink_stream_udp_message_info_t *info_);
+```
+
+수신은 지금처럼 `zlink_stream_recv_packet`(§6)으로 한다. 시그니처·동작·ownership은 바뀌지 않고, 비신뢰 packet도 같은 함수로 같은 queue에서 받는다.
+경로 정보가 필요한 호출자만 받은 `header_out_` message를 `zlink_stream_get_udp_message_info`에 넘겨 읽는다. core는 binding 세대를 해석하지 않는다.
+지금 세대와 다른 packet을 버리고 세는 일은 세대를 소유한 Framework가 한다(Framework UDP 전송 스펙 §3.3).
+
+| 경우 | 결과 | `info_` |
+|---|---|---|
+| 비신뢰 경로 header | `ZLINK_CONFIG_OK` | `unreliable = 1`, `channel`·`sequence`·`binding_generation`은 prefix 값 그대로 |
+| 신뢰 경로 header(TCP·TLS·WS·WSS 연결, UDP 신뢰 채널) | `ZLINK_CONFIG_OK` | `size`를 뺀 모든 필드 0 |
+| `ZLINK_HAVE_UDP` 없이 빌드한 core | `ZLINK_CONFIG_OK` | 늘 신뢰 경로와 같다(모든 필드 0) |
+| `header_` 또는 `info_`가 NULL | `ZLINK_CONFIG_INVALID_ARGUMENT` | 바꾸지 않음, `errno == EINVAL` |
+| `info_->size` < 이 판의 크기(12 byte) | `ZLINK_CONFIG_INVALID_ARGUMENT` | 바꾸지 않음, `errno == EINVAL` |
+
+- **기존 호출자 호환:** `zlink_stream_recv_packet`만 쓰는 호출자는 바뀌는 것이 없다. 비신뢰 packet을 일반 packet으로 받을 뿐이다.
+- **구조 크기:** caller가 호출 전에 `info_->size`를 `sizeof(zlink_stream_udp_message_info_t)`(이 판에서 12 byte)로 채운다. core는 `size` 범위 안에서만 쓴다.
+  caller는 호출 전에 구조 전체를 0으로 채우고 `size`를 넣는다. core는 `size` 안에서 자기가 아는 필드만 쓰고 나머지 바이트는 건드리지 않는다.
+  필드는 구조 끝에만 더하고 `size`로 판을 구분한다. 그래서 더 큰 `size`를 넘긴 새 caller가 옛 core에서 모르는 필드를 읽으면 0이다.
+
 ## 7. Completion과 thread safety
 
 STREAM wait token의 RID별 종료는 [§4 Routed send](#4-routed-send)를,
@@ -251,6 +343,8 @@ low water mark와 transport backpressure는 그대로 유지된다. STREAM socke
 STREAM의 public routing ID는 Core가 연결별로 부여한 4 byte connection id다. `zlink_bind()`로
 받아들인 연결마다 자기 socket이 id를 부여한다.
 `zlink_disconnect_rid()`에 이 id를 전달하면 해당 연결에 종료 요청을 넣는다.
+종료 요청은 그 연결에 이미 수락된 송신 frame 뒤에 놓인다. Core는 그 frame을 종료보다 먼저 쓰고, 종료 요청 때문에
+버리지 않는다. 성공 반환은 peer가 그 frame을 받았다는 뜻이 아니다.
 4 byte가 아닌 rid는 잘못된 인자로 실패한다. `zlink_disconnect_rid()` 함수 자체의
 계약은 [소켓 공통](README.ko.md)이 소유하며, id를 내부에서 찾는 방법은
 [§10 내부 구조](#10-내부-구조)가 설명한다.

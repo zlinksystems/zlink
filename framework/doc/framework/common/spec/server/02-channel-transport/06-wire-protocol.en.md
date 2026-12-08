@@ -8,7 +8,7 @@ title: "Service Wire Protocol"
 
 > **What this chapter answers** — the byte format and command list exchanged between nodes.
 >
-> **Contract owner** — `framework/runtime/protocol/service-wire-v1.schema.json` is the sole
+> **Contract owner** — `framework/runtime/wire/schema/service-wire-v1.schema.json` is the sole
 > normative authority that fixes command IDs, frame layout, field relationships, and
 > validation order. The byte layout other implementations depend on for interoperability
 > (frame order, field order, size limits, enum values) is **contract description** in this
@@ -49,11 +49,11 @@ title: "Service Wire Protocol"
 
 ### Normative Generation Authority
 
-`framework/runtime/protocol/service-wire-v1.schema.json` is the sole normative
+`framework/runtime/wire/schema/service-wire-v1.schema.json` is the sole normative
 wire authority for the Framework service wire. It fixes command IDs, frame and
 logical-stream layout, enum values, field bounds, durable formats, and semantic
 constraints. Each C++/.NET/JVM/Node.js codec and constant surface MUST be
-generated from that schema. Until W-2 completes the generated swap for a
+generated from that schema. Until the generated swap for a
 surface, its existing handwritten codec remains the transitional implementation;
 new or changed wire surfaces MUST go through generation and MUST NOT add a new
 handwritten encode/decode path.
@@ -66,12 +66,42 @@ cross-language conformance mechanism: every generated codec, and every
 transitional handwritten codec until its swap, must accept and produce the same
 declared bytes and failures.
 
+The channel envelope header's normative source is `framework/runtime/wire/schema/channel-header-v1.proto`, not
+the service-wire schema. Each runtime's header codec is generated from that `.proto` by the official protobuf
+generator, and no handwritten encode/decode path exists. Header value validation and format-change rules are
+owned by [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract).
+
+### Generated Code Ownership and Module Boundary
+
+All four runtimes follow the same rules for what generated code does and how it connects to the Runtime.
+
+- **Code generated from the service wire schema only encodes, decodes, defines constants, and runs the checks the schema defines.** The Runtime owns Message ownership, relocation state calculation, and completion and cancellation decisions. If generated code held such decisions, wire behavior could change in one more place without a schema change.
+- **The Runtime calls generated code, and generated code does not reference Runtime types.** The dependency runs one way, from the Runtime to generated code. The Runtime owns the conversion between its own types and the generated types. If generated code depended on Runtime types, it could not be built on its own.
+- **Generated types do not appear in the application public API.** This keeps applications from being tied to wire format changes.
+- **Each language places generated code in a unit that is built separately from the Runtime.** The unit holds only files generated from the schema and no handwritten code. This lets the build confirm that generated code does not depend on the Runtime. The shape of the unit and the visibility of the types inside it are left to each implementation. The generated-output comparison check above confirms that no generated file was edited by hand.
+- **The handwritten codec of a surface is deleted in the same change that switches that surface to generated functions.** The switch requires that language's tests to read and pass the golden fixture for the command. Keeping the old path leaves two places that produce the same bytes, so only one of them may get fixed.
+
+Golden fixtures are the reference files that confirm every language produces the same bytes and results.
+
+- **A golden fixture fixes only bytes and their decode results (normal values and failures).** Which value the Runtime picks at which moment is confirmed by the spec that owns that behavior and by each runtime's tests.
+- **When fixing a wire defect where the bytes or decode result are wrong, first add an input to the golden fixture that fails on the implementation before the fix.** If the existing inputs passed even before the fix, the tests cannot catch the same defect if it returns. If an existing input already caught the defect, no new input is needed.
+
+### Repository Boundary and Version Pinning
+
+The `zlink-wire` repository owns the canonical wire and its generated output, and each language Runtime references a generated module of that repository.
+
+- **The service wire schema, the golden fixtures, and the per-language generator settings are owned by the `zlink-wire` repository, and the Runtime repository holds no copy.** With the normative files in two places, only one place might change and the four languages could follow different bytes.
+- **The per-language generated module, that is, the unit built separately from the Runtime above, is owned by the `zlink-wire` repository, and the Runtime side holds it as a dependency reference.** If the Runtime repository held a copy of a generated module, a hand edit to that copy would escape the comparison check.
+- **Each language Runtime references only the generated module pinned to a version tag of `zlink-wire`.** Referencing a branch or a path would let a Runtime build accept a schema change without review. To change the wire, the schema change is reviewed in `zlink-wire`, a new tag is made, and the Runtime raises its reference to that tag. If the pinned tag is moved to point at a different commit, the Runtime build fails.
+- **The generated-output comparison check and the schema self-test run in the checks of `zlink-wire`.** Keeping the generator and its generated files in one repository lets the check find a hand-edited generated file at the point of the change.
+- **The per-language codec tests in the Runtime repository read the golden fixtures of the pinned tag and confirm the same bytes and results.** Because these tests confirm each codec's conformance, the cross-language tests confirm behavior such as relocation order and reply arrival, not the format.
+
 ### Normative Format by Layer
 
 | Layer | Normative format | Owner and interpretation |
 |---|---|---|
 | Location Store records | Canonical JSON envelope | [Location runtime §2.4](../05-location-relocation/01-location-runtime.en.md) defines the JSON record's byte layout precisely; the provider treats it as opaque bytes. |
-| ClientServer application records | JSON `0xF2` channel envelope | The one-directional service boundary where a Client starts a send/request and a Server runs the handler and reply, the [ClientServer Channel](../00-foundation/02-glossary.en.md#clientserver-channel) ([details](03-client-server-channel.en.md)), owns this envelope's application-record contract and its JSON semantics. |
+| ClientServer application records | protobuf `ChannelHeader` channel envelope | The one-directional service boundary where a Client starts a send/request and a Server runs the handler and reply, the [ClientServer Channel](../00-foundation/02-glossary.en.md#clientserver-channel) ([details](03-client-server-channel.en.md)), owns this envelope's application-record contract, its value validation, and its semantics. |
 | Internal mesh commands and relocation direct-transfer stream | `service-wire-v1.schema.json` binary formats | Generated codecs own command frames; `relocation-envelope-v1` is its big-endian logical stream. |
 | Application payload bytes | Opaque, application-owned bytes | The Framework validates only the declared envelope boundary and does not assign business meaning to the bytes. |
 
@@ -96,11 +126,11 @@ extended and the generator is brought up to it.
 Generators and fixture builders run the validator before producing a file.
 
 ```bash
-node framework/runtime/protocol/validate-service-wire-schema.mjs \
-  --self-test framework/runtime/protocol/service-wire-v1.schema.json
+node framework/runtime/wire/gen/validate-service-wire-schema.mjs \
+  --self-test framework/runtime/wire/schema/service-wire-v1.schema.json
 ```
 
-The wire major is `1` and the required capability is `framework-service-v13`.
+The wire major is `1` and the required capability is `framework-service-v14`.
 The build stops if the schema and golden fixtures diverge, or if the
 validator finds an undefined type, a duplicate ID, or an invalid
 enum/bound/conditional field.
@@ -182,7 +212,8 @@ correlation is never used.
 ### Decode Validation and Size Limits
 
 - The decoder checks the complete record length, item count, UTF-8 validity, and every bound before allocating.
-- A metadata frame cannot exceed 1,024 bytes.
+- Application metadata size is measured one way, whichever command carries it: as in [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract), encode each entry as `ChannelHeader` field 13 (including the field tag and length prefix) and sum over all entries; the sum cannot exceed 1,024 bytes. Commands that carry a metadata frame (16, 17, 23, 24, 25, 39) apply the same calculation to the entries decoded from the frame. Metadata accepted on one command therefore stays within the limit when it moves to another command, for example through Message Follow (39 → 21, 22).
+- The 1,024-byte limit on the metadata frame's own length is a pre-decode allocation guard. Whether the metadata is valid is decided only by the calculation above.
 - The application payload's absolute schema limit is `applicationPayloadAbsoluteBytes`, 4,294,966,774 bytes.
 - On a [RouteMesh](../00-foundation/02-glossary.en.md#routemesh) — the connection group where
   several runtime nodes find each other by name and exchange messages — ServerServer applies
@@ -265,7 +296,7 @@ an Actor use the same header, so an Actor receives one header format whatever th
 
 ## 3. Command Space
 
-Wire v1 uses the following IDs. `7..15`, `32`, `35`, `41`, `45`, and `55..255` are
+Wire v1 uses the following IDs. `7..15`, `32`, `35`, `41`, `45`, and `56..255` are
 reserved and never reused for another meaning. A previous command name in parentheses
 is diagnostic compatibility text, not a command that is decoded or sent.
 
@@ -279,11 +310,11 @@ is diagnostic compatibility text, not a command that is decoded or sent.
 | 6 | `livenessAck` | infrastructure | none | — | Responds to the same probe ID |
 | 16 | `nodeSend` | application | required | `metadata` | Node one-way |
 | 17 | `nodeRequest` | application | required | `metadata` | Node request |
-| 18 | `channelSend` | application | required | `metadata` | Channel one-way (RouteMesh connections only) |
-| 19 | `channelRequest` | application | required | `metadata` | Channel request (RouteMesh connections only) |
+| 18 | `channelSend` | application | required | — | Channel one-way (RouteMesh connections only) |
+| 19 | `channelRequest` | application | required | — | Channel request (RouteMesh connections only) |
 | 20 | `reply` | infrastructure | optional | — | Request terminal result (RouteMesh connections only) |
-| 21 | `spotSend` | application | required | `metadata` | Spot one-way |
-| 22 | `spotRequest` | application | required | `metadata` | Spot request |
+| 21 | `spotSend` | application | required | — | Spot one-way |
+| 22 | `spotRequest` | application | required | — | Spot request |
 | 23 | `logicalMulticast` | application | required | `metadata` | Logical multicast |
 | 24 | `actorSend` | application | required | `metadata` · `boundSession` · `sourceSpotId` | Actor one-way |
 | 25 | `actorRequest` | application | required | `metadata` · `boundSession` · `sourceSpotId` | Actor request |
@@ -316,6 +347,7 @@ is diagnostic compatibility text, not a command that is decoded or sent.
 | 52 | `relocationState` | infrastructure | none | — | Direct source-memory-to-target payload chunk transfer (base/final stage) |
 | 53 | `relocationFailed` | infrastructure | none | — | Explicit reply to a matching `relocationPrepare` reporting assembly or preparation failure |
 | 54 | `boundSessionClose` | infrastructure | none | — | Requests the Session owner to close the current binding's physical connection |
+| 55 | `instanceSpotFollow` | application | required | `metadata` | A Ready Instance Spot one-way forwarded by Message Follow (operation ID 0, no reply route). [Location runtime §7.3](../05-location-relocation/01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner) |
 
 The table's Layer, Application payload, and Permitted flags columns reproduce
 the schema declarations. **Only application-layer commands enter an
@@ -373,6 +405,7 @@ applies only a record matching the retired identity. When the previous session i
 ### Admission Procedure
 
 - RouteMesh and ClientServer approve the current physical connection as a service route via `hello → admit|reject`.
+  The route and peer state after REJECT is defined by [MeshNode §7.1](../03-spot-actor/03-mesh-node.en.md).
 - A manually configured lifecycle token is a non-zero opaque equality token generated by a [CSPRNG](../00-foundation/02-glossary.en.md#csprng), a generator of cryptographically unpredictable random values.
 - New values are not judged by numeric magnitude — a previous token is blocked instead by the current physical connection's handover and liveness.
 
@@ -394,8 +427,9 @@ owns physical pipe selection and replacement.
 
 - A ClientServer connection fixes a single application-attached channel name, the [ChannelName](../00-foundation/02-glossary.en.md#channelname), and a client-to-server direction.
 - The only service-wire records on a ClientServer connection are the infrastructure commands: the client starts `hello` as a Core request and sends/answers the liveness pair; the server answers `admit`/`reject` only on that hello request's reply leg and pushes `update` and liveness.
-- Application records on a ClientServer connection do not use service-wire commands. They ride the channel envelope — the two-frame record `[JSON header (formatMarker 0xF2; kind request/response/command/error), payload]` all four runtimes share for channel messaging. A request rides the Core request envelope and its response/error rides the matching reply leg; a one-way command is a plain send. `channelSend`(18)/`channelRequest`(19) and the command 20 reply travel only on RouteMesh connections.
+- Application records on a ClientServer connection do not use service-wire commands. They ride the channel envelope — the two-frame record `[protobuf ChannelHeader, payload]` all four runtimes share for channel messaging. A request rides the Core request envelope and its response/error rides the matching reply leg; a one-way command is a plain send. `channelSend`(18)/`channelRequest`(19) and the command 20 reply travel only on RouteMesh connections. The first part of the application payload carried by RouteMesh `channelSend`(18)/`channelRequest`(19) and `spotSend`(21)/`spotRequest`(22) is the same `ChannelHeader`.
 - [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract) defines the internal wire representation of ClientServer application metadata.
+- RouteMesh `channelSend` (18), `channelRequest` (19), `spotSend` (21), and `spotRequest` (22) carry application metadata only in the metadata field (field 13) of the `ChannelHeader` that is the first part of the application payload; value validation, ordering, and the 1,024-byte calculation follow [ClientServer Channel §5.3](03-client-server-channel.en.md#53-application-record-contract). The service-wire `metadata` flag (`0x01`) of these four commands is 0; there is no separate metadata frame and no choice between header and frame. A record with the flag set is a protocol error. This rule does not change the metadata representation of other application commands.
 - Reusing a [RouteMesh](../00-foundation/02-glossary.en.md#routemesh) record — where multiple nodes find each other by name — for a ClientServer connection, or the reverse, is a protocol error.
 
 ## 5. Service Liveness
@@ -733,15 +767,19 @@ receiver MUST NOT require a bound Session to admit a canonical `actorJoin`(28).
   the retained store paths below) uses the same CRC-32C (Castagnoli) convention:
   polynomial `0x1EDC6F41`, initial value `0xFFFFFFFF`, reflected input and output, XOR
   output `0xFFFFFFFF`, and `check("123456789") == 0xE3069283`.
-- The wire major is `1` and the required capability is `framework-service-v13` — bumped
-  from v12 for commands 52/53 and the Prepare/Cutover manifest fields, with all four
-  runtimes bumped together.
+- The input of `boundaryChecksumCrc32c` is the frozen record bytes carried by the command 31
+  `relocationData` messages of the relay batch that the boundary closes, concatenated in the
+  order they were sent. It includes no command header, other field, or wire framing.
+  `boundaryRecordCount` is the number of those records.
+- The wire major is `1` and the required capability is `framework-service-v14` — bumped
+  from v13 when the channel envelope header moved from JSON to the protobuf `ChannelHeader`
+  (v13 was bumped from v12 for commands 52/53 and the Prepare/Cutover manifest fields). All
+  four runtimes are bumped together.
 - A target's effective inbound chunk-byte limit is negotiated in the admission-accept
   reply's `receiveChunkLimitBytes` field, or via host preflight where that reply is
-  unavailable. Where no negotiation path exists (`JoinEntrySpot`), the effective limit is
-  32 KiB — the general Compact data lower bound. This shape and its bounds are pinned by
+  unavailable. This shape and its bounds are pinned by
   the `actor-join-reply-tail` golden fixture
-  (`framework/runtime/protocol/golden/actor-join-reply-v1.json`), which all four runtimes
+  (`framework/runtime/wire/golden/actor-join-reply-v1.json`), which all four runtimes
   (cpp, dotnet, java, node) decode identically. **All four runtimes** originate a canonical
   `actorJoin`(28) as `[request]` — wiring `receiveChunkLimitBytes` into the command 20
   reply, this request's `[reply]` leg — once the
@@ -857,25 +895,19 @@ governs validation by the transport, target, and Session owner and defines their
 
 ### Terminal Completion Tracking
 
-- The target writes terminal completion and delivery state to a new immutable relocation root, then updates `TerminalCompletionCount` and `PendingRelayCount` together via an authority CAS.
-- `replyRelay` uses the original reply route and the source lease fence that identifies that request.
-- The source sends an authenticated `replyRelayAck` after accepting the terminal result, or after confirming it is already terminal.
+- The target sends `replyRelay` only after it records the terminal result in that request's row of [Location runtime §9.3](../05-location-relocation/01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed) by a CAS (`accepted` → `pending`).
+- `replyRelay` uses the original reply route and the source lease fence that identifies that request. Its destination is the row's request source node (the original requester node). That node uses its own request registry to decide whether the result was received (`terminalReceived`) or had already ended (`alreadyTerminal`) and sends `replyRelayAck` (command 46) to the target that sent the relay. The registry holds only requests still waiting for a result: it removes a request as soon as its result arrives (by direct reply or by relay) and keeps no record of ended requests. A relay for an operation not in the registry is answered with `alreadyTerminal` and its result is dropped (that requester already has a result or is no longer waiting; a resent relay is filtered the same way). The registry therefore never holds more entries than there are requests in flight. The relay is authenticated with the existing peer authority fence (coordinator RID, generation, owner lease) without reading the Store again.
+- The source sends an authenticated `replyRelayAck` only after the original requester accepts the terminal result or it confirms the result is already terminal. A submit success on an intermediate node isn't evidence. The target moves the row to a terminal state on this ACK.
+- The node generation in a request source fence is the sending node's generation carried by the received request record
+  (the ingress source node generation). Only a record without that value (a local request created on this node) uses this
+  node's lifecycle generation.
 - A closed physical connection is not evidence of terminal delivery.
 
 ### The `Completed` Condition
 
-`Completed` is allowed only when the accepted request count equals the
-terminal completion count and pending relay is 0. When the deadline passes
-before the ACK is confirmed while the source lease is still valid,
+`Completed` is recorded when target dispatch opens and doesn't wait for row states. For a row whose ACK wasn't confirmed,
 [Location runtime §9.3](../05-location-relocation/01-location-runtime.en.md#93-handling-a-request-that-finished-after-the-source-changed)
 defines the outcome and the retention period.
-
-### Root Replacement
-
-- Root replacement verifies a new immutable root's reference/checksum/inventory digest, then links it via an authority CAS.
-- A conflict loser root is cleaned up as an orphan.
-- Cleanup releases the reference from Location authority, then performs the Relocation Store delete.
-- A published reference's permanent missing state, a checksum mismatch, or an inventory digest mismatch is a non-retriable `RelocationDataLost`, and does not roll back a committed owner/membership back to the source.
 
 ### `SendReady` Record and Binding Completion
 
@@ -896,6 +928,8 @@ checked-in codec tables alone confirm the following.
 **Schema and Codec**
 - The generated output and the checked-in codec tables match the schema.
 - Every runtime produces the same value and failure from the `framework-json-v1` golden fixture for typed application messages.
+- The checks of `zlink-wire` run the schema self-test and the generated-output comparison check, and a hand edit to a generated file fails that check.
+- The codec tests of each language Runtime read the golden fixtures of the pinned `zlink-wire` tag and confirm the same bytes and results.
 
 **Decode and Admission**
 - A record with an incomplete length, item count, UTF-8 validity, enum/flag value, or topology direction is rejected as a protocol error before application dispatch and never reaches the application.
@@ -911,7 +945,7 @@ checked-in codec tables alone confirm the following.
 - Relocation adapter bytes are never interpreted as JSON or as a typed state contract.
 
 **Terminal Completion**
-- For the retained pending-request terminal record path (§11 Root Replacement), a crash before the `Captured` CAS is not treated as durable replay; writing and verifying the top-level record happens before the authority CAS, and the authority releasing that reference happens before the record is deleted.
+- A pending-request result row (§11 Terminal Completion Tracking) doesn't treat a crash before the `Captured` CAS as durable replay. Rows are created only in the target commit batch, and the result CAS comes before `replyRelay`.
 - Pending relay is never completed by a physical disconnect alone, without a `replyRelayAck`.
 
 ---

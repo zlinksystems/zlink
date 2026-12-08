@@ -13,7 +13,8 @@
 > release checksums sha256 `41d7c43f274314c4bd3e96bee6b57dbf1c09b3a3c360f535b03722c21f3b2958`.
 >
 > C 기준(baseline)은 사용자 지시대로 **한 번만** 측정하고 그 report를 모든 언어 비교에
-> 재사용한다(언어마다 C 재실행 금지). 이번 캠페인의 목적은 수치 상승이 아니라 **bindings
+> 재사용한다(언어마다 C 재실행 금지). 이 규칙은 사용자가 요청한 전체 측정에만 적용한다.
+> 성능 개선 작업은 §7.3대로 같은 항목의 C와 binding을 번갈아 측정한다. 이번 캠페인의 목적은 수치 상승이 아니라 **bindings
 > 라이브러리 자체의 성능 개선**이다(§5·§7.7): 개선은 public API 경로에서, POSDDD를
 > 만족하며, hot path의 제거 가능한 비용을 실제로 줄이는 변경만 채택한다.
 >
@@ -444,13 +445,13 @@ cap의 기본값·`0` 처리·percentile 보정이 C reference와 다르면 해�
 PERF_FAIL_FAST=1 <c-runner> \
   --pattern <pattern> \
   --msg-sizes 64 \
-  --duration 1 \
+  --duration 3 \
   --runs 1
 
 PERF_FAIL_FAST=1 <binding-runner> \
   --pattern <pattern> \
   --msg-sizes 64 \
-  --duration 1 \
+  --duration 3 \
   --runs 1
 ```
 
@@ -461,7 +462,7 @@ PERF_FAIL_FAST=1 <runner> \
   --pattern <pattern> \
   --transports <transport> \
   --msg-sizes <sizes> \
-  --duration 1 \
+  --duration 3 \
   --runs 1
 ```
 
@@ -472,7 +473,7 @@ C와 binding의 pattern별 smoke가 모두 `status: complete`여야 본 측정�
 
 | 단계 | 기본 조건 | 용도 |
 |------|-----------|------|
-| smoke | 1초, 1회 | 실행 경로와 종료 상태 확인 |
+| smoke | 3초, 1회 | 실행 경로와 종료 상태 확인 |
 | 기본 판정 | 기본 duration, **1회** | 탐색, before/after, C 대비 비율 판정 — 모든 셀의 기본 |
 | 경계 확인 | 기본 duration, **3회**, CPU pin 없음 | 1회 결과가 목표 경계(aggregate mean이 목표 ±5%p) 안이거나 반복값과 어긋나는 이상치일 때만 |
 

@@ -5,12 +5,46 @@ package systems.zlink.perf;
 import systems.zlink.contracts.messaging.Message;
 
 final class PerfMetricHeader {
-    private static final int GENERIC_MAGIC = 0x5A4C4E4B; // ZLNK
-    private static final int HEADER_SIZE = 29;
-    private static final int RUN_ID_OFFSET = 4;
-    private static final int PHASE_OFFSET = 8;
-    private static final int MESSAGE_SIZE_OFFSET = 9;
-    private static final int SENT_TIMESTAMP_OFFSET = 21;
+    static final int MAGIC = 0x5A4C4E4B; // ZLNK
+    static final int HEADER_SIZE = 29;
+    static final int MAGIC_OFFSET = 0;
+    static final int RUN_ID_OFFSET = 4;
+    static final int PHASE_OFFSET = 8;
+    static final int MESSAGE_SIZE_OFFSET = 9;
+    static final int SEQUENCE_OFFSET = 13;
+    static final int SENT_TIMESTAMP_OFFSET = 21;
+
+    static void write(byte[] payload, int size, byte phase, long seq,
+                      long sentTsNs) {
+        putIntLe(payload, MAGIC_OFFSET, MAGIC);
+        putIntLe(payload, RUN_ID_OFFSET, PerfMeasurement.runId());
+        payload[PHASE_OFFSET] = phase;
+        putIntLe(payload, MESSAGE_SIZE_OFFSET, size);
+        putLongLe(payload, SEQUENCE_OFFSET, seq);
+        putLongLe(payload, SENT_TIMESTAMP_OFFSET, sentTsNs);
+    }
+
+    static void write(Message payload, int size, byte phase, long seq,
+                      long sentTsNs) {
+        payload.writeIntLe(MAGIC_OFFSET, MAGIC);
+        payload.writeIntLe(RUN_ID_OFFSET, PerfMeasurement.runId());
+        payload.writeByte(PHASE_OFFSET, phase);
+        payload.writeIntLe(MESSAGE_SIZE_OFFSET, size);
+        payload.writeLongLe(SEQUENCE_OFFSET, seq);
+        payload.writeLongLe(SENT_TIMESTAMP_OFFSET, sentTsNs);
+    }
+
+    private static void putIntLe(byte[] bytes, int offset, int value) {
+        for (int index = 0; index < Integer.BYTES; index++) {
+            bytes[offset + index] = (byte) (value >>> (index * 8));
+        }
+    }
+
+    private static void putLongLe(byte[] bytes, int offset, long value) {
+        for (int index = 0; index < Long.BYTES; index++) {
+            bytes[offset + index] = (byte) (value >>> (index * 8));
+        }
+    }
 
     private PerfMetricHeader() {
     }
@@ -88,7 +122,7 @@ final class PerfMetricHeader {
         // header validation.
         if (message == null
             || message.size() != Math.max(expectedSize, HEADER_SIZE)
-            || message.readIntLe(0) != GENERIC_MAGIC
+            || message.readIntLe(MAGIC_OFFSET) != MAGIC
             || message.readIntLe(RUN_ID_OFFSET) != PerfMeasurement.runId()
             || message.readIntLe(MESSAGE_SIZE_OFFSET) != expectedSize) {
             return false;
@@ -96,6 +130,7 @@ final class PerfMetricHeader {
         int phase = message.readByte(PHASE_OFFSET) & 0xFF;
         if (phase != PerfUtil.PHASE_WARMUP
             && phase != PerfUtil.PHASE_ACTIVE
+            && phase != PerfUtil.PHASE_LATENCY
             && phase != PerfUtil.PHASE_COOLDOWN) {
             return false;
         }

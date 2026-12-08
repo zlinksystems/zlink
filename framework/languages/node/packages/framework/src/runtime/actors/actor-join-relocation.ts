@@ -5,6 +5,7 @@ import type { ZLinkActorRuntimeState } from './actor-runtime-state';
 
 /** Goal port implemented by the Host relocation aggregate for cross-node Actor Join. */
 export interface ZLinkActorJoinRelocation {
+  requireRelocatableActor?(meshName: string, actorType: string): void;
   relocateActorJoin(input: {
     readonly meshName: string;
     readonly actor: ZLinkActor;
@@ -15,8 +16,6 @@ export interface ZLinkActorJoinRelocation {
     readonly completionOperationId?: ZLinkActorJoinOperationId;
     readonly canonicalRecovery?: {
       readonly handoffId: string;
-      /** Core command-28 request identity retained by the target admission. */
-      readonly admissionOperationId: ZLinkActorJoinOperationId;
       readonly requestContentType: string;
       readonly request: Buffer;
       readonly replyContentType?: string;
@@ -39,4 +38,9 @@ export interface ZLinkActorJoinRelocation {
     readonly membershipEpoch: bigint;
     readonly spotGeneration: bigint;
   }>;
+  /**
+   * A same-node Join commits only after the Actor's previous relocation target flow ends,
+   * under the same rule as a cross-node Join (Relocation Flow §9).
+   */
+  awaitPreviousActorRelocation?(actorId: string, signal?: AbortSignal): Promise<void>;
 }

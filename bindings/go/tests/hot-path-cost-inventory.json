@@ -8,7 +8,7 @@
       "id": "message-native-allocation",
       "classification": "required",
       "sources": [
-        "internal/native/message.go:173-181"
+        "internal/native/message.go:60-87"
       ],
       "reason": "Core owns the message buffer, so caller bytes are copied into native storage before the handle is returned.",
       "guardTest": "TestMessageCanonicalCopyHelpers"
@@ -17,7 +17,7 @@
       "id": "message-snapshot-copy",
       "classification": "required",
       "sources": [
-        "internal/native/message.go:251-258"
+        "internal/native/message.go:144-150"
       ],
       "reason": "Bytes is the explicit lifetime-independent snapshot API; the copy is required after the native message may close.",
       "guardTest": "TestMessageBytesSnapshotSurvivesClose"
@@ -26,7 +26,8 @@
       "id": "submit-copy-for-preservation",
       "classification": "required",
       "sources": [
-        "internal/native/socket_multipart.go:164-191"
+        "internal/native/socket_multipart.go:66-130",
+        "internal/native/socket_multipart.go:166-228"
       ],
       "reason": "Message submit preserves the public caller handle with a binding-owned native staging copy; Core consumes the staged native part on ordinary synchronous rejection.",
       "guardTest": "TestTargetedSendFailurePreservesMessagePayload"
@@ -35,8 +36,8 @@
       "id": "managed-send-retry-snapshot",
       "classification": "required",
       "sources": [
-        "internal/native/send_retry.go:8-76",
-        "internal/native/dealer_router_request.go:25-137"
+        "internal/native/send_retry.go:20-92",
+        "internal/native/dealer_router_request.go:98-143"
       ],
       "reason": "Core retains only a DONTWAIT wait token, context, and target, so the managed Send terminal must own an immutable logical packet that it can recreate after the matching WRITABLE record.",
       "guardTest": "TestManagedSendRetriesExactPacketAfterWritable"
@@ -45,9 +46,9 @@
       "id": "received-adopt-wrapper",
       "classification": "required",
       "sources": [
-        "internal/native/socket_multipart_receive.go:13-47"
+        "internal/native/socket_multipart_receive.go:51-84"
       ],
-      "reason": "Each received native part needs a Go owner while zlink_msg_adopt transfers the Core buffer without a payload copy.",
+      "reason": "Each received native part needs a Go owner. The binding reuses wrappers when available and transfers the native message with zlink_msg_move without copying the payload.",
       "guardTest": "TestRecvOwnershipCanBeExplicitlyReleased"
     },
     {
@@ -63,7 +64,8 @@
       "id": "bytes-builder-native-copy",
       "classification": "required",
       "sources": [
-        "internal/native/socket_multipart.go:263-350"
+        "internal/native/socket_multipart.go:52-64",
+        "internal/native/socket_multipart.go:158-185"
       ],
       "reason": "A builder supplied with []byte must materialize Core-owned messages before Submit returns.",
       "guardTest": "TestTargetedSendFailurePreservesBytesPayload"
@@ -72,21 +74,24 @@
       "id": "option-scratch-buffer",
       "classification": "required",
       "sources": [
-        "internal/native/connection_socket.go:134-143",
-        "internal/native/socket_core.go:184-194",
-        "internal/native/socket_misc_helpers.go:42-60"
+        "internal/native/socket_core.go:130-152",
+        "internal/native/socket_core.go:183-196",
+        "internal/native/socket_options.go:73-79"
       ],
       "reason": "Core writes option values into caller-provided scratch storage; returned strings and message values acquire Go ownership at the public boundary.",
-      "guardTest": "TestOptionRoundTrips"
+      "guardTest": "TestCommonTypedOptions"
     },
     {
-      "id": "completion-owner-worker",
+      "id": "completion-owner-queue",
       "classification": "required",
       "sources": [
-        "internal/native/completion_owner.go:321-505"
+        "internal/native/completion_owner.go:331-362",
+        "internal/native/completion_owner.go:395-452",
+        "internal/native/completion_owner.go:511-600",
+        "internal/native/poller.go:437-468"
       ],
-      "reason": "One scheduler-yielding event-loop pump per active socket owns WRITABLE and REQUEST completion progress until a public poller atomically takes ownership.",
-      "guardTest": "TestPollerCompletionOwnsRequestProgressAndTransfersBack"
+      "reason": "The binding joins submit results to completion records using the socket entry table, including WRITABLE records pulled before their entries are published. A caller driving Poller.Wait with PollCompletion registered drains the queue; asynchronous waiters on the result object do not drain it.",
+      "guardTest": "TestPollerCompletionOwnsRequestProgressAndReleaseRemovesOwner"
     },
     {
       "id": "cgo-package-runtime-rpath",
@@ -95,7 +100,7 @@
         "internal/native/ffi.go:5-10"
       ],
       "reason": "The package must link and load the runtime shipped beside the module, including in a clean consumer without repository paths.",
-      "guardTest": "build-wsl.sh clean consumer ldd check"
+      "guardTest": "TestCgoPackageRuntimeRpathIsDeclared"
     }
   ]
 }

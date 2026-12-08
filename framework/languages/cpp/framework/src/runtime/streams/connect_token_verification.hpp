@@ -1,0 +1,124 @@
+/* SPDX-License-Identifier: Elastic-2.0 */
+#pragma once
+
+#include <zlink/framework/contracts/configuration/logging.hpp>
+#include <zlink/framework/contracts/streams/stream.hpp>
+
+#include <opentelemetry/metrics/sync_instruments.h>
+
+#include <array>
+#include <map>
+#include <mutex>
+#include <stop_token>
+
+namespace zlink::framework::detail
+{
+
+class monitoring_runtime_state_t;
+
+class connect_token_verification_t
+{
+  public:
+    static std::shared_ptr<connect_token_verification_t>
+    start (const stream_snapshot_t &stream,
+           const dispatch_options_t &dispatch,
+           const std::shared_ptr<monitoring_runtime_state_t> &monitoring);
+
+    ~connect_token_verification_t ();
+
+  private:
+    friend class session_connect_tokens_t;
+    friend class connect_token_authentication_t;
+    using digest_t = std::array<std::uint8_t, 32>;
+    using clock = std::chrono::system_clock;
+    using expiry_index_t = std::multimap<clock::time_point, digest_t>;
+
+    struct reservation_t
+    {
+        digest_t digest;
+        expiry_index_t::iterator expiry;
+    };
+
+    struct opened_token_t
+    {
+        std::uint64_t client_id;
+        std::string spot_address;
+        std::uint64_t issued_at;
+        std::uint64_t expires_at;
+        std::vector<std::uint8_t> application_data;
+    };
+
+    connect_token_verification_t (const stream_snapshot_t &stream,
+                                  const dispatch_options_t &dispatch,
+                                  const std::shared_ptr<monitoring_runtime_state_t> &monitoring);
+    std::optional<opened_token_t> open (std::span<const std::uint8_t> token) const;
+    void report (std::string_view result) const;
+
+    const clock::time_point _started_at = clock::now ();
+    std::array<std::uint8_t, 32> _key;
+    std::optional<std::array<std::uint8_t, 32>> _previous_key;
+    std::uint64_t _protocol_id;
+    std::string _spot_address;
+    std::string _stream_name;
+    std::optional<logger_t<>> _logger;
+    opentelemetry::nostd::unique_ptr<opentelemetry::metrics::Counter<double>> _validations;
+    std::mutex _mutex;
+    expiry_index_t _by_expiry;
+    std::map<digest_t, std::shared_ptr<const reservation_t>> _tokens;
+};
+
+class session_connect_tokens_t
+{
+  public:
+    using reservation_t = std::shared_ptr<const connect_token_verification_t::reservation_t>;
+
+    session_connect_tokens_t (std::shared_ptr<connect_token_verification_t> verification,
+                              std::stop_token closed);
+
+    // An engaged optional authorizes bind. A null reservation means a previous
+    // authentication already consumed its token.
+    std::optional<reservation_t> authorize_bind () const;
+    void bound (const reservation_t &reservation);
+
+  private:
+    friend class connect_token_authentication_t;
+    struct release_on_close_t
+    {
+        session_connect_tokens_t *session;
+        void operator() () const;
+    };
+
+    void finish_locked (bool succeeded);
+
+    std::shared_ptr<connect_token_verification_t> _verification;
+    std::stop_token _closed;
+    reservation_t _reservation;
+    enum class phase_t
+    {
+        unverified,
+        reserved,
+        bound,
+        authenticated
+    };
+    phase_t _phase = phase_t::unverified;
+    std::stop_callback<release_on_close_t> _on_close;
+};
+
+class connect_token_authentication_t
+{
+  public:
+    explicit connect_token_authentication_t (std::shared_ptr<session_connect_tokens_t> session) :
+        _session (std::move (session))
+    {
+    }
+
+    std::optional<connect_token_claims_t> try_verify (std::span<const std::uint8_t> token,
+                                                      std::uint64_t client_id);
+    void finish (bool succeeded);
+
+  private:
+    std::shared_ptr<session_connect_tokens_t> _session;
+    bool _finished = false; // Protected by the consumption record mutex.
+};
+
+} // namespace zlink::framework::detail

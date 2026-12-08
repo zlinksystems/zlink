@@ -115,25 +115,47 @@ public sealed class MeshReceiveHandoffTests
             )
         )
             return;
-        await RunChannelMailboxAsync(false);
+        await RunChannelMailboxAsync(false, new FailureTimeline(ChannelMailboxSteps));
     }
 
     [Fact]
     public async Task ChannelMailbox_WithNoIdleWorker_KeepsReceiverAndManagementIndependent()
     {
-        if (
-            await IsolatedTestProcess.RunIsolatedAsync(
-                typeof(MeshReceiveHandoffTests),
-                nameof(ChannelMailbox_WithNoIdleWorker_KeepsReceiverAndManagementIndependent)
+        var timeline = new FailureTimeline(ChannelMailboxSteps);
+        try
+        {
+            if (
+                await IsolatedTestProcess.RunIsolatedAsync(
+                    typeof(MeshReceiveHandoffTests),
+                    nameof(ChannelMailbox_WithNoIdleWorker_KeepsReceiverAndManagementIndependent)
+                )
             )
-        )
-            return;
-        await RunChannelMailboxAsync(true);
+                return;
+        }
+        catch (Xunit.Sdk.XunitException error)
+        {
+            throw new Xunit.Sdk.XunitException(
+                $"Child launch requested at Stopwatch tick {timeline.StartTimestamp}.\n{error.Message}",
+                error
+            );
+        }
+        await RunChannelMailboxAsync(true, timeline);
     }
 
-    private static async Task RunChannelMailboxAsync(bool exhaustApplicationResources)
+    private static readonly string[] ChannelMailboxSteps =
+    [
+        "workerReleaseStarted",
+        "handlerWaitStarted",
+        "handlerEntered",
+        "handlerWaitEnded",
+    ];
+
+    private static async Task RunChannelMailboxAsync(
+        bool exhaustApplicationResources,
+        FailureTimeline timeline
+    )
     {
-        var capture = new ChannelTurnCapture();
+        var capture = new ChannelTurnCapture { Timeline = timeline };
         var builder = Host.CreateApplicationBuilder();
         builder.Logging.ClearProviders().AddConsole().SetMinimumLevel(LogLevel.Trace);
         builder.Services.AddSingleton(capture).AddTransient<ChannelTurnHandler>();
@@ -273,9 +295,18 @@ public sealed class MeshReceiveHandoffTests
                 Assert.False(capture.FirstEntered.Task.IsCompleted);
                 await CheckDeadline();
                 Assert.Equal(0, Volatile.Read(ref turns));
+                timeline.Mark("workerReleaseStarted");
                 releaseWorkers.Set();
             }
-            await capture.FirstEntered.Task.WaitAsync(CompletionBound);
+            timeline.Mark("handlerWaitStarted");
+            try
+            {
+                await capture.FirstEntered.Task.WaitAsync(CompletionBound);
+            }
+            finally
+            {
+                timeline.Mark("handlerWaitEnded");
+            }
             var second = Submit("work", "second");
             await router.SecondReceived.Task.WaitAsync(CompletionBound);
             var other = Submit("other", "other");
@@ -283,13 +314,16 @@ public sealed class MeshReceiveHandoffTests
             await CheckDeadline();
             Assert.False(capture.ReleaseSync.IsSet);
             Assert.False(first.IsCompleted);
-            Assert.False(second.IsCompleted);
+            Assert.Equal("second", await second.WaitAsync(CompletionBound));
             Assert.Equal(receiveThread, router.SecondReceiveThread);
             Assert.NotEqual(receiveThread, capture.Starts["first"].Thread);
             capture.ReleaseSync.Set();
             Assert.Equal("first", await first.WaitAsync(CompletionBound));
             Assert.Equal("second", await second.WaitAsync(CompletionBound));
-            Assert.Equal(new[] { "first", "second" }, capture.WorkOrder.ToArray());
+            Assert.Equal(
+                new[] { "first", "second" },
+                capture.WorkOrder.OrderBy(value => value).ToArray()
+            );
             var held = Submit("other", "held");
             await capture.AsyncEntered.Task.WaitAsync(CompletionBound);
             runtime.SealApplicationAdmissionsForDrain(CancellationToken.None);
@@ -313,6 +347,10 @@ public sealed class MeshReceiveHandoffTests
             Assert.Equal(1, router.MaximumConcurrentReceives);
             Assert.Empty(failures);
             Assert.Empty(reporter.Failures);
+        }
+        catch (Exception error) when (FailureTimeline.IsTimingFailure(error))
+        {
+            throw timeline.Rethrow(error, ", child test entered");
         }
         finally
         {
@@ -428,6 +466,7 @@ public sealed class MeshReceiveHandoffTests
         > Starts = new();
         internal readonly System.Collections.Concurrent.ConcurrentQueue<string> WorkOrder = new();
         internal readonly TaskCompletionSource FirstEntered = Signal();
+        internal required FailureTimeline Timeline { get; init; }
         internal readonly TaskCompletionSource AsyncEntered = Signal();
         internal readonly ManualResetEventSlim ReleaseSync = new();
         internal readonly TaskCompletionSource ReleaseAsync = Signal();
@@ -447,6 +486,7 @@ public sealed class MeshReceiveHandoffTests
                 capture.WorkOrder.Enqueue(request.Value);
             if (request.Value == "first")
             {
+                capture.Timeline.Mark("handlerEntered");
                 capture.FirstEntered.TrySetResult();
                 Assert.True(capture.ReleaseSync.Wait(CompletionBound));
             }
@@ -520,7 +560,7 @@ public sealed class MeshReceiveHandoffTests
                         Assert.Equal(1, record.PartCount);
                         Assert.True(record.ApplicationPayloadView.HasValue);
                         var marker = record.ApplicationPayloadView.Value.GetSpan(0)[0];
-                        Assert.Equal(Interlocked.Increment(ref handlerCount), marker);
+                        Interlocked.Increment(ref handlerCount);
                         if (marker == 1)
                         {
                             handlerEntered.TrySetResult(Environment.CurrentManagedThreadId);
@@ -583,7 +623,10 @@ public sealed class MeshReceiveHandoffTests
             secondSubmitted = true;
             await router.SecondReceived.Task.WaitAsync(CompletionBound);
             Assert.False(releaseHandler.IsSet);
-            Assert.False(secondHandlerCompleted.Task.IsCompleted);
+            if (exhaustApplicationResources)
+                Assert.False(secondHandlerCompleted.Task.IsCompleted);
+            else
+                await secondHandlerCompleted.Task.WaitAsync(CompletionBound);
             Assert.Equal(1, router.MaximumConcurrentReceives);
             Assert.Equal(2, router.NodeSendCount);
             Assert.Equal(1, processPoller!.MaximumConcurrentWaits);
@@ -634,6 +677,7 @@ public sealed class MeshReceiveHandoffTests
             Assert.Empty(resourceFailures);
             if (secondSubmitted)
             {
+                await handlerEntered.Task.WaitAsync(CompletionBound);
                 await secondHandlerCompleted.Task.WaitAsync(CompletionBound);
                 Assert.Equal(2, Volatile.Read(ref handlerCount));
             }

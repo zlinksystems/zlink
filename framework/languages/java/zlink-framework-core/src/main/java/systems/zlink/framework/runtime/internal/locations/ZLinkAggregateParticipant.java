@@ -9,7 +9,49 @@ public record ZLinkAggregateParticipant(
         String expectedStoreVersion,
         ZLinkAuthorityGenerationTransition ownerTransition,
         byte[] authorityPayload,
-        byte[] membershipMutation) {
+        byte[] membershipMutation,
+        ZLinkAuthorityRelocation relocation,
+        String casStoreVersion) {
+    public ZLinkAggregateParticipant(
+            String authorityKey,
+            long objectGeneration,
+            long sourceAuthorityOwnerGeneration,
+            String expectedStoreVersion,
+            ZLinkAuthorityGenerationTransition ownerTransition,
+            byte[] authorityPayload,
+            byte[] membershipMutation,
+            ZLinkAuthorityRelocation relocation) {
+        this(
+                authorityKey,
+                objectGeneration,
+                sourceAuthorityOwnerGeneration,
+                expectedStoreVersion,
+                ownerTransition,
+                authorityPayload,
+                membershipMutation,
+                relocation,
+                expectedStoreVersion);
+    }
+
+    public ZLinkAggregateParticipant(
+            String authorityKey,
+            long objectGeneration,
+            long sourceAuthorityOwnerGeneration,
+            String expectedStoreVersion,
+            ZLinkAuthorityGenerationTransition ownerTransition,
+            byte[] authorityPayload,
+            byte[] membershipMutation) {
+        this(
+                authorityKey,
+                objectGeneration,
+                sourceAuthorityOwnerGeneration,
+                expectedStoreVersion,
+                ownerTransition,
+                authorityPayload,
+                membershipMutation,
+                null);
+    }
+
     public ZLinkAggregateParticipant {
         Objects.requireNonNull(authorityKey, "authorityKey");
         if (objectGeneration <= 0 || sourceAuthorityOwnerGeneration <= 0) {
@@ -17,10 +59,24 @@ public record ZLinkAggregateParticipant(
                     "aggregate participant generations must be positive");
         }
         Objects.requireNonNull(expectedStoreVersion, "expectedStoreVersion");
+        Objects.requireNonNull(casStoreVersion, "casStoreVersion");
         Objects.requireNonNull(ownerTransition, "ownerTransition");
         authorityPayload = Objects.requireNonNull(authorityPayload, "authorityPayload").clone();
         membershipMutation =
                 Objects.requireNonNull(membershipMutation, "membershipMutation").clone();
+    }
+
+    public ZLinkAggregateParticipant withRelocation(ZLinkAuthorityRelocation value) {
+        return new ZLinkAggregateParticipant(
+                authorityKey,
+                objectGeneration,
+                sourceAuthorityOwnerGeneration,
+                expectedStoreVersion,
+                ownerTransition,
+                authorityPayload,
+                membershipMutation,
+                value,
+                casStoreVersion);
     }
 
     @Override

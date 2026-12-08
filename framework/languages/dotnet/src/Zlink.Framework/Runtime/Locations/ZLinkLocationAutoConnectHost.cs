@@ -644,6 +644,18 @@ internal sealed class ZLinkLocationAutoConnectHost
         _localLoops[(type, meshName, role)] = loop;
     }
 
+    internal ZLinkFrameworkRuntimeState? LocalSpotDescriptorState(string meshName)
+    {
+        var key = (
+            ZLinkLocationAutoConnectType.SpotMesh,
+            ZLinkMeshName.FromBoundary(meshName, nameof(meshName)),
+            ZLinkLocationRole.Spot
+        );
+        return _localReconcilers.TryGetValue(key, out var reconciler)
+            ? reconciler.LocalDescriptorState
+            : null;
+    }
+
     internal ValueTask ReconcilePeerAsync(
         string meshName,
         RoutingId peer,
@@ -769,9 +781,19 @@ internal sealed class ZLinkLocationAutoConnectHost
             return node.ConnectPeerAuto(
                 target.NodeRid,
                 target.Endpoint,
-                ZLinkTransportSecurityIdentity.ToAdmissionIdentity(target.SecurityIdentity)
+                ZLinkTransportSecurityIdentity.ToAdmissionIdentity(target.SecurityIdentity),
+                target.LifecycleGeneration
             );
         }
+
+        public void RefreshTarget(ZLinkAutoConnectTarget target)
+        {
+            node.ObserveRequestSourceFence(target);
+            node.ObservePeerExpectation(target);
+        }
+
+        public void ForgetTarget(ZLinkAutoConnectTarget target) =>
+            node.ForgetPeerExpectation(target);
 
         public bool Disconnect(ZLinkAutoConnectTarget target)
         {

@@ -7,6 +7,7 @@
         <Description>ZLink framework core abstractions and runtime for .NET.</Description>
         <IsPackable>true</IsPackable>
         <NoWarn>$(NoWarn);ZLINK1100</NoWarn>
+        <WarningsAsErrors>$(WarningsAsErrors);CS8509</WarningsAsErrors>
         <!-- Use value-type async state machines in both Debug and Release so
              synchronous completions do not allocate a state-machine object. -->
         <Optimize>true</Optimize>
@@ -15,6 +16,8 @@
     <ItemGroup>
         <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions"/>
         <PackageReference Include="Microsoft.Extensions.Logging.Abstractions"/>
+        <PackageReference Include="Google.Protobuf"/>
+        <PackageReference Include="Grpc.Tools" PrivateAssets="all"/>
         <PackageReference Include="Zlink" Condition="'$(ZLinkUseBindingsSource)' != 'true'"/>
     </ItemGroup>
 
@@ -34,12 +37,15 @@
         <Compile Include="../Shared/ZLinkLocationStoreLimits.cs" Link="Internal/ZLinkLocationStoreLimits.cs"/>
         <Compile Include="../Shared/ZLinkStoreRetention.cs"
                  Link="Internal/ZLinkStoreRetention.cs"/>
-        <Compile Include="../../../../runtime/protocol/generated/dotnet/ServiceWireConstants.g.cs"
+        <Compile Include="$(ZLinkWireDir)/generated/dotnet/ServiceWireConstants.g.cs"
                  Link="Runtime/Protocol/ServiceWireConstants.g.cs"/>
-        <Compile Include="../../../../runtime/protocol/generated/dotnet/ServiceWirePilotCodec.g.cs"
+        <Compile Include="$(ZLinkWireDir)/generated/dotnet/ServiceWirePilotCodec.g.cs"
                  Link="Runtime/Protocol/ServiceWirePilotCodec.g.cs"/>
-        <Compile Include="../../../../runtime/protocol/generated/dotnet/ServiceWireCodec.g.cs"
+        <Compile Include="$(ZLinkWireDir)/generated/dotnet/ServiceWireCodec.g.cs"
                  Link="Runtime/Protocol/ServiceWireCodec.g.cs"/>
+        <Protobuf Include="$(ZLinkWireDir)/schema/channel-header-v1.proto"
+                  GrpcServices="None"
+                  Access="Internal" />
     </ItemGroup>
 
     <Target Name="PinStreamConnectorPackageDependency"
@@ -57,5 +63,9 @@
     <ItemGroup>
         <Compile Include="../Shared/ZLinkJsonSerializerOptions.cs" Link="Internal/ZLinkJsonSerializerOptions.cs"/>
         <Compile Include="../Shared/ZLinkFrameworkJsonDocument.cs" Link="Internal/ZLinkFrameworkJsonDocument.cs"/>
+    </ItemGroup>
+    <ItemGroup>
+        <Compile Include="../Shared/ZLinkStoreBatchKeys.cs" Link="Internal/ZLinkStoreBatchKeys.cs"/>
+        <Compile Include="../Shared/ZLinkStoreCounter.cs" Link="Internal/ZLinkStoreCounter.cs"/>
     </ItemGroup>
 </Project>

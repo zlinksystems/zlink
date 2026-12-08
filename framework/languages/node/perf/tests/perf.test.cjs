@@ -230,7 +230,8 @@ test('terminal at endTicks is inflightAtEnd and the outcome equation balances', 
 
 test('warmup completion waits for submitted operations and active handlers to drain', async () => {
   const roleConfig = config();
-  roleConfig.workload.warmupSeconds = 0.01;
+  // One second lets the deferred immediate start the phase before the window closes.
+  roleConfig.workload.warmupSeconds = 1;
   const measurement = new Measurement(roleConfig, true);
   let resolveEntered;
   const entered = new Promise((resolve) => {
@@ -251,7 +252,9 @@ test('warmup completion waits for submitted operations and active handlers to dr
   });
   await entered;
   try {
-    await new Promise((resolve) => setTimeout(resolve, 60));
+    while (measurement.endUnix === null)
+      await new Promise((resolve) => setImmediate(resolve));
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(phaseCompleted, false);
   } finally {
     measurement.completeOperation(operationStarted);

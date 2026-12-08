@@ -24,6 +24,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SessionRelocationSeal;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SessionRelocationSealed;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -254,13 +255,6 @@ final class ZLinkServiceM6BSessionRelocationWireCodecTest {
     }
 
     private static Path sharedFixture() {
-        Path current = Path.of(System.getProperty("user.dir")).toAbsolutePath();
-        while (current != null) {
-            Path candidate =
-                    current.resolve("runtime/protocol/golden/session-relocation-barrier-v1.json");
-            if (Files.isRegularFile(candidate)) return candidate;
-            current = current.getParent();
-        }
-        throw new IllegalStateException("shared Session relocation barrier fixture was not found");
+        return ZLinkWireFiles.golden("session-relocation-barrier-v1.json");
     }
 }

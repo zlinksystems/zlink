@@ -17,6 +17,7 @@ const (
 	PhaseWarmup      uint8  = 0
 	PhaseActive      uint8  = 1
 	PhaseCooldown    uint8  = 2
+	PhaseLatency     uint8  = 3
 )
 
 var metricSequence uint64
@@ -35,50 +36,23 @@ func MeasurementPartCount() int {
 	return measurementParts
 }
 
-func SubmitMeasurement(op zlink.PublishOp, message *zlink.Message, flags zlink.SendFlags) (bool, error) {
-	submit := op.MoveMessage(message)
+// MeasurementParts appends an already stamped payload and the benchmark tail.
+func MeasurementParts[S interface{ Bytes([]byte) S }](op interface{ Bytes([]byte) S }, payload []byte) S {
+	submit := op.Bytes(payload)
 	if MeasurementPartCount() == 2 {
-		tail := NewMessageWithSize(0)
-		defer tail.Close()
-		submit = submit.Message(tail)
+		submit = submit.Bytes(nil)
 	}
-	return submit.Flags(flags).Submit(context.Background())
+	return submit
 }
 
-func SubmitMeasurementSend(op zlink.SendOp, message *zlink.Message) error {
-	return SubmitMeasurementSendContext(context.Background(), op, message)
-}
-
-func SubmitMeasurementSendContext(ctx context.Context, op zlink.SendOp, message *zlink.Message) error {
-	submission, err := SubmitMeasurementSendSubmission(ctx, op, message)
-	if err != nil {
-		return err
+// ReplyMeasurement echoes the request parts through the reply token.
+func ReplyMeasurement(received *zlink.Received) error {
+	parts := received.Parts()
+	reply := received.Reply().Message(parts[0])
+	for _, part := range parts[1:] {
+		reply = reply.Message(part)
 	}
-	if submission.Result() == zlink.SubmitBackpressured {
-		return submission.Admitted(ctx)
-	}
-	return nil
-}
-
-func SubmitMeasurementSendSubmission(ctx context.Context, op zlink.SendOp, message *zlink.Message) (zlink.SendSubmission, error) {
-	submit := op.MoveMessage(message)
-	if MeasurementPartCount() == 2 {
-		tail := NewMessageWithSize(0)
-		defer tail.Close()
-		submit = submit.Message(tail)
-	}
-	return submit.Submit(ctx)
-}
-
-func SubmitSend(ctx context.Context, submit zlink.SendSubmitOp) error {
-	submission, err := submit.Submit(ctx)
-	if err != nil {
-		return err
-	}
-	if submission.Result() == zlink.SubmitBackpressured {
-		return submission.Admitted(ctx)
-	}
-	return nil
+	return reply.Submit(context.Background())
 }
 
 func MeasurementPayload(parts []*zlink.Message) (*zlink.Message, error) {
@@ -116,13 +90,21 @@ func NextMetricSequence() uint64 {
 }
 
 func StampPayloadPhaseAtSequence(payload []byte, phase uint8, nowNs int64, sequence uint64) {
+	stampMetricHeader(payload, len(payload), phase, nowNs, sequence)
+}
+
+func StampPhaseMarker(payload []byte, msgSize int, phase uint8) {
+	stampMetricHeader(payload, msgSize, phase, 0, 0)
+}
+
+func stampMetricHeader(payload []byte, msgSize int, phase uint8, nowNs int64, sequence uint64) {
 	if len(payload) < MetricHeaderSize {
 		Must(&invalidMetricPayloadError{Size: len(payload)})
 	}
 	binary.LittleEndian.PutUint32(payload[0:4], MetricMagic)
 	binary.LittleEndian.PutUint32(payload[4:8], MetricRunID)
 	payload[8] = phase
-	binary.LittleEndian.PutUint32(payload[9:13], uint32(len(payload)))
+	binary.LittleEndian.PutUint32(payload[9:13], uint32(msgSize))
 	binary.LittleEndian.PutUint64(payload[13:21], sequence)
 	binary.LittleEndian.PutUint64(payload[21:29], uint64(nowNs))
 }
@@ -178,17 +160,6 @@ func SentTimestampNsFromMessagePhase(part *zlink.Message, expectedMsgSize int, p
 		return 0, false
 	}
 	return SentTimestampNsFromBytesPhase(part.Data(), expectedMsgSize, phase)
-}
-
-func LatencyNsFromMessageAt(part *zlink.Message, expectedMsgSize int, phase uint8, nowNs int64) (float64, bool) {
-	sentTsNs, ok := SentTimestampNsFromMessagePhase(part, expectedMsgSize, phase)
-	if !ok {
-		return 0, false
-	}
-	if nowNs < sentTsNs {
-		return 0, false
-	}
-	return float64(nowNs - sentTsNs), true
 }
 
 func LatencyNsFromBytesAt(payload []byte, expectedMsgSize int, phase uint8, nowNs int64) (float64, bool) {

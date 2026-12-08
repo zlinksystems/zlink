@@ -130,10 +130,7 @@ public sealed class AuthorityRelocationStateGoldenConformanceTests
 
     private static JsonDocument LoadFixture()
     {
-        var path = Path.Combine(
-            Common.FrameworkTestEnvironment.GetRepoRoot(),
-            "framework/runtime/protocol/golden/authority-relocation-state-v1.json"
-        );
+        var path = Common.FrameworkTestEnvironment.GetWirePath("golden/authority-relocation-state-v1.json");
         return JsonDocument.Parse(File.ReadAllText(path));
     }
 }

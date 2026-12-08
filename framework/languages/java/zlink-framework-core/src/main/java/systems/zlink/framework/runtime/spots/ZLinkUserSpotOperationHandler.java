@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkUserSpotOperationHandler
         implements ZLinkInternalMeshNode.UserSpotOperationHandler {
+    private volatile Runnable afterCloseAuthorityDeletedForTest = () -> {};
     private static final int TERMINAL_REQUEST_FAILED = RequestResult.INTERNAL_ERROR.value();
     // Schema terminal-failure-integrity pairs moving/stale failures with conflict (107).
     // Generic activation InvalidOperation uses invalidState (111) in the failure mapper.
@@ -58,6 +59,10 @@ final class ZLinkUserSpotOperationHandler
     private final ZLinkServiceAuthorityPayloadCodec authorities =
             new ZLinkServiceAuthorityPayloadCodec();
     private final ZLinkServiceM6AWireCodec payloads = new ZLinkServiceM6AWireCodec();
+
+    void setAfterCloseAuthorityDeletedForTest(Runnable callback) {
+        afterCloseAuthorityDeletedForTest = callback;
+    }
 
     ZLinkUserSpotOperationHandler(
             String meshName,
@@ -151,40 +156,15 @@ final class ZLinkUserSpotOperationHandler
     public CompletionStage<ZLinkInternalMeshNode.UserSpotCloseResponse> close(
             ZLinkInternalMeshNode.UserSpotCloseRequest request) {
         var fence = request.intent().target();
+        Instant deadline = Instant.ofEpochMilli(request.intent().deadlineUnixMs());
         SpotActivation activation = lifecycle.spotActivationFor(fence.spotId());
-        if (activation == null) {
-            return closeOnLifecycle(fence, Instant.ofEpochMilli(request.intent().deadlineUnixMs()))
-                    .thenApply(ZLinkInternalMeshNode.UserSpotCloseResponse::new);
-        }
-        CompletableFuture<ZLinkInternalMeshNode.UserSpotCloseResponse> result =
-                new CompletableFuture<>();
-        return activation
-                .context
-                .enqueueClose(
-                        () ->
-                                closeOnLifecycle(
-                                                fence,
-                                                Instant.ofEpochMilli(
-                                                        request.intent().deadlineUnixMs()))
-                                        .handle(
-                                                (closed, failure) -> {
-                                                    if (failure == null) {
-                                                        result.complete(
-                                                                new ZLinkInternalMeshNode
-                                                                        .UserSpotCloseResponse(
-                                                                        closed));
-                                                    } else {
-                                                        result.completeExceptionally(failure);
-                                                    }
-                                                    return null;
-                                                }))
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure != null) {
-                                result.completeExceptionally(failure);
-                            }
-                        })
-                .thenCompose(ignored -> result);
+        CompletionStage<Boolean> close =
+                activation == null
+                                || activation.context.objectGeneration() != fence.objectGeneration()
+                        ? closeOnLifecycle(null, fence, deadline)
+                        : activation.context.enqueueClose(
+                                () -> closeOnLifecycle(activation, fence, deadline));
+        return close.thenApply(ZLinkInternalMeshNode.UserSpotCloseResponse::new);
     }
 
     /**
@@ -193,15 +173,16 @@ final class ZLinkUserSpotOperationHandler
      * has decided its membership before the membership check here.
      */
     CompletionStage<Boolean> closeOnLifecycle(
-            ZLinkServiceM6BWireCodec.UserSpotCloseFence fence, Instant deadline) {
-        ZLinkSpotCloseCoordinator retained =
-                runtime.closingCoordinator(
-                        fence.spotId(),
-                        fence.objectGeneration(),
-                        fence.authorityOwnerGeneration(),
-                        fence);
+            SpotActivation closeOwner,
+            ZLinkServiceM6BWireCodec.UserSpotCloseFence fence,
+            Instant deadline) {
+        var retained = retainedClose(fence);
         if (retained != null) {
-            return retained.close();
+            var registration = retained.registration();
+            if (closeOwner == null && registration != null && !registration.isDone()) {
+                return registration.copy();
+            }
+            return runClose(closeOwner, retained);
         }
         String key = ZLinkAuthorityKeyCodec.spot(fence.spotId());
         // Store completion resumes the Close turn before membership and callback execution.
@@ -236,18 +217,18 @@ final class ZLinkUserSpotOperationHandler
                             }
                             if (authority.state()
                                     == ZLinkServiceAuthorityPayloadCodec.State.CLOSING) {
-                                ZLinkSpotCloseCoordinator closing =
-                                        runtime.retainedClosingCoordinator(
+                                var closing =
+                                        runtime.retainedClose(
                                                 fence.spotId(),
                                                 fence.objectGeneration(),
                                                 fence.authorityOwnerGeneration());
-                                if (closing == null) {
+                                if (closing == null || closing.commandFence() == null) {
                                     return failed(
                                             TERMINAL_CONFLICT,
                                             FAILURE_SPOT_MOVING,
                                             "Closing User Spot is missing its owner coordinator");
                                 }
-                                return closing.close();
+                                return runClose(closeOwner, closing);
                             }
                             if (authority.state()
                                     != ZLinkServiceAuthorityPayloadCodec.State.READY) {
@@ -440,6 +421,10 @@ final class ZLinkUserSpotOperationHandler
                                                                     ZLinkSpotCloseCoordinator.Step
                                                                             .operation(
                                                                                     () -> {
+                                                                                        runtime
+                                                                                                .invalidateSpotRoute(
+                                                                                                        fence
+                                                                                                                .spotId());
                                                                                         return activation
                                                                                                 .context
                                                                                                 .commitClose();
@@ -511,118 +496,102 @@ final class ZLinkUserSpotOperationHandler
                                                                     ZLinkSpotCloseCoordinator.Step
                                                                             .operation(
                                                                                     () ->
-                                                                                            authorityStore
-                                                                                                    .read(
-                                                                                                            key,
-                                                                                                            OPEN)
-                                                                                                    .thenCompose(
-                                                                                                            current -> {
-                                                                                                                if (current
-                                                                                                                        instanceof
-                                                                                                                        ZLinkAuthorityMissing) {
-                                                                                                                    return CompletableFuture
-                                                                                                                            .completedFuture(
-                                                                                                                                    null);
-                                                                                                                }
-                                                                                                                if (!(current
-                                                                                                                                instanceof
-                                                                                                                                ZLinkAuthoritySnapshot
-                                                                                                                                        closingSnapshot)
-                                                                                                                        || !closingSnapshot
-                                                                                                                                .storeVersion()
-                                                                                                                                .equals(
-                                                                                                                                        closingVersion
-                                                                                                                                                .get())
-                                                                                                                        || closingSnapshot
-                                                                                                                                        .objectGeneration()
-                                                                                                                                != fence
-                                                                                                                                        .objectGeneration()
-                                                                                                                        || closingSnapshot
-                                                                                                                                        .authorityOwnerGeneration()
-                                                                                                                                != fence
-                                                                                                                                        .authorityOwnerGeneration()) {
-                                                                                                                    runtime
-                                                                                                                            .releaseClosingCoordinator(
-                                                                                                                                    fence
-                                                                                                                                            .spotId(),
-                                                                                                                                    fence
-                                                                                                                                            .objectGeneration(),
-                                                                                                                                    fence
-                                                                                                                                            .authorityOwnerGeneration(),
-                                                                                                                                    activation
-                                                                                                                                            .existingCloseCoordinator());
-                                                                                                                    throw moving(
-                                                                                                                            "User Spot"
-                                                                                                                                    + " authority"
-                                                                                                                                    + " changed"
-                                                                                                                                    + " while"
-                                                                                                                                    + " closing");
-                                                                                                                }
-                                                                                                                return authorityStore
-                                                                                                                        .compareExchange(
-                                                                                                                                key,
-                                                                                                                                new ZLinkAuthorityExpectFound(
-                                                                                                                                        closingVersion
-                                                                                                                                                .get()),
-                                                                                                                                new ZLinkAuthorityDelete(),
-                                                                                                                                OPEN)
-                                                                                                                        .thenApply(
-                                                                                                                                deleted -> {
-                                                                                                                                    if (!(deleted
-                                                                                                                                            instanceof
-                                                                                                                                            ZLinkAuthorityDeleted)) {
-                                                                                                                                        throw moving(
-                                                                                                                                                "User Spot"
-                                                                                                                                                        + " authority"
-                                                                                                                                                        + " changed"
-                                                                                                                                                        + " while"
-                                                                                                                                                        + " closing");
-                                                                                                                                    }
-                                                                                                                                    return null;
-                                                                                                                                });
-                                                                                                            })
-                                                                                                    .thenApply(
-                                                                                                            ignored -> {
-                                                                                                                runtime
-                                                                                                                        .releaseClosingCoordinator(
-                                                                                                                                fence
-                                                                                                                                        .spotId(),
-                                                                                                                                fence
-                                                                                                                                        .objectGeneration(),
-                                                                                                                                fence
-                                                                                                                                        .authorityOwnerGeneration(),
-                                                                                                                                activation
-                                                                                                                                        .existingCloseCoordinator());
-                                                                                                                return null;
-                                                                                                            }))),
+                                                                                            deleteClosingAuthority(
+                                                                                                    key,
+                                                                                                    fence,
+                                                                                                    closingVersion
+                                                                                                            .get()))),
                                                             failure ->
                                                                     activation.host
                                                                             .reportSpotLifecycleFailure(
                                                                                     fence.spotId(),
                                                                                     failure)));
                             coordinatorOwner.set(coordinator);
-                            runtime.retainClosingCoordinator(
-                                    fence.spotId(),
-                                    fence.objectGeneration(),
-                                    fence.authorityOwnerGeneration(),
-                                    coordinator,
-                                    fence);
-                            return coordinator
-                                    .close()
-                                    .whenComplete(
-                                            (closed, failure) -> {
-                                                if (!coordinator.committed()
-                                                        && !ZLinkSpotCloseCoordinator
-                                                                .isUncertainCommit(failure)) {
-                                                    activation.clearUncommittedClose(coordinator);
-                                                    runtime.releaseClosingCoordinator(
-                                                            fence.spotId(),
-                                                            fence.objectGeneration(),
-                                                            fence.authorityOwnerGeneration(),
-                                                            coordinator);
+                            return runClose(
+                                    activation,
+                                    new ZLinkSpotRuntime.RetainedClose(
+                                            coordinator, fence, closingVersion::get, null));
+                        });
+    }
+
+    private ZLinkSpotRuntime.RetainedClose retainedClose(
+            ZLinkServiceM6BWireCodec.UserSpotCloseFence fence) {
+        var retained =
+                runtime.retainedClose(
+                        fence.spotId(), fence.objectGeneration(), fence.authorityOwnerGeneration());
+        return retained != null && retained.matches(fence) ? retained : null;
+    }
+
+    private CompletionStage<Boolean> runClose(
+            SpotActivation closeOwner, ZLinkSpotRuntime.RetainedClose close) {
+        var registration = closeOwner == null ? null : closeOwner.context.registeredClose();
+        var retained = runtime.retainUserClose(close, registration);
+        var coordinator = retained.coordinator();
+        if (retained.registration() != registration) return retained.registration().copy();
+        var execution = coordinator.close();
+        if (registration == null) {
+            return execution.whenComplete(
+                    (closed, failure) -> releaseSettledClose(retained, failure));
+        }
+        // The Context owns the result. Keep the detached ingress index until it settles.
+        registration.whenComplete((closed, failure) -> releaseSettledClose(retained, failure));
+        return execution.whenComplete(
+                (closed, failure) -> {
+                    if (isDefinitelyUncommitted(coordinator, failure)) {
+                        closeOwner.clearUncommittedClose(coordinator);
+                    }
+                });
+    }
+
+    private static boolean isDefinitelyUncommitted(
+            ZLinkSpotCloseCoordinator coordinator, Throwable failure) {
+        return !coordinator.committed() && !ZLinkSpotCloseCoordinator.isUncertainCommit(failure);
+    }
+
+    private void releaseSettledClose(ZLinkSpotRuntime.RetainedClose retained, Throwable failure) {
+        var coordinator = retained.coordinator();
+        Throwable cause = failure == null ? null : unwrap(failure);
+        boolean ownerChanged =
+                cause instanceof ZLinkUserSpotOperationException rejected
+                        && rejected.failureCode() == FAILURE_SPOT_MOVING;
+        if (coordinator.finished()
+                || isDefinitelyUncommitted(coordinator, failure)
+                || ownerChanged) {
+            runtime.releaseClosingCoordinator(retained);
+        }
+    }
+
+    private CompletionStage<Void> deleteClosingAuthority(
+            String key, ZLinkServiceM6BWireCodec.UserSpotCloseFence fence, String closingVersion) {
+        return authorityStore
+                .read(key, OPEN)
+                .thenCompose(
+                        current -> {
+                            if (current instanceof ZLinkAuthorityMissing) {
+                                return CompletableFuture.completedFuture(null);
+                            }
+                            if (!(current instanceof ZLinkAuthoritySnapshot closing)
+                                    || !closing.storeVersion().equals(closingVersion)
+                                    || closing.objectGeneration() != fence.objectGeneration()
+                                    || closing.authorityOwnerGeneration()
+                                            != fence.authorityOwnerGeneration()) {
+                                throw moving("User Spot authority changed while closing");
+                            }
+                            return authorityStore
+                                    .compareExchange(
+                                            key,
+                                            new ZLinkAuthorityExpectFound(closingVersion),
+                                            new ZLinkAuthorityDelete(),
+                                            OPEN)
+                                    .thenAccept(
+                                            deleted -> {
+                                                if (!(deleted instanceof ZLinkAuthorityDeleted)) {
+                                                    throw moving(
+                                                            "User Spot authority changed while closing");
                                                 }
                                             });
-                        });
+                        })
+                .thenRun(() -> afterCloseAuthorityDeletedForTest.run());
     }
 
     private CompletionStage<ZLinkInternalMeshNode.UserSpotCreateResponse> finish(

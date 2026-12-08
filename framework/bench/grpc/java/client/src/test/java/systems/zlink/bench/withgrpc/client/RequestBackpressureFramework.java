@@ -14,7 +14,6 @@ import systems.zlink.framework.monitoring.*;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.spring.*;
 
-import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.concurrent.*;
 import java.util.concurrent.Flow;
@@ -29,12 +28,12 @@ public final class RequestBackpressureFramework implements RequestBackpressurePr
 
     public RequestBackpressureFramework(String label) throws Exception {
         name = label;
-        try (var socket = new ServerSocket(0)) {
-            endpoint = "tcp://127.0.0.1:" + socket.getLocalPort();
-        }
         var startedServer = new AnnotationConfigApplicationContext(ServerConfig.class);
         AnnotationConfigApplicationContext startedClient = null;
         try {
+            endpoint = startedServer.getBean(ZLinkFrameworkRuntime.class)
+                    .listenerStatus(ZLinkListenerKind.ROUTE_MESH, BenchContract.MESH_NAME)
+                    .endpoint();
             startedClient = new AnnotationConfigApplicationContext(ClientConfig.class);
             ready(startedClient);
             ready(startedServer);
@@ -59,7 +58,7 @@ public final class RequestBackpressureFramework implements RequestBackpressurePr
             return o -> {
                 o.codecs().use(ZLinkProtobufCodec.defaultCodec());
                 o.addRouteMesh(BenchContract.MESH_NAME)
-                        .listen(endpoint)
+                        .listen("tcp://127.0.0.1:0")
                         .setRoutingId(SERVER)
                         .addRouteRequestHandler(Echo.class, BenchPayload.class, BenchPayload.class);
             };

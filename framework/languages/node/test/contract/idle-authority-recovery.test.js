@@ -22,11 +22,7 @@ for (const count of [0, 32, 2048]) {
       read(key, signal) {
         calls.reads++;
         if (key.value.startsWith('authority')) calls.authorityReads++;
-        if (
-          key.value.startsWith('mesh-node') ||
-          key.value.startsWith('owner') ||
-          key.value.startsWith('zlink:v11:capacity:')
-        )
+        if (key.value.startsWith('mesh-node') || key.value.startsWith('owner'))
           calls.maintenanceReads++;
         return inner.read(key, signal);
       },
@@ -136,7 +132,6 @@ for (const count of [0, 32, 2048]) {
           });
       const reserved = await repository.reserve({
         key,
-        actorRelocationPolicy: 'disabled',
         intent: {
           stableType,
           requestContentReference: `request-${index}`,
@@ -263,7 +258,7 @@ test('remote relocation reaches the new owner through cold lookup and warm cache
       return current;
     }
   };
-  const lease = { remainingOwnerTokenLeaseMs: async () => 30000 };
+  const lease = { ownerTokenLeaseDeadlineMs: async () => performance.now() + 30000 };
   const warm = new ZLinkAuthoritySpotRouteResolver(
     store,
     (mesh) => mesh,

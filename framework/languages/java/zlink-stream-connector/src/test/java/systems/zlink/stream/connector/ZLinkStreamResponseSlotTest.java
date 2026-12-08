@@ -20,15 +20,16 @@ final class ZLinkStreamResponseSlotTest {
                         ZLinkStreamConnectorOptions.createDefault(URI.create("tcp://127.0.0.1:1")));
         var queue = new ZLinkStreamDispatchQueue();
         var actors = new ZLinkStreamActorRegistry(null, config, queue, ignored -> {});
-        var pending = new ZLinkStreamPendingRequests();
-        var result = new CompletableFuture<ZLinkStreamEncodedPayload>();
-        if (hasPending)
-            pending.add(
-                    1,
-                    "Reply",
-                    result,
-                    (payload, complete) -> complete.getAsBoolean(),
-                    (failure, complete) -> complete.getAsBoolean());
+        var pending = ZLinkStreamPendingRequestsTest.pendingRequests();
+        var result =
+                hasPending
+                        ? ZLinkStreamPendingRequestsTest.addAttempt(
+                                pending,
+                                1,
+                                "Reply",
+                                (payload, complete) -> complete.getAsBoolean(),
+                                (failure, complete) -> complete.getAsBoolean())
+                        : new CompletableFuture<ZLinkStreamEncodedPayload>();
         var dispatcher =
                 new ZLinkStreamReceiveDispatcher(
                         config,
@@ -55,7 +56,8 @@ final class ZLinkStreamResponseSlotTest {
                         7);
         byte[] encoded = ZLinkStreamWireProtocol.encodeHeader(header);
         assertThrows(
-                IllegalArgumentException.class, () -> dispatcher.dispatch(encoded, new byte[0]));
+                IllegalArgumentException.class,
+                () -> dispatcher.dispatch(null, encoded, new byte[0]));
         assertFalse(result.isDone());
         byte[] id = "player".getBytes(StandardCharsets.UTF_8);
         actors.bound(
@@ -65,7 +67,7 @@ final class ZLinkStreamResponseSlotTest {
                         .put((byte) id.length)
                         .put(id)
                         .array());
-        assertDoesNotThrow(() -> dispatcher.dispatch(encoded, new byte[0]));
+        assertDoesNotThrow(() -> dispatcher.dispatch(null, encoded, new byte[0]));
         assertEquals(hasPending, result.isDone());
         if (hasPending) result.join().payload().close();
     }

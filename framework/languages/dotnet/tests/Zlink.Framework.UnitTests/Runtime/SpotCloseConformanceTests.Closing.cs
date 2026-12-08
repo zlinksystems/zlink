@@ -1,4 +1,6 @@
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -281,6 +283,142 @@ public sealed partial class SpotCloseConformanceTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CloseAfterRegistrationReleaseBeforeTerminal(bool remoteCaller)
+    {
+        var outcomes = new List<string>();
+        for (var iteration = 1; iteration <= 40; iteration++)
+        {
+            await using var host = await SpotCloseHost.StartAsync();
+            await using var peer = remoteCaller ? await StartPeerAsync(host) : null;
+            var original = await host.CreateSpotAsync();
+            var authority = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(
+                    await host
+                        .Runtime.Registration.Locations.ResolveStore()!
+                        .ReadAuthorityAsync(
+                            ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(original.SpotId),
+                            CancellationToken.None
+                        )
+                )
+                .Snapshot;
+            var ownerHost = host.Runtime.TryGetSpotNodeRuntime(original.NodeRid) is not null
+                ? host
+                : peer ?? host;
+            var closeCaller = remoteCaller
+                ? ReferenceEquals(ownerHost, host)
+                    ? peer!
+                    : host
+                : ownerHost;
+            var catalog = ownerHost.Runtime.GetSpotNodeRuntime(original.NodeRid).Catalog;
+            var released = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var continueClose = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            var joinedClose = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            catalog.CloseTransactionJoined = () => joinedClose.TrySetResult();
+            catalog.CloseRegistrationReleasedBeforeTerminal = async () =>
+            {
+                released.TrySetResult();
+                await continueClose.Task.WaitAsync(Wait);
+            };
+
+            var owner = catalog
+                .CloseAsync(original.SpotId, original.ObjectGeneration, CancellationToken.None)
+                .AsTask();
+            try
+            {
+                var firstSignal = await Task.WhenAny(released.Task, owner.WaitAsync(Wait));
+                if (firstSignal != released.Task)
+                {
+                    string prematureOwnerResult;
+                    try
+                    {
+                        prematureOwnerResult = (await owner.WaitAsync(Wait)).ToString();
+                    }
+                    catch (Exception exception)
+                    {
+                        prematureOwnerResult =
+                            $"exception:{exception.GetType().Name}:{exception.Message}";
+                    }
+                    var missedOutcome =
+                        $"case={(remoteCaller ? "remote-target-command" : "local-second-close")} iteration={iteration:D2} hook=not-reached owner={prematureOwnerResult}";
+                    outcomes.Add(missedOutcome);
+                    output.WriteLine(missedOutcome);
+                    continue;
+                }
+                Task<bool> secondClose;
+                if (!remoteCaller)
+                    secondClose = ownerHost.Manager.CloseAsync(original).AsTask();
+                else
+                {
+                    var peerNode = closeCaller
+                        .Runtime.GetSpotNodeRuntime(SpotCloseHost.MeshName)
+                        .Node;
+                    secondClose = RemoteCloseAsync();
+
+                    async Task<bool> RemoteCloseAsync() =>
+                        (
+                            await peerNode
+                                .CloseUserSpotAsync(
+                                    original.NodeRid,
+                                    new UserSpotCloseFence(
+                                        original.SpotId,
+                                        original.ObjectGeneration,
+                                        original.NodeRid,
+                                        authority.Allocation.DescriptorLifecycleGeneration,
+                                        authority.AuthorityOwnerGeneration,
+                                        authority.StoreVersion
+                                    ),
+                                    checked(
+                                        (ulong)
+                                            DateTimeOffset.UtcNow.Add(Wait).ToUnixTimeMilliseconds()
+                                    ),
+                                    Wait,
+                                    CancellationToken.None
+                                )
+                                .ConfigureAwait(false)
+                        ).Closed;
+                }
+                await joinedClose.Task.WaitAsync(Wait);
+                continueClose.TrySetResult();
+                string joined;
+                try
+                {
+                    joined = (await secondClose.WaitAsync(Wait)).ToString();
+                }
+                catch (Exception exception)
+                {
+                    joined = $"exception:{exception.GetType().Name}:{exception.Message}";
+                }
+                string ownerResult;
+                try
+                {
+                    ownerResult = (await owner.WaitAsync(Wait)).ToString();
+                }
+                catch (Exception exception)
+                {
+                    ownerResult = $"exception:{exception.GetType().Name}:{exception.Message}";
+                }
+                var outcome =
+                    $"case={(remoteCaller ? "remote-target-command" : "local-second-close")} iteration={iteration:D2} owner={ownerResult} second={joined}";
+                outcomes.Add(outcome);
+                output.WriteLine(outcome);
+            }
+            finally
+            {
+                continueClose.TrySetResult();
+            }
+        }
+        Assert.All(outcomes, outcome => Assert.Contains("second=True", outcome));
+    }
+
     [Fact]
     public async Task OldClose_cannot_close_recreated_generation()
     {
@@ -515,6 +653,7 @@ public sealed partial class SpotCloseConformanceTests
                 throw new InvalidOperationException($"Unknown terminal path: {path}");
         }
         Assert.Equal(0, await catalog.CloseTransactionCountAsync());
+        await host.Runtime.WaitForAcceptedOperationsForDrainAsync().WaitAsync(Wait);
         Assert.Equal(0, host.Runtime.SnapshotOperationAdmissions().ActiveCount);
     }
 

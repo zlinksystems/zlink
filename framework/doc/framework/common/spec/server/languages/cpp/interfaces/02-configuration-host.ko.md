@@ -950,13 +950,15 @@ public:
  const std::string &level() const noexcept;
  const std::vector<std::string> &file_paths() const noexcept;
  const std::vector<std::string> &provider_names() const noexcept;
- const std::vector<log_record_t> &captured_records() const noexcept;
+ std::vector<log_record_t> captured_records() const;
  logger_factory_t factory() const;
  logger_t<> create_logger(std::string category) const;
 };
 
 } // namespace zlink::framework
 ```
+
+`captured_records()`는 호출한 시점의 capture를 값으로 복사해 돌려준다. Framework 진단은 telemetry worker가 capture에 쓰므로 내부 저장소의 참조를 내주지 않는다. 복사가 할당에 실패할 수 있어 `noexcept`가 아니다.
 
 JSON loader는 `nlohmann/json`을 사용한다. YAML은 필요하면 configuration extension으로
 둔다. Application은 표준 logging provider와 health 표면을 구성한다. Runtime event DTO,

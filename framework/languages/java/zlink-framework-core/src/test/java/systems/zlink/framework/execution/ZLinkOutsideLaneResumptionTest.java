@@ -12,8 +12,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDi
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ForkJoinPool;
-import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -38,7 +36,6 @@ final class ZLinkOutsideLaneResumptionTest {
         var insideCompletingCall = new AtomicReference<Boolean>();
         var ownsProducerLock = new AtomicReference<Boolean>();
         var producerLock = new Object();
-        var completionPool = new AtomicReference<ForkJoinPool>();
         var observed = new CountDownLatch(1);
         var resumed =
                 caller.thenApply(
@@ -50,7 +47,6 @@ final class ZLinkOutsideLaneResumptionTest {
                                     ZLinkServiceCompletionDispatcher.isCurrentCompletion());
                             insideCompletingCall.set(Boolean.TRUE.equals(COMPLETING.get()));
                             ownsProducerLock.set(Thread.holdsLock(producerLock));
-                            completionPool.set(ForkJoinTask.getPool());
                             observed.countDown();
                             return value;
                         });
@@ -73,7 +69,6 @@ final class ZLinkOutsideLaneResumptionTest {
         assertEquals("reply", resumed.toCompletableFuture().join());
         assertEquals(1, transitionCount.get());
         assertEquals(Boolean.TRUE, dispatcherTurn.get());
-        assertSame(ForkJoinPool.commonPool(), completionPool.get());
         assertEquals(false, insideCompletingCall.get());
         assertEquals(false, ownsProducerLock.get());
     }
@@ -84,13 +79,14 @@ final class ZLinkOutsideLaneResumptionTest {
         CompletionStage<String> caller = ZLinkSerialExecutionQueue.manageCurrent(source);
         var recoveredOn = new AtomicReference<Thread>();
         var failure = new IllegalStateException("remote error");
-        var completionPool = new AtomicReference<ForkJoinPool>();
+        var dispatcherTurn = new AtomicReference<Boolean>();
         var observed = new CountDownLatch(1);
         var recovered =
                 caller.exceptionally(
                         error -> {
                             recoveredOn.set(Thread.currentThread());
-                            completionPool.set(ForkJoinTask.getPool());
+                            dispatcherTurn.set(
+                                    ZLinkServiceCompletionDispatcher.isCurrentCompletion());
                             observed.countDown();
                             assertSame(failure, error);
                             return "recovered";
@@ -104,7 +100,7 @@ final class ZLinkOutsideLaneResumptionTest {
         assertTrue(observed.await(5, TimeUnit.SECONDS));
         assertEquals("recovered", recovered.toCompletableFuture().join());
         assertNotSame(completer, recoveredOn.get());
-        assertSame(ForkJoinPool.commonPool(), completionPool.get());
+        assertTrue(dispatcherTurn.get());
     }
 
     @Test

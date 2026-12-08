@@ -1,3 +1,5 @@
+import type { RelocationReplyStore } from './relocation-reply-store';
+import type { StoredAggregateInventoryEntry } from './aggregate-inventory-store';
 import type {
   ZLinkLocationOwnerToken,
   ZLinkLocationPage,
@@ -38,7 +40,7 @@ import type {
   ZLinkObjectCreationCompleteRequest,
   ZLinkObjectCreationCompleteResult,
   ZLinkObjectReserveResult
-} from '../../contracts/Locations/Authority';
+} from './internal-location-contracts';
 import type {
   ZLinkObjectReserveRequest,
   ZLinkEndedOwnerReleaseIntent
@@ -57,6 +59,8 @@ export type ZLinkMeshNodeWriteIntent = ZLinkLocationWriteIntent | ZLinkInternalM
  * implement this interface; the framework maps it to the opaque Store SPI.
  */
 export interface ZLinkDomainLocationStore {
+  ensureStoreFormat?(signal?: AbortSignal): Promise<void>;
+  readonly relocationReplies?: RelocationReplyStore;
   confirmedCapacity?(
     key: ZLinkMeshNodeDescriptorKey,
     limits: ZLinkMeshNodeDescriptor['populationCapacity']
@@ -168,13 +172,32 @@ export interface ZLinkDomainLocationStore {
     deadlineUnixMs?: bigint
   ): Promise<ZLinkObjectAbortResult>;
 
+  storeAggregateInventory?(
+    request: ZLinkAggregateFence & {
+      readonly participants: ZLinkAggregatePrepareRequest['participants'];
+    },
+    signal?: AbortSignal
+  ): Promise<string>;
+  deleteAggregateInventoryIfUnclaimed?(
+    fence: ZLinkAggregateFence,
+    signal?: AbortSignal
+  ): Promise<void>;
+  readAggregateInventory?(
+    fence: ZLinkAggregateFence,
+    digest: string,
+    signal?: AbortSignal
+  ): Promise<readonly StoredAggregateInventoryEntry[]>;
+
   prepareAggregate(
     request: ZLinkAggregatePrepareRequest,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    deadlineUnixMs?: bigint
   ): Promise<ZLinkAggregatePrepareResult>;
   commitAggregate(
     fence: ZLinkAggregateFence,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    targetAttemptGeneration?: bigint,
+    representativeAuthorityKey?: ZLinkAuthorityKey
   ): Promise<ZLinkAggregateCommitResult>;
   abortAggregate(
     fence: ZLinkAggregateFence,

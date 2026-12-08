@@ -1,6 +1,6 @@
+import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import type { RoutingId } from '../../contracts';
 import type { ZLinkRuntimeEventPublisher } from '../diagnostics';
-import type { ZLinkActorTransferStore } from '../../contracts/Locations/ActorTransfer';
 import type { ZLinkFrameworkRegistration } from '../configuration';
 import type { ZLinkChannelRuntimeManager } from '../channels';
 import {
@@ -15,16 +15,20 @@ import {
   type ZLinkLocationRuntimeStores,
   type ZLinkDomainLocationStore
 } from '../locations';
-import type { ZLinkSpotNodeRuntimeManager } from '../spots';
+import type { ZLinkDetachedTaskRunner, ZLinkSpotNodeRuntimeManager } from '../spots';
 import type { ZLinkSpotRouteResolver } from '../spots/spot-routing-internal';
 
 export interface ZLinkLocationRuntimeOwnerOptions {
+  readonly diagnosticLease?: ZLinkDiagnosticLease;
   readonly registration: ZLinkFrameworkRegistration;
   readonly runtimeEventPublisher: ZLinkRuntimeEventPublisher;
   readonly fallbackNodeRid: RoutingId;
   readonly metrics: import('../diagnostics').ZLinkRuntimeMetrics;
   readonly monotonicNowMs?: () => number;
+  readonly detachedTaskRunner: ZLinkDetachedTaskRunner;
+  readonly shutdownSignal: () => AbortSignal | undefined;
   readonly observeActorAuthorityVersion?: (actorId: string, storeVersion: string) => void;
+  readonly observeSpotAuthorityVersion?: (spotId: RoutingId, storeVersion: string) => void;
 }
 
 export interface ZLinkLocationRuntimeStopSnapshot {
@@ -72,11 +76,6 @@ export class ZLinkLocationRuntimeOwner {
     this.spotRouteInvalidator = invalidator;
   }
 
-  actorTransferStore(): ZLinkActorTransferStore | undefined {
-    const store = this.stores?.locationStore ?? this.createAndRememberStores()?.locationStore;
-    return isActorTransferStore(store) ? store : undefined;
-  }
-
   locationStore(): ZLinkDomainLocationStore | undefined {
     return this.stores?.locationStore ?? this.createAndRememberStores()?.locationStore;
   }
@@ -109,6 +108,25 @@ export class ZLinkLocationRuntimeOwner {
         }))
       ]
     });
+    const relocationReplies = stores.locationStore.relocationReplies;
+    if (relocationReplies !== undefined) {
+      runtime.addOwnerLeaseRenewedHandler((renewal, _wasUsable, previousStoreNow) => {
+        const writer = runtime.currentOwnerToken;
+        if (writer === undefined || previousStoreNow === undefined) return;
+        const maintenance = relocationReplies.acceptedRetentionAtHeartbeat(
+          writer,
+          previousStoreNow,
+          renewal.storeNow,
+          this.options.shutdownSignal()
+        );
+        if (maintenance !== undefined) {
+          this.options.detachedTaskRunner.runDetached(
+            'Relocation accepted reply retention',
+            maintenance
+          );
+        }
+      });
+    }
     this.runtime = runtime;
     this.lifecycle = new ZLinkLocationLifecycle(
       runtime,
@@ -117,7 +135,8 @@ export class ZLinkLocationRuntimeOwner {
       stores.authorityStore,
       stores.spotStore,
       (spotId) => this.spotRouteInvalidator?.(spotId),
-      this.options.observeActorAuthorityVersion
+      this.options.observeActorAuthorityVersion,
+      this.options.observeSpotAuthorityVersion
     );
     return runtime;
   }
@@ -129,11 +148,12 @@ export class ZLinkLocationRuntimeOwner {
       return undefined;
     }
     return new ZLinkStoreLocationResolvers({
+      diagnosticLease: this.options.diagnosticLease?.(),
       stores: { ...stores, authorityStore: stores.locationStore },
       leaseTracker: this.leaseTracker(stores),
       events: this.events,
       spotMeshNames,
-      admissionOpen: () => this.runtime?.ownerLeaseUsable !== false,
+      admissionOpen: () => this.runtime?.ownerAdmissionOpen !== false,
       routeCacheMaxAgeMs: this.options.registration.locations.options.routeCacheMaxAgeMs
     });
   }
@@ -151,10 +171,11 @@ export class ZLinkLocationRuntimeOwner {
     }
     return new ZLinkLocationSpotRouteResolver(
       new ZLinkStoreLocationResolvers({
+        diagnosticLease: this.options.diagnosticLease?.(),
         stores: { ...stores, authorityStore: stores.locationStore },
         leaseTracker: this.leaseTracker(stores),
         events: this.events,
-        admissionOpen: () => this.runtime?.ownerLeaseUsable !== false,
+        admissionOpen: () => this.runtime?.ownerAdmissionOpen !== false,
         routeCacheMaxAgeMs: this.options.registration.locations.options.routeCacheMaxAgeMs
       }),
       spotMeshNames,
@@ -171,11 +192,12 @@ export class ZLinkLocationRuntimeOwner {
       return undefined;
     }
     return new ZLinkStoreLocationResolvers({
+      diagnosticLease: this.options.diagnosticLease?.(),
       stores: { ...stores, authorityStore: stores.locationStore },
       leaseTracker: this.leaseTracker(stores),
       events: this.events,
       spotMeshNames,
-      admissionOpen: () => this.runtime?.ownerLeaseUsable !== false,
+      admissionOpen: () => this.runtime?.ownerAdmissionOpen !== false,
       routeCacheMaxAgeMs: this.options.registration.locations.options.routeCacheMaxAgeMs
     });
   }
@@ -321,26 +343,4 @@ export class ZLinkLocationRuntimeOwner {
   private ensureEvents(): ZLinkLocationEventSink | undefined {
     return this.events;
   }
-}
-
-function isActorTransferStore(value: unknown): value is ZLinkActorTransferStore {
-  const store = value as Partial<
-    Record<
-      | 'prepareActorTransfer'
-      | 'commitActorTransfer'
-      | 'activateActorTransfer'
-      | 'abortActorTransfer'
-      | 'takeOverActorTransfer'
-      | 'resolveActorTransfer',
-      unknown
-    >
-  >;
-  return (
-    typeof store.prepareActorTransfer === 'function' &&
-    typeof store.commitActorTransfer === 'function' &&
-    typeof store.activateActorTransfer === 'function' &&
-    typeof store.abortActorTransfer === 'function' &&
-    typeof store.takeOverActorTransfer === 'function' &&
-    typeof store.resolveActorTransfer === 'function'
-  );
 }

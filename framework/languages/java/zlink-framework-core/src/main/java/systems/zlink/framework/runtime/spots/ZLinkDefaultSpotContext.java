@@ -12,11 +12,15 @@ import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.execution.ZLinkWorkerPool;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
+import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
+import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailability;
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
+import systems.zlink.framework.runtime.locations.ZLinkLocationRuntime;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -40,9 +44,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispatchLine {
@@ -56,7 +60,9 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
     private final ZLinkSerialExecutionQueue infrastructureQueue;
     private final ZLinkSpotSerialExecutor serials;
     private final ZLinkHandlerInstanceOwner handlerInstances;
-    private final List<DefaultSpotContext> timerContexts = new ArrayList<>();
+    private final ZLinkEntrySpotTimerSurface timerSurface;
+    private final ZLinkSpotTimerRegistry timers;
+    private volatile ZLinkLocationRuntime.Execution execution;
     final Map<String, ZLinkSpotTimerRegistry> actorTimers = new ConcurrentHashMap<>();
     private final ZLinkSpotHandlerCatalog handlerCatalog =
             new ZLinkSpotHandlerCatalog(
@@ -89,6 +95,32 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
                         false);
         this.outbound = host.createContextOutbound(backendSpot, nodeRid);
         this.handlerInstances = host.createHandlerInstances();
+        this.timerSurface = new ZLinkEntrySpotTimerSurface(this);
+        this.timers =
+                host.createTimerRegistry(
+                        spotId(),
+                        handlerInstances,
+                        ZLinkSpotTimerRegistry.Dispatch.withExecution(
+                                () -> execution,
+                                (timerName, operation) ->
+                                        ZLinkHandlerStages.fromStageSupplier(
+                                                () ->
+                                                        enqueueDispatch(
+                                                                () ->
+                                                                        host.runWithOutbound(
+                                                                                outbound,
+                                                                                operation)))));
+        timers.setSpot(timerSurface);
+    }
+
+    @Override
+    public void requireExecution() {
+        serials.requireExecution(true);
+    }
+
+    @Override
+    public int spotKind() {
+        return 1;
     }
 
     @Override
@@ -128,7 +160,10 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
 
     void setEntrySpot(ZLinkEntrySpot<?> entrySpot) {
         this.entrySpot = entrySpot;
-        actorTimers.values().forEach(timer -> timer.setSpot(new ZLinkEntrySpotTimerSurface(this)));
+    }
+
+    ZLinkEntrySpot<?> entrySpot() {
+        return entrySpot;
     }
 
     @Override
@@ -145,26 +180,42 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
         if (actorId != null) {
             return actorTimer(actorId).add(name, period, handlerType, options);
         }
-        DefaultSpotContext timerContext =
-                new DefaultSpotContext(
-                        host,
-                        workerPool,
-                        handlerLoader,
-                        nodeRid,
-                        backendSpot,
-                        dispatchQueue,
-                        ZLinkUserSpotExecutionMode.PER_ACTOR,
-                        false,
-                        handlerInstances);
-        timerContext.setSpot(new ZLinkEntrySpotTimerSurface(this));
-        timerContexts.add(timerContext);
-        return timerContext.addTimer(name, period, handlerType, options);
+        return timers.add(name, period, handlerType, options);
+    }
+
+    CompletionStage<Void> registerExecution(ZLinkLocationRuntime locations) {
+        execution = locations.execution(() -> false, () -> {});
+        ZLinkSpotCloseCallAccess.executionPolicy(dispatchQueue, new EntryExecution(execution));
+        execution.onResume(
+                () -> {
+                    serials.resumeExecution();
+                    timers.resumePending();
+                    actorTimers.values().forEach(ZLinkSpotTimerRegistry::resumePending);
+                });
+        return execution.ready();
+    }
+
+    private record EntryExecution(ZLinkLocationRuntime.Execution location)
+            implements ZLinkSpotCloseCallAccess.ExecutionPolicy, ZLinkExecutionAvailability {
+        @Override
+        public void check(boolean application) {
+            if (application) location.check(true);
+        }
+
+        @Override
+        public boolean paused() {
+            return location.paused();
+        }
+
+        @Override
+        public void onResume(Runnable action) {
+            location.onResume(action);
+        }
     }
 
     CompletionStage<Void> closeTimersAsync() {
         List<CompletableFuture<?>> closing = new ArrayList<>();
-        timerContexts.forEach(
-                context -> closing.add(context.closeTimersAsync().toCompletableFuture()));
+        closing.add(timers.closeAsync().toCompletableFuture());
         actorTimers
                 .values()
                 .forEach(timer -> closing.add(timer.closeAsync().toCompletableFuture()));
@@ -186,6 +237,7 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
     }
 
     CompletionStage<Void> closeResourcesAsync() {
+        if (execution != null) execution.close();
         return closeTimersAsync()
                 .whenComplete(
                         (ignored, failure) -> {
@@ -198,18 +250,12 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
     }
 
     void sealTimerAdmission() {
-        timerContexts.forEach(DefaultSpotContext::sealTimerAdmission);
+        timers.freeze();
         actorTimers.values().forEach(ZLinkSpotTimerRegistry::freeze);
     }
 
     CompletionStage<Void> awaitAllLanes(ZLinkSerialExecutionQueue.Quiescence spotScope) {
-        List<CompletionStage<Void>> lanes = new ArrayList<>();
-        lanes.add(serials.awaitAllLanes(spotScope));
-        timerContexts.forEach(context -> lanes.add(context.awaitAllLanes(spotScope)));
-        return CompletableFuture.allOf(
-                lanes.stream()
-                        .map(CompletionStage::toCompletableFuture)
-                        .toArray(CompletableFuture[]::new));
+        return serials.awaitAllLanes(spotScope);
     }
 
     @Override
@@ -227,33 +273,21 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
-        host.ensureOwnerAdmissionOpen();
-        return enqueueAccepted(payloadBytes, operation, admission);
-    }
-
-    /**
-     * Runs a lifecycle callback of this Entry Spot, such as {@code onClosing}. Cleanup of accepted
-     * work runs even after the owner admission deadline (Location runtime §5).
-     */
-    CompletionStage<Void> enqueueLifecycle(Supplier<CompletionStage<Void>> operation) {
-        return enqueueAccepted(0, operation);
-    }
-
-    private CompletionStage<Void> enqueueAccepted(
-            long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return enqueueAccepted(payloadBytes, operation, null);
-    }
-
-    private CompletionStage<Void> enqueueAccepted(
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            CompletableFuture<Void> admission) {
         return dispatchQueue.enqueueWithPayloadBytes(
                 payloadBytes,
                 () ->
                         runApplicationExecution(
                                 null, false, () -> host.runEntryDispatch(this, operation)),
                 admission);
+    }
+
+    /** Runs Entry Spot lifecycle callbacks on the owning Spot gate (Handler turn §2). */
+    @Override
+    public CompletionStage<Void> enqueueLifecycle(Supplier<CompletionStage<Void>> operation) {
+        return dispatchQueue.enqueueLifecycleBarrier(
+                () ->
+                        runApplicationExecution(
+                                null, false, () -> host.runEntryDispatch(this, operation)));
     }
 
     @Override
@@ -269,6 +303,7 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
             String actorId,
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
+            Runnable release,
             CompletableFuture<Void> admission,
             ZLinkBackendActorReceived header,
             Message payload) {
@@ -278,6 +313,7 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
                 actorId,
                 payloadBytes,
                 () -> runApplicationExecution(actorId, false, operation),
+                release,
                 admission,
                 header,
                 payload);
@@ -380,22 +416,23 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
                             host.createTimerRegistry(
                                     spotId(),
                                     handlerInstances,
-                                    (timerName, operation) ->
-                                            host.runActorTimerDispatch(
-                                                    serials,
-                                                    key,
-                                                    () ->
-                                                            runApplicationExecution(
-                                                                    key,
-                                                                    serials
-                                                                            .usesSharedExecutionGate(),
-                                                                    () ->
-                                                                            host.runWithOutbound(
-                                                                                    outbound,
-                                                                                    operation))));
-                    if (entrySpot != null) {
-                        timer.setSpot(new ZLinkEntrySpotTimerSurface(this));
-                    }
+                                    ZLinkSpotTimerRegistry.Dispatch.withExecution(
+                                            () -> execution,
+                                            (timerName, operation) ->
+                                                    host.runActorTimerDispatch(
+                                                            serials,
+                                                            key,
+                                                            () ->
+                                                                    runApplicationExecution(
+                                                                            key,
+                                                                            serials
+                                                                                    .usesSharedExecutionGate(),
+                                                                            () ->
+                                                                                    host
+                                                                                            .runWithOutbound(
+                                                                                                    outbound,
+                                                                                                    operation)))));
+                    timer.setSpot(timerSurface);
                     return timer;
                 });
     }
@@ -440,6 +477,8 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     final ZLinkSpotTimerRegistry timers;
     private final ZLinkHandlerInstanceOwner handlerInstances;
     final ZLinkSpotSerialExecutor serials;
+    private final AtomicReference<CompletableFuture<Boolean>> closeRegistration =
+            new AtomicReference<>();
     private java.util.function.BooleanSupplier closeCommitted = () -> false;
     final Map<String, ZLinkSpotTimerRegistry> actorTimers = new ConcurrentHashMap<>();
     private final ZLinkUserSpotExecutionMode executionMode;
@@ -510,7 +549,6 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
                 dispatchQueue,
                 executionMode,
                 instanceSpot,
-                null,
                 ZLinkSpotRelocationCoordinationMode.FRAMEWORK_MANAGED);
     }
 
@@ -523,30 +561,6 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
             ZLinkSerialExecutionQueue dispatchQueue,
             ZLinkUserSpotExecutionMode executionMode,
             boolean instanceSpot,
-            ZLinkHandlerInstanceOwner sharedHandlerInstances) {
-        this(
-                host,
-                workerPool,
-                handlerLoader,
-                nodeRid,
-                backendSpot,
-                dispatchQueue,
-                executionMode,
-                instanceSpot,
-                sharedHandlerInstances,
-                ZLinkSpotRelocationCoordinationMode.FRAMEWORK_MANAGED);
-    }
-
-    DefaultSpotContext(
-            ZLinkSpotContextHost host,
-            ZLinkWorkerPool workerPool,
-            ZLinkSpotHandlerLoader handlerLoader,
-            RoutingId nodeRid,
-            ZLinkBackendSpot backendSpot,
-            ZLinkSerialExecutionQueue dispatchQueue,
-            ZLinkUserSpotExecutionMode executionMode,
-            boolean instanceSpot,
-            ZLinkHandlerInstanceOwner sharedHandlerInstances,
             ZLinkSpotRelocationCoordinationMode relocationCoordinationMode) {
         this.host = host;
         this.workerPool = workerPool;
@@ -565,22 +579,20 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
                         host.serialExecutor(),
                         executionMode,
                         instanceSpot);
-        this.handlerInstances =
-                sharedHandlerInstances == null
-                        ? host.createHandlerInstances()
-                        : sharedHandlerInstances;
+        this.handlerInstances = host.createHandlerInstances();
         this.outbound = host.createContextOutbound(backendSpot, nodeRid);
+        execution = instanceSpot ? null : host.execution(this);
         this.timers =
                 host.createTimerRegistry(
                         backendSpot.spotId(),
                         handlerInstances,
-                        timerDispatch(
+                        ZLinkSpotTimerRegistry.Dispatch.withExecution(
+                                () -> execution,
                                 (timerName, operation) ->
                                         enqueueTimerDispatch(
                                                 timerName,
                                                 () -> host.runWithOutbound(outbound, operation))));
-        execution = instanceSpot ? null : host.execution(this);
-        serials.spotQueue.executionPolicy(execution);
+        ZLinkSpotCloseCallAccess.executionPolicy(serials.spotQueue, execution);
         if (execution != null)
             execution.onResume(
                     () -> {
@@ -608,6 +620,11 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         this.spot = spot;
         timers.setSpot(spot);
         actorTimers.values().forEach(timer -> timer.setSpot(spot));
+    }
+
+    @Override
+    public void requireExecution() {
+        serials.requireExecution(true);
     }
 
     @Override
@@ -740,7 +757,10 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     }
 
     byte[] freezeTimerRelocationEnvelope() {
-        return ZLinkSpotTimerRelocationEnvelope.encode(timers.freeze());
+        var frozen = timers.freeze();
+        return executionMode == ZLinkUserSpotExecutionMode.PER_ACTOR
+                ? ZLinkSpotTimerRelocationEnvelope.encodeCanonical(List.of())
+                : ZLinkSpotTimerRelocationEnvelope.encode(frozen);
     }
 
     void resumeTimersAfterRelocationAbort() {
@@ -846,6 +866,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
             String actorId,
             long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
+            Runnable release,
             CompletableFuture<Void> admission,
             ZLinkBackendActorReceived header,
             Message payload) {
@@ -855,6 +876,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
                 actorId,
                 payloadBytes,
                 () -> runActorApplication(actorId, serials.usesSharedExecutionGate(), operation),
+                release,
                 admission,
                 header,
                 payload);
@@ -930,7 +952,12 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return serials.executeAcceptedSpotLazyRecord(
                 acceptedJournalRecord,
                 acceptedJournalRecordSizeHint,
-                yieldAllowed -> runApplicationExecution(null, yieldAllowed, operation),
+                ZLinkConfirmedReplay.wrap(
+                        operation,
+                        replay ->
+                                () ->
+                                        runApplicationExecution(
+                                                null, serials.usesSharedExecutionGate(), replay)),
                 relocationRelease,
                 admission);
     }
@@ -947,7 +974,8 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return serials.continueActivationPreparation(() -> runLifecycleExecution(operation));
     }
 
-    CompletionStage<Void> enqueueLifecycle(Supplier<CompletionStage<Void>> operation) {
+    @Override
+    public CompletionStage<Void> enqueueLifecycle(Supplier<CompletionStage<Void>> operation) {
         return serials.executeLifecycle(() -> runLifecycleExecution(operation));
     }
 
@@ -956,9 +984,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
                 () -> {
                     if (closeCommitted.getAsBoolean()) {
                         return CompletableFuture.failedFuture(
-                                ZLinkFrameworkErrorOrigin.framework(
-                                        ZLinkFrameworkErrorKind.NOT_FOUND,
-                                        "Spot incarnation is closing (committed Close)"));
+                                ZLinkFrameworkErrorOrigin.closingSpot());
                     }
                     return runLifecycleExecution(operation);
                 });
@@ -968,8 +994,43 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         closeCommitted = Objects.requireNonNull(committed, "committed");
     }
 
-    CompletionStage<Void> enqueueClose(Supplier<CompletionStage<Void>> operation) {
-        return serials.enqueueClose(() -> runLifecycleExecution(operation), closeCommitted);
+    CompletionStage<Boolean> enqueueClose(Supplier<CompletionStage<Boolean>> operation) {
+        CompletableFuture<Boolean> result = new CompletableFuture<>();
+        CompletableFuture<Boolean> current = closeRegistration.compareAndExchange(null, result);
+        if (current != null) return current.copy();
+
+        try {
+            serials.enqueueClose(
+                            () ->
+                                    runLifecycleExecution(
+                                            () ->
+                                                    operation
+                                                            .get()
+                                                            .thenAccept(
+                                                                    closed ->
+                                                                            finishClose(
+                                                                                    result, closed,
+                                                                                    null))),
+                            closeCommitted)
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                if (failure != null) finishClose(result, null, failure);
+                            });
+        } catch (RuntimeException failure) {
+            finishClose(result, null, failure);
+        }
+        return result.copy();
+    }
+
+    CompletableFuture<Boolean> registeredClose() {
+        return closeRegistration.get();
+    }
+
+    private void finishClose(CompletableFuture<Boolean> result, Boolean closed, Throwable failure) {
+        // Release before completing the future so a callback can submit the next Close.
+        if (!closeRegistration.compareAndSet(result, null)) return;
+        if (failure == null) result.complete(closed);
+        else result.completeExceptionally(failure);
     }
 
     CompletionStage<Void> commitClose() {
@@ -1022,7 +1083,9 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return inRelocationStateLane(
                 () -> {
                     if (relocationBarrier == null) {
-                        relocationBarrier = new ZLinkUserSpotRelocationBarrier(this, actors);
+                        relocationBarrier =
+                                new ZLinkUserSpotRelocationBarrier(
+                                        this, actors, host.telemetryHost());
                     }
                     return relocationBarrier;
                 });
@@ -1183,22 +1246,6 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
                 });
     }
 
-    private ZLinkSpotTimerRegistry.Dispatch timerDispatch(
-            ZLinkSpotTimerRegistry.Dispatch dispatch) {
-        return new ZLinkSpotTimerRegistry.Dispatch() {
-            @Override
-            public boolean paused() {
-                return execution != null && execution.paused();
-            }
-
-            @Override
-            public CompletionStage<Void> enqueue(
-                    String timerName, Supplier<CompletionStage<Void>> operation) {
-                return dispatch.enqueue(timerName, operation);
-            }
-        };
-    }
-
     private CompletionStage<Void> enqueueTimerDispatch(
             String timerName, Supplier<CompletionStage<Void>> operation) {
         return serials.executeTimer(
@@ -1213,7 +1260,8 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
                             host.createTimerRegistry(
                                     spotId(),
                                     handlerInstances,
-                                    timerDispatch(
+                                    ZLinkSpotTimerRegistry.Dispatch.withExecution(
+                                            () -> execution,
                                             (timerName, operation) ->
                                                     host.runActorTimerDispatch(
                                                             serials,
@@ -1297,7 +1345,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         }
     }
 
-    private static Class<?> loadTimerHandler(ClassLoader loader, String name) {
+    static Class<?> loadTimerHandler(ClassLoader loader, String name) {
         try {
             return Class.forName(name, false, loader);
         } catch (ClassNotFoundException error) {
@@ -1382,18 +1430,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     }
 
     private <T> T inRelocationStateLane(Supplier<T> work) {
-        try {
-            return relocationStateLane.runAsync(work).toCompletableFuture().join();
-        } catch (CompletionException failure) {
-            Throwable cause = failure.getCause();
-            if (cause instanceof RuntimeException runtimeFailure) {
-                throw runtimeFailure;
-            }
-            if (cause instanceof Error error) {
-                throw error;
-            }
-            throw failure;
-        }
+        return relocationStateLane.awaitResult(work);
     }
 
     private static final class RelocationReadyWaiter {

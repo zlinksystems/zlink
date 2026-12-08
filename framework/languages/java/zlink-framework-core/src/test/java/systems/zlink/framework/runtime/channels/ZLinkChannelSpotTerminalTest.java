@@ -117,7 +117,14 @@ final class ZLinkChannelSpotTerminalTest {
                                         .ZLinkHandlerActivator.reflection(),
                                 Runnable::run),
                         null,
-                        (channel, node, spot, generation, authority, lease, parts) -> {
+                        (channel,
+                                node,
+                                spot,
+                                generation,
+                                nodeGeneration,
+                                authority,
+                                lease,
+                                parts) -> {
                             probe.submissions++;
                             return CompletableFuture.failedFuture(terminal);
                         },
@@ -129,17 +136,12 @@ final class ZLinkChannelSpotTerminalTest {
                                 authority,
                                 lease,
                                 parts,
-                                timeout,
                                 registry,
                                 operationId,
                                 requestAdmission) -> {
                             probe.submissions++;
-                            probe.operationIds.add(operationId);
-                            return registry.submit(
-                                    operationId,
-                                    timeout,
-                                    () -> CompletableFuture.failedFuture(terminal),
-                                    replies -> replies.forEach(Message::close));
+                            probe.operationIds.add(operationId.id());
+                            return CompletableFuture.failedFuture(terminal);
                         });
         probe.readySend =
                 payload ->
@@ -148,11 +150,12 @@ final class ZLinkChannelSpotTerminalTest {
                                 probe.address.targetNodeRid(),
                                 probe.address.spotId(),
                                 probe.address.spotGeneration(),
+                                probe.address.targetNodeGeneration(),
                                 probe.address.authorityOwnerGeneration(),
                                 probe.address.ownerLeaseGeneration(),
                                 payload);
         probe.readyRequest =
-                (payload, timeout) ->
+                (payload, registry, operation) ->
                         runtime.requestToSpot(
                                 probe.address.routerChannelId(),
                                 probe.address.targetNodeRid(),
@@ -162,7 +165,7 @@ final class ZLinkChannelSpotTerminalTest {
                                 probe.address.authorityOwnerGeneration(),
                                 probe.address.ownerLeaseGeneration(),
                                 java.util.List.of(payload),
-                                timeout,
+                                operation,
                                 null);
         try (var payload = ZLinkFrameworkMultipartView.owned(Message.from(new byte[] {1}))) {
             java.util.concurrent.CompletionStage<?> result;
@@ -177,6 +180,7 @@ final class ZLinkChannelSpotTerminalTest {
                                 "spot",
                                 payload,
                                 Optional.of("Request"),
+                                Duration.ofSeconds(1),
                                 Duration.ofSeconds(1),
                                 "application/json",
                                 null,

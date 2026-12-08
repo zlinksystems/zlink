@@ -1,11 +1,14 @@
 import contextlib
 import importlib.util
-import builtins
+import csv
 import io
 import os
 import pathlib
+import subprocess
 import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 
 MODULE_PATH = pathlib.Path(__file__).resolve().parents[1] / "run_comparison.py"
@@ -42,183 +45,302 @@ class EnvPatch:
 
 
 class RunComparisonPolicyTests(unittest.TestCase):
-    def test_single_required_result_metrics_are_tier1_only(self):
-        self.assertEqual(
-            RC.REQUIRED_RESULT_METRICS,
-            (
-                "throughput",
-                "bandwidth",
-                "latency",
-                RC.LATENCY_P95_METRIC,
-                RC.LATENCY_P99_METRIC,
-            ),
+    def test_single_passes_csv_inputs_to_shared_renderer(self):
+        metrics = (
+            ("throughput", "1.000000"),
+            ("bandwidth", "2"),
+            ("latency", "3"),
+            ("latency_p95", "4"),
+            ("latency_p99", "5"),
         )
-        self.assertEqual(RC.REQUIRED_RESULT_METRIC_COUNT, 5)
+        success = RC.RunOutcome(
+            status="success",
+            results=tuple(("PAIR", "tcp", "64", metric, value) for metric, value in metrics),
+            socket_options=(("sender", "0", "0", "1024"), ("receiver", "0", "0", "1024")),
+        )
+        failed = RC.RunOutcome(
+            status="fail", reason="timeout, stalled receiver",
+            socket_options=(("sender", "0", "0", "1024"),),
+        )
+        unsupported = RC.RunOutcome(
+            status="unsupported", reason="unsupported transport",
+            socket_options=(("receiver", "0", "0", "1024"),),
+        )
 
-    def test_single_collect_data_omits_legacy_queue_metrics(self):
-        old_run_single_test = RC.run_single_test
-        old_msg_sizes_for_pattern = RC.msg_sizes_for_pattern
-        old_select_transports = RC.select_transports
-        old_parse_args = RC.parse_args
-        old_collect_missing_patterns = RC.collect_missing_patterns
-        old_open = builtins.open
-        old_makedirs = RC.os.makedirs
-        old_stdout = RC.sys.stdout
-        old_stderr = RC.sys.stderr
-        old_build_result_filename = RC.build_result_filename
-        old_single_result_dir = RC.single_result_dir
-        old_print_effective_options = RC.print_effective_options
-        old_env = os.environ.copy()
+        with tempfile.TemporaryDirectory() as directory:
+            report = str(pathlib.Path(directory) / "report.txt")
+            output = str(pathlib.Path(directory) / "copy.txt")
+            cache = pathlib.Path(directory) / "CMakeCache.txt"
+            package = pathlib.Path(directory) / "core-package"
+            runtime = package / "lib" / "libzlink.so"
+            cache.write_text(
+                f"CMAKE_BUILD_TYPE:STRING=Debug\nZLINK_C_CORE_BUILD_DIR:PATH={package}\n"
+                f"_core_lib:FILEPATH={runtime}\n",
+                encoding="utf-8",
+            )
+            runtime.parent.mkdir(parents=True)
+            runtime.touch()
 
-        class DummyFile:
-            def write(self, _data):
-                return 0
+            def check_renderer(command, **kwargs):
+                self.assertEqual(command[1:3], [str(RC.PERF_REPORT_PATH), "render-single"])
+                for option, value in (
+                    ("--report", report), ("--output", output), ("--lang", "c"),
+                    ("--patterns", "PAIR"), ("--transports", "tcp,tls,ws"),
+                    ("--msg-sizes", "64"), ("--runs", "2"), ("--duration", "4"),
+                    ("--sndtimeo-ms", "41"), ("--rcvtimeo-ms", "73"),
+                    ("--pubsub-rcvtimeo-ms", "91"),
+                    ("--timeout-seconds", "39"), ("--core-runtime", str(runtime.resolve())),
+                    ("--warmup-ms", str(RC.SINGLE_WARMUP_MS)), ("--batch", "1024"),
+                ):
+                    self.assertEqual(command[command.index(option) + 1], value)
+                self.assertIn("--allow-manual-socket-overrides", command)
+                self.assertNotIn("--build-type", command)
+                self.assertNotIn("--core-revision", command)
+                self.assertNotIn("env", kwargs)
 
-            def flush(self):
-                return None
+                def read_rows(option):
+                    with open(command[command.index(option) + 1], newline="", encoding="utf-8") as stream:
+                        return list(csv.reader(stream))
 
-            def close(self):
-                return None
-
-        try:
-            args = type(
-                "Args",
-                (),
-                {
-                    "pattern": "PAIR",
-                    "runs": 1,
-                    "duration": None,
-                    "build_dir": "",
-                    "pin_cpu": False,
-                    "results_dir": "/tmp/ignored",
-                    "results_tag": "",
-                    "result_file": "",
-                    "recv": "recv",
-                },
-            )()
-
-            def fake_run_single_test(
-                build_dir,
-                current_lib_dir,
-                binary_name,
-                lib_name,
-                pattern,
-                transport,
-                size,
-                timeout_sec,
-                pin_cpu,
-            ):
-                return RC.RunOutcome(
-                    status="success",
-                    throughput=1.0,
-                    bandwidth=1.0,
-                    latency=1.0,
-                    latency_p95=1.0,
-                    latency_p99=1.0,
+                self.assertEqual(read_rows("--metrics"), [
+                    ["PAIR", "tcp", "64", run, metric, value]
+                    for run in ("1", "2")
+                    for metric, value in metrics
+                ])
+                self.assertEqual(read_rows("--cases"), [
+                    ["PAIR", "tcp", "64", "success", ""],
+                    ["PAIR", "tls", "64", "fail", "timeout, stalled receiver"],
+                    ["PAIR", "ws", "64", "unsupported", "unsupported transport"],
+                ])
+                sockets = read_rows("--socket-options")
+                self.assertEqual(
+                    [(row[1], row[3], row[5]) for row in sockets],
+                    [
+                        ("tcp", run, role)
+                        for run in ("1", "2")
+                        for role in ("sender", "receiver")
+                    ] + [("tls", "1", "sender"), ("tls", "2", "sender"), ("ws", "1", "receiver")],
                 )
+                for row in sockets:
+                    self.assertEqual((row[0], row[2]), ("PAIR", "64"))
+                    self.assertEqual(row[4], "SOCKET_OPTIONS")
+                    self.assertEqual(row[6:], ["0", "0", "1024"])
+                return subprocess.CompletedProcess(command, 1)
 
-            RC.run_single_test = fake_run_single_test
-            RC.msg_sizes_for_pattern = lambda pattern: [64]
-            RC.select_transports = lambda pattern: ["tcp"]
-            RC.parse_args = lambda: args
-            RC.collect_missing_patterns = lambda *args, **kwargs: []
-            builtins.open = lambda *args, **kwargs: DummyFile()
-            RC.os.makedirs = lambda *args, **kwargs: None
-            RC.build_result_filename = lambda mode, tag="": "dummy.txt"
-            RC.single_result_dir = lambda root: root
-            RC.print_effective_options = lambda *args, **kwargs: None
+            with (
+                EnvPatch({
+                    "PERF_MSG_SIZES": "64",
+                    "PERF_TRANSPORTS": "tcp,tls,ws",
+                    "PERF_TRANSPORT_TRANSITION_MS": "0",
+                    "PERF_SINGLE_SNDTIMEO_MS": "41",
+                    "PERF_SINGLE_RCVTIMEO_MS": "73",
+                    "PERF_SINGLE_PUBSUB_RCVTIMEO_MS": "91",
+                    "PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES": "1",
+                }, remove=["PERF_SINGLE_DURATION_SECONDS", "PERF_SINGLE_BATCH",
+                           "PERF_SINGLE_TIMEOUT_SECONDS"]),
+                patch.object(sys, "argv", ["run_comparison.py", "PAIR", "--runs", "2",
+                                           "--duration", "4", "--batch", "1024",
+                                           "--build-dir", directory,
+                                           "--result-file", report, "--output", output]),
+                patch.object(RC, "FAIL_FAST", False),
+                patch.object(RC, "collect_missing_patterns", return_value=[]),
+                patch.object(RC, "run_single_test", side_effect=lambda *args: {
+                    "tcp": success, "tls": failed, "ws": unsupported,
+                }[args[5]]) as run,
+                patch.object(RC.subprocess, "run", side_effect=check_renderer) as launch,
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(RC.main(), 1)
+            launch.assert_called_once()
+            self.assertEqual([call.args[7] for call in run.call_args_list], [39] * 5)
+        self.assertEqual({call.args[1] for call in run.call_args_list}, {str(runtime.parent.resolve())})
 
-            stdout = io.StringIO()
-            with contextlib.redirect_stdout(stdout):
-                rc = RC.main()
+    def test_core_runtime_uses_linked_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build = pathlib.Path(directory)
+            runtime = build / "linked" / "zlink.dll"
+            runtime.parent.mkdir()
+            runtime.touch()
+            (build / "CMakeCache.txt").write_text(
+                f"_core_lib:FILEPATH={runtime}\n", encoding="utf-8"
+            )
+            self.assertEqual(RC.resolve_core_runtime(directory), str(runtime.resolve()))
 
-            output = stdout.getvalue()
-            self.assertEqual(rc, 0)
-            self.assertIn("RESULT,current,PAIR,tcp,64,throughput,1.000", output)
-            self.assertIn("RESULT,current,PAIR,tcp,64,latency,1.000000", output)
-            self.assertIn("RESULT,current,PAIR,tcp,64,latency_p95,1.000000", output)
-            self.assertIn("RESULT,current,PAIR,tcp,64,latency_p99,1.000000", output)
-            self.assertNotIn("Q.Snd.Max", output)
-            self.assertNotIn("Q.Rcv.Max", output)
-            self.assertNotIn("Q.Rcv.End", output)
-        finally:
-            RC.run_single_test = old_run_single_test
-            RC.msg_sizes_for_pattern = old_msg_sizes_for_pattern
-            RC.select_transports = old_select_transports
-            RC.parse_args = old_parse_args
-            RC.collect_missing_patterns = old_collect_missing_patterns
-            builtins.open = old_open
-            RC.os.makedirs = old_makedirs
-            RC.sys.stdout = old_stdout
-            RC.sys.stderr = old_stderr
-            RC.build_result_filename = old_build_result_filename
-            RC.single_result_dir = old_single_result_dir
-            RC.print_effective_options = old_print_effective_options
-            os.environ.clear()
-            os.environ.update(old_env)
+    def test_single_forwards_unvalidated_results_to_renderer(self):
+        socket_options = (
+            "SOCKET_OPTIONS,sender,0,0,1024\n"
+            "SOCKET_OPTIONS,receiver,0,0,1024\n"
+        )
+        base = [
+            f"RESULT,current,PAIR,tcp,64,{metric},1"
+            for metric in ("throughput", "bandwidth", "latency", "latency_p95", "latency_p99")
+        ]
+        for rows, expected_rc, failure in (
+            ([base[0][:-1] + "abc", *base[1:]], 1, "invalid throughput value 'abc'"),
+            ([*base, base[0]], 2, ""),
+            ([*base, "RESULT,current,PAIR,tcp,64,speed,1"], 2, ""),
+            (["RESULT,current,PAIR,tcp,256,throughput,1", *base[1:]], 2, ""),
+        ):
+            with (
+                self.subTest(rows=rows),
+                tempfile.TemporaryDirectory() as directory,
+                EnvPatch({"PERF_MSG_SIZES": "64", "PERF_TRANSPORTS": "tcp"}),
+                patch.object(RC, "collect_missing_patterns", return_value=[]),
+                patch.object(RC, "run_command_with_metrics", return_value={
+                    "stdout": "\n".join(rows), "stderr": socket_options, "returncode": 0,
+                }),
+            ):
+                report = pathlib.Path(directory) / "report.txt"
+                with patch.object(sys, "argv", [
+                    "run_comparison.py", "PAIR", "--duration", "1", "--build-dir", directory,
+                    "--result-file", str(report),
+                ]):
+                    self.assertEqual(RC.main(), expected_rc)
+                if failure:
+                    self.assertIn(failure, report.read_text(encoding="utf-8"))
+                else:
+                    self.assertFalse(report.exists())
 
-    def test_direction_and_throughput_unit_are_one_way(self):
-        self.assertEqual(RC.pattern_direction_label("PAIR"), "one-way")
-        self.assertTrue(RC.format_throughput("PAIR", 1234.0).endswith("Kmsg/s"))
+    def test_duration_env_lower_bound_and_cli_precedence(self):
+        for invalid in ("0", "-1"):
+            with self.subTest(invalid=invalid), EnvPatch({"PERF_SINGLE_DURATION_SECONDS": invalid}):
+                with (
+                    patch.object(sys, "argv", ["run_comparison.py"]),
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                    self.assertRaises(SystemExit) as raised,
+                ):
+                    RC.main()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn("PERF_SINGLE_DURATION_SECONDS", stderr.getvalue())
+                with patch.object(sys, "argv", ["run_comparison.py", "--duration", "1"]):
+                    self.assertEqual(RC.parse_args().duration, 1)
+
+    def test_pubsub_rcvtimeo_defaults_to_configured_rcvtimeo(self):
+        with (
+            EnvPatch({"PERF_SINGLE_RCVTIMEO_MS": "317"}, remove=["PERF_SINGLE_PUBSUB_RCVTIMEO_MS"]),
+            patch.object(sys, "argv", ["run_comparison.py"]),
+        ):
+            self.assertEqual(RC.parse_args().pubsub_rcvtimeo_ms, 317)
+
+    def test_runner_policy_constants_match_benchmark(self):
+        common = MODULE_PATH.parent / "common"
+        for header, name, expected in (
+            ("perf_single_one_way.hpp", "SINGLE_WARMUP_MS", RC.SINGLE_WARMUP_MS),
+            ("perf_single_one_way.hpp", "SINGLE_DEFAULT_DURATION_SECONDS",
+             RC.SINGLE_DEFAULT_DURATION_SECONDS),
+            ("bench_common_runtime.hpp", "SINGLE_DEFAULT_SOCKET_TIMEOUT_MS",
+             RC.SINGLE_DEFAULT_SOCKET_TIMEOUT_MS),
+        ):
+            with self.subTest(name=name):
+                self.assertRegex((common / header).read_text(encoding="utf-8"),
+                                 rf"\b{name}\s*=\s*{expected}\s*;")
+
+    def test_socket_timeouts_require_positive_ints(self):
+        for name in ("PERF_SINGLE_SNDTIMEO_MS", "PERF_SINGLE_RCVTIMEO_MS",
+                     "PERF_SINGLE_PUBSUB_RCVTIMEO_MS"):
+            for invalid in ("0", "-1", "invalid", str(RC.INT_MAX + 1)):
+                with self.subTest(name=name, invalid=invalid):
+                    with (
+                        EnvPatch({name: invalid}),
+                        patch.object(sys, "argv", ["run_comparison.py"]),
+                        contextlib.redirect_stderr(io.StringIO()) as stderr,
+                        self.assertRaises(SystemExit) as raised,
+                    ):
+                        RC.parse_args()
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn(name, stderr.getvalue())
+
+    def test_windows_ipc_is_reported_as_skip_without_launching(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            EnvPatch({"PERF_TRANSPORTS": "ipc", "PERF_MSG_SIZES": "64,256"},
+                     remove=["PERF_SINGLE_DURATION_SECONDS"]),
+            patch.object(RC, "IS_WINDOWS", True),
+            patch.object(RC, "run_single_test") as run,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            report = pathlib.Path(directory) / "report.txt"
+            with patch.object(sys, "argv", ["run_comparison.py", "PAIR", "--build-dir", directory,
+                                           "--result-file", str(report)]):
+                self.assertEqual(RC.main(), 1)
+            rendered = report.read_text(encoding="utf-8")
+            self.assertIn("META,build,unknown\n", rendered)
+            self.assertIn("- status: partial\n", rendered)
+            self.assertIn("- reason: no measured case\n", rendered)
+            for size in (64, 256):
+                self.assertIn(f"| {size}B | SKIP | SKIP | SKIP | SKIP | SKIP |", rendered)
+        run.assert_not_called()
 
     def test_default_message_sizes_follow_policy_matrix(self):
         self.assertEqual(
             RC.default_msg_sizes_for_pattern("PAIR"),
-            [64, 256, 1024, 65536, 131072, 262144],
+            [64, 256, 1024, 4096, 16384, 65536],
         )
 
     def test_default_transports_follow_policy_matrix(self):
-        with EnvPatch(remove=["PERF_TRANSPORTS"]):
-            pair_transports = RC.select_transports("PAIR")
+        default_transports = ["tcp", "tls", "ws", "wss", "inproc"]
+        for windows in (False, True):
+            with (
+                self.subTest(windows=windows),
+                EnvPatch(remove=["PERF_TRANSPORTS"]),
+                patch.object(RC, "IS_WINDOWS", windows),
+            ):
+                self.assertEqual(
+                    RC.select_transports("PAIR"),
+                    default_transports if windows else [*default_transports, "ipc"],
+                )
 
-        self.assertEqual(pair_transports[:5], ["tcp", "tls", "ws", "wss", "inproc"])
-        if RC.IS_WINDOWS:
-            self.assertNotIn("ipc", pair_transports)
-        else:
-            self.assertIn("ipc", pair_transports)
-
-    def test_auto_hwm_detail_lines_are_rendered(self):
-        pubsub_tcp_line = (
-            "AUTO_HWM_DETAIL,pattern=PUBSUB,transport=tcp,component=publisher,"
-            "msg_size=65536,owner=node,socket=mesh-pub,socket_type=pub,"
-            "role=fanout,sndhwm=16,rcvhwm=0,effective_sndbuf=-1,"
-            "effective_rcvbuf=0,socket_message_slots=16"
+    def test_socket_options_use_applied_values_from_both_sockets(self):
+        self.assertEqual(
+            RC.parse_socket_options(
+                "debug text\nSOCKET_OPTIONS,sender,0,0,64\n"
+                "SOCKET_OPTIONS,receiver,0,0,64\n"
+            ),
+            (("sender", "0", "0", "64"), ("receiver", "0", "0", "64")),
         )
-        tls_line = pubsub_tcp_line.replace("transport=tcp", "transport=tls")
-        pair_line = (
-            "AUTO_HWM_DETAIL,pattern=PAIR,transport=tcp,component=sender,"
-            "msg_size=65536,owner=socket,socket=sender,socket_type=pair,"
-            "role=fanout,sndhwm=16,rcvhwm=0,effective_sndbuf=-1,"
-            "effective_rcvbuf=0,socket_message_slots=16"
-        )
-        row = RC.parse_auto_hwm_detail_line(pubsub_tcp_line)
-        tls_row = RC.parse_auto_hwm_detail_line(tls_line)
-        pair_row = RC.parse_auto_hwm_detail_line(pair_line)
-        self.assertIsNotNone(row)
-        self.assertIsNotNone(tls_row)
-        self.assertIsNotNone(pair_row)
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            emitted = RC.emit_auto_hwm_detail_table([row, tls_row, pair_row], "PUBSUB")
-        output = buf.getvalue()
-        self.assertTrue(emitted)
-        self.assertIn("## Auto-HWM Detail", output)
-        self.assertNotIn("Transport", output)
-        self.assertNotIn("| tcp", output)
-        self.assertNotIn("| tls", output)
-        self.assertEqual(output.count("| 65536"), 1)
-        self.assertIn("| 65536", output)
-        self.assertIn("| mesh-pub", output)
-        self.assertIn("| 0          | 0", output)
 
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            emitted = RC.emit_auto_hwm_detail_table([row, pair_row], "PAIR")
-        output = buf.getvalue()
-        self.assertTrue(emitted)
-        self.assertIn("| sender", output)
-        self.assertIn("| pair", output)
-        self.assertNotIn("| mesh-pub", output)
+    def test_batch_cli_overrides_environment(self):
+        with EnvPatch({"PERF_SINGLE_BATCH": "19"}):
+            with patch.object(sys, "argv", ["run_comparison.py"]):
+                self.assertEqual(RC.parse_args().batch, 19)
+            with patch.object(sys, "argv", ["run_comparison.py", "--batch", "7"]):
+                self.assertEqual(RC.parse_args().batch, 7)
+                self.assertEqual(os.environ["PERF_SINGLE_BATCH"], "7")
+            for invalid in ("0", "+2", " 2"):
+                with self.subTest(invalid=invalid):
+                    with patch.object(sys, "argv", ["run_comparison.py", "--batch", invalid]):
+                        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                            RC.parse_args()
+            with patch.object(sys, "argv", ["run_comparison.py", "--batch", "1048577"]):
+                self.assertEqual(RC.parse_args().batch, 1048577)
+        with EnvPatch({"PERF_SINGLE_BATCH": "1048577"}):
+            with patch.object(sys, "argv", ["run_comparison.py"]):
+                self.assertEqual(RC.parse_args().batch, 1048577)
+
+    def test_msg_sizes_reject_leading_sign_and_whitespace(self):
+        for invalid in ("+64", " 64", "64, 256"):
+            with self.subTest(invalid=invalid), EnvPatch({"PERF_MSG_SIZES": invalid}):
+                with patch.object(sys, "argv", ["run_comparison.py"]):
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                        RC.parse_args()
+
+    def test_run_single_test_keeps_observed_socket_options(self):
+        rows = (
+            "SOCKET_OPTIONS,sender,1,0,1024",
+            "SOCKET_OPTIONS,receiver,0,2,1024",
+        )
+        stdout = "RESULT,current,PAIR,tcp,64,throughput,1"
+        with patch.object(RC, "run_command_with_metrics", return_value={
+            "stdout": stdout, "stderr": "\n".join(rows), "returncode": 0,
+        }):
+            outcome = RC.run_single_test(
+                "build", "lib", "perf_pair", "current", "PAIR", "tcp", 64, 3, False
+            )
+        self.assertEqual(outcome.status, "success")
+        self.assertEqual(outcome.socket_options, (
+            ("sender", "1", "0", "1024"), ("receiver", "0", "2", "1024"),
+        ))
 
     def test_run_single_test_does_not_retry_timeout(self):
         old_run_command_with_metrics = RC.run_command_with_metrics
@@ -340,29 +462,11 @@ class RunComparisonPolicyTests(unittest.TestCase):
             os.environ.clear()
             os.environ.update(old_env)
 
-    def test_failure_case_log_keeps_case_and_stderr_lines(self):
-        self.assertEqual(
-            RC.failure_case_log_lines(
-                "DEALER_ROUTER_REQREP",
-                "tcp",
-                64,
-                2,
-                "requester fatal\nshutdown failed\n",
-            ),
-            [
-                "- DEALER_ROUTER_REQREP current tcp 64B run#2 stderr:",
-                "    requester fatal",
-                "    shutdown failed",
-            ],
-        )
-
     def test_stream_patterns_removed_from_single_runner(self):
         with self.assertRaises(ValueError):
             RC.parse_pattern_arg("STREAM")
 
-    def test_reqrep_patterns_removed_from_single_runner(self):
-        # PERF_SINGLE_TEST_POLICY.md § 1 / § 6.1 (D-BP3): the single suite
-        # measures the five one-way patterns only.
+    def test_all_includes_reqrep_patterns(self):
         self.assertEqual(
             RC.parse_pattern_arg("ALL"),
             [
@@ -378,16 +482,6 @@ class RunComparisonPolicyTests(unittest.TestCase):
         for pattern in ("DEALER_ROUTER_REQREP", "ROUTER_ROUTER_REQREP"):
             self.assertEqual(RC.parse_pattern_arg(pattern), [pattern])
             self.assertIn(pattern, RC.PATTERN_TO_BINARY)
-
-    def test_single_throughput_unit_matches_pattern_direction(self):
-        # PERF_SINGLE_TEST_POLICY.md § 6.1: one-way patterns report Kmsg/s and
-        # request/reply patterns report Kops/s.
-        for pattern in ("PAIR", "DEALER_ROUTER", "ROUTER_ROUTER"):
-            self.assertEqual(RC.pattern_direction_label(pattern), "one-way")
-            self.assertTrue(RC.format_throughput(pattern, 1234.0).endswith("Kmsg/s"))
-        for pattern in ("DEALER_ROUTER_REQREP", "ROUTER_ROUTER_REQREP"):
-            self.assertEqual(RC.pattern_direction_label(pattern), "request/reply")
-            self.assertTrue(RC.format_throughput(pattern, 1234.0).endswith("Kops/s"))
 
     def test_single_result_dir_uses_report_path(self):
         root = os.path.join(os.sep, "tmp", "perf-root")
@@ -411,272 +505,45 @@ class RunComparisonPolicyTests(unittest.TestCase):
         self.assertEqual(RC.resolve_binary_name("PUBSUB"), "perf_pubsub")
 
     def test_single_runner_executes_each_size_case_separately(self):
-        old_run_single_test = RC.run_single_test
-        old_msg_sizes_for_pattern = RC.msg_sizes_for_pattern
-        old_select_transports = RC.select_transports
-        old_parse_args = RC.parse_args
-        old_collect_missing_patterns = RC.collect_missing_patterns
-        old_open = builtins.open
-        old_makedirs = RC.os.makedirs
-        old_stdout = RC.sys.stdout
-        old_stderr = RC.sys.stderr
-        old_build_result_filename = RC.build_result_filename
-        old_single_result_dir = RC.single_result_dir
-        old_print_effective_options = RC.print_effective_options
-        calls = []
-
-        class DummyFile:
-            def write(self, _data):
-                return 0
-
-            def flush(self):
-                return None
-
-            def close(self):
-                return None
-
-        try:
-            args = type(
-                "Args",
-                (),
-                {
-                    "pattern": "PAIR",
-                    "runs": 1,
-                    "duration": None,
-                    "build_dir": "",
-                    "pin_cpu": False,
-                    "results_dir": "/tmp/ignored",
-                    "results_tag": "",
-                    "result_file": "",
-                    "recv": "recv",
-                },
-            )()
-            RC.run_single_test = lambda build_dir, current_lib_dir, binary_name, lib_name, pattern, transport, size, timeout_sec, pin_cpu: (
-                calls.append((binary_name, pattern, transport, size))
-                or RC.RunOutcome(
-                    status="success",
-                    throughput=1.0,
-                    bandwidth=1.0,
-                    latency=1.0,
-                    latency_p95=1.0,
-                    latency_p99=1.0,
-                )
-            )
-            RC.msg_sizes_for_pattern = lambda pattern: [64, 256]
-            RC.select_transports = lambda pattern: ["tcp"]
-            RC.parse_args = lambda: args
-            RC.collect_missing_patterns = lambda *args, **kwargs: []
-            builtins.open = lambda *args, **kwargs: DummyFile()
-            RC.os.makedirs = lambda *args, **kwargs: None
-            RC.build_result_filename = lambda mode, tag="": "dummy.txt"
-            RC.single_result_dir = lambda root: root
-            RC.print_effective_options = lambda *args, **kwargs: None
-
-            rc = RC.main()
-
-            self.assertEqual(rc, 0)
-            self.assertEqual(
-                calls,
-                [
-                    ("perf_pair", "PAIR", "tcp", 64),
-                    ("perf_pair", "PAIR", "tcp", 256),
-                ],
-            )
-        finally:
-            RC.run_single_test = old_run_single_test
-            RC.msg_sizes_for_pattern = old_msg_sizes_for_pattern
-            RC.select_transports = old_select_transports
-            RC.parse_args = old_parse_args
-            RC.collect_missing_patterns = old_collect_missing_patterns
-            builtins.open = old_open
-            RC.os.makedirs = old_makedirs
-            RC.sys.stdout = old_stdout
-            RC.sys.stderr = old_stderr
-            RC.build_result_filename = old_build_result_filename
-            RC.single_result_dir = old_single_result_dir
-            RC.print_effective_options = old_print_effective_options
+        self.assert_case_schedule(
+            "tcp", "64,256", "23",
+            [("tcp", 64), ("tcp", 256)],
+            [],
+        )
 
     def test_single_transport_cooldown_runs_only_between_transports(self):
-        old_run_single_test = RC.run_single_test
-        old_msg_sizes_for_pattern = RC.msg_sizes_for_pattern
-        old_select_transports = RC.select_transports
-        old_parse_args = RC.parse_args
-        old_collect_missing_patterns = RC.collect_missing_patterns
-        old_open = builtins.open
-        old_makedirs = RC.os.makedirs
-        old_stdout = RC.sys.stdout
-        old_stderr = RC.sys.stderr
-        old_build_result_filename = RC.build_result_filename
-        old_single_result_dir = RC.single_result_dir
-        old_print_effective_options = RC.print_effective_options
-        old_sleep = RC.time.sleep
-        old_env = os.environ.copy()
-        calls = []
-        sleeps = []
-
-        class DummyFile:
-            def write(self, _data):
-                return 0
-
-            def flush(self):
-                return None
-
-            def close(self):
-                return None
-
-        try:
-            args = type(
-                "Args",
-                (),
-                {
-                    "pattern": "PAIR",
-                    "runs": 1,
-                    "duration": None,
-                    "build_dir": "",
-                    "pin_cpu": False,
-                    "results_dir": "/tmp/ignored",
-                    "results_tag": "",
-                    "result_file": "",
-                    "recv": "recv",
-                },
-            )()
-            os.environ["PERF_TRANSPORT_TRANSITION_MS"] = "23"
-            RC.run_single_test = lambda build_dir, current_lib_dir, binary_name, lib_name, pattern, transport, size, timeout_sec, pin_cpu: (
-                calls.append((binary_name, pattern, transport, size))
-                or RC.RunOutcome(
-                    status="success",
-                    throughput=1.0,
-                    bandwidth=1.0,
-                    latency=1.0,
-                    latency_p95=1.0,
-                    latency_p99=1.0,
-                )
-            )
-            RC.msg_sizes_for_pattern = lambda pattern: [64]
-            RC.select_transports = lambda pattern: ["tcp", "tls", "ws"]
-            RC.parse_args = lambda: args
-            RC.collect_missing_patterns = lambda *args, **kwargs: []
-            builtins.open = lambda *args, **kwargs: DummyFile()
-            RC.os.makedirs = lambda *args, **kwargs: None
-            RC.build_result_filename = lambda mode, tag="": "dummy.txt"
-            RC.single_result_dir = lambda root: root
-            RC.print_effective_options = lambda *args, **kwargs: None
-            RC.time.sleep = lambda seconds: sleeps.append(seconds)
-
-            rc = RC.main()
-
-            self.assertEqual(rc, 0)
-            self.assertEqual(
-                calls,
-                [
-                    ("perf_pair", "PAIR", "tcp", 64),
-                    ("perf_pair", "PAIR", "tls", 64),
-                    ("perf_pair", "PAIR", "ws", 64),
-                ],
-            )
-            self.assertEqual(sleeps, [0.023, 0.023])
-        finally:
-            RC.run_single_test = old_run_single_test
-            RC.msg_sizes_for_pattern = old_msg_sizes_for_pattern
-            RC.select_transports = old_select_transports
-            RC.parse_args = old_parse_args
-            RC.collect_missing_patterns = old_collect_missing_patterns
-            builtins.open = old_open
-            RC.os.makedirs = old_makedirs
-            RC.sys.stdout = old_stdout
-            RC.sys.stderr = old_stderr
-            RC.build_result_filename = old_build_result_filename
-            RC.single_result_dir = old_single_result_dir
-            RC.print_effective_options = old_print_effective_options
-            RC.time.sleep = old_sleep
-            os.environ.clear()
-            os.environ.update(old_env)
+        self.assert_case_schedule(
+            "tcp,tls,ws", "64", "23",
+            [("tcp", 64), ("tls", 64), ("ws", 64)],
+            [0.023, 0.023],
+        )
 
     def test_single_transport_cooldown_extends_before_inproc_after_websocket(self):
-        old_run_single_test = RC.run_single_test
-        old_msg_sizes_for_pattern = RC.msg_sizes_for_pattern
-        old_select_transports = RC.select_transports
-        old_parse_args = RC.parse_args
-        old_collect_missing_patterns = RC.collect_missing_patterns
-        old_open = builtins.open
-        old_makedirs = RC.os.makedirs
-        old_stdout = RC.sys.stdout
-        old_stderr = RC.sys.stderr
-        old_build_result_filename = RC.build_result_filename
-        old_single_result_dir = RC.single_result_dir
-        old_print_effective_options = RC.print_effective_options
-        old_sleep = RC.time.sleep
-        old_env = os.environ.copy()
-        sleeps = []
+        self.assert_case_schedule(
+            "wss,inproc", "64", "0",
+            [("wss", 64), ("inproc", 64)],
+            [30.0],
+        )
 
-        class DummyFile:
-            def write(self, _data):
-                return 0
-
-            def flush(self):
-                return None
-
-            def close(self):
-                return None
-
-        try:
-            args = type(
-                "Args",
-                (),
-                {
-                    "pattern": "PAIR",
-                    "runs": 1,
-                    "duration": None,
-                    "build_dir": "",
-                    "pin_cpu": False,
-                    "results_dir": "/tmp/ignored",
-                    "results_tag": "",
-                    "result_file": "",
-                    "recv": "recv",
-                },
-            )()
-            os.environ["PERF_TRANSPORT_TRANSITION_MS"] = "23"
-            RC.run_single_test = lambda build_dir, current_lib_dir, binary_name, lib_name, pattern, transport, size, timeout_sec, pin_cpu: (
-                RC.RunOutcome(
-                    status="success",
-                    throughput=1.0,
-                    bandwidth=1.0,
-                    latency=1.0,
-                    latency_p95=1.0,
-                    latency_p99=1.0,
-                )
-            )
-            RC.msg_sizes_for_pattern = lambda pattern: [64]
-            RC.select_transports = lambda pattern: ["wss", "inproc"]
-            RC.parse_args = lambda: args
-            RC.collect_missing_patterns = lambda *args, **kwargs: []
-            builtins.open = lambda *args, **kwargs: DummyFile()
-            RC.os.makedirs = lambda *args, **kwargs: None
-            RC.build_result_filename = lambda mode, tag="": "dummy.txt"
-            RC.single_result_dir = lambda root: root
-            RC.print_effective_options = lambda *args, **kwargs: None
-            RC.time.sleep = lambda seconds: sleeps.append(seconds)
-
-            rc = RC.main()
-
-            self.assertEqual(rc, 0)
-            self.assertEqual(sleeps, [30.0])
-        finally:
-            RC.run_single_test = old_run_single_test
-            RC.msg_sizes_for_pattern = old_msg_sizes_for_pattern
-            RC.select_transports = old_select_transports
-            RC.parse_args = old_parse_args
-            RC.collect_missing_patterns = old_collect_missing_patterns
-            builtins.open = old_open
-            RC.os.makedirs = old_makedirs
-            RC.sys.stdout = old_stdout
-            RC.sys.stderr = old_stderr
-            RC.build_result_filename = old_build_result_filename
-            RC.single_result_dir = old_single_result_dir
-            RC.print_effective_options = old_print_effective_options
-            RC.time.sleep = old_sleep
-            os.environ.clear()
-            os.environ.update(old_env)
+    def assert_case_schedule(self, transports, sizes, transition_ms, expected_cases, expected_sleeps):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            EnvPatch({
+                "PERF_TRANSPORT_TRANSITION_MS": transition_ms,
+                "PERF_MSG_SIZES": sizes,
+                "PERF_TRANSPORTS": transports,
+            }),
+            patch.object(sys, "argv", ["run_comparison.py", "PAIR", "--results-dir", directory]),
+            patch.object(RC, "collect_missing_patterns", return_value=[]),
+            patch.object(RC, "run_single_test", return_value=RC.RunOutcome(status="success")) as run,
+            patch.object(RC, "render_single_report", return_value=0),
+            patch.object(RC.time, "sleep") as sleep,
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(RC.main(), 0)
+        self.assertEqual([call.args[5:7] for call in run.call_args_list], expected_cases)
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], expected_sleeps)
 
 
 if __name__ == "__main__":

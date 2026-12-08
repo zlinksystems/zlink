@@ -40,7 +40,7 @@ internal sealed class ZLinkSpotRouteDispatcher(
                     received.Parts,
                     dispatchErrors.Flow.CaptureEnabled
                 );
-                ZLinkEnvelopeCodec.ValidateDispatchHeader(header);
+                ZLinkEnvelopeCodec.ValidateDispatchPacketHeader(header);
             }
             catch (ZLinkEnvelopeProtocolException protocolError)
             {
@@ -138,19 +138,36 @@ internal sealed class ZLinkSpotRouteDispatcher(
 
             if (!descriptor.IsRequest)
             {
-                try
-                {
-                    await handlerInvoker()
-                        .InvokePacketAsync(descriptor, message, cancellationToken)
-                        .ConfigureAwait(false);
-
-                    scope.Trace(dispatchErrors, ZLinkMessageFlowOutcome.Dispatched);
-                }
-                catch (Exception ex)
-                {
-                    scope.HandlerException(dispatchErrors, ZLinkDispatchErrorAction.Drop, ex);
-                }
-
+                await scope
+                    .RunOneWayHandlerAsync(
+                        dispatchErrors,
+                        (
+                            handlerInvoker,
+                            scope,
+                            dispatchErrors,
+                            descriptor,
+                            message,
+                            header,
+                            received,
+                            cancellationToken
+                        ),
+                        static state =>
+                        {
+                            var invoker = state.handlerInvoker();
+                            state.scope.Trace(
+                                state.dispatchErrors,
+                                ZLinkMessageFlowOutcome.Dispatched
+                            );
+                            return invoker.InvokeMessageAsync(
+                                state.descriptor,
+                                state.message,
+                                state.header,
+                                state.received,
+                                state.cancellationToken
+                            );
+                        }
+                    )
+                    .ConfigureAwait(false);
                 return;
             }
 
@@ -158,7 +175,7 @@ internal sealed class ZLinkSpotRouteDispatcher(
             try
             {
                 var reply = await handlerInvoker()
-                    .InvokeRequestAsync(descriptor, message, cancellationToken)
+                    .InvokeMessageAsync(descriptor, message, header, received, cancellationToken)
                     .ConfigureAwait(false);
                 replyParts = ZLinkSpotReplyEnvelope.EncodeResponseParts(
                     channelName,
@@ -179,7 +196,7 @@ internal sealed class ZLinkSpotRouteDispatcher(
                     header.CorrelationId,
                     ex
                 );
-                scope.HandlerException(dispatchErrors, ZLinkDispatchErrorAction.ReplyError, ex);
+                scope.DispatchFailure(dispatchErrors, ZLinkDispatchErrorAction.ReplyError, ex);
             }
 
             await SubmitReplyAsync(received, replyParts, cancellationToken).ConfigureAwait(false);
@@ -226,21 +243,6 @@ internal sealed class ZLinkSpotRouteDispatcher(
             exception
         );
         return SubmitReplyAsync(received, replyParts, cancellationToken);
-    }
-
-    private void ReplyError(
-        ZLinkBackendRouteReceived received,
-        ZLinkEnvelopeHeader header,
-        Exception exception
-    )
-    {
-        var replyParts = ZLinkSpotReplyEnvelope.EncodeErrorParts(
-            channelName,
-            header.MessageName,
-            header.CorrelationId,
-            exception
-        );
-        ZLinkSpotReplySubmitter.SubmitAndDispose(received, replyParts);
     }
 
     private void HandleProtocolError(

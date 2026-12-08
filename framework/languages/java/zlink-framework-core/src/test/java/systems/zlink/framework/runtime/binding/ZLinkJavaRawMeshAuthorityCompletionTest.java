@@ -150,16 +150,21 @@ final class ZLinkJavaRawMeshAuthorityCompletionTest {
                     ((ZLinkJavaRawSpotNode) source.spotNode())
                             .rememberSpotAuthority(targetRid, "missing-spot", 1, 1, 1);
                     request =
-                            source.requestSpot(
-                                            "source-spot",
-                                            targetRid,
-                                            "missing-spot",
-                                            1,
-                                            target.lifecycleGeneration(),
-                                            new byte[0],
-                                            List.of(payload),
+                            ZLinkJavaRawSpotNodeM6BTest.submitSpotRequest(
+                                            source.operationRegistry(),
                                             Duration.ofSeconds(5),
-                                            null)
+                                            operation ->
+                                                    source.requestSpot(
+                                                            "source-spot",
+                                                            targetRid,
+                                                            "missing-spot",
+                                                            1,
+                                                            target.lifecycleGeneration(),
+                                                            new byte[0],
+                                                            List.of(payload),
+                                                            source.operationRegistry(),
+                                                            operation,
+                                                            null))
                                     .toCompletableFuture();
                 }
             }

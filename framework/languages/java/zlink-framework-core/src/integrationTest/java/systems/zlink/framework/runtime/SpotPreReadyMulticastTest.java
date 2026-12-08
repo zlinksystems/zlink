@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.MessageTesting;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
@@ -84,6 +85,7 @@ final class SpotPreReadyMulticastTest {
             List<Message> retained = List.of();
             boolean applicationQueued = false;
             try {
+                assertFalse(retainsApplicationInSpotQueue(WAIT_SECONDS, TimeUnit.SECONDS));
                 var observedTopic = new CompletableFuture<ZLinkBackendTopicMessage>();
                 try (var observation =
                         ZLinkSpotRuntimeTesting.observeNextTopic(HeldSpot.context, observedTopic)) {
@@ -95,8 +97,7 @@ final class SpotPreReadyMulticastTest {
                             .get(WAIT_SECONDS, TimeUnit.SECONDS);
                     retained = observedTopic.get(WAIT_SECONDS, TimeUnit.SECONDS).parts();
                 }
-                applicationQueued =
-                        ZLinkSpotRuntimeTesting.hasNoPendingSubscriptions(HeldSpot.context);
+                applicationQueued = awaitRetainedInSpotQueue();
                 assertEquals(0, HeldSpot.calls.get());
                 assertFalse(creating.isDone());
             } finally {
@@ -174,6 +175,7 @@ final class SpotPreReadyMulticastTest {
             store.entered.get(WAIT_SECONDS, TimeUnit.SECONDS);
             try {
                 List<Message> retained;
+                assertFalse(retainsApplicationInSpotQueue(WAIT_SECONDS, TimeUnit.SECONDS));
                 var observedTopic = new CompletableFuture<ZLinkBackendTopicMessage>();
                 try (var observation =
                         ZLinkSpotRuntimeTesting.observeNextTopic(HeldSpot.context, observedTopic)) {
@@ -185,6 +187,9 @@ final class SpotPreReadyMulticastTest {
                             .get(WAIT_SECONDS, TimeUnit.SECONDS);
                     retained = observedTopic.get(WAIT_SECONDS, TimeUnit.SECONDS).parts();
                 }
+                assertTrue(
+                        awaitRetainedInSpotQueue(),
+                        "pre-Ready payload must be held in the Spot application queue");
                 assertEquals(0, HeldSpot.calls.get(), "initialization alone is not Ready");
                 assertFalse(creating.isDone());
                 store.release.complete(discard);
@@ -275,14 +280,35 @@ final class SpotPreReadyMulticastTest {
         return ZLinkSpotRuntimeTesting.spotQueue(HeldSpot.context);
     }
 
+    private static boolean awaitRetainedInSpotQueue() throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(WAIT_SECONDS);
+        long remaining;
+        while ((remaining = deadline - System.nanoTime()) > 0) {
+            try {
+                if (retainsApplicationInSpotQueue(remaining, TimeUnit.NANOSECONDS)) return true;
+            } catch (TimeoutException timeout) {
+                return false;
+            }
+            remaining = deadline - System.nanoTime();
+            if (remaining > 0)
+                TimeUnit.NANOSECONDS.sleep(Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(10)));
+        }
+        return false;
+    }
+
+    private static boolean retainsApplicationInSpotQueue(long timeout, TimeUnit unit)
+            throws Exception {
+        return ZLinkSpotRuntimeTesting.retainsApplicationAfterPublication(HeldSpot.context)
+                .toCompletableFuture()
+                .get(timeout, unit);
+    }
+
     private static void awaitReleased(List<Message> parts) throws Exception {
         assertFalse(parts.isEmpty());
         spotQueue().awaitQuiescence().toCompletableFuture().get(WAIT_SECONDS, TimeUnit.SECONDS);
         for (Message part : parts) {
-            assertThrows(
-                    IllegalStateException.class,
-                    part::refCount,
-                    "retained native frame was not released");
+            // a consumed Message reads as empty (bindings/doc/spec/README.ko.md:1203)
+            MessageTesting.assertConsumed(part);
         }
     }
 

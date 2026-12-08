@@ -10,6 +10,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -18,21 +19,27 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
+import java.util.function.LongSupplier;
 
 final class ZLinkChannelSubmissionClockTest {
+    private static final AtomicReference<ZLinkServiceOperationRegistry> ACTIVE_OPERATIONS =
+            new AtomicReference<>();
+
     @ParameterizedTest
     @ValueSource(strings = {"channel", "node", "spot"})
     void untimedSubmissionDoesNotReadTheRequestClock(String route) {
         var reads = new AtomicInteger();
-        var sockets =
-                new ZLinkChannelSocketRegistry(null, () -> reads.incrementAndGet(), () -> false);
+        LongSupplier clock = () -> reads.incrementAndGet();
+        var sockets = new ZLinkChannelSocketRegistry(null, clock, () -> false);
         registerNode(sockets);
         try {
             var submissions = new AtomicInteger();
             for (int index = 0; index < 100; index++) {
                 submit(
                                 sockets,
+                                clock,
                                 route,
                                 null,
                                 null,
@@ -63,19 +70,18 @@ final class ZLinkChannelSubmissionClockTest {
     void timedSubmissionPreservesTheElapsedRequestBudget(String route, boolean overrideOnly) {
         var reads = new AtomicInteger();
         var now = new AtomicLong(1_000);
-        var sockets =
-                new ZLinkChannelSocketRegistry(
-                        null,
-                        () -> {
-                            reads.incrementAndGet();
-                            return now.getAndAdd(25);
-                        },
-                        () -> false);
+        LongSupplier clock =
+                () -> {
+                    reads.incrementAndGet();
+                    return now.getAndAdd(25);
+                };
+        var sockets = new ZLinkChannelSocketRegistry(null, clock, () -> false);
         registerNode(sockets);
         try {
             var submissions = new AtomicInteger();
             submit(
                             sockets,
+                            clock,
                             route,
                             overrideOnly ? Duration.ofNanos(100) : null,
                             overrideOnly ? null : Duration.ofNanos(100),
@@ -87,7 +93,8 @@ final class ZLinkChannelSubmissionClockTest {
                     .toCompletableFuture()
                     .join();
             assertEquals(1, submissions.get());
-            assertEquals(2, reads.get());
+            if (route.equals("spot")) assertEquals(0, reads.get());
+            else assertEquals(2, reads.get());
         } finally {
             sockets.closeAll();
         }
@@ -104,7 +111,8 @@ final class ZLinkChannelSubmissionClockTest {
     })
     void elapsedRequestBudgetRejectsBeforeBackendSubmission(String route, boolean overrideOnly) {
         var now = new AtomicLong(1_000);
-        var sockets = new ZLinkChannelSocketRegistry(null, () -> now.getAndAdd(100), () -> false);
+        LongSupplier clock = () -> now.getAndAdd(100);
+        var sockets = new ZLinkChannelSocketRegistry(null, clock, () -> false);
         registerNode(sockets);
         try {
             var submissions = new AtomicInteger();
@@ -114,6 +122,7 @@ final class ZLinkChannelSubmissionClockTest {
                             () ->
                                     submit(
                                                     sockets,
+                                                    clock,
                                                     route,
                                                     overrideOnly ? Duration.ofNanos(100) : null,
                                                     overrideOnly ? null : Duration.ofNanos(100),
@@ -121,7 +130,8 @@ final class ZLinkChannelSubmissionClockTest {
                                                         submissions.incrementAndGet();
                                                         return CompletableFuture.completedFuture(
                                                                 null);
-                                                    })
+                                                    },
+                                                    true)
                                             .toCompletableFuture()
                                             .join());
             var cause = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
@@ -134,10 +144,22 @@ final class ZLinkChannelSubmissionClockTest {
 
     private static CompletionStage<Void> submit(
             ZLinkChannelSocketRegistry sockets,
+            LongSupplier clock,
             String route,
             Duration timeoutOverride,
             Duration defaultTimeout,
             BiFunction<ZLinkInternalSpotNode, Duration, CompletionStage<Void>> submission) {
+        return submit(sockets, clock, route, timeoutOverride, defaultTimeout, submission, false);
+    }
+
+    private static CompletionStage<Void> submit(
+            ZLinkChannelSocketRegistry sockets,
+            LongSupplier clock,
+            String route,
+            Duration timeoutOverride,
+            Duration defaultTimeout,
+            BiFunction<ZLinkInternalSpotNode, Duration, CompletionStage<Void>> submission,
+            boolean expireSourceEntry) {
         return switch (route) {
             case "channel" ->
                     sockets.submitToChannel(
@@ -159,17 +181,60 @@ final class ZLinkChannelSubmissionClockTest {
                             },
                             submission,
                             failure -> {});
-            case "spot" ->
-                    sockets.submitToSpot(
+            case "spot" -> {
+                Duration timeout = timeoutOverride == null ? defaultTimeout : timeoutOverride;
+                if (timeout == null) {
+                    yield sockets.submitToSpot(
                             "orders",
                             RoutingId.from("target"),
                             null,
-                            timeoutOverride,
-                            defaultTimeout,
-                            (bridge, remaining) -> {
+                            bridge -> {
                                 throw new AssertionError("unexpected bridge");
                             },
-                            submission);
+                            node -> submission.apply(node, null));
+                }
+                var now = new AtomicLong(1_000);
+                var operations =
+                        new ZLinkServiceOperationRegistry(
+                                new IllegalStateException("closed"),
+                                () ->
+                                        new ZLinkFrameworkException(
+                                                ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                                                "request deadline exceeded"),
+                                now::get);
+                ACTIVE_OPERATIONS.set(operations);
+                var operation = operations.<Void>register(timeout).toCompletableFuture().join();
+                now.addAndGet(expireSourceEntry ? 100 : 25);
+                operations.submitRegistered(
+                        operation.id(),
+                        terminal -> {
+                            var physical =
+                                    sockets.submitToSpot(
+                                            "orders",
+                                            RoutingId.from("target"),
+                                            null,
+                                            bridge -> {
+                                                throw new AssertionError("unexpected bridge");
+                                            },
+                                            node -> {
+                                                var submitted =
+                                                        submission.apply(
+                                                                node,
+                                                                node.operationRegistry()
+                                                                        .remainingTimeout(
+                                                                                operation.id()));
+                                                submitted.whenComplete(terminal);
+                                                return submitted;
+                                            });
+                            return physical;
+                        },
+                        ignored -> {});
+                yield operation.whenComplete(
+                        (ignored, failure) -> {
+                            operations.close();
+                            ACTIVE_OPERATIONS.set(null);
+                        });
+            }
             default -> throw new AssertionError(route);
         };
     }
@@ -183,9 +248,9 @@ final class ZLinkChannelSubmissionClockTest {
                                 (proxy, method, arguments) -> {
                                     // Both default to null on ZLinkInternalSpotNode: no node-owned
                                     // turn.
-                                    if (method.getName().equals("sourceTransportLane")
-                                            || method.getName().equals("operationRegistry"))
-                                        return null;
+                                    if (method.getName().equals("sourceTransportLane")) return null;
+                                    if (method.getName().equals("operationRegistry"))
+                                        return ACTIVE_OPERATIONS.get();
                                     throw new AssertionError("unexpected node call: " + method);
                                 });
         sockets.registerSpotRouterNode("orders", node);

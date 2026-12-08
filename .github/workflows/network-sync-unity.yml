@@ -1,0 +1,89 @@
+name: Network Sync Unity EditMode
+
+on:
+  # 사용자 결정(11-27): Actions는 C++ 빌드 검증과 릴리스·데일리만. PR 검증은 로컬 실행.
+  schedule:
+    - cron: "37 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PROJECT_PATH: plugins/network-sync/connector/unity/network-sync-fps-demo
+
+jobs:
+  editmode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build the managed demo and stage STREAM dependencies
+        run: dotnet build "${PROJECT_PATH}/Managed~/Demo.Managed.csproj" -c Release
+
+      - name: Check for a Unity licence
+        id: license
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        shell: bash
+        run: |
+          if [[ -n "${UNITY_EMAIL}" && -n "${UNITY_PASSWORD}" ]]; then
+            echo "licensed=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "licensed=false" >> "${GITHUB_OUTPUT}"
+            echo "::warning title=Unity EditMode skipped::UNITY_EMAIL/UNITY_PASSWORD are unavailable."
+          fi
+
+      - name: Run the Network Sync consumer tests
+        if: steps.license.outputs.licensed == 'true'
+        uses: game-ci/unity-test-runner@v4
+        # Personal activation by account only: game-ci v4.4.0 prefers a supplied
+        # UNITY_LICENSE file, and Unity's licensing server rejects Hub-generated
+        # Personal .ulf files with "TimeStamp validation failed"
+        # (game-ci/unity-test-runner#336, run 46468183578).
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          unityVersion: auto
+          projectPath: ${{ env.PROJECT_PATH }}
+          testMode: editmode
+          customParameters: "-nographics -assemblyNames Zlink.NetworkSync.EditorTests"
+          githubToken: ""
+          artifactsPath: unity-editmode-results
+
+      - name: Verify ConsumerTests ran
+        if: steps.license.outputs.licensed == 'true'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          name = "Zlink.NetworkSync.Tests.ConsumerTests.AttachesToManagedConnector"
+          cases = [
+              case
+              for path in Path("unity-editmode-results").rglob("*.xml")
+              for case in ET.parse(path).iter("test-case")
+              if case.get("fullname") == name
+          ]
+          if len(cases) != 1 or cases[0].get("result") != "Passed":
+              raise SystemExit(f"Expected a passing EditMode test: {name}")
+          print(f"Passed: {name}")
+          PY
+
+      - name: Upload Unity EditMode results
+        if: always() && steps.license.outputs.licensed == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: network-sync-unity-editmode
+          path: unity-editmode-results
+          if-no-files-found: warn

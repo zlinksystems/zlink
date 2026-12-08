@@ -1080,13 +1080,15 @@ public:
  const std::string &level() const noexcept;
  const std::vector<std::string> &file_paths() const noexcept;
  const std::vector<std::string> &provider_names() const noexcept;
- const std::vector<log_record_t> &captured_records() const noexcept;
+ std::vector<log_record_t> captured_records() const;
  logger_factory_t factory() const;
  logger_t<> create_logger(std::string category) const;
 };
 
 } // namespace zlink::framework
 ```
+
+`captured_records()` returns a value copy of the capture at the time of the call. The telemetry worker writes Framework diagnostics into the capture, so the builder does not hand out a reference to its storage. The copy can fail to allocate, so the function is not `noexcept`.
 
 The JSON loader uses `nlohmann/json`. YAML is left as a configuration
 extension if needed. The application configures the standard logging

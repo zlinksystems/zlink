@@ -2,662 +2,325 @@
 
 'use strict';
 
-import type { Worker as NodeWorker } from 'node:worker_threads';
+import type {
+  BaseSocket, Context, Message, Received, RecvFlags as ReceiveFlags, TopicMessage
+} from '../../src';
 
-const path = require('node:path');
-const { Worker } = require('node:worker_threads');
-const zlink = require('@zlink-systems/zlink');
+const zlink: typeof import('../../src') = require('@zlink-systems/zlink');
+const { MonitorEventType, PollEventFlag, RecvFlags, RecvResult } = zlink;
 const {
-  MonitorEventType,
-  RecvFlags,
-  RecvResult
-} = zlink;
-const {
-  createMetricCollector,
-  createPayload,
-  createRunId,
-  currentEpochNs,
-  HEADER_SIZE,
-  MIN_MSG_SIZE,
-  applyAutoHwmProfile,
-  integerEnv,
-  manualSocketOverridesEnabled,
-  monotonicMs,
-  stampPayload
+  createMetricCollector, createPayload, createRunId,
+  integerEnv, MIN_MSG_SIZE, parseSingleBatch, SINGLE_WARMUP_MS, singleSocketTimeoutMs,
+  summarizeMetrics, writeMetricHeaderFields, writeMetricHeaderTiming
 } = require('../common/perf_metrics');
-const {
-  configureTlsClient,
-  configureTlsServer,
-} = require('../common/perf_tls');
-const { isStopTokenParts } = require('../perf_stop_token');
-const { STOP_TOKEN_BYTES } = require('../perf_stop_token');
-const { benchmarkEndpoint: commonBenchmarkEndpoint } = require('../common/perf_endpoint');
-const POLLIN = 1;
+const currentEpochNs: () => bigint = require('../common/perf_metrics').currentEpochNs;
+const { benchmarkEndpoint } = require('../common/perf_endpoint');
+const { configureTlsClient, configureTlsServer } = require('../common/perf_tls');
 
-// Read once per process: the runner fixes PERF_PART_COUNT before launching
-// this process, and this is on the per-message path. A per-message
-// `process.env` lookup puts harness instrumentation inside the measured
-// path and charges it only to the binding runner. C reference:
-// bindings/c/perf/common/perf_zlink_part_helpers.hpp
-// perf_measurement_part_count.
-const MEASUREMENT_PART_COUNT = process.env.PERF_PART_COUNT === '1' ? 1 : 2;
-// Read once per process: PERF_NODE_TRACE is a launch-time knob and this
-// guard is on the per-message path.
-const NODE_TRACE_ENABLED = process.env.PERF_NODE_TRACE === '1';
+const EMPTY_PART = Buffer.alloc(0);
+const PART_COUNT = process.env.PERF_PART_COUNT === '1' ? 1 : 2;
+const NS_PER_MS = 1_000_000n;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+const SINGLE_BATCH_BYTE_BUDGET = 4 * 1024 * 1024;
+// doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3.
+const SINGLE_BATCH_MAX = 1024;
 
-function measurementPartCount() {
-  return MEASUREMENT_PART_COUNT;
+type MeasurementSocket = Exclude<BaseSocket, ReturnType<typeof zlink.createStreamSocket>>;
+
+export interface SingleOptions {
+  transport: string;
+  duration: number;
 }
 
-function appendMeasurement(op, payload) {
-  op = op.message(payload);
-  if (measurementPartCount() === 2) {
-    op = op.message(Buffer.alloc(0));
+export interface Batch {
+  size: number;
+  nextPayload(): Buffer;
+  record(parts: readonly Message[]): void;
+}
+
+function resolveBatchSize(msgSize: number, defaultBatch?: number): number {
+  return parseSingleBatch(process.env.PERF_SINGLE_BATCH)
+    ?? defaultBatch
+    ?? Math.min(SINGLE_BATCH_MAX, Math.max(1, Math.floor(SINGLE_BATCH_BYTE_BUDGET / msgSize)));
+}
+
+function appendMeasurement<T extends { message(payload: Buffer): T }>(
+  operation: { message(payload: Buffer): T }, payload: Buffer
+): T {
+  const submit = operation.message(payload);
+  return PART_COUNT === 2 ? submit.message(EMPTY_PART) : submit;
+}
+
+function applyContextPolicy(ctx: Context): void {
+  ctx.options.ioThreads = integerEnv('PERF_IO_THREADS', 1);
+  const maxSockets = integerEnv('PERF_MAX_SOCKETS', 0);
+  if (maxSockets > 0) ctx.options.maxSockets = maxSockets;
+  ctx.options.autoHwmEnabled = false;
+}
+
+function applySocketPolicy(socket: MeasurementSocket): void {
+  const manual = process.env.PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES === '1';
+  const hwm = manual ? integerEnv('PERF_SINGLE_HWM', 0) : 0;
+  if (manual && (integerEnv('PERF_SINGLE_SNDBUF', -1) >= 0
+                 || integerEnv('PERF_SINGLE_RCVBUF', -1) >= 0)) {
+    throw new Error('the Node public socket API does not expose SNDBUF/RCVBUF');
   }
-  return op;
+  socket.options.sendHwm = BigInt(manual ? integerEnv('PERF_SINGLE_SNDHWM', hwm) : 0);
+  socket.options.recvHwm = BigInt(manual ? integerEnv('PERF_SINGLE_RCVHWM', hwm) : 0);
+  socket.options.sendTimeout = singleSocketTimeoutMs('PERF_SINGLE_SNDTIMEO_MS');
+  socket.options.recvTimeout = -1;
+  socket.options.submitRetryMode = zlink.SubmitRetryMode.Off;
+  socket.options.linger = 0;
 }
 
-function measurementPayload(parts) {
-  if (!Array.isArray(parts) || parts.length !== measurementPartCount()) {
-    return null;
-  }
-  if (measurementPartCount() === 2 && parts[1].data().length !== 0) {
-    return null;
-  }
-  return parts[0];
-}
-
-function pollEvents(mask) {
-  const events = [];
-  if ((mask & POLLIN) !== 0) {
-    events.push(zlink.PollEventFlag.PollIn);
-  }
-  return events;
-}
-
-async function benchmarkEndpoint(transport, token) {
-  return commonBenchmarkEndpoint(transport, token, { suite: 'single' });
-}
-
-interface SingleSocketPolicyOptions {
-  transport?: string;
-  hwm?: number;
-  sendHwm?: number;
-  recvHwm?: number;
-  sendTimeoutMs?: number;
-  recvTimeoutMs?: number;
-  recvTimeout?: number;
-  lingerMs?: number;
-  noDrop?: boolean;
-  policySocketOverrides?: boolean;
-}
-
-interface RecordUntilOptions {
-  recordUntilNs?: bigint | number | string;
-}
-
-type SenderWorker = NodeWorker;
-
-interface SenderWorkerState {
-  control: Int32Array;
-  status: Int32Array;
-}
-
-const senderWorkerStates = new WeakMap<SenderWorker, SenderWorkerState>();
-const sleepState = new Int32Array(new SharedArrayBuffer(4));
-
-function sleepMillisSync(ms) {
-  Atomics.wait(sleepState, 0, 0, Math.max(0, ms | 0));
-}
-
-function senderWorkerState(worker: SenderWorker): SenderWorkerState {
-  const state = senderWorkerStates.get(worker);
-  if (!state) {
-    throw new Error('sender worker is not managed by perf_single_common');
-  }
-  return state;
-}
-
-function applySocketPolicy(socket, options: SingleSocketPolicyOptions = {}) {
-  const manualOverrides =
-    manualSocketOverridesEnabled('single');
-  const policyOverrides = options.policySocketOverrides === true;
-  const hwm = Number.isFinite(options.hwm)
-    ? options.hwm
-    : integerEnv('PERF_SINGLE_HWM', NaN);
-  const sendHwm = Number.isFinite(options.sendHwm)
-    ? options.sendHwm
-    : integerEnv('PERF_SINGLE_SNDHWM', hwm);
-  const recvHwm = Number.isFinite(options.recvHwm)
-    ? options.recvHwm
-    : integerEnv('PERF_SINGLE_RCVHWM', hwm);
-  const sendTimeout = Number.isFinite(options.sendTimeoutMs)
-    ? options.sendTimeoutMs
-    : integerEnv('PERF_SINGLE_SNDTIMEO_MS', 200);
-  const recvTimeout = Number.isFinite(options.recvTimeoutMs)
-    ? options.recvTimeoutMs
-    : integerEnv('PERF_SINGLE_RCVTIMEO_MS', 200);
-  const linger = Number.isFinite(options.lingerMs)
-    ? options.lingerMs
-    : integerEnv('PERF_SINGLE_LINGER_MS', 0);
-
-  if (socket.options) {
-    if (manualOverrides || policyOverrides) {
-      if (Number.isFinite(sendHwm) && sendHwm > 0) {
-        socket.options.sendHwm = BigInt(sendHwm);
-      }
-      if (Number.isFinite(recvHwm) && recvHwm > 0) {
-        socket.options.recvHwm = BigInt(recvHwm);
-      }
-    }
-    socket.options.sendTimeout = sendTimeout;
-    socket.options.recvTimeout = options.recvTimeout ?? recvTimeout;
-    socket.options.linger = linger;
-    if ('noDrop' in socket.options && options.noDrop !== undefined) {
-      socket.options.noDrop = Boolean(options.noDrop);
-    }
-  }
-}
-
-function socketTypeName(socket) {
-  if (typeof socket.recvPacket === 'function') return 'stream';
-  if (typeof socket.reply === 'function') return 'router';
-  if (typeof socket.request === 'function') return 'dealer';
-  if (typeof socket.publish === 'function') return 'pub';
-  if (typeof socket.subscribe === 'function') return 'sub';
-  if (typeof socket.send === 'function' && typeof socket.recv === 'function') return 'pair';
-  return 'unknown';
-}
-
-function autoHwmRoleName(role) {
-  switch (role) {
-    case 1: return 'control';
-    case 2: return 'routed';
-    case 3: return 'fanout';
-    case 4: return 'recv_ingress';
-    case 6: return 'peer_queue';
-    case 7: return 'stream';
-    default: return 'none';
-  }
-}
-
-function singleAutoHwmSnapshotVisible(snapshot) {
-  return snapshot.autoHwmAppliedSndHwmBytes > 0n
-    || snapshot.autoHwmAppliedRcvHwmBytes > 0n
-    || BigInt(snapshot.sndPendingBytes ?? 0) > 0n
-    || BigInt(snapshot.rcvPendingBytes ?? 0) > 0n;
-}
-
-function emitSingleSocketHwmDetail(monitor, socket, pattern, transport, component, msgSize) {
-  if (!monitor || !socket || !pattern || !component) {
-    return;
-  }
+async function withSockets<S extends MeasurementSocket, R extends MeasurementSocket, T>(
+  createSender: (ctx: Context) => S,
+  createReceiver: (ctx: Context) => R,
+  run: (sender: S, receiver: R) => Promise<T>
+): Promise<T> {
+  const ctx = zlink.createContext();
+  let sender: S | undefined;
+  let receiver: R | undefined;
   try {
-    const snapshot = monitor.status();
-    if (!singleAutoHwmSnapshotVisible(snapshot)) {
-      return;
-    }
-    console.log(
-      'AUTO_HWM_DETAIL'
-      + `,pattern=${pattern}`
-      + `,transport=${transport}`
-      + `,component=${component}`
-      + `,msg_size=${msgSize}`
-      + ',owner=socket'
-      + ',owner_id=0'
-      + `,socket=${component}`
-      + `,socket_type=${socketTypeName(socket)}`
-      + `,role=${autoHwmRoleName(snapshot.autoHwmRole)}`
-      + `,sndhwm=${snapshot.autoHwmAppliedSndHwmBytes}`
-      + `,rcvhwm=${snapshot.autoHwmAppliedRcvHwmBytes}`
-      + `,snd_pending_bytes=${snapshot.sndPendingBytes}`
-      + `,rcv_pending_bytes=${snapshot.rcvPendingBytes}`
-      + `,effective_sndbuf=${snapshot.autoHwmEffectiveSndBuf}`
-      + `,effective_rcvbuf=${snapshot.autoHwmEffectiveRcvBuf}`
-    );
-  } catch (err) {
-    // Snapshot/emit is diagnostic only; keep the benchmark result primary.
-  }
-}
-
-function applyContextPolicy(ctx) {
-  const ioThreads = integerEnv('PERF_IO_THREADS', 0);
-  if (ioThreads > 0) {
-    ctx.options.ioThreads = ioThreads;
-  }
-  const maxSockets = integerEnv('PERF_MAX_SOCKETS', NaN);
-  if (Number.isFinite(maxSockets) && maxSockets > 0) {
-    ctx.options.maxSockets = maxSockets;
-  }
-  if ('autoHwmEnabled' in ctx.options) {
-    ctx.options.autoHwmEnabled = integerEnv('PERF_CTX_AUTO_HWM_ENABLE', 1) !== 0;
-  }
-  applyAutoHwmProfile(ctx, zlink);
-}
-
-function recvNoWait(socket, received = new zlink.Received(), flags = RecvFlags.DontWait) {
-  try {
-    return socket.recv(received, flags) ? received : null;
-  } catch (error) {
-    if (error instanceof zlink.RecvError && error.result === RecvResult.NoData) {
-      return null;
-    }
-    throw error;
-  }
-}
-
-function subscribeNoWait(socket, received = new zlink.TopicMessage(), flags = RecvFlags.DontWait) {
-  try {
-    return socket.subscribe(received, flags) ? received : null;
-  } catch (error) {
-    if (error instanceof zlink.RecvError && error.result === RecvResult.NoData) {
-      return null;
-    }
-    throw error;
-  }
-}
-
-function isStopTokenPayload(buffer, size) {
-  if (size !== STOP_TOKEN_BYTES.length) {
-    return false;
-  }
-  for (let i = 0; i < STOP_TOKEN_BYTES.length; i += 1) {
-    if (buffer[i] !== STOP_TOKEN_BYTES[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function waitForMonitorConnectionReady(
-  monitor,
-  timeoutMs = integerEnv('PERF_CONNECT_READY_TIMEOUT_MS', 1000)
-) {
-  const deadline = monotonicMs() + timeoutMs;
-  while (monotonicMs() < deadline) {
+    applyContextPolicy(ctx);
+    sender = createSender(ctx);
+    receiver = createReceiver(ctx);
+    applySocketPolicy(sender);
+    applySocketPolicy(receiver);
+    return await run(sender, receiver);
+  } finally {
     try {
-      const event = monitor.recv(RecvFlags.DontWait);
-      if (event && event.event === MonitorEventType.ConnectionReady) {
+      receiver?.close();
+    } finally {
+      try {
+        sender?.close();
+      } finally {
+        ctx.close();
+      }
+    }
+  }
+}
+
+async function connectSockets(
+  binder: MeasurementSocket,
+  connector: MeasurementSocket,
+  transport: string,
+  token: string,
+  routingSockets: readonly MeasurementSocket[] = []
+): Promise<void> {
+  configureTlsServer(binder, transport);
+  configureTlsClient(connector, transport);
+  const endpoint = transport === 'ipc' || transport === 'inproc'
+    ? await benchmarkEndpoint(transport, token)
+    : `${transport}://127.0.0.1:*`;
+  binder.bind(endpoint);
+  const monitors: ReturnType<MeasurementSocket['monitorOpen']>[] = [];
+  const poller = zlink.createPoller();
+  const events = zlink.createPollEvents(2 + routingSockets.length);
+  try {
+    for (const [slot, socket] of [binder, connector].entries()) {
+      const monitor = socket.monitorOpen([MonitorEventType.ConnectionReady]);
+      monitors.push(monitor);
+      poller.add(monitor, [PollEventFlag.PollIn], slot);
+    }
+    // As in the C monitor helper, polling the ROUTER sockets also services
+    // their commands while the ready decision still comes from the monitors.
+    for (const [index, socket] of routingSockets.entries()) {
+      poller.add(socket, [PollEventFlag.PollIn], monitors.length + index);
+    }
+    connector.connect(binder.options.lastEndpoint);
+    const timeoutMs = integerEnv('PERF_CONNECT_READY_TIMEOUT_MS', 1000);
+    const deadline = currentEpochNs() + BigInt(timeoutMs) * NS_PER_MS;
+    let pending = monitors.length;
+    while (pending > 0) {
+      const remaining = deadline - currentEpochNs();
+      if (remaining <= 0n) throw new Error(`connection ready timeout after ${timeoutMs}ms`);
+      const count = poller.wait(events, Number((remaining + NS_PER_MS - 1n) / NS_PER_MS));
+      for (let i = 0; i < count; i += 1) {
+        const monitor = monitors[events.slot(i)];
+        if (monitor?.recv(RecvFlags.DontWait)?.event === MonitorEventType.ConnectionReady) {
+          poller.remove(monitor);
+          pending -= 1;
+        }
+      }
+    }
+  } finally {
+    poller.close();
+    events.close();
+    for (const monitor of monitors) monitor.close();
+  }
+}
+
+function emitSocketOptions(sender: MeasurementSocket, receiver: MeasurementSocket, batch: number) {
+  const { sendHwm: sendSndHwm, recvHwm: sendRcvHwm } = sender.options;
+  const { sendHwm: recvSndHwm, recvHwm: recvRcvHwm } = receiver.options;
+  console.error(`SOCKET_OPTIONS,sender,${sendSndHwm},${sendRcvHwm},${batch}`);
+  console.error(`SOCKET_OPTIONS,receiver,${recvSndHwm},${recvRcvHwm},${batch}`);
+  if (process.env.PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES !== '1'
+      && [sendSndHwm, sendRcvHwm, recvSndHwm, recvRcvHwm].some(hwm => hwm !== 0n)) {
+    throw new Error('single benchmark requires SNDHWM=0 and RCVHWM=0 on both sockets');
+  }
+}
+
+async function withBatchReceiver<T>(
+  receiver: MeasurementSocket,
+  receive: (flags: ReceiveFlags) => boolean,
+  run: (
+    receiveFirst: (activeDeadline?: bigint) => void,
+    receiveRemainder: (index: number, activeDeadline?: bigint) => void,
+    receiveTimeout: (activeDeadline?: bigint) => number
+  ) => Promise<T>,
+  pubsub = false
+): Promise<T> {
+  const recvTimeout = singleSocketTimeoutMs('PERF_SINGLE_RCVTIMEO_MS');
+  const finishTimeout = pubsub
+    ? singleSocketTimeoutMs('PERF_SINGLE_PUBSUB_RCVTIMEO_MS', recvTimeout) : recvTimeout;
+  const finishBudgetNs = BigInt(finishTimeout) * NS_PER_MS;
+  const poller = zlink.createPoller();
+  const events = zlink.createPollEvents(1);
+
+  function receiveTimeout(activeDeadline?: bigint): number {
+    if (activeDeadline === undefined) return -1;
+    const now = currentEpochNs();
+    if (now < activeDeadline) return -1;
+    const remaining = activeDeadline + finishBudgetNs - now;
+    return remaining <= 0n ? 0 : Number((remaining + NS_PER_MS - 1n) / NS_PER_MS);
+  }
+
+  function receiveBlocking(index: number, timeout: number): void {
+    if (timeout !== 0) {
+      if (timeout !== -1) receiver.options.recvTimeout = timeout;
+      try {
+        if (receive(RecvFlags.None)) return;
+      } catch (error) {
+        if (!(error instanceof zlink.RecvError && error.result === RecvResult.NoData)) throw error;
+      }
+    }
+    throw new Error(`receive timed out at batch message ${index + 1}`);
+  }
+
+  function drainThenReceive(index: number, activeDeadline?: bigint): void {
+    if (receive(RecvFlags.DontWait)) return;
+    receiveBlocking(index, receiveTimeout(activeDeadline));
+  }
+
+  function receiveBatchFirst(activeDeadline?: bigint): void {
+    do {
+      if (activeDeadline !== undefined && currentEpochNs() >= activeDeadline) {
+        drainThenReceive(0, activeDeadline);
         return;
       }
-    } catch (error) {
-      if (!(error instanceof zlink.RecvError && error.result === RecvResult.NoData)) {
-        throw error;
-      }
-    }
-    sleepMillisSync(1);
+      poller.wait(events, -1);
+    } while (!receive(RecvFlags.DontWait));
   }
-  throw new Error(`connection ready timeout after ${timeoutMs}ms`);
-}
 
-function waitForPostReadySettle(timeoutMs) {
-  sleepMillisSync(Math.max(0, timeoutMs | 0));
-}
-
-// C parity: bindings/c/perf/single/common/perf_single_one_way.hpp
-// run_active_phase (~269-326) — the receiver thread issues a BLOCKING recv
-// bounded by the socket-level `ZLINK_OPT_RCVTIMEO` (set by
-// bench_common_runtime.hpp:516 to `PERF_SINGLE_RCVTIMEO_MS`, default 200),
-// so recv returns EAGAIN on idle and the loop keeps CYCLING; it only EXITS
-// on the wire stop token or a real error (phase end stays wire-stop-token
-// driven, PERF_SINGLE_TEST_POLICY § 1.4). C is the sole authority: although
-// PERF_SINGLE_TEST_POLICY.md:131 lists the receiver poller wait as `-1`,
-// the C reference bounds every individual recv by RCVTIMEO and cycles, so
-// we match C and bound the poller wait by the same RCVTIMEO budget rather
-// than blocking on `-1`.
-//
-// This is also load-bearing for correctness: `Poller.wait(events, timeout)` is a
-// synchronous N-API call that blocks the JS event loop. An unbounded
-// (`-1`) wait blocks the receiver — and the JS loop — forever when the
-// peer Worker stalls (observed: a hung DEALER_DEALER/ipc case with the
-// main thread parked in `do_sys_poll` and the worker thread futex-blocked
-// inside a native zlink call). The `Promise.race` against the sender-Worker
-// error channel can then never settle, hard-hanging the case to the
-// harness timeout. The RCVTIMEO-bounded wakeup mirrors C's EAGAIN cycle and
-// keeps every synchronous blocking receive bounded.
-function drainRecvSocket(socket, onMessage, options: RecordUntilOptions = {}) {
-  const useSubscribe = typeof socket.subscribe === 'function';
-  const recvTimeoutMs = Math.max(
-    1,
-    integerEnv('PERF_SINGLE_RCVTIMEO_MS', 200)
-  );
-  const recordUntilNs = options.recordUntilNs === undefined
-    ? null
-    : BigInt(options.recordUntilNs);
-
-  let stopReceived = false;
-  let iterCount = 0;
-  let totalReceived = 0;
-  let recordingActive = true;
-  const reusableReceived = useSubscribe
-    ? new zlink.TopicMessage()
-    : new zlink.Received();
-  if (NODE_TRACE_ENABLED) {
-    console.error(`[drainRecvSocket] entry`);
-  }
-  while (!stopReceived) {
-    iterCount += 1;
-    if (NODE_TRACE_ENABLED && (iterCount === 1 || iterCount % 100 === 0)) {
-      console.error(`[drainRecvSocket] iter=${iterCount} totalReceived=${totalReceived}`);
-    }
-    let first = true;
-    while (true) {
-      const received = useSubscribe
-        ? subscribeNoWait(socket, reusableReceived, first ? RecvFlags.None : RecvFlags.DontWait)
-        : recvNoWait(socket, reusableReceived, first ? RecvFlags.None : RecvFlags.DontWait);
-      if (!received) {
-        break;
-      }
-      first = false;
-      if (isStopTokenParts(received.parts)) {
-        stopReceived = true;
-        if (NODE_TRACE_ENABLED) {
-          console.error(`[drainRecvSocket] stop totalReceived=${totalReceived}`);
-        }
-        break;
-      }
-      totalReceived += 1;
-      if (NODE_TRACE_ENABLED && (totalReceived % 100000) === 0) {
-        console.error(`[drainRecvSocket] received=${totalReceived}`);
-      }
-      const receivedAtNs = currentEpochNs();
-      if (recordUntilNs !== null && recordingActive) {
-        recordingActive = receivedAtNs < recordUntilNs;
-      }
-      if (recordUntilNs !== null && !recordingActive) {
-        continue;
-      }
-      onMessage(received, receivedAtNs);
-    }
-  }
-}
-
-function drainRouterRecvInto(router, msgSize, onHeader, options: RecordUntilOptions = {}) {
-  const payloadSize = Math.max(msgSize, HEADER_SIZE);
-  const recordUntilNs = options.recordUntilNs === undefined
-    ? null
-    : BigInt(options.recordUntilNs);
-  const metricCollector = typeof onHeader?.recordLatencyNs === 'function'
-    ? onHeader
-    : null;
-  let stopReceived = false;
-  let iterCount = 0;
-  let totalReceived = 0;
-  let recordingActive = true;
-  const received = new zlink.Received();
-  if (NODE_TRACE_ENABLED) {
-    console.error(`[drainRouterRecvInto] entry`);
-  }
-  while (!stopReceived) {
-    iterCount += 1;
-    if (NODE_TRACE_ENABLED && (iterCount === 1 || iterCount % 100 === 0)) {
-      console.error(`[drainRouterRecvInto] iter=${iterCount} totalReceived=${totalReceived}`);
-    }
-    let first = true;
-    while (true) {
-      if (!recvNoWait(router, received, first ? RecvFlags.None : RecvFlags.DontWait)) {
-        break;
-      }
-      first = false;
-      if (isStopTokenParts(received.parts)) {
-        stopReceived = true;
-        if (NODE_TRACE_ENABLED) {
-          console.error(`[drainRouterRecvInto] stop totalReceived=${totalReceived}`);
-        }
-        break;
-      }
-      const payload = measurementPayload(received.parts);
-      const receivedAtNs = currentEpochNs();
-      if (!payload) {
-        if (metricCollector !== null) {
-          metricCollector.recordPayload(null, receivedAtNs);
-        } else {
-          onHeader(null, receivedAtNs);
-        }
-        continue;
-      }
-      const data = payload.data();
-      const receivedSize = data.length;
-      totalReceived += 1;
-      if (NODE_TRACE_ENABLED && (totalReceived % 100000) === 0) {
-        console.error(`[drainRouterRecvInto] received=${totalReceived}`);
-      }
-      if (recordUntilNs !== null && recordingActive) {
-        recordingActive = receivedAtNs < recordUntilNs;
-      }
-      if (recordUntilNs !== null && !recordingActive) {
-        continue;
-      }
-      if (metricCollector !== null) {
-        metricCollector.recordPayload(data, receivedAtNs);
-        continue;
-      }
-      if (receivedSize !== payloadSize) {
-        onHeader(null, receivedAtNs);
-        continue;
-      }
-      onHeader(data, receivedAtNs);
-    }
-  }
-}
-
-function isTransientSubmit(error) {
-  const text = String(error && error.message ? error.message : error);
-  return (error instanceof zlink.SubmitError
-      && (error.result === zlink.SubmitResult.Backpressured
-        || error.result === zlink.SubmitResult.NotConnected
-        || error.result === zlink.SubmitResult.NotFound))
-    || (error && error.code === 'EAGAIN')
-    || text.includes('Resource temporarily unavailable')
-    || text.includes('Host unreachable')
-    || text.includes('Transport endpoint is not connected');
-}
-
-function sendSocketNoWait(socket, payload) {
   try {
-    appendMeasurement(socket.send(), payload).submit_sync();
-    return true;
-  } catch (error) {
-    if (isTransientSubmit(error)) {
-      return false;
-    }
-    throw error;
+    poller.add(receiver, [PollEventFlag.PollIn], 0);
+    return await run(receiveBatchFirst, drainThenReceive, receiveTimeout);
+  } finally {
+    poller.close();
+    events.close();
   }
 }
 
-function sendSocketRequired(socket, payload) {
-  appendMeasurement(socket.send(), payload).submit_sync();
-}
-
-function sendSocketStopWithRetry(socket) {
-  for (let retry = 0; retry < 100; retry += 1) {
-    try {
-      socket.send().message(STOP_TOKEN_BYTES).submit_sync();
-      return;
-    } catch (error) {
-      if (!isTransientSubmit(error)) {
-        throw error;
-      }
-    }
-  }
-  throw new Error('stop token send retry budget exhausted');
-}
-
-function drainRecvSocketNoWaitUntilIdle(socket, collector, payloadSize, viaSubscribe = false) {
-  let stopReceived = false;
-  while (true) {
-    const received = viaSubscribe ? subscribeNoWait(socket) : recvNoWait(socket);
-    if (!received) {
-      return stopReceived;
-    }
-    if (isStopTokenParts(received.parts)) {
-      stopReceived = true;
-      continue;
-    }
-    const payload = measurementPayload(received.parts);
-    if (!payload) {
-      collector.recordPayload(null, currentEpochNs());
-      continue;
-    }
-    const data = payload.data();
-    if (data.length !== payloadSize) {
-      collector.recordPayload(null, currentEpochNs());
-      continue;
-    }
-    collector.recordPayload(data, currentEpochNs());
-  }
-}
-
-function parseSingleBinaryArgs(argv) {
-  if (argv.length < 3) {
-    throw new Error('usage: <binary> <lib_name> <transport> <size>');
-  }
-  const transport = String(argv[1] || '').trim().toLowerCase();
-  const msgSize = Number(argv[2]);
-  if (!Number.isFinite(msgSize) || msgSize < MIN_MSG_SIZE) {
-    throw new Error(`invalid single msg size: ${argv[2]}`);
-  }
-  return {
-    libName: String(argv[0] || 'current'),
-    transport,
-    msgSize,
-    duration: integerEnv('PERF_SINGLE_DURATION_SECONDS', 5),
-    runId: 1,
-    hwm: integerEnv('PERF_SINGLE_HWM', NaN),
-    sendHwm: integerEnv('PERF_SINGLE_SNDHWM', NaN),
-    recvHwm: integerEnv('PERF_SINGLE_RCVHWM', NaN),
-    sendTimeoutMs: integerEnv('PERF_SINGLE_SNDTIMEO_MS', NaN),
-    recvTimeoutMs: integerEnv('PERF_SINGLE_RCVTIMEO_MS', NaN)
-  };
-}
-
-/**
- * The endpoint the sender worker binds. A TCP-family endpoint binds an
- * OS-assigned port: a port reserved and released earlier can be taken by
- * another process's connection before the worker binds it.
- */
-function workerBindEndpoint(endpoint: string): string {
-  return endpoint.replace(/^((?:tcp|tls|ws|wss):\/\/127\.0\.0\.1:)\d+$/, '$1*');
-}
-
-/** The endpoint the worker bound; valid once it reported status 1 (bound). */
-function workerBoundEndpoint(worker: SenderWorker, endpoint: string): string {
-  const port = Atomics.load(senderWorkerState(worker).status, 1);
-  return port > 0 ? endpoint.replace(/:\d+$/, `:${port}`) : endpoint;
-}
-
-function spawnSenderWorker(workerData): SenderWorker {
-  const controlBuffer = new SharedArrayBuffer(4);
-  const control = new Int32Array(controlBuffer);
-  // [0] worker status, [1] the TCP port the worker bound (0 when none).
-  const statusBuffer = new SharedArrayBuffer(8);
-  const status = new Int32Array(statusBuffer);
-  const worker = new Worker(
-    path.join(__dirname, 'perf_single_sender_worker.js'),
-    { workerData: { ...workerData, controlBuffer, statusBuffer } }
-  ) as SenderWorker;
-  senderWorkerStates.set(worker, { control, status });
-  return worker;
-}
-
-function waitForWorkerStatus(
-  worker: SenderWorker,
-  expectedStatus: number,
-  timeoutMs = integerEnv('PERF_CONNECT_READY_TIMEOUT_MS', 1000)
+async function runBatchPhases(
+  msgSize: number,
+  options: SingleOptions,
+  size: number,
+  runBatch: (batch: Batch, activeDeadline?: bigint) => void | Promise<void>
 ) {
-  const status = senderWorkerState(worker).status;
-  const deadline = monotonicMs() + Math.max(1, timeoutMs | 0);
-  for (;;) {
-    const current = Atomics.load(status, 0);
-    if (current < 0) {
-      throw new Error('sender worker failed during synchronous benchmark setup');
+  const runId = createRunId();
+  const payload = createPayload(msgSize);
+  writeMetricHeaderFields(payload, { runId, msgSize, phase: 0 });
+  let seq = 0n;
+  let collector: ReturnType<typeof createMetricCollector> | undefined;
+  const batch: Batch = {
+    size,
+    nextPayload() {
+      seq += 1n;
+      writeMetricHeaderTiming(payload, seq, currentEpochNs());
+      return payload;
+    },
+    record(parts) {
+      if (collector === undefined) return;
+      const receivedAtNs = currentEpochNs();
+      if (parts.length !== PART_COUNT || (PART_COUNT === 2 && parts[1].size() !== 0)) return;
+      collector.recordPayload(parts[0].data(), receivedAtNs);
     }
-    if (current >= expectedStatus) {
-      return;
+  };
+
+  async function runUntil(deadline: bigint, active = false) {
+    const activeDeadline = active ? deadline : undefined;
+    while (currentEpochNs() < deadline) {
+      const completion = runBatch(batch, activeDeadline);
+      if (completion !== undefined) await completion;
     }
-    const remaining = deadline - monotonicMs();
-    if (remaining <= 0) {
-      throw new Error(`worker status timeout waiting for ${expectedStatus}`);
-    }
-    Atomics.wait(status, 0, current, remaining);
   }
+  await runUntil(currentEpochNs() + BigInt(SINGLE_WARMUP_MS) * NS_PER_MS);
+  writeMetricHeaderFields(payload, { runId, msgSize, phase: 1 });
+  const activeStartNs = currentEpochNs();
+  const activeStopNs = activeStartNs + BigInt(Math.round(options.duration * 1_000_000_000));
+  collector = createMetricCollector({ runId, msgSize, activeStartNs, activeStopNs });
+  await runUntil(activeStopNs, true);
+  return collector.finish();
 }
 
-function releaseSenderWorker(worker: SenderWorker) {
-  const control = senderWorkerState(worker).control;
-  Atomics.store(control, 0, 1);
-  Atomics.notify(control, 0);
+function runOneWay(
+  msgSize: number,
+  options: SingleOptions,
+  sender: MeasurementSocket,
+  receiver: MeasurementSocket,
+  envelope: Received | TopicMessage,
+  send: (payload: Buffer) => void,
+  receive: (flags: ReceiveFlags) => boolean,
+  pubsub = false
+) {
+  const size = resolveBatchSize(msgSize);
+  emitSocketOptions(sender, receiver, size);
+  return withBatchReceiver(receiver, receive, (receiveFirst, receiveRemainder) =>
+    runBatchPhases(msgSize, options, size, (batch, activeDeadline) => {
+      for (let i = 0; i < batch.size; i += 1) send(batch.nextPayload());
+      receiveFirst(activeDeadline);
+      batch.record(envelope.parts);
+      for (let i = 1; i < batch.size; i += 1) {
+        receiveRemainder(i, activeDeadline);
+        batch.record(envelope.parts);
+      }
+    }), pubsub);
 }
 
-async function closeSenderWorker(worker?: NodeWorker | null) {
-  if (!worker) {
-    return;
+function parseSingleBinaryArgs(argv: string[]) {
+  if (argv.length !== 3) throw new Error('usage: <binary> <lib_name> <transport> <size>');
+  const [libName, rawTransport, rawSize] = argv;
+  const msgSize = Number(rawSize);
+  if (!Number.isSafeInteger(msgSize) || msgSize < MIN_MSG_SIZE || msgSize > 0xffff_ffff) {
+    throw new Error(`invalid single msg size: ${rawSize}`);
   }
-  const waitForExit = new Promise<void>((resolve) => {
-    worker.once('exit', () => resolve());
-  });
+  const transport = rawTransport.toLowerCase();
+  const duration = Number(process.env.PERF_SINGLE_DURATION_SECONDS ?? 5);
+  if (!Number.isFinite(duration) || duration <= 0) throw new Error('invalid single duration');
+  return { libName, transport, msgSize, duration };
+}
+
+async function runCase(
+  pattern: string,
+  benchmark: (msgSize: number, options: SingleOptions) => Promise<any>
+): Promise<void> {
   try {
-    const control = senderWorkerState(worker).control;
-    Atomics.store(control, 0, 2);
-    Atomics.notify(control, 0);
-  } catch (err) {
-    console.error(`[perf] close failed: ${err}`);
-  }
-  const exited = await Promise.race([
-    waitForExit.then(() => true),
-    new Promise((resolve) => setTimeout(() => resolve(false), 1000))
-  ]);
-  if (!exited && worker.threadId && Number.isFinite(worker.threadId)) {
-    try {
-      await worker.terminate();
-    } catch (err) {
-      console.error(`[perf] close failed: ${err}`);
-    }
+    const options = parseSingleBinaryArgs(process.argv.slice(2));
+    const result = await benchmark(options.msgSize, options);
+    for (const line of summarizeMetrics(
+      pattern, options.transport, options.msgSize, result.latenciesNs,
+      options.duration, options.libName, result.accepted, result.latencyMeanNs
+    )) console.log(line);
+  } catch (error) {
+    console.error(error);
+    process.exitCode = 1;
   }
 }
-
-module.exports = {
-  applyContextPolicy,
-  applySocketPolicy,
-  configureTlsClient,
-  configureTlsServer,
-  emitSingleSocketHwmDetail,
-  benchmarkEndpoint,
-  appendMeasurement,
-  closeSenderWorker,
-  drainRouterRecvInto,
-  drainRecvSocket,
-  parseSingleBinaryArgs,
-  measurementPayload,
-  releaseSenderWorker,
-  sendSocketRequired,
-  spawnSenderWorker,
-  waitForWorkerStatus,
-  workerBindEndpoint,
-  workerBoundEndpoint,
-  waitForPostReadySettle,
-  waitForMonitorConnectionReady,
-};
 
 export {
-  applyContextPolicy,
-  applySocketPolicy,
-  configureTlsClient,
-  configureTlsServer,
-  emitSingleSocketHwmDetail,
-  benchmarkEndpoint,
-  appendMeasurement,
-  closeSenderWorker,
-  drainRouterRecvInto,
-  drainRecvSocket,
-  parseSingleBinaryArgs,
-  measurementPayload,
-  releaseSenderWorker,
-  sendSocketRequired,
-  spawnSenderWorker,
-  waitForWorkerStatus,
-  workerBindEndpoint,
-  workerBoundEndpoint,
-  waitForPostReadySettle,
-  waitForMonitorConnectionReady,
+  appendMeasurement, applyContextPolicy, connectSockets, emitSocketOptions,
+  resolveBatchSize,
+  runBatchPhases, runCase, runOneWay, withBatchReceiver, withSockets
 };

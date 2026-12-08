@@ -322,7 +322,7 @@ try (Message msg = Message.from("data")) {
 | `ZlinkCloseException` | 닫기 실패 | `getResult(): CloseResult` |
 | `ZlinkHandlerException` | 핸들러 등록 실패 | `getResult(): HandlerResult` |
 
-모든 예외는 `ZlinkException`을 상속하며 `getCode()`와 `getInternalErrno()`로
+모든 예외는 `ZlinkException`을 상속하며 `getCode()`와 `getNativeErrno()`로
 네이티브 코드를 확인할 수 있습니다.
 
 ---

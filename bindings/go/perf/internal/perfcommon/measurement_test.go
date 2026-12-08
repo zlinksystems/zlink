@@ -119,10 +119,10 @@ func TestNewMultiStatsHonorsZeroLatencySampleCap(t *testing.T) {
 	}
 }
 
-func TestNewStatsHonorsZeroLatencySampleCap(t *testing.T) {
+func TestNewSingleStatsHonorsZeroLatencySampleCap(t *testing.T) {
 	t.Setenv("PERF_SINGLE_LATENCY_SAMPLE_CAP", "0")
 
-	stats := NewStats()
+	stats := NewSingleStats()
 	stats.AddLatencyNs(123)
 
 	if got := len(stats.latNs); got != 0 {

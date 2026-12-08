@@ -1,6 +1,21 @@
 # The SHA belongs to the previous release asset. Replace it with the digest
 # of the published source archive before submitting this recipe.
 sources:
+  "1.30.0":
+    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.30.0/zlink-cpp-1.30.0.tar.gz"
+    sha256: "57639e8f7c9fcdcde3665b11a2f0628e83b99a7ed7e6816f03668c2461019324"
+  "1.28.0":
+    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.28.0/zlink-cpp-1.28.0.tar.gz"
+    sha256: "bfc4400dad7a203222cd88b25b6613ec60098052f0dfae483d06296fbc64bf8d"
+  "1.27.0":
+    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.27.0/zlink-cpp-1.27.0.tar.gz"
+    sha256: "b84deb29890e73b50b6922238c6c4d6f584b8035270bfea4d3c620f82b72a425"
+  "1.26.0":
+    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.26.0/zlink-cpp-1.26.0.tar.gz"
+    sha256: "48b5c8a778cb1a3175573f884ff232b0453cdc38fbe57f444fc5848e13ac35cc"
+  "1.25.1":
+    url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.25.1/zlink-cpp-1.25.1.tar.gz"
+    sha256: "8dfd1c1bf40ee04d5799dfe1e1e137a04ed6eb4158329e13eea6909404f1567e"
   "1.25.0":
     url: "https://github.com/zlink-systems/zlink/releases/download/cpp/v1.25.0/zlink-cpp-1.25.0.tar.gz"
     sha256: "98c5c4bc9953fe098ae6ba6dd929467963a8682d513a253ab53b41f93ac538e8"

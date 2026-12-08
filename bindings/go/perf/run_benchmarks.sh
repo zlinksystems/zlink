@@ -64,7 +64,7 @@ if [[ "${ZLINK_CORE_SOURCE}" == "release" ]]; then
   GO_NATIVE_DIR_OVERRIDE="${ZLINK_CORE_PACKAGE_PREFIX}/lib"
 fi
 
-PERF_REPORT_PY="${SCRIPT_DIR}/perf_report.py"
+PERF_REPORT_PY="${REPO_DIR}/bindings/python/perf/perf_report.py"
 TOTAL_TIME_ENABLED=0
 
 print_total_time() {
@@ -77,9 +77,11 @@ print_total_time() {
   echo "Total benchmark time: ${elapsed}s (${elapsed}s, exit=${status})"
 }
 PATTERN="ALL"
-DURATION="5"
+DURATION="${PERF_SINGLE_DURATION_SECONDS:-5}"
+BATCH="${PERF_SINGLE_BATCH:-}"
+TRANSPORT_TRANSITION_MS="${PERF_TRANSPORT_TRANSITION_MS:-3000}"
 PART_COUNT="${PERF_PART_COUNT:-2}"
-MSG_SIZES="${PERF_MSG_SIZES:-64,256,1024,65536,131072,262144}"
+MSG_SIZES="${PERF_MSG_SIZES:-64,256,1024,4096,16384,65536}"
 TRANSPORTS="${PERF_TRANSPORTS:-}"
 RUNS="1"
 SMOKE=0
@@ -96,9 +98,6 @@ SEND_HWM=""
 RECV_HWM=""
 SNDBUF=""
 RCVBUF=""
-SNDTIMEO_MS=""
-RCVTIMEO_MS=""
-AUTO_HWM_PROFILE=""
 MONITOR_HWM_BYTES=""
 
 cleanup_report_dir() {
@@ -168,7 +167,10 @@ Usage: bindings/go/perf/run_benchmarks.sh [options]
 
 Options:
   --pattern NAME
-  --duration N
+  --duration N            Active seconds (default: 5).
+  --batch N               Messages per batch. Overrides PERF_SINGLE_BATCH.
+                          See doc/perf/PERF_SINGLE_TEST_POLICY.md §1.1.3 for defaults.
+                          Actual batches appear in the report's Socket Options.
   --part-count N          Application frame count per measured message (1 or 2; default: 2).
   --msg-sizes LIST
   --transports LIST
@@ -182,23 +184,28 @@ Options:
   --clean-build
   --pin-cpu
   --io-threads N
-  --hwm N
-  --send-hwm N
-  --recv-hwm N
-  --buf SIZE
+  --hwm N                 Debug send/receive HWM fallback (default: 0).
+  --send-hwm N            Debug send HWM (defaults to --hwm).
+  --recv-hwm N            Debug receive HWM (defaults to --hwm).
+  --buf SIZE              Debug OS buffer fallback (-1; Go has no public override).
   --sndbuf SIZE
   --rcvbuf SIZE
   --sndtimeo N
   --rcvtimeo N
   --send-timeout-ms N
   --recv-timeout-ms N
-  --auto-hwm-profile NAME
   --monitor-hwm-bytes N
   --core-version VERSION      Download and use the specified released Core version.
   -h, --help
 
 Notes:
+  - Transport cooldown: doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1.
   - Supported single patterns: PAIR,PUBSUB,DEALER_DEALER,DEALER_ROUTER,ROUTER_ROUTER,DEALER_ROUTER_REQREP,ROUTER_ROUTER_REQREP
+  - Each case runs on one application thread with HWM 0 by default.
+    After ready (and PUBSUB settle), warmup uses the same batches.
+    Only valid receives or reply completions within the active window count.
+    The last batch finishes before exit.
+  - Debug socket overrides require PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES=1.
   - If GOMAXPROCS is unset, PERF_GO_GOMAXPROCS is an explicit positive-integer override.
     Otherwise --io-threads/PERF_IO_THREADS derives Go scheduler parallelism
     with a minimum of 4.
@@ -212,6 +219,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help) usage; exit 0 ;;
     --pattern) PATTERN="$2"; shift 2 ;;
     --duration) DURATION="$2"; shift 2 ;;
+    --batch) BATCH="$2"; shift 2 ;;
     --part-count) PART_COUNT="$2"; shift 2 ;;
     --msg-sizes) MSG_SIZES="$2"; shift 2 ;;
     --transports) TRANSPORTS="$2"; shift 2 ;;
@@ -246,13 +254,12 @@ while [[ $# -gt 0 ]]; do
       RCVBUF="$2"
       shift 2 ;;
     --sndtimeo|--send-timeout-ms)
-      SNDTIMEO_MS="$2"
+      if (( $# < 2 )); then echo "Error: $1 requires milliseconds." >&2; exit 1; fi
+      SNDTIMEO_MS="${2-}"
       shift 2 ;;
     --rcvtimeo|--recv-timeout-ms)
-      RCVTIMEO_MS="$2"
-      shift 2 ;;
-    --auto-hwm-profile)
-      AUTO_HWM_PROFILE="$2"
+      if (( $# < 2 )); then echo "Error: $1 requires milliseconds." >&2; exit 1; fi
+      RCVTIMEO_MS="${2-}"
       shift 2 ;;
     --monitor-hwm-bytes)
       MONITOR_HWM_BYTES="$2"
@@ -275,6 +282,46 @@ while [[ $# -gt 0 ]]; do
       exit 1 ;;
   esac
 done
+
+if ! is_positive_uint "${DURATION}"; then
+  echo "Error: active duration must be a positive integer." >&2
+  exit 1
+fi
+DURATION="$((10#${DURATION}))"
+if ! is_positive_uint "${RUNS}"; then
+  echo "Error: --runs must be a positive integer." >&2
+  exit 1
+fi
+RUNS="$((10#${RUNS}))"
+# doc/perf/PERF_SINGLE_TEST_POLICY.md §7.1 defines the per-case process timeout.
+DEFAULT_TIMEOUT_SECONDS="$((DURATION * 6 + 15))"
+if (( DEFAULT_TIMEOUT_SECONDS < 30 )); then
+  DEFAULT_TIMEOUT_SECONDS=30
+fi
+TIMEOUT_SECONDS="${PERF_SINGLE_TIMEOUT_SECONDS:-${DEFAULT_TIMEOUT_SECONDS}}"
+if ! is_positive_uint "${TIMEOUT_SECONDS}"; then
+  echo "Error: PERF_SINGLE_TIMEOUT_SECONDS must be a positive integer." >&2
+  exit 1
+fi
+TIMEOUT_SECONDS="$((10#${TIMEOUT_SECONDS}))"
+if ! is_uint "${TRANSPORT_TRANSITION_MS}"; then
+  echo "Error: PERF_TRANSPORT_TRANSITION_MS must be a non-negative integer." >&2
+  exit 1
+fi
+TRANSPORT_TRANSITION_MS="$((10#${TRANSPORT_TRANSITION_MS}))"
+SINGLE_POLICY_SOURCE="${SCRIPT_DIR}/single/perf_main.go"
+SINGLE_WARMUP_MS="$(sed -nE 's/^[[:space:]]*singleWarmupMS[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' "${SINGLE_POLICY_SOURCE}")"
+SINGLE_WS_TO_INPROC_COOLDOWN_MS="$(sed -nE 's/^const singleWsToInprocCooldownMS[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' "${SINGLE_POLICY_SOURCE}")"
+if ! is_positive_uint "${SINGLE_WARMUP_MS}" || ! is_positive_uint "${SINGLE_WS_TO_INPROC_COOLDOWN_MS}"; then
+  echo "Error: could not read single policy constants from ${SINGLE_POLICY_SOURCE}." >&2
+  exit 1
+fi
+DEFAULT_SOCKET_TIMEOUT_MS="$(sed -nE 's/^const singleSocketTimeoutMS[[:space:]]*=[[:space:]]*([0-9]+)$/\1/p' "${SINGLE_POLICY_SOURCE}")"
+if ! is_positive_uint "${DEFAULT_SOCKET_TIMEOUT_MS}"; then
+  echo "Error: could not read the default socket timeout from Go." >&2
+  exit 1
+fi
+export PERF_SINGLE_BATCH="${BATCH}"
 
 if [[ "${PART_COUNT}" != "1" && "${PART_COUNT}" != "2" ]]; then
   echo "Error: --part-count must be 1 or 2." >&2
@@ -313,35 +360,32 @@ fi
 if [[ -n "${RCVBUF}" ]]; then
   export PERF_SINGLE_RCVBUF="${RCVBUF}"
 fi
-if [[ -n "${SNDTIMEO_MS}" ]]; then
-  export PERF_SINGLE_SNDTIMEO_MS="${SNDTIMEO_MS}"
-fi
-if [[ -n "${RCVTIMEO_MS}" ]]; then
-  export PERF_SINGLE_RCVTIMEO_MS="${RCVTIMEO_MS}"
-fi
-if [[ -n "${AUTO_HWM_PROFILE}" ]]; then
-  export PERF_CTX_AUTO_HWM_PROFILE="${AUTO_HWM_PROFILE}"
-fi
+export PERF_SINGLE_SNDTIMEO_MS="${SNDTIMEO_MS-${PERF_SINGLE_SNDTIMEO_MS:-${DEFAULT_SOCKET_TIMEOUT_MS}}}"
+export PERF_SINGLE_RCVTIMEO_MS="${RCVTIMEO_MS-${PERF_SINGLE_RCVTIMEO_MS:-${DEFAULT_SOCKET_TIMEOUT_MS}}}"
+export PERF_SINGLE_PUBSUB_RCVTIMEO_MS="${PERF_SINGLE_PUBSUB_RCVTIMEO_MS:-${PERF_SINGLE_RCVTIMEO_MS}}"
+for name in PERF_SINGLE_SNDTIMEO_MS PERF_SINGLE_RCVTIMEO_MS PERF_SINGLE_PUBSUB_RCVTIMEO_MS; do
+  value="${!name}"
+  if [[ ! "${value}" =~ ^0*[0-9]{1,10}$ ]] || ! (( 10#${value} >= 1 && 10#${value} <= 2147483647 )); then
+    echo "Error: ${name} must be a positive integer in milliseconds within the socket option range." >&2
+    exit 1
+  fi
+  printf -v "${name}" '%d' "$((10#${value}))"
+done
 if [[ -n "${MONITOR_HWM_BYTES}" ]]; then
   export PERF_MONITOR_HWM_BYTES="${MONITOR_HWM_BYTES}"
 fi
-GO_GOMAXPROCS_SOURCE="env:GOMAXPROCS"
 if [[ -n "${GOMAXPROCS:-}" ]]; then
   validate_go_gomaxprocs "GOMAXPROCS" "${GOMAXPROCS}"
 else
   if [[ -n "${PERF_GO_GOMAXPROCS:-}" ]]; then
     validate_go_gomaxprocs "PERF_GO_GOMAXPROCS" "${PERF_GO_GOMAXPROCS}"
     export GOMAXPROCS="${PERF_GO_GOMAXPROCS}"
-    GO_GOMAXPROCS_SOURCE="PERF_GO_GOMAXPROCS"
   elif is_positive_uint "${IO_THREADS}"; then
     export GOMAXPROCS="$(go_gomaxprocs_floor4 "${IO_THREADS}")"
-    GO_GOMAXPROCS_SOURCE="--io-threads"
   elif is_positive_uint "${PERF_IO_THREADS:-}"; then
     export GOMAXPROCS="$(go_gomaxprocs_floor4 "${PERF_IO_THREADS}")"
-    GO_GOMAXPROCS_SOURCE="PERF_IO_THREADS"
   else
     export GOMAXPROCS="4"
-    GO_GOMAXPROCS_SOURCE="default"
   fi
 fi
 
@@ -365,55 +409,61 @@ build_go_perf_binary() {
     fi
     return
   fi
-  go build -o "${GO_SINGLE_BIN}" ./perf/single
+  local build_dir
+  build_dir="$(cd "${BUILD_DIR}" && pwd)"
+  go -C "${SCRIPT_DIR}" build -o "${build_dir}/${GO_SINGLE_BIN##*/}" ./single
 }
 
 run_go_perf() {
-  local package="$1"
-  shift
-  if [[ "${package}" != "./perf/single" ]]; then
-    echo "Error: unsupported Go perf package: ${package}" >&2
-    return 1
-  fi
-  if [[ "${PIN_CPU}" != "on" ]]; then
-    "${GO_SINGLE_BIN}" "$@"
-    return
-  fi
-
-  case "$(uname -s)" in
-    Linux*)
-      if ! command -v taskset >/dev/null 2>&1; then
-        echo "Error: --pin-cpu requires taskset on Linux" >&2
-        return 1
-      fi
-      taskset -c 0 "${GO_SINGLE_BIN}" "$@"
-      ;;
-    *)
-      echo "Error: --pin-cpu is not supported by this runner on $(uname -s)" >&2
+  local command=("${GO_SINGLE_BIN}" "$@")
+  if [[ "${PIN_CPU}" == "on" ]]; then
+    if [[ "$(uname -s)" != Linux* ]] || ! command -v taskset >/dev/null 2>&1; then
+      echo "Error: --pin-cpu requires taskset on Linux" >&2
       return 1
-      ;;
-  esac
+    fi
+    command=(taskset -c 0 "${command[@]}")
+  fi
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "${TIMEOUT_SECONDS}s" "${command[@]}"
+  else
+    python3 -c '
+import subprocess
+import sys
+
+try:
+    sys.exit(subprocess.run(sys.argv[2:], timeout=int(sys.argv[1])).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(124)
+' "${TIMEOUT_SECONDS}" "${command[@]}"
+  fi
 }
 
 prepare_core_runtime() {
+  local library
+  case "${PLATFORM}" in
+    linux) library="libzlink.so.${CORE_VERSION}" ;;
+    macos) library="libzlink.dylib" ;;
+    windows) library="zlink.dll" ;;
+  esac
   local native_dir
   if [[ -n "${GO_NATIVE_DIR_OVERRIDE}" ]]; then
     native_dir="${GO_NATIVE_DIR_OVERRIDE}"
   else
     native_dir="${ZLINK_GO_NATIVE_DIR:-${ROOT_DIR}/native}"
-    if [[ ! -f "${native_dir}/libzlink.so.${CORE_VERSION}" && ! -f "${native_dir}/libzlink.dylib" ]]; then
+    if [[ ! -f "${native_dir}/${library}" ]]; then
       case "${PLATFORM}:$(uname -m)" in
         linux:x86_64|linux:amd64) native_dir="${native_dir}/linux-x86_64" ;;
         linux:aarch64|linux:arm64) native_dir="${native_dir}/linux-aarch64" ;;
         macos:x86_64|macos:amd64) native_dir="${native_dir}/darwin-x86_64" ;;
         macos:arm64|macos:aarch64) native_dir="${native_dir}/darwin-aarch64" ;;
+        windows:x86_64|windows:amd64) native_dir="${native_dir}/windows-x86_64" ;;
         *) echo "unsupported Go package platform: ${PLATFORM}:$(uname -m)" >&2; exit 1 ;;
       esac
     fi
   fi
-  local runtime="${native_dir}/libzlink.dylib"
-  if [[ "${PLATFORM}" == "linux" ]]; then
-    runtime="${native_dir}/libzlink.so.${CORE_VERSION}"
+  local runtime="${native_dir}/${library}"
+  if [[ "${PLATFORM}" == "windows" && -n "${GO_NATIVE_DIR_OVERRIDE}" ]]; then
+    runtime="${ZLINK_LOCAL_CORE_RUNTIME}"
   fi
   if [[ ! -f "${runtime}" ]]; then
     echo "Go package runtime not found: ${runtime}" >&2
@@ -428,9 +478,13 @@ prepare_core_runtime() {
   fi
   echo "Go package runtime: ${runtime}"
   echo "Go package runtime sha256: ${runtime_sha}"
-  PERF_CORE_RUNTIME_PATH="$(readlink -f "${runtime}" 2>/dev/null || printf '%s' "${runtime}")"
-  export PERF_CORE_RUNTIME_PATH
-  export LD_LIBRARY_PATH="${native_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+  CORE_RUNTIME_PATH="$(readlink -f "${runtime}" 2>/dev/null || printf '%s' "${runtime}")"
+  export LIBRARY_PATH="${native_dir}${LIBRARY_PATH:+:${LIBRARY_PATH}}"
+  case "${PLATFORM}" in
+    linux) export LD_LIBRARY_PATH="${native_dir}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" ;;
+    macos) export DYLD_LIBRARY_PATH="${native_dir}${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}" ;;
+    windows) export PATH="$(dirname "${CORE_RUNTIME_PATH}"):${PATH}" ;;
+  esac
 }
 
 TIMESTAMP="$(date +%Y%m%d_%H%M%S)"
@@ -444,12 +498,11 @@ if [[ "${SMOKE}" -eq 0 ]]; then
   mkdir -p "${RESULTS_DIR}"
   cleanup_report_dir "${RESULTS_DIR}"
 fi
-prepare_core_runtime
-build_go_perf_binary
-START_SECONDS="$(date +%s)"
-TOTAL_TIME_ENABLED=1
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/zlink-go-single.XXXXXX")"
-RAW_RESULTS_FILE="${TMP_DIR}/result_data.log"
+METRICS_FILE="${TMP_DIR}/metrics.csv"
+CASES_FILE="${TMP_DIR}/cases.csv"
+SOCKET_OPTIONS_FILE="${TMP_DIR}/socket-options.csv"
+touch "${METRICS_FILE}" "${CASES_FILE}" "${SOCKET_OPTIONS_FILE}"
 if [[ "${SMOKE}" -eq 1 ]]; then
   RESULTS_FILE="${TMP_DIR}/smoke-report.txt"
 fi
@@ -461,361 +514,184 @@ cleanup() {
 trap cleanup EXIT
 
 IFS=',' read -r -a SIZES <<< "${MSG_SIZES}"
-if [[ "${PATTERN}" == "ALL" ]]; then
-	PATTERNS=("PAIR" "PUBSUB" "DEALER_DEALER" "DEALER_ROUTER" "ROUTER_ROUTER" "DEALER_ROUTER_REQREP" "ROUTER_ROUTER_REQREP")
+if [[ "${PATTERN^^}" == "ALL" ]]; then
+  PATTERNS=(PAIR PUBSUB DEALER_DEALER DEALER_ROUTER ROUTER_ROUTER DEALER_ROUTER_REQREP ROUTER_ROUTER_REQREP)
 else
-  IFS=',' read -r -a PATTERNS <<< "${PATTERN}"
+  IFS=',' read -r -a PATTERNS <<< "${PATTERN^^}"
 fi
 
+BASE_TRANSPORTS=(tcp tls ws wss inproc ipc)
 if [[ -n "${TRANSPORTS}" ]]; then
-  IFS=',' read -r -a XPORTS_FILTER <<< "${TRANSPORTS}"
+  if [[ "${TRANSPORTS}" == *, ]]; then
+    echo "Error: transport list has an empty entry." >&2
+    exit 1
+  fi
+  IFS=',' read -r -a REQUESTED_TRANSPORTS <<< "${TRANSPORTS,,}"
+  SELECTED_TRANSPORTS=()
+  for transport in "${REQUESTED_TRANSPORTS[@]}"; do
+    if [[ ! "${transport}" =~ ^[a-z]+$ || " ${BASE_TRANSPORTS[*]} " != *" ${transport} "* ]]; then
+      echo "Error: unknown single benchmark transport: ${transport}" >&2
+      exit 1
+    fi
+    if [[ " ${SELECTED_TRANSPORTS[*]} " != *" ${transport} "* ]]; then
+      SELECTED_TRANSPORTS+=("${transport}")
+    fi
+  done
 else
-  XPORTS_FILTER=()
+  SELECTED_TRANSPORTS=()
+  for transport in "${BASE_TRANSPORTS[@]}"; do
+    # PERF_SINGLE_TEST_POLICY.md:432 excludes IPC from the Windows default list.
+    if [[ "${PLATFORM}" != "windows" || "${transport}" != "ipc" ]]; then
+      SELECTED_TRANSPORTS+=("${transport}")
+    fi
+  done
 fi
 
-pattern_transports() {
-  local base=(tcp tls ws wss inproc)
-  if [[ "${PLATFORM}" != "windows" ]]; then
-    base+=(ipc)
-  fi
-  if [[ "${#XPORTS_FILTER[@]}" -eq 0 ]]; then
-    echo "${base[*]}"
-    return
-  fi
-  local selected=() candidate supported seen=" "
-  for candidate in "${XPORTS_FILTER[@]}"; do
-    supported=0
-    local allowed
-    for allowed in "${base[@]}"; do
-      [[ "${candidate}" == "${allowed}" ]] && supported=1 && break
-    done
-    if (( supported == 1 )) && [[ "${seen}" != *" ${candidate} "* ]]; then
-      selected+=("${candidate}")
-      seen+="${candidate} "
-    fi
-  done
-  echo "${selected[*]}"
-}
-
-transport_enabled() {
-  local transport="$1"
-  if [[ "${#XPORTS_FILTER[@]}" -eq 0 ]]; then
-    return 0
-  fi
-  local candidate
-  for candidate in "${XPORTS_FILTER[@]}"; do
-    if [[ "${candidate}" == "${transport}" ]]; then
-      return 0
-    fi
-  done
-  return 1
-}
-
-join_by() {
-  local delim="$1"
-  shift
-  local first=1
-  local item
-  for item in "$@"; do
-    if [[ "${first}" -eq 1 ]]; then
-      printf '%s' "${item}"
-      first=0
-    else
-      printf '%s%s' "${delim}" "${item}"
-    fi
-  done
-}
-
-resolve_single_effective_transports() {
-  declare -A seen=()
-  local pattern transport
-  local resolved=()
-  for pattern in "${PATTERNS[@]}"; do
-    read -r -a PATTERN_XPORTS <<< "$(pattern_transports "${pattern}")"
-    for transport in "${PATTERN_XPORTS[@]}"; do
-      if ! transport_enabled "${transport}"; then
-        continue
+PLAN=()
+runnable_indices=()
+case_status=()
+case_reason=()
+case_runs=()
+declare -A planned=()
+for pattern in "${PATTERNS[@]}"; do
+  for transport in "${SELECTED_TRANSPORTS[@]}"; do
+    for size in "${SIZES[@]}"; do
+      if ! is_positive_uint "${size}"; then
+        echo "Error: message sizes must be positive integers." >&2
+        exit 1
       fi
-      if [[ -n "${seen[${transport}]:-}" ]]; then
-        continue
-      fi
-      seen["${transport}"]=1
-      resolved+=("${transport}")
-    done
-  done
-  join_by "," "${resolved[@]}"
-}
-
-EFFECTIVE_PATTERNS_CSV="$(join_by "," "${PATTERNS[@]}")"
-EFFECTIVE_TRANSPORTS_CSV="$(resolve_single_effective_transports)"
-effective_or_auto() {
-  local value="$1"
-  local fallback="${2:-auto-hwm}"
-  if [[ -n "${value}" ]]; then
-    printf '%s\n' "${value}"
-  else
-    printf '%s\n' "${fallback}"
-  fi
-}
-
-emit_effective_options_single() {
-  local section="$1"
-  echo "## Effective Options (${section})"
-  echo "- lang: go"
-  echo "- suite: single"
-  echo "- runs: ${RUNS}"
-  echo "- duration_seconds: ${DURATION}"
-  echo "- timeout_seconds: ${PERF_SINGLE_TIMEOUT_SECONDS:-30}"
-  echo "- io_threads: ${IO_THREADS:-${PERF_IO_THREADS:-1}}"
-  echo "- hwm: $(effective_or_auto "${HWM}")"
-  echo "- sndhwm: $(effective_or_auto "${SEND_HWM:-${HWM}}")"
-  echo "- rcvhwm: $(effective_or_auto "${RECV_HWM:-${HWM}}")"
-  echo "- sndbuf: $(effective_or_auto "${SNDBUF}" "-1")"
-  echo "- rcvbuf: $(effective_or_auto "${RCVBUF}" "-1")"
-  echo "- sndtimeo_ms: ${SNDTIMEO_MS:-${PERF_SINGLE_SNDTIMEO_MS:-200}}"
-  echo "- rcvtimeo_ms: ${RCVTIMEO_MS:-${PERF_SINGLE_RCVTIMEO_MS:-200}}"
-  echo "- ctx_auto_hwm_enable: ${PERF_CTX_AUTO_HWM_ENABLE:-core-default}"
-  echo "- ctx_auto_hwm_profile: ${AUTO_HWM_PROFILE:-${PERF_SINGLE_CTX_AUTO_HWM_PROFILE:-${PERF_CTX_AUTO_HWM_PROFILE:-balanced}}}"
-  echo "- patterns: ${EFFECTIVE_PATTERNS_CSV}"
-  echo "- transports: ${EFFECTIVE_TRANSPORTS_CSV}"
-  echo "- msg_sizes: ${MSG_SIZES}"
-}
-
-append_case_output() {
-  local case_log="$1"
-  cat "${case_log}" >> "${RAW_RESULTS_FILE}"
-  if [[ -s "${case_log}" ]]; then
-    printf '\n' >> "${RAW_RESULTS_FILE}"
-  fi
-}
-
-progress_header_printed=0
-
-progress_pattern_heading() {
-  local pattern="$1"
-  if [[ "${progress_pattern_heading_last:-}" == "${pattern}" ]]; then
-    return
-  fi
-  progress_pattern_heading_last="${pattern}"
-  echo "  > Benchmarking current for ${pattern}..."
-}
-
-progress_table_header() {
-  if [[ "${progress_header_printed}" -eq 1 ]]; then
-    return
-  fi
-  progress_header_printed=1
-  echo "      | Size     |       Throughput |    Bandwidth |  Lat.Mean(ms) |   Lat.P95(ms) |   Lat.P99(ms) |"
-  echo "      |----------|------------------|--------------|--------------|--------------|--------------|"
-}
-
-progress_case_row() {
-  local pattern="$1"
-  local size="$2"
-  local case_log="$3"
-  if [[ "${SMOKE}" -eq 1 ]]; then
-    return
-  fi
-  if grep -Eq '^UNSUPPORTED,' "${case_log}"; then
-    python3 "${PERF_REPORT_PY}" status-row --suite single --size "$size" --status unsupported
-    return
-  fi
-  if grep -Eq '^SKIP,' "${case_log}"; then
-    python3 "${PERF_REPORT_PY}" status-row --suite single --size "$size" --status skip
-    return
-  fi
-  python3 "${PERF_REPORT_PY}" progress-case-row \
-    --suite single \
-    --pattern "$pattern" \
-    --size "$size" \
-    --case-log "$case_log"
-}
-
-count_result_lines() {
-  local pattern="$1"
-  local transport="$2"
-  local size="$3"
-  local case_log="$4"
-  awk -F',' -v pattern="${pattern}" -v transport="${transport}" -v size="${size}" '
-    $1 == "RESULT" && $2 == "current" && $3 == pattern && $4 == transport && $5 == size { count++ }
-    END { print count + 0 }
-  ' "${case_log}"
-}
-
-resolve_case_gomaxprocs() {
-  local pattern="$1"
-  local transport="$2"
-  local size="$3"
-
-  echo "${GOMAXPROCS}"
-}
-
-render_tables() {
-  python3 "${PERF_REPORT_PY}" render-log-tables --suite single --tmp-dir "$TMP_DIR" \
-    --runs "${RUNS}"
-}
-
-{
-  echo "META,commit,$(git -C "${REPO_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)"
-  echo "META,core_source,${ZLINK_CORE_SOURCE}"
-  echo "META,core_version,${CORE_VERSION}"
-  echo "META,core_runtime,${PERF_CORE_RUNTIME_PATH}"
-  emit_effective_options_single "start"
-} > "${RESULTS_FILE}"
-exec 3>&1
-exec >/dev/null
-
-result_lines=0
-unsupported_cases=0
-skip_cases=0
-fail=0
-expected_cases=0
-stop_early=0
-FAILURES=()
-
-for run in $(seq 1 "${RUNS}"); do
-  if [[ "${stop_early}" -eq 1 ]]; then
-    break
-  fi
-  for pattern in "${PATTERNS[@]}"; do
-    if [[ "${stop_early}" -eq 1 ]]; then
-      break
-    fi
-    progress_pattern_heading "${pattern}"
-    read -r -a PATTERN_XPORTS <<< "$(pattern_transports "${pattern}")"
-    for transport in "${PATTERN_XPORTS[@]}"; do
-      if [[ "${stop_early}" -eq 1 ]]; then
-        break
-      fi
-      if ! transport_enabled "${transport}"; then
-        continue
-      fi
-      echo "    Testing ${transport}:"
-      if [[ "${RUNS}" -gt 1 ]]; then
-        echo "      run ${run}/${RUNS}:"
-      fi
-      progress_header_printed=0
-      for size in "${SIZES[@]}"; do
-        expected_cases=$((expected_cases + 1))
-        case_log="${TMP_DIR}/${pattern}_${transport}_${size}_run${run}.log"
-        case_ok=0
-        case_gomaxprocs="$(resolve_case_gomaxprocs "${pattern}" "${transport}" "${size}")"
-        if GOMAXPROCS="${case_gomaxprocs}" run_go_perf ./perf/single \
-          --pattern "${pattern}" \
-          --transport "${transport}" \
-          --msg-size "${size}" \
-          --duration "${DURATION}" \
-          > "${case_log}" 2>&1; then
-          case_ok=1
-        fi
-        if [[ "${case_ok}" -eq 1 ]]; then
-          append_case_output "${case_log}"
-          case_result_lines="$(count_result_lines "${pattern}" "${transport}" "${size}" "${case_log}")"
-          if grep -Eq '^UNSUPPORTED,' "${case_log}"; then
-            unsupported_cases=$((unsupported_cases + 1))
-            expected_cases=$((expected_cases - 1))
-            progress_table_header
-            progress_case_row "${pattern}" "${size}" "${case_log}"
-            continue
-          fi
-          if grep -Eq '^SKIP,' "${case_log}"; then
-            skip_cases=$((skip_cases + 1))
-            expected_cases=$((expected_cases - 1))
-            progress_table_header
-            progress_case_row "${pattern}" "${size}" "${case_log}"
-            continue
-          fi
-          if [[ "${case_result_lines}" -eq 0 ]]; then
-            echo "FAIL,current,${pattern},${transport},${size},no_result_lines" >> "${RAW_RESULTS_FILE}"
-            fail=$((fail + 1))
-            FAILURES+=("${pattern} current ${transport} ${size}B: no_result_lines")
-          else
-            result_lines=$((result_lines + case_result_lines))
-          fi
+      key="${pattern},${transport},$((10#${size}))"
+      if [[ -z "${planned[${key}]:-}" ]]; then
+        index="${#PLAN[@]}"
+        PLAN+=("${key}")
+        planned[${key}]=1
+        if [[ "${PLATFORM}" == "windows" && "${transport}" == "ipc" ]]; then
+          case_status[index]="skip"
+          case_reason[index]="SKIP: Windows IPC"
+          case_runs[index]="${RUNS}"
         else
-          append_case_output "${case_log}"
-          if grep -Eq '^UNSUPPORTED,' "${case_log}"; then
-            unsupported_cases=$((unsupported_cases + 1))
-            expected_cases=$((expected_cases - 1))
-            progress_table_header
-            progress_case_row "${pattern}" "${size}" "${case_log}"
-            continue
-          fi
-          echo "FAIL,current,${pattern},${transport},${size},exit_nonzero" >> "${RAW_RESULTS_FILE}"
-          fail=$((fail + 1))
-          FAILURES+=("${pattern} current ${transport} ${size}B: exit_nonzero")
+          runnable_indices+=("${index}")
         fi
-        progress_table_header
-        progress_case_row "${pattern}" "${size}" "${case_log}"
-        if [[ "${PERF_FAIL_FAST:-0}" == "1" && "${fail}" -gt 0 ]]; then
-          stop_early=1
-          break
-        fi
-      done
-      echo "    Testing ${transport}: Done"
+      fi
     done
   done
 done
-
-table_output="$(render_tables)"
-if [[ -n "${table_output}" ]]; then
-  printf '%s\n' "${table_output}" >> "${RESULTS_FILE}"
-fi
-
-if [[ "${#FAILURES[@]}" -gt 0 ]]; then
-  {
-    echo
-    echo "## Failures"
-    for failure in "${FAILURES[@]}"; do
-      echo "- ${failure}"
-    done
-  } >> "${RESULTS_FILE}"
-fi
-
-{
-  echo
-  python3 "${PERF_REPORT_PY}" single-auto-hwm \
-    --patterns "${EFFECTIVE_PATTERNS_CSV}" \
-    --msg-sizes "${MSG_SIZES}" \
-    --raw-results "${RAW_RESULTS_FILE}"
-} >> "${RESULTS_FILE}"
-
-expected_result_lines=$((expected_cases * 5))
-status="partial"
-if [[ "${result_lines}" -eq "${expected_result_lines}" ]]; then
-  status="complete"
-fi
-
-{
-  expected_result_lines=$((expected_cases * 5))
-  echo
-  emit_effective_options_single "result"
-  if [[ "${result_lines}" -gt 0 && -s "${RAW_RESULTS_FILE}" ]]; then
-    echo
-    echo "## Result Data"
-    python3 "${PERF_REPORT_PY}" median-result-data "${RAW_RESULTS_FILE}" \
-      --suite single --runs "${RUNS}"
-  fi
-  echo
-  echo "## Completion"
-  echo "- success: $((result_lines / 5))"
-  echo "- unsupported: ${unsupported_cases}"
-  echo "- skip: ${skip_cases}"
-  echo "- fail: ${fail}"
-  echo "- status: ${status}"
-  echo "- expected_result_lines: ${expected_result_lines}"
-  echo "- actual_result_lines: ${result_lines}"
-  echo
-  echo "Saved result file: ${RESULTS_FILE} (status=${status})"
-} >> "${RESULTS_FILE}"
-
-if [[ -n "${OUTPUT_FILE}" ]]; then
-  cp "${RESULTS_FILE}" "${OUTPUT_FILE}"
-fi
-
-exec >&3
-cat "${RESULTS_FILE}"
-
-if [[ "${status}" != "complete" ]]; then
+if (( ${#PLAN[@]} == 0 )); then
+  echo "Error: the single benchmark plan is empty." >&2
   exit 1
 fi
+
+# The report requires the selected runtime even when every case is skipped.
+prepare_core_runtime
+if (( ${#runnable_indices[@]} > 0 )); then
+  build_go_perf_binary
+fi
+START_SECONDS="$(date +%s)"
+TOTAL_TIME_ENABLED=1
+
+case_metrics() {
+  # Pass every RESULT row on; the shared renderer validates fields and values.
+  awk -F, -v run="$1" '
+    $1 == "RESULT" {
+      row = $3 "," $4 "," $5 "," run
+      for (i = 6; i <= NF; i++) row = row "," $i
+      print row
+    }
+  ' "$2"
+}
+
+previous_transport=""
+for ((run = 1; run <= RUNS; run++)); do
+  for index in "${runnable_indices[@]}"; do
+    key="${PLAN[index]}"
+    IFS=',' read -r pattern transport size <<< "${key}"
+    if [[ -n "${previous_transport}" && "${previous_transport}" != "${transport}" ]]; then
+      cooldown_ms="${TRANSPORT_TRANSITION_MS}"
+      if [[ "${transport}" == "inproc" && ( "${previous_transport}" == "ws" || "${previous_transport}" == "wss" ) ]] &&
+         (( cooldown_ms < SINGLE_WS_TO_INPROC_COOLDOWN_MS )); then
+        cooldown_ms="${SINGLE_WS_TO_INPROC_COOLDOWN_MS}"
+      fi
+      sleep_millis "${cooldown_ms}"
+    fi
+    previous_transport="${transport}"
+
+    case_rc=0
+    run_go_perf \
+      --pattern "${pattern}" --transport "${transport}" --msg-size "${size}" --duration "${DURATION}" \
+      > "${TMP_DIR}/case.out" 2> "${TMP_DIR}/case.err" || case_rc=$?
+    awk -v prefix="${key},${run}," '/^SOCKET_OPTIONS(,|$)/ { print prefix $0 }' \
+      "${TMP_DIR}/case.err" >> "${SOCKET_OPTIONS_FILE}"
+
+    reason=""
+    if grep -q '^UNSUPPORTED,' "${TMP_DIR}/case.out"; then
+      status="unsupported"
+    elif (( case_rc == 124 )); then
+      status="fail"
+      reason="timeout"
+    elif (( case_rc != 0 )); then
+      status="fail"
+      reason="exit ${case_rc}"
+    elif grep -q '^SKIP,' "${TMP_DIR}/case.out"; then
+      status="skip"
+      reason="skip"
+    else
+      status="success"
+      case_metrics "${run}" "${TMP_DIR}/case.out" >> "${TMP_DIR}/metrics-${index}.csv"
+    fi
+
+    case_runs[index]="${run}"
+    previous_status="${case_status[index]:-}"
+    if [[ "${previous_status}" != "fail" ]]; then
+      if [[ -n "${previous_status}" && "${previous_status}" != "${status}" && "${status}" != "fail" ]]; then
+        status="fail"
+        reason="inconsistent_run_status"
+      fi
+      case_status[index]="${status}"
+      case_reason[index]="${reason}"
+    fi
+    if [[ "${PERF_FAIL_FAST:-0}" == "1" && "${case_status[index]}" == "fail" ]]; then
+      break 2
+    fi
+  done
+done
+
+for index in "${!PLAN[@]}"; do
+  status="${case_status[index]:-fail}"
+  reason="${case_reason[index]:-}"
+  if (( ${case_runs[index]:-0} < RUNS )) && [[ "${status}" != "fail" || -z "${reason}" ]]; then
+    status="fail"
+    reason="not_run"
+  fi
+  printf '%s,%s,%s\n' "${PLAN[index]}" "${status}" "${reason}" >> "${CASES_FILE}"
+  if [[ "${status}" == "success" ]]; then
+    cat "${TMP_DIR}/metrics-${index}.csv" >> "${METRICS_FILE}"
+  fi
+done
+
+pin_cpu=0
+if [[ "${PIN_CPU}" == "on" ]]; then
+  pin_cpu=1
+fi
+socket_overrides=()
+if [[ "${PERF_SINGLE_ALLOW_MANUAL_SOCKET_OVERRIDES:-0}" == "1" ]]; then
+  socket_overrides=(
+    --allow-manual-socket-overrides
+    --hwm "${PERF_SINGLE_HWM:-0}"
+    --send-hwm "${PERF_SINGLE_SNDHWM:-}" --recv-hwm "${PERF_SINGLE_RCVHWM:-}"
+    --sndbuf "${PERF_SINGLE_SNDBUF:-}" --rcvbuf "${PERF_SINGLE_RCVBUF:-}"
+  )
+fi
+selected_transports_csv="$(IFS=','; printf '%s' "${SELECTED_TRANSPORTS[*]}")"
+effective_patterns_csv="$(IFS=','; printf '%s' "${PATTERNS[*]}")"
+PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}" PERF_CORE_VERSION="${CORE_VERSION}" \
+  python3 "${PERF_REPORT_PY}" render-single \
+    --metrics "${METRICS_FILE}" --cases "${CASES_FILE}" --socket-options "${SOCKET_OPTIONS_FILE}" \
+    --report "${RESULTS_FILE}" --output "${OUTPUT_FILE}" --results-tag "${RESULTS_TAG}" \
+    --lang go --patterns "${effective_patterns_csv}" --transports "${selected_transports_csv}" \
+    --msg-sizes "${MSG_SIZES}" --runs "${RUNS}" --duration "${DURATION}" \
+    --sndtimeo-ms "${PERF_SINGLE_SNDTIMEO_MS}" --rcvtimeo-ms "${PERF_SINGLE_RCVTIMEO_MS}" \
+    --pubsub-rcvtimeo-ms "${PERF_SINGLE_PUBSUB_RCVTIMEO_MS}" --timeout-seconds "${TIMEOUT_SECONDS}" \
+    --core-runtime "${CORE_RUNTIME_PATH}" \
+    --warmup-ms "${SINGLE_WARMUP_MS}" --batch "${BATCH}" --pin-cpu "${pin_cpu}" \
+    --io-threads "${PERF_IO_THREADS:-1}" --fail-fast "${PERF_FAIL_FAST:-0}" \
+    --elapsed-seconds "$(($(date +%s) - START_SECONDS))" "${socket_overrides[@]}"

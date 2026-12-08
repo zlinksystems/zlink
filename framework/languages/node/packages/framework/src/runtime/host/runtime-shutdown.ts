@@ -55,14 +55,16 @@ export async function stopRuntimeParts(parts: ZLinkRuntimeStopParts): Promise<vo
   const errors: unknown[] = [];
   await runShutdownStep(
     errors,
-    () =>
-      awaitWithAbort(
-        Promise.resolve(parts.serviceRelocation?.drainActorJoinSources?.()),
-        parts.shutdownSignal
-      ),
+    // After the deadline the Store call submitted by the source settlement is cancelled;
+    // shutdown observes its end before it returns (host relocation section 14).
+    async () => await parts.serviceRelocation?.drainActorJoinSources?.(),
     'accepted_work.actor_join_sources'
   );
-  await runShutdownStep(errors, () => parts.streamRuntime?.dispose(), 'transport_cleanup.streams');
+  await runShutdownStep(
+    errors,
+    () => parts.streamRuntime?.dispose(parts.shutdownSignal),
+    'transport_cleanup.streams'
+  );
   await runShutdownStep(
     errors,
     () => parts.spotNodeRuntime?.dispose(parts.shutdownSignal, parts.cleanupDeadline),

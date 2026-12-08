@@ -16,6 +16,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.function.BiFunction;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /**
@@ -327,10 +328,13 @@ final class ZLinkJavaInstanceSpotRegistry {
             String stableType,
             ZLinkServiceM6BWireCodec.InstanceRouteFence currentRoute,
             ZLinkServiceM6BWireCodec.InstanceSpotMessage message,
-            ZLinkBackendReceived received) {
+            ZLinkBackendReceived received,
+            Predicate<ZLinkServiceM6BWireCodec.InstanceRouteFence> stageIngress) {
         Registration registered = factories.get(stableType);
         InstanceSpotActivationHandler hook = registered == null ? null : registered.hook();
-        return hook == null ? null : hook.admitExisting(currentRoute, message, received);
+        return hook == null
+                ? null
+                : hook.admitExisting(currentRoute, message, received, stageIngress);
     }
 
     CompletionStage<ZLinkServiceM6BWireCodec.InstanceRouteFence> reserve(

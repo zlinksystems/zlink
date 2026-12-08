@@ -1,0 +1,793 @@
+package systems.zlink.framework.runtime.internal.locations;
+
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
+
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locationprovider.ZLinkLocationStore;
+import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
+import systems.zlink.framework.locationprovider.ZLinkStorePut;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
+import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locations.ZLinkObjectCapability;
+import systems.zlink.framework.locations.ZLinkObjectMaintenancePolicyKind;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+import systems.zlink.framework.spots.ZLinkSpotKind;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+final class ZLinkAggregateRelocationAttemptTest {
+    static final ZLinkStoreCancellation OPEN = () -> false;
+    static final ZLinkAggregateFence FENCE = new ZLinkAggregateFence(new UUID(0, 9), 1);
+    static final String PRIMARY = ZLinkAuthorityKeyCodec.spot("attempt-a");
+    static final String MEMBER = ZLinkAuthorityKeyCodec.actor("attempt-b");
+
+    @RepeatedTest(20)
+    void provider() {
+        exercise(
+                () ->
+                        new ZLinkProviderLocationRepository(
+                                new ZLinkInMemoryProviderLocationStore()));
+    }
+
+    @RepeatedTest(20)
+    void inMemory() {
+        exercise(ZLinkInMemoryLocationStore::new);
+    }
+
+    @Test
+    void providerCommitLosesToAttemptReplacementAfterReadingTheRepresentative() {
+        var provider = new PausedCommitProvider();
+        var fixture = new Fixture(new ZLinkProviderLocationRepository(provider));
+        var first = fixture.prepare(1, fixture.captured, fixture.target).join();
+        var observed = fixture.read(PRIMARY);
+        provider.pauseNextMarkerWrite.set(true);
+        var staleCommit = fixture.coordinator.commit(first, List.of(), OPEN).toCompletableFuture();
+        try {
+            CompletableFuture.anyOf(provider.entered, staleCommit).join();
+            assertTrue(provider.entered.isDone());
+            var second = fixture.prepare(2, observed, fixture.target).join();
+            provider.resume.complete(null);
+            assertConflict(staleCommit::join);
+            fixture.coordinator.commit(second, List.of(), OPEN).toCompletableFuture().join();
+        } finally {
+            provider.resume.complete(null);
+        }
+    }
+
+    static final class PausedCommitProvider implements ZLinkLocationStore {
+        private final ZLinkLocationStore delegate;
+
+        PausedCommitProvider() {
+            this(new ZLinkInMemoryProviderLocationStore());
+        }
+
+        PausedCommitProvider(ZLinkLocationStore delegate) {
+            this.delegate = delegate;
+        }
+
+        private final AtomicBoolean pauseNextMarkerWrite = new AtomicBoolean();
+        private final AtomicBoolean failInventoryDelete = new AtomicBoolean();
+        private final AtomicBoolean failSourceRemoval = new AtomicBoolean();
+        ZLinkStoreKey pauseRow;
+        ZLinkStoreKey failRow;
+        final CompletableFuture<ZLinkStoreWriteResult> resumedWrite = new CompletableFuture<>();
+        private final CompletableFuture<ZLinkStoreWriteRequest> entered = new CompletableFuture<>();
+        private final CompletableFuture<Void> resume = new CompletableFuture<>();
+
+        @Override
+        public CompletionStage<ZLinkStoreReadResult> read(
+                ZLinkStoreKey key,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            return delegate.read(key, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreScanResult> scan(
+                ZLinkStoreScanRequest request,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            return delegate.scan(request, cancellation);
+        }
+
+        @Override
+        public CompletionStage<ZLinkStoreWriteResult> write(
+                ZLinkStoreWriteRequest request,
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+            for (var mutation : request.mutations()) {
+                if (mutation instanceof ZLinkStoreDelete delete
+                        && delete.key().value().startsWith("zlink:v11:aggregate-inventory:")
+                        && failInventoryDelete.compareAndSet(true, false)) {
+                    return CompletableFuture.failedFuture(
+                            new IllegalStateException("inventory cleanup failed"));
+                }
+                if (!(mutation instanceof ZLinkStorePut put)) continue;
+                if (put.key().equals(ZLinkProviderAuthorityRepository.authorityKey(PRIMARY))
+                        && failSourceRemoval.compareAndSet(true, false)) {
+                    return CompletableFuture.failedFuture(
+                            new IllegalStateException("source progress removal failed"));
+                }
+                if (put.key().equals(failRow)) {
+                    failRow = null;
+                    return CompletableFuture.failedFuture(
+                            new IllegalStateException("normalization stopped"));
+                }
+                if (put.key().equals(pauseRow)
+                        || (put.key().equals(ZLinkProviderAuthorityRepository.aggregateKey(FENCE))
+                                && pauseNextMarkerWrite.compareAndSet(true, false))) {
+                    pauseRow = null;
+                    entered.complete(request);
+                    return resume.thenCompose(ignored -> delegate.write(request, cancellation))
+                            .whenComplete(
+                                    (result, failure) -> {
+                                        if (failure == null) resumedWrite.complete(result);
+                                        else resumedWrite.completeExceptionally(failure);
+                                    });
+                }
+            }
+            return delegate.write(request, cancellation);
+        }
+    }
+
+    @RepeatedTest(20)
+    void inventoryCleanupFailureLeavesSameFenceRecordsAfterProgressRemoval() {
+        assertInventoryDeleteFailureLeavesRecords(new ZLinkInMemoryProviderLocationStore());
+    }
+
+    static void assertInventoryDeleteFailureLeavesRecords(ZLinkLocationStore store) {
+        var provider = new PausedCommitProvider(store);
+        var fixture = new Fixture(new ZLinkProviderLocationRepository(provider));
+        var sealFence = ZLinkAggregateFence.markerlessRelocation(FENCE.aggregateId());
+        var records = inventoryItems(provider.delegate, sealFence);
+        assertFalse(records.isEmpty());
+        var primary =
+                new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                        fixture.primary,
+                        fixture.captured.objectGeneration(),
+                        fixture.captured.authorityOwnerGeneration());
+        fixture.coordinator
+                .abortSourceProgress(
+                        primary,
+                        FENCE.aggregateId(),
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+
+        provider.failInventoryDelete.set(true);
+        fixture.coordinator
+                .clearSourceProgress(
+                        primary,
+                        sealFence,
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+
+        assertFalse(provider.failInventoryDelete.get());
+        assertEquals(null, fixture.read(fixture.primary).relocation());
+        assertEquals(records.size(), inventoryItems(provider.delegate, sealFence).size());
+    }
+
+    @RepeatedTest(20)
+    void clearingProgressAfterSealWithoutAggregateRecordDeletesSameFenceInventory() {
+        var inMemory = new ZLinkInMemoryLocationStore();
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        assertAll(
+                () -> assertClearsSameFenceInventory(inMemory, inMemory),
+                () ->
+                        assertClearsSameFenceInventory(
+                                new ZLinkProviderLocationRepository(provider), provider));
+    }
+
+    static void assertClearsSameFenceInventory(
+            ZLinkLocationRepository repository, ZLinkLocationStore store) {
+        var fixture = new Fixture(repository);
+        var sealFence = ZLinkAggregateFence.markerlessRelocation(FENCE.aggregateId());
+        assertEquals(FENCE.aggregateGeneration(), sealFence.aggregateGeneration());
+        assertFalse(inventoryItems(store, sealFence).isEmpty());
+        var primary =
+                new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                        fixture.primary,
+                        fixture.captured.objectGeneration(),
+                        fixture.captured.authorityOwnerGeneration());
+
+        fixture.coordinator
+                .abortSourceProgress(
+                        primary,
+                        FENCE.aggregateId(),
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+        fixture.coordinator
+                .clearSourceProgress(
+                        primary,
+                        sealFence,
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+
+        assertTrue(inventoryItems(store, sealFence).isEmpty());
+    }
+
+    @RepeatedTest(20)
+    void aggregateRecordKeepsInventoryUntilTerminalCleanup() {
+        assertAggregateRecordKeepsInventory(new ZLinkInMemoryProviderLocationStore());
+    }
+
+    static void assertAggregateRecordKeepsInventory(ZLinkLocationStore store) {
+        var fixture = new Fixture(new ZLinkProviderLocationRepository(store));
+        fixture.prepare(1, fixture.captured, fixture.target).join();
+        var records = inventoryItems(store, FENCE);
+        assertFalse(records.isEmpty());
+        var primary =
+                new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                        fixture.primary,
+                        fixture.captured.objectGeneration(),
+                        fixture.captured.authorityOwnerGeneration());
+        fixture.coordinator
+                .abortSourceProgress(
+                        primary,
+                        FENCE.aggregateId(),
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+        fixture.coordinator
+                .clearSourceProgress(
+                        primary,
+                        FENCE,
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+
+        assertEquals(null, fixture.read(fixture.primary).relocation());
+        assertEquals(records.size(), inventoryItems(store, FENCE).size());
+        fixture.coordinator.abortPreparedFence(FENCE, OPEN).toCompletableFuture().join();
+        assertTrue(inventoryItems(store, FENCE).isEmpty());
+    }
+
+    private static List<?> inventoryItems(ZLinkLocationStore provider, ZLinkAggregateFence fence) {
+        return ((systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult)
+                        provider.scan(
+                                        new ZLinkStoreScanRequest(
+                                                "zlink:v11:aggregate-inventory:"
+                                                        + fence.aggregateId()
+                                                        + ":"
+                                                        + fence.aggregateGeneration()
+                                                        + ":",
+                                                null,
+                                                1_000),
+                                        () -> false)
+                                .toCompletableFuture()
+                                .join())
+                .value()
+                .items();
+    }
+
+    @RepeatedTest(20)
+    void sourceProgressRemovalFailurePropagates() {
+        var provider = new PausedCommitProvider();
+        var fixture = new Fixture(new ZLinkProviderLocationRepository(provider));
+        fixture.prepare(1, fixture.captured, fixture.target).join();
+        var primary =
+                new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                        fixture.primary,
+                        fixture.captured.objectGeneration(),
+                        fixture.captured.authorityOwnerGeneration());
+        fixture.coordinator
+                .abortSourceProgress(
+                        primary,
+                        FENCE.aggregateId(),
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+
+        provider.failSourceRemoval.set(true);
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.coordinator
+                                        .clearSourceProgress(
+                                                primary,
+                                                FENCE,
+                                                fixture.owner.ownerId(),
+                                                fixture.owner.leaseGeneration(),
+                                                OPEN)
+                                        .toCompletableFuture()
+                                        .join());
+        var unavailable =
+                assertInstanceOf(ZLinkLocationStoreFailureException.class, failure.getCause());
+        assertEquals("source progress removal failed", unavailable.getCause().getMessage());
+
+        assertFalse(provider.failSourceRemoval.get());
+        assertTrue(fixture.read(fixture.primary).relocation().aborted());
+    }
+
+    @RepeatedTest(20)
+    void standaloneSourceProgressRemovalFailurePropagates() {
+        var provider = new PausedCommitProvider();
+        var fixture = new Fixture(new ZLinkProviderLocationRepository(provider));
+        fixture.prepare(1, fixture.captured, fixture.target).join();
+        var primary =
+                new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                        fixture.primary,
+                        fixture.captured.objectGeneration(),
+                        fixture.captured.authorityOwnerGeneration());
+        fixture.coordinator
+                .abortSourceProgress(
+                        primary,
+                        FENCE.aggregateId(),
+                        fixture.owner.ownerId(),
+                        fixture.owner.leaseGeneration(),
+                        OPEN)
+                .toCompletableFuture()
+                .join();
+
+        provider.failSourceRemoval.set(true);
+        var failure =
+                assertThrows(
+                        CompletionException.class,
+                        () ->
+                                fixture.coordinator
+                                        .clearStandaloneSourceProgress(
+                                                primary,
+                                                FENCE.aggregateId(),
+                                                fixture.owner.ownerId(),
+                                                fixture.owner.leaseGeneration(),
+                                                OPEN)
+                                        .toCompletableFuture()
+                                        .join());
+        var unavailable =
+                assertInstanceOf(ZLinkLocationStoreFailureException.class, failure.getCause());
+        assertEquals("source progress removal failed", unavailable.getCause().getMessage());
+
+        assertFalse(provider.failSourceRemoval.get());
+        assertTrue(fixture.read(fixture.primary).relocation().aborted());
+    }
+
+    private static void exercise(java.util.function.Supplier<ZLinkLocationRepository> store) {
+        assertAll(
+                () -> replacesAttemptAndFencesCommit(new Fixture(store.get())),
+                () -> onlyOneRequestAdvancesToTheSameAttempt(new Fixture(store.get())),
+                () -> rejectsDifferentTarget(new Fixture(store.get())),
+                () -> {
+                    var fixture = new Fixture(store.get());
+                    assertConflict(
+                            () -> fixture.prepare(2, fixture.captured, fixture.target).join());
+                });
+    }
+
+    private static void replacesAttemptAndFencesCommit(Fixture fixture) {
+        var first = fixture.prepare(1, fixture.captured, fixture.target).join();
+        var observed = fixture.read(PRIMARY);
+        var member = fixture.read(MEMBER);
+        var inventory =
+                fixture.store
+                        .readAggregateInventory(FENCE, first.inventoryDigest(), OPEN)
+                        .toCompletableFuture()
+                        .join();
+        var restored =
+                fixture.coordinator
+                        .readCapturedAuthority(
+                                FENCE.aggregateId(),
+                                PRIMARY,
+                                fixture.targetOwner,
+                                fixture.target.rid(),
+                                fixture.target.lifecycleGeneration(),
+                                OPEN)
+                        .toCompletableFuture()
+                        .join();
+        assertEquals(observed.storeVersion(), restored.snapshot().storeVersion());
+        assertConflict(() -> fixture.prepare(3, observed, fixture.target).join());
+        var second = fixture.prepare(2, observed, fixture.target).join();
+
+        assertAll(
+                () -> assertEquals(2, attemptOf(fixture.read(PRIMARY))),
+                () -> assertEquals(observed.storeVersion(), fixture.read(PRIMARY).storeVersion()),
+                () -> assertEquals(member.storeVersion(), fixture.read(MEMBER).storeVersion()),
+                () -> assertEquals(member.relocation(), fixture.read(MEMBER).relocation()),
+                () -> assertArrayEquals(first.inventoryDigest(), second.inventoryDigest()),
+                () -> {
+                    var after =
+                            fixture.store
+                                    .readAggregateInventory(FENCE, second.inventoryDigest(), OPEN)
+                                    .toCompletableFuture()
+                                    .join();
+                    assertEquals(inventory.size(), after.size());
+                    for (int index = 0; index < inventory.size(); index++) {
+                        assertEquals(
+                                inventory.get(index).expectedStoreVersion(),
+                                after.get(index).expectedStoreVersion());
+                        assertArrayEquals(
+                                inventory.get(index).authorityPayload(),
+                                after.get(index).authorityPayload());
+                        assertArrayEquals(
+                                inventory.get(index).membershipMutation(),
+                                after.get(index).membershipMutation());
+                    }
+                },
+                () ->
+                        assertConflict(
+                                () ->
+                                        fixture.coordinator
+                                                .commit(first, List.of(), OPEN)
+                                                .toCompletableFuture()
+                                                .join()));
+        fixture.coordinator.commit(second, List.of(), OPEN).toCompletableFuture().join();
+        assertEquals(2, attemptOf(fixture.read(PRIMARY)));
+        assertConflict(
+                () ->
+                        fixture.coordinator
+                                .commit(first, List.of(), OPEN)
+                                .toCompletableFuture()
+                                .join());
+    }
+
+    @Test
+    void providerRejectsTheSecondWriteFromTheSameRepresentativeVersion() {
+        var provider = new PausedCommitProvider();
+        var fixture = new Fixture(new ZLinkProviderLocationRepository(provider));
+        fixture.prepare(1, fixture.captured, fixture.target).join();
+        var observed = fixture.read(PRIMARY);
+        var key = ZLinkProviderAuthorityRepository.authorityKey(PRIMARY);
+        var physical =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                provider.read(key, OPEN::isCancellationRequested)
+                                        .toCompletableFuture()
+                                        .join())
+                        .value();
+        provider.pauseRow = key;
+        var first = fixture.prepare(2, observed, fixture.target);
+        try {
+            CompletableFuture.anyOf(provider.entered, first).join();
+            assertTrue(provider.entered.isDone());
+            assertTrue(
+                    provider.entered
+                            .join()
+                            .conditions()
+                            .contains(new ZLinkStoreVersionCondition(key, physical.version())));
+            var winner = fixture.prepare(2, observed, fixture.target).join();
+            provider.resume.complete(null);
+            assertConflict(first::join);
+            assertInstanceOf(ZLinkStoreWriteConflict.class, provider.resumedWrite.join());
+            assertEquals(2, attemptOf(fixture.read(PRIMARY)));
+            fixture.coordinator.commit(winner, List.of(), OPEN).toCompletableFuture().join();
+        } finally {
+            provider.resume.complete(null);
+        }
+    }
+
+    @Test
+    void providerReplacementPreservesAggregateRecord() {
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        var fixture = new Fixture(new ZLinkProviderLocationRepository(provider));
+        fixture.prepare(1, fixture.captured, fixture.target).join();
+        var key = ZLinkProviderAuthorityRepository.aggregateKey(FENCE);
+        var before =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                provider.read(key, OPEN::isCancellationRequested)
+                                        .toCompletableFuture()
+                                        .join())
+                        .value();
+        fixture.prepare(2, fixture.read(PRIMARY), fixture.target).join();
+        var after =
+                assertInstanceOf(
+                                ZLinkStoreReadFound.class,
+                                provider.read(key, OPEN::isCancellationRequested)
+                                        .toCompletableFuture()
+                                        .join())
+                        .value();
+        assertArrayEquals(before.bytes(), after.bytes());
+        assertEquals(before.version(), after.version());
+    }
+
+    private static void onlyOneRequestAdvancesToTheSameAttempt(Fixture fixture) {
+        fixture.prepare(1, fixture.captured, fixture.target).join();
+        var observed = fixture.read(PRIMARY);
+        var start = new CompletableFuture<Void>();
+        var left = start.thenComposeAsync(ignored -> fixture.prepare(2, observed, fixture.target));
+        var right = start.thenComposeAsync(ignored -> fixture.prepare(2, observed, fixture.target));
+        start.complete(null);
+        var first = left.handle((prepared, failure) -> failure).join();
+        var second = right.handle((prepared, failure) -> failure).join();
+        assertEquals(1, (first == null ? 1 : 0) + (second == null ? 1 : 0));
+        assertInstanceOf(
+                ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                (first == null ? second : first).getCause());
+        assertEquals(2, attemptOf(fixture.read(PRIMARY)));
+    }
+
+    private static void rejectsDifferentTarget(Fixture fixture) {
+        fixture.prepare(1, fixture.captured, fixture.target).join();
+        var observed = fixture.read(PRIMARY);
+        assertAll(
+                () -> assertConflict(() -> fixture.prepare(2, observed, fixture.other).join()),
+                () ->
+                        assertConflict(
+                                () ->
+                                        fixture.coordinator
+                                                .readCapturedAuthority(
+                                                        FENCE.aggregateId(),
+                                                        PRIMARY,
+                                                        fixture.targetOwner,
+                                                        fixture.other.rid(),
+                                                        fixture.other.lifecycleGeneration(),
+                                                        OPEN)
+                                                .toCompletableFuture()
+                                                .join()),
+                () -> assertEquals(1, attemptOf(fixture.read(PRIMARY))));
+    }
+
+    private static long attemptOf(ZLinkAuthoritySnapshot authority) {
+        return Long.parseLong(authority.relocation().target().path("attemptGeneration").asText());
+    }
+
+    private static void assertConflict(org.junit.jupiter.api.function.Executable operation) {
+        var failure = assertThrows(CompletionException.class, operation);
+        assertInstanceOf(
+                ZLinkAggregateRelocationCoordinator.AuthorityConflictException.class,
+                failure.getCause());
+    }
+
+    static final class Fixture {
+        final ZLinkLocationRepository store;
+        final ZLinkAggregateRelocationCoordinator coordinator;
+        final ZLinkLocationOwnerToken owner;
+        final ZLinkLocationOwnerToken targetOwner;
+        final String primary;
+        private final ZLinkMeshNodeDescriptor source;
+        private final boolean actorOnly;
+        final ZLinkMeshNodeDescriptor target;
+        private final ZLinkMeshNodeDescriptor other;
+        final ZLinkAuthoritySnapshot captured;
+        private final List<ZLinkAggregateRelocationCoordinator.SealedParticipant> inventory;
+
+        Fixture(ZLinkLocationRepository store) {
+            this(store, false);
+        }
+
+        Fixture(ZLinkLocationRepository store, boolean actorOnly) {
+            this.actorOnly = actorOnly;
+            primary = actorOnly ? ZLinkAuthorityKeyCodec.actor("attempt-a") : PRIMARY;
+            this.store = store;
+            coordinator = new ZLinkAggregateRelocationCoordinator(store);
+            owner = claim("attempt-owner");
+            targetOwner = claim("attempt-target-owner");
+            source = descriptor("attempt-source", owner);
+            target = descriptor("attempt-target", targetOwner);
+            other = descriptor("attempt-other", targetOwner);
+            createSpot();
+            var member = createActor(MEMBER, "attempt-b", 2);
+            List<ZLinkAggregateRelocationCoordinator.ExpectedParticipant> expected =
+                    List.of(
+                            actorOnly ? createActor(primary, "attempt-a", 3) : expected(PRIMARY),
+                            member);
+            coordinator
+                    .prepareSource(
+                            expected, primary, FENCE, 1, ZLinkAuthoritySnapshot::payload, OPEN)
+                    .toCompletableFuture()
+                    .join();
+            captured =
+                    coordinator
+                            .captureSource(expected, primary, FENCE, 1, OPEN)
+                            .toCompletableFuture()
+                            .join();
+            inventory =
+                    coordinator
+                            .readSealedInventory(
+                                    FENCE, new ZLinkAuthorityEntry(primary, captured), OPEN)
+                            .toCompletableFuture()
+                            .join();
+        }
+
+        private ZLinkLocationOwnerToken claim(String ownerId) {
+            return assertInstanceOf(
+                            ZLinkOwnerLeaseClaimed.class,
+                            store.claimOwnerLease(ownerId, Duration.ofHours(1))
+                                    .toCompletableFuture()
+                                    .join())
+                    .token();
+        }
+
+        private ZLinkMeshNodeDescriptor descriptor(String rid, ZLinkLocationOwnerToken owner) {
+            var descriptor =
+                    ZLinkProviderAuthorityRepositoryTest.capacityDescriptor(
+                            owner,
+                            "game",
+                            RoutingId.from(rid),
+                            8,
+                            List.of(
+                                    capability(ZLinkPlacementObjectKind.USER_SPOT),
+                                    capability(ZLinkPlacementObjectKind.ACTOR)));
+            assertEquals(
+                    ZLinkLocationWriteStatus.STORED,
+                    store.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
+                            .toCompletableFuture()
+                            .join()
+                            .status());
+            return descriptor;
+        }
+
+        private static ZLinkObjectCapability capability(ZLinkPlacementObjectKind kind) {
+            return new ZLinkObjectCapability(
+                    kind,
+                    "room",
+                    ZLinkObjectMaintenancePolicyKind.DISABLED,
+                    false,
+                    kind == ZLinkPlacementObjectKind.ACTOR ? 0 : 8);
+        }
+
+        private void createSpot() {
+            byte[] payload =
+                    new ZLinkServiceAuthorityPayloadCodec()
+                            .encodeUser(
+                                    ZLinkServiceAuthorityPayloadCodec.State.READY,
+                                    "room",
+                                    "attempt-a",
+                                    owner.ownerId(),
+                                    owner.leaseGeneration(),
+                                    source.meshName(),
+                                    source.rid(),
+                                    source.lifecycleGeneration());
+            create(
+                    ZLinkProviderAuthorityRepositoryTest.capacityRequest(PRIMARY, source, owner),
+                    payload,
+                    1);
+        }
+
+        private ZLinkAggregateRelocationCoordinator.ExpectedParticipant createActor(
+                String key, String id, int operation) {
+            var request =
+                    new ZLinkObjectReservationRequest(
+                            ZLinkPlacementObjectKind.ACTOR,
+                            key,
+                            "room",
+                            "inline-v1:test",
+                            new byte[32],
+                            4,
+                            new ZLinkMeshNodeDescriptorKey(source.meshName(), source.rid()),
+                            source.lifecycleGeneration(),
+                            owner,
+                            new byte[] {1},
+                            ZLinkPlacementCapacityBundle.actor(1));
+            byte[] payload =
+                    new ZLinkActorAuthorityPayloadCodec()
+                            .encode(
+                                    ZLinkActorAuthorityPayloadCodec.State.READY,
+                                    "room",
+                                    id,
+                                    "attempt-a",
+                                    read(PRIMARY).objectGeneration(),
+                                    ZLinkSpotKind.USER.value(),
+                                    owner.ownerId(),
+                                    owner.leaseGeneration(),
+                                    source.meshName(),
+                                    source.rid(),
+                                    source.lifecycleGeneration());
+            return create(request, payload, operation);
+        }
+
+        private ZLinkAggregateRelocationCoordinator.ExpectedParticipant create(
+                ZLinkObjectReservationRequest request, byte[] payload, int operation) {
+            var reservation =
+                    assertInstanceOf(
+                                    ZLinkObjectReserved.class,
+                                    store.reserve(request, OPEN).toCompletableFuture().join())
+                            .reservation();
+            var terminal =
+                    new ZLinkCreationOperationTerminal(
+                            new ZLinkCreationOperationIdentity(
+                                    source.rid(), source.lifecycleGeneration(), 1, operation),
+                            reservation,
+                            ZLinkCreationTerminalState.CREATED,
+                            payload,
+                            Instant.now().plusSeconds(300));
+            assertEquals(
+                    ZLinkObjectCommitResult.COMMITTED,
+                    store.commit(reservation, payload, terminal, OPEN)
+                            .toCompletableFuture()
+                            .join());
+            return expected(request.authorityKey());
+        }
+
+        private ZLinkAggregateRelocationCoordinator.ExpectedParticipant expected(String key) {
+            var snapshot = read(key);
+            return new ZLinkAggregateRelocationCoordinator.ExpectedParticipant(
+                    key, snapshot.objectGeneration(), snapshot.authorityOwnerGeneration());
+        }
+
+        ZLinkAuthoritySnapshot read(String key) {
+            return assertInstanceOf(
+                    ZLinkAuthoritySnapshot.class,
+                    store.read(key, OPEN).toCompletableFuture().join());
+        }
+
+        CompletableFuture<ZLinkAggregateRelocationCoordinator.Prepared> prepare(
+                long number, ZLinkAuthoritySnapshot observed, ZLinkMeshNodeDescriptor descriptor) {
+            var participants =
+                    inventory.stream()
+                            .map(
+                                    inventoryEntry -> {
+                                        var entry = inventoryEntry.authority();
+                                        var row = entry.snapshot();
+                                        return new ZLinkAggregateRelocationCoordinator.Participant(
+                                                entry.key(),
+                                                row.allocation().objectKind(),
+                                                row.objectGeneration(),
+                                                row.authorityOwnerGeneration(),
+                                                inventoryEntry.expectedStoreVersion(),
+                                                inventoryEntry.ownerTransition(),
+                                                inventoryEntry.authorityPayload(),
+                                                inventoryEntry.membershipMutation(),
+                                                entry.key().equals(primary)
+                                                        ? observed.storeVersion()
+                                                        : inventoryEntry.expectedStoreVersion());
+                                    })
+                            .toList();
+            if (actorOnly) participants = participants.reversed();
+            var request =
+                    new ZLinkAggregateRelocationCoordinator.Request(
+                            FENCE.aggregateId(),
+                            FENCE.aggregateGeneration(),
+                            number,
+                            participants,
+                            ZLinkProviderAuthorityRepositoryTest.goldenRoot(),
+                            new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
+                            descriptor.lifecycleGeneration(),
+                            actorOnly
+                                    ? ZLinkPlacementCapacityBundle.actor(2)
+                                    : new ZLinkPlacementCapacityBundle(
+                                            1,
+                                            1,
+                                            java.util.Optional.of(
+                                                    new ZLinkSpotTypeCapacityDelta(
+                                                            ZLinkPlacementObjectKind.USER_SPOT,
+                                                            "room",
+                                                            1))),
+                            targetOwner,
+                            captured.relocation().coordinatorExpectedStoreVersion());
+            return coordinator.prepare(request, observed, OPEN).toCompletableFuture();
+        }
+    }
+}

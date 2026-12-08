@@ -13,7 +13,7 @@ using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
-public sealed class HostRelocationSealStageTests
+public sealed partial class HostRelocationSealStageTests
 {
     [Theory]
     [InlineData(false, false)]
@@ -412,9 +412,10 @@ public sealed class HostRelocationSealStageTests
                 );
             trace.ReleaseSealStageWork.TrySetResult();
             _ = await pushed;
+            var relocationResult = await relocation.WaitAsync(TimeSpan.FromSeconds(15));
             Assert.Equal(
-                ZLinkFrameworkRelocationOutcome.Relocated,
-                (await relocation.WaitAsync(TimeSpan.FromSeconds(15))).Outcome
+                (ZLinkFrameworkRelocationOutcome.Relocated, ZLinkFrameworkRelocationReason.None),
+                (relocationResult.Outcome, relocationResult.Reason)
             );
             Assert.Equal(1, trace.TargetLifecycleAttemptCount);
             sessionTime.Advance(TimeSpan.FromMilliseconds(1));
@@ -499,12 +500,41 @@ public sealed class HostRelocationSealStageTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task Held_member_work_replayed_on_target_pushes_through_bound_session(
+    public Task Held_member_work_replayed_on_target_pushes_through_bound_session(
         bool heldAfterPayload,
         bool holdTargetCommitResponse
+    ) =>
+        RunHeldMemberWorkReplayAsync(
+            heldAfterPayload,
+            holdTargetCommitResponse,
+            blockSourceClosingUntilDeadline: false
+        );
+
+    // Host relocation 05 §13 (#6029): once the target's aggregate commit is
+    // confirmed and the source dispatch is detached, a later source cleanup
+    // step that exhausts the relocation deadline (here the source Closing
+    // callback) does not change the confirmed unit result.
+    [Fact]
+    public Task Confirmed_target_commit_is_relocated_when_source_closing_exhausts_deadline() =>
+        RunHeldMemberWorkReplayAsync(
+            heldAfterPayload: true,
+            holdTargetCommitResponse: true,
+            blockSourceClosingUntilDeadline: true
+        );
+
+    private static async Task RunHeldMemberWorkReplayAsync(
+        bool heldAfterPayload,
+        bool holdTargetCommitResponse,
+        bool blockSourceClosingUntilDeadline
     )
     {
         var trace = new RelocationBehaviorTrace();
+        if (blockSourceClosingUntilDeadline)
+            trace.OnSpotClosing = async (closing, cancellationToken) =>
+            {
+                if (closing.Reason == ZLinkSpotCloseReason.RelocationOut)
+                    await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            };
         trace.ReleaseSealStageWork.TrySetResult();
         var holdGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         CommitResponseGateStore? commitStore = null;
@@ -535,10 +565,9 @@ public sealed class HostRelocationSealStageTests
                 {
                     if (commitStore is not null)
                         await commitStore.Committed.Task.WaitAsync(TimeSpan.FromSeconds(10));
-                    Assert.Equal(
-                        ZLinkFrameworkRelocationOutcome.Relocated,
-                        (await relocation.WaitAsync(TimeSpan.FromSeconds(15))).Outcome
-                    );
+                    var result = await relocation.WaitAsync(TimeSpan.FromSeconds(15));
+                    Assert.Equal(ZLinkFrameworkRelocationOutcome.Relocated, result.Outcome);
+                    Assert.Equal(ZLinkFrameworkRelocationReason.None, result.Reason);
                     if (commitStore is not null)
                         Assert.DoesNotContain("overlapHandlerStarted", trace.Events);
                 }
@@ -550,7 +579,11 @@ public sealed class HostRelocationSealStageTests
             },
             holdTargetCommitResponse
                 ? (inner, actorId, sourceRid) =>
-                    commitStore = new CommitResponseGateStore(inner, actorId, sourceRid)
+                    commitStore = new CommitResponseGateStore(
+                        inner,
+                        actorId,
+                        snapshot => snapshot.Allocation.Descriptor.Rid != sourceRid
+                    )
                 : null
         );
     }
@@ -595,6 +628,7 @@ public sealed class HostRelocationSealStageTests
 
     private sealed record BoundMemberRelocationContext(
         RelocationBehaviorHost Source,
+        RelocationBehaviorHost Target,
         IServiceProvider SessionServices,
         IZlinkStreamConnector Connector,
         SpotWideMemberSealCaptureTests.HandoffBacklogLoggerProvider Backlog,
@@ -673,9 +707,12 @@ public sealed class HostRelocationSealStageTests
         );
         var builder = Host.CreateApplicationBuilder();
         var handler = new SealStageHandler();
+        var sessionTime = new ControllableTimeProvider();
         builder.Services.AddSingleton(handler);
         builder.Services.AddZLinkFramework(options =>
         {
+            // This scenario checks replay and continuity before the Session seal expires.
+            options.UseTestTimeProvider(sessionTime);
             options.AddLocationStore(store);
             options.AddRelocationStore(roots);
             options.ConfigureLocations().PollingInterval = TimeSpan.FromMilliseconds(10);
@@ -706,6 +743,7 @@ public sealed class HostRelocationSealStageTests
                     WaitForReadyPeersAsync(target.Services, 2, readyDeadline.Token),
                     WaitForReadyPeersAsync(session.Services, 2, readyDeadline.Token)
                 );
+            sessionTime.Advance(TimeSpan.FromMilliseconds(1));
             await using var connector = ZlinkStreamConnectorFactory.Create(
                 new ZlinkStreamConnectorOptions
                 {
@@ -728,6 +766,7 @@ public sealed class HostRelocationSealStageTests
             await scenario(
                 new BoundMemberRelocationContext(
                     source,
+                    target,
                     session.Services,
                     connector,
                     backlog,
@@ -749,12 +788,13 @@ public sealed class HostRelocationSealStageTests
     private sealed class CommitResponseGateStore(
         IZLinkLocationStore inner,
         string actorId,
-        RoutingId sourceRid
+        Func<ZLinkAuthoritySnapshot, bool> shouldHold,
+        Func<ZLinkStoreWriteRequest, bool>? selectBatch = null
     ) : IZLinkLocationStore
     {
         private readonly ZLinkProviderLocationRepository reader = new(inner);
 
-        internal TaskCompletionSource Committed { get; } =
+        internal TaskCompletionSource<ZLinkAuthoritySnapshot> Committed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource Release { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -775,18 +815,19 @@ public sealed class HostRelocationSealStageTests
         )
         {
             var result = await inner.WriteAsync(request, cancellationToken);
-            if (result is ZLinkStoreWriteResult.Applied && !Release.Task.IsCompleted)
+            if (
+                result is ZLinkStoreWriteResult.Applied
+                && !Release.Task.IsCompleted
+                && (selectBatch is null || selectBatch(request))
+            )
             {
                 var authority = await reader.ReadAuthorityAsync(
                     ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId),
                     cancellationToken
                 );
-                if (
-                    authority is ZLinkAuthorityReadResult.Found found
-                    && found.Snapshot.Allocation.Descriptor.Rid != sourceRid
-                )
+                if (authority is ZLinkAuthorityReadResult.Found found && shouldHold(found.Snapshot))
                 {
-                    Committed.TrySetResult();
+                    Committed.TrySetResult(found.Snapshot);
                     await Release.Task.WaitAsync(cancellationToken);
                 }
             }

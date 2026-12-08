@@ -14,7 +14,7 @@ PERF_FAIL_FAST=1 \
 "${RUNNER}" \
   --pattern DEALER_DEALER \
   --transports ws \
-  --msg-sizes 64,256,1024,4096,65536,131072 \
+  --msg-sizes 64,256,1024,4096,16384,65536 \
   --duration 5 \
   --results-tag "${tag}" \
   >"${log_file}" 2>&1

@@ -25,6 +25,8 @@ internal sealed record ZLinkSessionBindingEntry(
     ZLinkServiceWireCodec.SessionRelocationRouteRecord? AppliedCanonicalRelocationRoute = null
 )
 {
+    internal ZLinkStateLane EgressLane { get; } = new();
+
     internal ulong ObjectGeneration => Route.Ref.ObjectGeneration;
     internal ulong AuthorityOwnerGeneration => Route.AuthorityOwnerGeneration;
     internal string MeshName => Route.MeshName.Value;
@@ -262,13 +264,13 @@ internal readonly record struct ZLinkSessionOutboundAdmission(
 
 internal static class ZLinkSessionOutboundSubmission
 {
-    internal static ZLinkSessionOutboundDelivery Submit(ZLinkSessionContext context, byte[] frame)
-    {
-        var message = Message.From(frame);
-        return context.Write(message)
+    internal static async ValueTask<ZLinkSessionOutboundDelivery> SubmitAsync(
+        ZLinkSessionContext context,
+        byte[] frame
+    ) =>
+        await context.SubmitOutboundAsync(Message.From(frame)).ConfigureAwait(false)
             ? ZLinkSessionOutboundDelivery.Delivered
             : ZLinkSessionOutboundDelivery.Backpressured;
-    }
 }
 
 internal readonly record struct ZLinkSessionBindingTombstone(
@@ -281,18 +283,14 @@ internal readonly record struct ZLinkSessionBindingTombstone(
 
 internal sealed class ZLinkSessionActorBindingTable
 {
-    private static readonly Action<ILogger, string, string, Exception?> LateSessionRouteUpdate =
-        LoggerMessage.Define<string, string>(
-            LogLevel.Warning,
-            new EventId(28002, "late_session_route_update"),
-            "late_session_route_update actor={ActorId} relocation={RelocationId}"
-        );
-    private static readonly Action<ILogger, string, string, Exception?> LateSessionRelocationSeal =
-        LoggerMessage.Define<string, string>(
-            LogLevel.Warning,
-            new EventId(28003, "late_session_relocation_seal"),
-            "late_session_relocation_seal actor={ActorId} relocation={RelocationId}"
-        );
+    private static readonly (EventId Id, string Message) LateSessionRouteUpdate = (
+        new EventId(28002, "late_session_route_update"),
+        "late_session_route_update actor={ActorId} relocation={RelocationId}"
+    );
+    private static readonly (EventId Id, string Message) LateSessionRelocationSeal = (
+        new EventId(28003, "late_session_relocation_seal"),
+        "late_session_relocation_seal actor={ActorId} relocation={RelocationId}"
+    );
     internal readonly ZLinkStateLane _lane = new();
 
     // Each binding record lives once: current, or retained for exact retirement cleanup.
@@ -340,6 +338,7 @@ internal sealed class ZLinkSessionActorBindingTable
     private readonly TimeProvider _timeProvider;
     private readonly int _maxTombstones;
     private readonly ILogger? _logger;
+    private readonly ZLinkTelemetrySubmission _telemetrySubmission;
 
     private sealed class CanonicalSealTimeoutState(
         ZLinkServiceWireCodec.SessionRelocationSealRecord seal
@@ -366,7 +365,8 @@ internal sealed class ZLinkSessionActorBindingTable
         TimeSpan canonicalRelocationSealTimeout,
         TimeProvider? timeProvider = null,
         int maxTombstones = 4_096,
-        ILogger? logger = null
+        ILogger? logger = null,
+        ZLinkTelemetrySubmission? telemetrySubmission = null
     )
     {
         _tombstoneRetention =
@@ -374,6 +374,7 @@ internal sealed class ZLinkSessionActorBindingTable
         _timeProvider = timeProvider ?? TimeProvider.System;
         _maxTombstones = maxTombstones > 0 ? maxTombstones : 4_096;
         _logger = logger;
+        _telemetrySubmission = telemetrySubmission ?? new ZLinkTelemetrySubmission();
         _canonicalRelocationSealTimeout = canonicalRelocationSealTimeout;
         if (
             _canonicalRelocationSealTimeout <= TimeSpan.Zero
@@ -420,23 +421,21 @@ internal sealed class ZLinkSessionActorBindingTable
     }
 
     private void LogLateSessionControl(
-        Action<ILogger, string, string, Exception?> write,
+        (EventId Id, string Message) diagnostic,
         string actorId,
         ZLinkServiceWireCodec.RelocationWireId relocationId
     )
     {
-        var logger = _logger;
-        if (logger is null)
-            return;
-        try
-        {
-            if (logger.IsEnabled(LogLevel.Warning))
-                write(logger, actorId, relocationId.ToString(), null);
-        }
-        catch
-        {
-            // Diagnostics must not change a late control message's ignored result.
-        }
+        if (_logger is not null)
+            _telemetrySubmission.LogDiagnostic(
+                _logger,
+                LogLevel.Warning,
+                diagnostic.Id,
+                null,
+                diagnostic.Message,
+                actorId,
+                relocationId.ToString()
+            );
     }
 
     private async Task RunCanonicalSealTimeoutAsync(
@@ -570,91 +569,150 @@ internal sealed class ZLinkSessionActorBindingTable
         Func<ZlinkStreamHeader, Task> submit
     )
     {
-        var submission = await _lane
+        Task? queuedSubmission = null;
+        Func<Task>? unboundSubmission = null;
+        await _lane
             .RunAsync(() =>
             {
-                var current =
-                    header.ActorSlot is not { } slot
-                    || _entries.Values.Any(bindings =>
-                        bindings.Current is { } entry
-                        && ReferenceEquals(entry.Context, context)
-                        && entry.ActorRef.Slot == slot
-                    );
-                return submit(
-                    current
+                var binding = header.ActorSlot is { } slot
+                    ? _entries
+                        .Values.Select(static bindings => bindings.Current)
+                        .FirstOrDefault(entry =>
+                            entry is not null
+                            && ReferenceEquals(entry.Context, context)
+                            && entry.ActorRef.Slot == slot
+                        )
+                    : null;
+                var submittedHeader =
+                    header.ActorSlot is null || binding is not null
                         ? header
                         : header with
                         {
                             ActorSlot = null,
                             Flags = header.Flags & ~ZlinkStreamHeaderFlags.HasActorSlot,
-                        }
-                );
+                        };
+                if (binding is not null)
+                    queuedSubmission = QueueBindingEgress(
+                        binding,
+                        () => new ValueTask(submit(submittedHeader))
+                    );
+                else
+                    unboundSubmission = () => submit(submittedHeader);
             })
             .ConfigureAwait(false);
-        await submission.ConfigureAwait(false);
+        await (queuedSubmission ?? unboundSubmission!()).ConfigureAwait(false);
     }
 
-    internal ValueTask<ZLinkSessionOutboundAdmission> AdmitOutboundAsync(
+    internal async ValueTask<ZLinkSessionOutboundAdmission> AdmitOutboundAsync(
         ZLinkSessionOutboundTenure tenure,
         byte[] frame
     )
     {
         ArgumentNullException.ThrowIfNull(frame);
-        return _lane.RunAsync(() =>
-        {
-            var actorId = ZLinkActorId.FromBoundary(tenure.ActorId, nameof(tenure.ActorId));
-            if (!TryGetCurrentEntry(actorId, out var entry))
-                return new ZLinkSessionOutboundAdmission(
-                    ZLinkSessionOutboundAdmissionKind.NoBinding
-                );
-            if (!MatchesPhysicalSession(entry, tenure))
-                return new ZLinkSessionOutboundAdmission(
-                    ZLinkSessionOutboundAdmissionKind.WrongSession
-                );
+        ZLinkSessionOutboundAdmission result = default;
+        Task? queuedSubmission = null;
+        await _lane
+            .RunAsync(() =>
+            {
+                var actorId = ZLinkActorId.FromBoundary(tenure.ActorId, nameof(tenure.ActorId));
+                if (!TryGetCurrentEntry(actorId, out var entry))
+                {
+                    result = new ZLinkSessionOutboundAdmission(
+                        ZLinkSessionOutboundAdmissionKind.NoBinding
+                    );
+                    return;
+                }
+                if (!MatchesPhysicalSession(entry, tenure))
+                {
+                    result = new ZLinkSessionOutboundAdmission(
+                        ZLinkSessionOutboundAdmissionKind.WrongSession
+                    );
+                    return;
+                }
 
-            var delivery = ZLinkSessionOutboundSubmission.Submit(
-                entry.Context,
-                ZLinkStreamActorFrames.WithActorSlot(frame, entry.ActorRef.Slot)
-            );
-            return new ZLinkSessionOutboundAdmission(
-                ZLinkSessionOutboundAdmissionKind.Immediate,
-                delivery
-            );
-        });
+                var frameWithActorSlot = ZLinkStreamActorFrames.WithActorSlot(
+                    frame,
+                    entry.ActorRef.Slot
+                );
+                queuedSubmission = QueueBindingEgress(
+                    entry,
+                    async () =>
+                    {
+                        var delivery = await ZLinkSessionOutboundSubmission
+                            .SubmitAsync(entry.Context, frameWithActorSlot)
+                            .ConfigureAwait(false);
+                        result = new ZLinkSessionOutboundAdmission(
+                            ZLinkSessionOutboundAdmissionKind.Immediate,
+                            delivery
+                        );
+                    }
+                );
+            })
+            .ConfigureAwait(false);
+        if (queuedSubmission is not null)
+            await queuedSubmission.ConfigureAwait(false);
+        return result;
     }
 
-    internal ValueTask<ZLinkSessionOutboundAdmission> DeliverReplyAsync(
+    internal async ValueTask<ZLinkSessionOutboundAdmission> DeliverReplyAsync(
         string actorId,
         ZLinkSessionBindingEntry expected,
         byte[] frame
-    ) =>
-        _lane.RunAsync(() =>
-        {
-            var key = ZLinkSessionBindingKey.FromBoundary(actorId, expected.BindingToken);
-            if (!TryGetEntry(key, out var entry))
-                return new ZLinkSessionOutboundAdmission(
-                    TryGetCurrentEntry(key.ActorId, out _)
-                        ? ZLinkSessionOutboundAdmissionKind.WrongSession
-                        : ZLinkSessionOutboundAdmissionKind.NoBinding
-                );
-            if (
-                entry.ObjectGeneration != expected.ObjectGeneration
-                || entry.BindingGeneration != expected.BindingGeneration
-                || entry.Context.RoutingId != expected.Context.RoutingId
-            )
-                return new ZLinkSessionOutboundAdmission(
-                    ZLinkSessionOutboundAdmissionKind.WrongSession
-                );
+    )
+    {
+        ZLinkSessionOutboundAdmission result = default;
+        Task? queuedSubmission = null;
+        await _lane
+            .RunAsync(() =>
+            {
+                var key = ZLinkSessionBindingKey.FromBoundary(actorId, expected.BindingToken);
+                if (!TryGetEntry(key, out var entry))
+                {
+                    result = new ZLinkSessionOutboundAdmission(
+                        TryGetCurrentEntry(key.ActorId, out _)
+                            ? ZLinkSessionOutboundAdmissionKind.WrongSession
+                            : ZLinkSessionOutboundAdmissionKind.NoBinding
+                    );
+                    return;
+                }
+                if (
+                    entry.ObjectGeneration != expected.ObjectGeneration
+                    || entry.BindingGeneration != expected.BindingGeneration
+                    || entry.Context.RoutingId != expected.Context.RoutingId
+                )
+                {
+                    result = new ZLinkSessionOutboundAdmission(
+                        ZLinkSessionOutboundAdmissionKind.WrongSession
+                    );
+                    return;
+                }
 
-            var delivery = ZLinkSessionOutboundSubmission.Submit(
-                entry.Context,
-                ZLinkStreamActorFrames.WithActorSlot(frame, entry.ActorRef.Slot)
-            );
-            return new ZLinkSessionOutboundAdmission(
-                ZLinkSessionOutboundAdmissionKind.Immediate,
-                delivery
-            );
-        });
+                var frameWithActorSlot = ZLinkStreamActorFrames.WithActorSlot(
+                    frame,
+                    entry.ActorRef.Slot
+                );
+                queuedSubmission = QueueBindingEgress(
+                    entry,
+                    async () =>
+                    {
+                        var delivery = await ZLinkSessionOutboundSubmission
+                            .SubmitAsync(entry.Context, frameWithActorSlot)
+                            .ConfigureAwait(false);
+                        result = new ZLinkSessionOutboundAdmission(
+                            ZLinkSessionOutboundAdmissionKind.Immediate,
+                            delivery
+                        );
+                    }
+                );
+            })
+            .ConfigureAwait(false);
+        if (queuedSubmission is not null)
+            await queuedSubmission.ConfigureAwait(false);
+        return result;
+    }
+
+    private static Task QueueBindingEgress(ZLinkSessionBindingEntry entry, Func<ValueTask> work) =>
+        entry.EgressLane.RunAsync(work).AsTask();
 
     private static bool MatchesPhysicalSession(
         ZLinkSessionBindingEntry entry,
@@ -1848,9 +1906,11 @@ internal sealed class ZLinkSessionActorBindingTable
         cancellationToken.ThrowIfCancellationRequested();
         // Admission and the start of close share the binding aggregate's turn.
         // The returned terminal excludes disconnect callbacks and their cleanup.
-        var terminal = await _lane
+        Task? queuedClose = null;
+        await _lane
             .RunAsync(() =>
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var session = request.Session;
                 var sessionOwnerNodeRid = RoutingId.From(session.SessionOwnerNodeRid.Value);
                 if (
@@ -1875,10 +1935,17 @@ internal sealed class ZLinkSessionActorBindingTable
                         ZLinkFrameworkErrorKind.Unavailable,
                         "The requested session binding is no longer current."
                     );
-                return entry.Context.CloseAsync().AsTask();
+                queuedClose = QueueBindingEgress(
+                    entry,
+                    async () =>
+                    {
+                        if (!cancellationToken.IsCancellationRequested)
+                            await entry.Context.CloseAsync().ConfigureAwait(false);
+                    }
+                );
             })
             .ConfigureAwait(false);
-        await terminal.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await queuedClose!.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public ValueTask<ZLinkSessionBindingEntry?> GetExactRetiredBindingAsync(

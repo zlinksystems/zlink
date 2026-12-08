@@ -211,8 +211,9 @@ final class ZLinkInstanceSpotActivationDeadlineTest {
                                                     }
                                                 }));
         try (var runtime =
-                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options, backend, ZLinkHandlerActivator.reflection(), null, construction)) {
+            ZLinkFrameworkRuntimeTestAccess.awaitServing(runtime, WAIT);
             var send =
                     runtime.route()
                             .sendToSpot("new-lease-spot", new InitialMessage())
@@ -311,12 +312,13 @@ final class ZLinkInstanceSpotActivationDeadlineTest {
                                         ZLinkRegisteredLocationStores.fromUnified(repository),
                                         new ZLinkLocationOptions()));
         try (var runtime =
-                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,
                         new ZLinkJavaBackendAdapterFactory(),
                         ZLinkHandlerActivator.reflection(),
                         null,
                         construction)) {
+            ZLinkFrameworkRuntimeTestAccess.awaitServing(runtime, WAIT);
             var host =
                     systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess.spots(
                             runtime);
@@ -413,12 +415,13 @@ final class ZLinkInstanceSpotActivationDeadlineTest {
                                                     }
                                                 }));
         try (var runtime =
-                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                ZLinkFrameworkRuntimeTestAccess.startHostWithConstruction(
                         options,
                         backendProvider,
                         ZLinkHandlerActivator.reflection(),
                         null,
                         construction)) {
+            ZLinkFrameworkRuntimeTestAccess.awaitServing(runtime, WAIT);
             try {
                 long started = System.currentTimeMillis();
                 var send =

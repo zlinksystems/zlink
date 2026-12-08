@@ -48,7 +48,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -137,18 +136,7 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
     }
 
     private <T> T inRoutingIdStateLane(Supplier<T> work) {
-        try {
-            return routingIdStateLane.runAsync(work).toCompletableFuture().join();
-        } catch (CompletionException failure) {
-            Throwable cause = failure.getCause();
-            if (cause instanceof RuntimeException runtimeFailure) {
-                throw runtimeFailure;
-            }
-            if (cause instanceof Error error) {
-                throw error;
-            }
-            throw failure;
-        }
+        return routingIdStateLane.awaitResult(work);
     }
 
     public int placementWeight() {
@@ -247,9 +235,9 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
         return Map.copyOf(relocatableActorFactories);
     }
 
-    public RelocationPolicy actorRelocationPolicy(String stableType) {
+    public boolean isActorRelocationDisabled(String stableType) {
         var factory = relocatableActorFactories.get(stableType);
-        return factory == null ? null : factory.relocationPolicy();
+        return factory != null && factory.relocationPolicy() instanceof RelocationPolicy.Disabled;
     }
 
     /**
@@ -286,8 +274,20 @@ public final class MeshNodeRegistration implements ZLinkMeshNodeBuilder {
         return objectRoles.server;
     }
 
+    /**
+     * Registers a Framework-internal Instance Spot type on an Object server node; the Spot is not
+     * relocated. Registering the same type twice keeps the first registration.
+     */
+    public void registerInternalInstanceSpot(
+            String stableType, Class<? extends ZLinkInstanceSpot> spotType) {
+        if (objectRoles.server && !relocatableInstanceSpotFactories.containsKey(stableType)) {
+            objectRoles.addInstanceSpotFactory(
+                    stableType, spotType, factory -> factory.disableRelocation());
+        }
+    }
+
     public boolean requiresRelocationStore() {
-        return !relocatableInstanceSpotFactories.isEmpty() || hasRelocatableFactories();
+        return !relocatableInstanceSpotFactories.isEmpty();
     }
 
     public boolean hasRelocatableFactories() {

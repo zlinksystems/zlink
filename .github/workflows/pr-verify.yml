@@ -123,6 +123,22 @@ jobs:
             -DWITH_DOCS=OFF
           cmake --build core/build --parallel 2
 
+      # 릴리스 archive와 같은 설정(LTO 켬)으로 libzlink-static만 빌드해 공개 표면 검사를 돈다.
+      # 위 빌드는 LTO를 꺼서 이 회귀(#6772 yojimbo 노출)를 잡지 못한다.
+      - name: Verify static archive exports only the public C ABI
+        run: |
+          cmake -S core -B core/build-static-check \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED=OFF \
+            -DBUILD_STATIC=ON \
+            -DBUILD_TESTS=OFF \
+            -DZLINK_BUILD_TESTS=OFF \
+            -DBUILD_BENCHMARKS=OFF \
+            -DWITH_DOCS=OFF
+          cmake --build core/build-static-check --parallel 2 --target libzlink-static
+          bash core/tools/check_static_archive_exports.sh \
+            core/build-static-check/lib/libzlink.a core/src/libzlink.vers
+
       # CONTRIBUTING §6: 부하로 깨진 테스트는 단독 재실행 1회로 판정한다. 허용치를
       # 넓히거나 TIMEOUT을 늘리지 않는다. 재실행도 실패하면 그대로 red다.
       - name: ctest
@@ -228,6 +244,9 @@ jobs:
 
       # 공유 Maven에 아직 없는 binding 버전이어도 되도록 binding 소스를 includeBuild
       # 한다(doc/building/local-core-bindings.ko.md).
+      - name: Fetch zlink-wire
+        run: bash scripts/wire/fetch-wire.sh
+
       - name: Run framework Java tests against the checkout binding
         working-directory: framework/languages/java
         run: |

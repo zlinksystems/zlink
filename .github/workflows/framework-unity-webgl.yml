@@ -416,6 +416,7 @@ jobs:
           fs.writeFileSync(file, `${JSON.stringify(packageJson, null, 2)}\n`);
           NODE
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          bash ../../../scripts/wire/fetch-wire.sh
           npm ci
           npm run build
           node -e "require('@zlink-systems/zlink'); console.log('native addon loads');"

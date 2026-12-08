@@ -2,6 +2,8 @@ const assert = require('node:assert/strict');
 const { once } = require('node:events');
 const net = require('node:net');
 const test = require('node:test');
+const deferred = require('./helpers/deferred.cjs');
+const { FakeLivenessClock } = require('./helpers/stream-liveness-clock');
 const { logs, SeverityNumber } = require('@opentelemetry/api-logs');
 const { LoggerProvider } = require('@opentelemetry/sdk-logs');
 const observation = require('./fixtures/message-flow-observation.cjs')(
@@ -56,6 +58,235 @@ test('node monitor adapter preserves the opaque native session routing id', () =
   monitor.drain();
 
   assert.equal(observed.routingId, routingId);
+});
+
+test('session close records closed metric before its completion resolves', async (t) => {
+  const counts = [];
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    metrics: {
+      change() {},
+      count(name, value, labels) { counts.push({ name, value, labels }); }
+    },
+    sessionFactory(context) { return { context }; }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('close-metric-session');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  await runtime.findSession('close-metric-session').close();
+
+  assert.deepEqual(
+    counts
+      .filter((x) => x.name === 'zlink.stream.connections.closed')
+      .map(({ name, value }) => ({ name, value })),
+    [{ name: 'zlink.stream.connections.closed', value: 1 }]
+  );
+});
+
+test('handler turn close starts disconnect and returns before final cleanup', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => { recordClosed = resolve; });
+  let context;
+  let closeReturned = false;
+  const socket = new FakeStreamSocket();
+  const runtime = createStreamRuntime({
+    socket,
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return { context, async onDispatch() { await context.close(); closeReturned = true; } };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('handler-close-metric-session');
+  await new Promise((resolve) => setImmediate(resolve));
+  socket.emitPacket('handler-close-metric-session', fakeHeader({ name: 'Close' }), fakeMessage('p'));
+  await closedRecorded;
+  assert.equal(closeReturned, true);
+  assert.equal(counts.some((x) => x.name === 'zlink.stream.connections.closed'), true);
+});
+
+test('onConnected turn close returns before final cleanup', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => { recordClosed = resolve; });
+  let context;
+  let closeReturned = false;
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return {
+        context,
+        async onConnected() { await context.close(); closeReturned = true; }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('connected-close-metric-session');
+  await closedRecorded;
+  assert.equal(closeReturned, true);
+  assert.equal(counts.some((x) => x.name === 'zlink.stream.connections.closed'), true);
+});
+
+test('onDisconnected close returns before final cleanup', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => {
+    recordClosed = resolve;
+  });
+  let context;
+  let closeReturned = false;
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return {
+        context,
+        async onDisconnected() {
+          await context.close();
+          closeReturned = true;
+        }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('disconnected-close-metric-session');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  runtime.findSession('disconnected-close-metric-session').enqueueDisconnected();
+  await closedRecorded;
+  assert.equal(closeReturned, true);
+  assert.equal(
+    counts.some((x) => x.name === 'zlink.stream.connections.closed'),
+    true
+  );
+});
+
+test('onError close returns before final cleanup', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => {
+    recordClosed = resolve;
+  });
+  let context;
+  let closeReturned = false;
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return {
+        context,
+        async onError() {
+          await context.close();
+          closeReturned = true;
+        }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('error-close-metric-session');
+  await new Promise((resolve) => setImmediate(resolve));
+
+  runtime.findSession('error-close-metric-session').enqueueDisconnected(new Error('closed'));
+  await closedRecorded;
+  assert.equal(closeReturned, true);
+  assert.equal(
+    counts.some((x) => x.name === 'zlink.stream.connections.closed'),
+    true
+  );
+});
+
+test('outside async close waits while a handler turn is active', { timeout: 5000 }, async (t) => {
+  const counts = [];
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => { recordClosed = resolve; });
+  let context;
+  let entered;
+  const enteredPromise = new Promise((resolve) => { entered = resolve; });
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let invokeClose;
+  const invokeClosePromise = new Promise((resolve) => { invokeClose = resolve; });
+  let closeStarted;
+  const closeStartedPromise = new Promise((resolve) => { closeStarted = resolve; });
+  let disconnected;
+  const disconnectedPromise = new Promise((resolve) => { disconnected = resolve; });
+  const socket = new FakeStreamSocket();
+  const runtime = createStreamRuntime({
+    socket,
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        counts.push({ name, value, labels });
+        if (name === 'zlink.stream.connections.closed') recordClosed();
+      }
+    },
+    sessionFactory(sessionContext) {
+      context = sessionContext;
+      return {
+        context,
+        async onDispatch() { entered(); await held; },
+        async onDisconnected() { disconnected(); }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('outside-close-metric-session');
+  const externalClose = (async () => {
+    await invokeClosePromise;
+    const closing = context.close();
+    closeStarted();
+    await closing;
+  })();
+  const externalCloseRecordedMetric = externalClose.then(() =>
+    counts.some((x) => x.name === 'zlink.stream.connections.closed')
+  );
+  socket.emitPacket('outside-close-metric-session', fakeHeader({ name: 'Hold' }), fakeMessage('p'));
+  await enteredPromise;
+  invokeClose();
+  await closeStartedPromise;
+  release();
+  await externalClose;
+  assert.equal(await externalCloseRecordedMetric, true);
+  await closedRecorded;
+  assert.equal(counts.some((x) => x.name === 'zlink.stream.connections.closed'), true);
+  await disconnectedPromise;
 });
 
 test('STREAM monitor ready snapshots do not create phantom sessions', async (t) => {
@@ -550,10 +781,12 @@ test('stream session dispatch resolves only current Actor slots for sends and re
 
 test('Actor binding replacement callback can send before close and does not block another session lane', async () => {
   const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
   const events = [];
   const errors = [];
   const runtime = createStreamRuntime({
     socket,
+    livenessClock: clock,
     onError(error) {
       errors.push(error);
     },
@@ -608,13 +841,11 @@ test('Actor binding replacement callback can send before close and does not bloc
   assert.equal(socket.sent.some((entry) => entry.routingId === 'session-a'), true);
   assert.deepEqual(socket.disconnects, []);
 
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  await clock.flush();
+  await clock.advance(99);
   assert.deepEqual(socket.disconnects, []);
-  await waitForCondition(
-    () => socket.disconnects.includes('session-a'),
-    'fixed replacement close timer',
-    500
-  );
+  await clock.advance(1);
+  assert.deepEqual(socket.disconnects, ['session-a']);
   assert.equal(errors.some((error) => /closing after its Actor binding was replaced/i.test(String(error))), true);
   await runtime.dispose();
 });
@@ -1034,32 +1265,24 @@ test('inbound heartbeat control frames release their application job permits', a
 
 test('stream ingress acquires managed queue capacity before pulling a Core packet', async () => {
   const socket = new FakeStreamSocket();
-  let releaseAcquire;
-  const acquireGate = new Promise((resolve) => { releaseAcquire = resolve; });
-  const permit = {
-    origin: 'remote',
-    markApplicationQueued() {},
-    releaseAfterInternalProcessing() {}
-  };
+  const queue = new ApplicationJobQueue(
+    resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 1n })
+  );
   const runtime = createStreamRuntime({
     socket,
-    applicationJobQueue: {
-      async acquire() {
-        await acquireGate;
-        return permit;
-      }
-    },
+    applicationJobQueue: queue,
     sessionFactory(context) {
       return { context, async onDispatch() {} };
     }
   });
   socket.emitPacket('permit-before-pull', fakeHeader({ name: 'PermitFirst' }), fakeJsonMessage('body'));
 
+  const held = await queue.acquire(undefined, 'remote');
   runtime.start();
-  await new Promise((resolve) => setImmediate(resolve));
+  await waitForCondition(() => queue.snapshot().capacityWaiters === 1n, 'reader waiting for permit');
   assert.equal(socket.recvCalls, 0);
 
-  releaseAcquire();
+  held.releaseAfterInternalProcessing();
   await waitForCondition(() => socket.recvCalls > 0, 'permit-gated packet pull');
   await runtime.dispose();
 });
@@ -1393,6 +1616,57 @@ test('stream session runtime closes without a first inbound frame at the heartbe
   await runtime.dispose();
 });
 
+for (const complete of [true, false]) {
+  test(`STREAM reader expiry with a ${complete ? 'complete' : 'partial'} ping`, async (t) => {
+    const socket = new FakeStreamSocket();
+    const clock = new FakeLivenessClock();
+    const runtime = createStreamRuntime({
+      socket,
+      livenessClock: clock,
+      heartbeatIntervalMs: 1000,
+      heartbeatTimeoutMs: 5000,
+      readablePoller: {
+        ...idlePoller(),
+        wait() { return socket.received.length > 0; }
+      },
+      sessionFactory(context) { return { context }; }
+    });
+    t.after(() => runtime.dispose());
+    runtime.start();
+    runtime.markConnected('peer');
+    await clock.flush();
+    await clock.advance(4999);
+
+    const header = fakeHeader({
+      kind: connector.ZlinkStreamMessageKind.Control,
+      codec: connector.ZlinkStreamCodec.Raw,
+      name: '$zlink.heartbeat.ping'
+    });
+    const frame = rawStreamFrame(header.data(), []);
+    header.close();
+    // Leave the reader parked until the deadline timer runs.
+    socket.emitRaw('peer', [complete ? frame : frame.subarray(0, -1)]);
+    assert.equal(socket.received.length, complete ? 1 : 0);
+    await clock.advance(1);
+
+    const names = socket.sent.map((sent) => controlHeader(sent).name);
+    t.diagnostic(JSON.stringify({
+      names,
+      closeReason: names.includes('session-closing')
+        ? decodeSessionClosing(socket.sent.at(-1)).payload[1]
+        : undefined
+    }));
+    if (complete) {
+      assert.deepEqual(socket.disconnects, []);
+      assert.ok(names.includes('$zlink.heartbeat.pong'));
+    } else {
+      assert.deepEqual(socket.disconnects, ['peer']);
+      assert.equal(decodeSessionClosing(socket.sent.at(-1)).payload[1],
+        streamProtocol.ZLinkStreamCloseReasonCode.HeartbeatTimeout);
+    }
+  });
+}
+
 for (const inboundKind of ['data', 'pong']) {
   test(`stream heartbeat stays connected with inbound ${inboundKind} before each timeout`, async (t) => {
     const socket = new FakeStreamSocket();
@@ -1520,6 +1794,62 @@ test('configured heartbeat interval and timeout control session liveness', async
   await clock.advance(1);
   assert.equal(decodeSessionClosing(socket.sent.at(-1)).payload[1], streamProtocol.ZLinkStreamCloseReasonCode.HeartbeatTimeout);
   assert.deepEqual(socket.disconnects, ['configured-heartbeat']);
+});
+
+test('staggered STREAM heartbeats keep their phase when a timer runs late', async (t) => {
+  const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
+  const runtime = createStreamRuntime({
+    socket, livenessClock: clock, heartbeatIntervalMs: 1000, heartbeatTimeoutMs: 5000,
+    sessionFactory(context) { return { context }; }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('early');
+  await clock.advance(100);
+  await clock.advance(300);
+  runtime.markConnected('late');
+  await clock.flush();
+
+  await clock.advance(599);
+  assert.equal(socket.sent.length, 0);
+  await clock.advance(1);
+  assert.deepEqual(socket.sent.map((frame) => frame.routingId), ['early']);
+  await clock.advance(400);
+  assert.deepEqual(socket.sent.map((frame) => frame.routingId), ['early', 'late']);
+
+  const delayed = [...clock.timers.entries()].find(([, timer]) => timer.due === 2000);
+  assert.ok(delayed);
+  const [id, timer] = delayed;
+  clock.timers.delete(id);
+  clock.current = 3250;
+  timer.callback();
+  await clock.flush();
+  const earlyPings = () => socket.sent.filter((frame) => frame.routingId === 'early').length;
+  assert.equal(earlyPings(), 2);
+  await clock.advance(749);
+  assert.equal(earlyPings(), 2);
+  await clock.advance(1);
+  assert.equal(earlyPings(), 3);
+});
+
+test('heartbeat timeout takes precedence when STREAM idle and inbound deadlines coincide', async (t) => {
+  const socket = new FakeStreamSocket();
+  const clock = new FakeLivenessClock();
+  const runtime = createStreamRuntime({
+    socket, livenessClock: clock, heartbeatIntervalMs: 1000, heartbeatTimeoutMs: 5000,
+    idleTimeoutMs: 5000, sessionFactory(context) { return { context }; }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('silent');
+  await clock.flush();
+  await clock.advance(4999);
+  assert.deepEqual(socket.disconnects, []);
+  await clock.advance(1);
+  assert.equal(decodeSessionClosing(socket.sent.at(-1)).payload[1],
+    streamProtocol.ZLinkStreamCloseReasonCode.HeartbeatTimeout);
+  assert.deepEqual(socket.disconnects, ['silent']);
 });
 
 test('configured idle deadline shorter than heartbeat interval closes at that deadline', async (t) => {
@@ -1692,6 +2022,95 @@ test('stream session node runtime ignores unmatched monitor disconnect when mult
     ['connected', 'session-stale-b']
   ]);
   await runtime.dispose();
+});
+
+test('public disconnect reason enum preserves Core numeric values', () => {
+  const { ZLinkDisconnectReason } = require('../../packages/framework/dist');
+  assert.deepEqual([
+    ZLinkDisconnectReason.Unknown, ZLinkDisconnectReason.HandshakeFailed,
+    ZLinkDisconnectReason.TransportError, ZLinkDisconnectReason.ContextTerminated
+  ], [0, 3, 4, 5]);
+});
+
+for (const reason of [0, 3, 4, 5]) {
+  for (const addressing of ['routingId', 'endpoint', 'deferred', 'readyQueue']) {
+    test(`DISCONNECTED preserves reason ${reason} (addressing=${addressing}) once before close`, async (t) => {
+      const callbacks = [];
+      const counts = [];
+      let monitorHandler;
+      const runtime = createStreamRuntime({
+        socket: new FakeStreamSocket(),
+        monitor: { onEvent(handler) { monitorHandler = handler; } },
+        metrics: {
+          change() {},
+          count(name, value, labels) { counts.push({ name, value, labels }); }
+        },
+        sessionFactory(context) {
+          return {
+            context,
+            async onError(ctx, error) { callbacks.push(error); },
+            async onDisconnected() { callbacks.push('disconnected'); }
+          };
+        }
+      });
+      t.after(() => runtime.dispose());
+      runtime.start();
+      // A failed handshake has no session to notify.
+      const event = {
+        nativeEvent: framework.ZLinkSocketNativeEventType.Disconnected,
+        value: BigInt(reason),
+        routingId: addressing === 'routingId' ? 'reason-session' : undefined,
+        localAddr: addressing === 'endpoint' ? 'tcp://local-reason' : undefined,
+        remoteAddr: addressing === 'endpoint' ? 'tcp://remote-reason' : undefined
+      };
+      monitorHandler(event);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(callbacks, []);
+      if (addressing === 'readyQueue') {
+        monitorHandler({
+          nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+          readyEdge: true, value: 1n,
+          localAddr: 'tcp://local-reason', remoteAddr: 'tcp://remote-reason'
+        });
+      }
+      runtime.markConnected('reason-session',
+        addressing === 'endpoint' ? 'tcp://local-reason' : undefined,
+        addressing === 'endpoint' ? 'tcp://remote-reason' : undefined);
+      await new Promise(resolve => setImmediate(resolve));
+      monitorHandler(event);
+      monitorHandler(event);
+      await new Promise(resolve => setImmediate(resolve));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(callbacks.length, 2);
+      assert.equal(callbacks[0].error, 'transportError');
+      assert.equal(Object.hasOwn(callbacks[0], 'disconnectReason'), true);
+      assert.equal(callbacks[0].disconnectReason, reason);
+      assert.equal(callbacks[1], 'disconnected');
+      assert.deepEqual(counts.filter(x => x.name === 'zlink.stream.connections.closed'), [{
+        name: 'zlink.stream.connections.closed', value: 1,
+        labels: { transport: 'tcp', close_reason: 'transport_error' }
+      }]);
+    });
+  }
+}
+
+test('non-DISCONNECTED transport error has no disconnectReason property', async (t) => {
+  const errors = [];
+  const runtime = createStreamRuntime({
+    socket: new FakeStreamSocket(),
+    sessionFactory(context) {
+      return { context, async onError(ctx, error) { errors.push(error); } };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('ordinary-error');
+  await new Promise(resolve => setImmediate(resolve));
+  runtime.markDisconnected('ordinary-error', new Error('ordinary transport failure'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(errors.length, 1);
+  assert.equal(Object.hasOwn(errors[0], 'disconnectReason'), false);
+  assert.equal(errors[0].disconnectReason, undefined);
 });
 
 test('stream session node runtime uses monitor routing id to disconnect exactly one of multiple sessions', async () => {
@@ -2761,6 +3180,38 @@ test('stream session runtime replies with the admission error when a new request
   });
 });
 
+test('route disconnect on a one-way packet completes session close', { timeout: 5000 }, async (t) => {
+  const socket = new FakeStreamSocket();
+  let disconnected;
+  const disconnectedPromise = new Promise((resolve) => { disconnected = resolve; });
+  let recordClosed;
+  const closedRecorded = new Promise((resolve) => { recordClosed = resolve; });
+  const runtime = createStreamRuntime({
+    socket,
+    headerDecoder: (header) => JSON.parse(header.getString(), streamHeaderReviver),
+    metrics: {
+      change() {},
+      count(name) { if (name === 'zlink.stream.connections.closed') recordClosed(); }
+    },
+    sessionFactory(context) {
+      return {
+        context,
+        async onDispatch() {
+          throw new framework.ZLinkRouteDisconnectedError('test.route', 512, 4);
+        },
+        async onDisconnected() { disconnected(); }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  runtime.markConnected('session-route-disconnect');
+  await new Promise((resolve) => setImmediate(resolve));
+  socket.emitPacket('session-route-disconnect', fakeHeader({ name: 'OneWay' }), fakeMessage('p'));
+  await disconnectedPromise;
+  await closedRecorded;
+});
+
 test('stream session runtime keeps request streams open after route disconnect error replies', async () => {
   const socket = new FakeStreamSocket();
   const runtime = createStreamRuntime({
@@ -2831,10 +3282,22 @@ test('stream session runtime decompresses dispatch payloads before session handl
   assert.deepEqual(events, [['dispatch', 'Move', 'A'.repeat(96)]]);
 });
 
-test('stream session runtime rejects compressed dispatch payloads above receive limit', async () => {
+// LZ4-pickled run of `length` 'A' bytes: one literal, one long match, then the five closing
+// literals. The pickle is a few hundred bytes however large the result is.
+function lz4PickledRun(length) {
+  const matchExtra = length - 6 - 4 - 15;
+  const block = [0x1f, 0x41, 0x01, 0x00];
+  for (let rest = matchExtra; ; rest -= 255) {
+    block.push(Math.min(rest, 255));
+    if (rest < 255) break;
+  }
+  block.push(0x50, 0x41, 0x41, 0x41, 0x41, 0x41);
+  const diff = length - block.length;
+  return Uint8Array.from([0xc0, diff & 0xff, (diff >>> 8) & 0xff, (diff >>> 16) & 0xff, diff >>> 24, ...block]);
+}
+
+test('stream session runtime judges a compressed payload against the node MaxMessageSize after decompression', async () => {
   const socket = new FakeStreamSocket();
-  // Keep the transport frame below its own limit so this test reaches the
-  // separate decompressed-payload guard.
   socket.maxMessageSize = 128 * 1024;
   const errors = [];
   const events = [];
@@ -2848,24 +3311,38 @@ test('stream session runtime rejects compressed dispatch payloads above receive 
       return {
         context,
         async onDispatch(header, payload) {
-          events.push(['dispatch', header.packetName, payload.decode()]);
+          events.push(['dispatch', header.packetName, payload.toEncodedPayload().size()]);
         }
       };
     }
   });
+  const compressedHeader = () =>
+    fakeHeader({
+      kind: connector.ZlinkStreamMessageKind.Send,
+      codec: connector.ZlinkStreamCodec.Raw,
+      flags: connector.ZlinkStreamHeaderFlags.PayloadCompressed,
+      name: 'Move'
+    });
+  const under = lz4PickledRun(100 * 1024);
+  const over = lz4PickledRun(130 * 1024);
+  assert.ok(over.length < 128 * 1024, 'the over-limit message is under the limit on the wire');
 
   runtime.start();
-  socket.emitPacket('session-compressed-too-large', fakeHeader({
-    kind: connector.ZlinkStreamMessageKind.Send,
-    flags: connector.ZlinkStreamHeaderFlags.PayloadCompressed,
-    name: 'Move'
-  }), fakeMessageBytes(Uint8Array.from([0x40, 0x01, ...Buffer.from('A'.repeat(64 * 1024), 'utf8')])));
+  socket.emitPacket('session-compressed-under', compressedHeader(), fakeMessageBytes(under));
   await waitForReceive(socket);
+  await waitForCondition(() => events.length === 1, 'under-limit dispatch');
+  assert.deepEqual(events, [['dispatch', 'Move', 100 * 1024]]);
+  assert.deepEqual(socket.disconnects, []);
+
+  socket.emitPacket('session-compressed-over', compressedHeader(), fakeMessageBytes(over));
+  await waitForReceive(socket);
+  await waitForCondition(() => socket.disconnects.length === 1, 'over-limit close');
   await runtime.dispose();
 
-  assert.deepEqual(events, []);
+  assert.deepEqual(events, [['dispatch', 'Move', 100 * 1024]]);
   assert.equal(errors.length, 1);
-  assert.match(errors[0].message, /maximum stream payload size/);
+  assert.match(errors[0].message, /EMSGSIZE/);
+  assert.equal(socket.sent.length, 0, 'no reply is sent for the closed connection');
 });
 
 test('stream session runtime dispatches unmatched response frames to the session', async () => {
@@ -3145,47 +3622,6 @@ function idlePoller() {
   };
 }
 
-class FakeLivenessClock {
-  constructor() {
-    this.current = 0;
-    this.nextTimer = 1;
-    this.timers = new Map();
-  }
-
-  now = () => this.current;
-
-  setTimer = (callback, delayMs) => {
-    const id = this.nextTimer++;
-    this.timers.set(id, { callback, due: this.current + delayMs });
-    return id;
-  };
-
-  clearTimer = (id) => {
-    this.timers.delete(id);
-  };
-
-  async advance(delayMs) {
-    const target = this.current + delayMs;
-    for (;;) {
-      const next = [...this.timers.entries()]
-        .filter(([, timer]) => timer.due <= target)
-        .sort((left, right) => left[1].due - right[1].due)[0];
-      if (next === undefined) break;
-      const [id, timer] = next;
-      this.timers.delete(id);
-      this.current = timer.due;
-      timer.callback();
-      await this.flush();
-    }
-    this.current = target;
-    await this.flush();
-  }
-
-  async flush() {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-}
-
 function controlHeader(sent) {
   return decodeSessionClosing(sent).header;
 }
@@ -3376,4 +3812,375 @@ test('stream session runtime records a shutdown drop for frames the closed seria
     streamHeader({ kind: connector.ZlinkStreamMessageKind.Send, name: 'LatePacket' })
   );
   assert.equal(reporter.flow.tracedCount, 1);
+});
+
+const loginAdmission = require('../../../../runtime/conformance/login-admission-v1.json');
+const {
+  normalizeStreamAuthenticationAdmission,
+  toStreamNodeMap
+} = require('../../packages/framework/dist/contracts/Configuration/RegistrationNormalizers');
+const {
+  ZLinkAuthenticationAdmission
+} = require('../../packages/framework/dist/runtime/streams/authentication-admission');
+const processorCount = require('../../packages/framework/dist/contracts/Configuration/InternalDefaults');
+
+function admissionMetrics(enabled) {
+  const observations = new Map();
+  const prefix = 'zlink.host.authentication_admission.';
+  const observeWith = (name, { unit }) => ({
+    addCallback(callback) { observations.set(name, { callback, unit }); }
+  });
+  const metrics = new framework.ZLinkRuntimeMetrics({
+    getMeter() {
+      return {
+        createCounter() { return { add() {} }; },
+        createUpDownCounter() { return { add() {} }; },
+        createHistogram() { return { record() {} }; },
+        createObservableGauge: observeWith,
+        createObservableCounter: observeWith
+      };
+    }
+  });
+  const read = (name) => {
+    const observation = observations.get(prefix + name);
+    assert.equal(observation.unit, '{request}');
+    const values = [];
+    observation.callback({ observe(value, attributes) {
+      assert.equal(attributes, undefined);
+      values.push(value);
+    } });
+    assert.equal(values.length, enabled ? 1 : 0);
+    return values[0] ?? 0;
+  };
+  return {
+    metrics,
+    inFlight: () => read('in_flight'),
+    rejections: () => read('rejections')
+  };
+}
+
+function instrumentAdmissionPermits(queue, socket, counts, onQueued) {
+  const acquireOrResume = queue.acquireOrResume.bind(queue);
+  const instrument = (permit) => {
+    const release = permit.releaseAfterInternalProcessing.bind(permit);
+    const markQueued = permit.markApplicationQueued.bind(permit);
+    // Attribute the real permit operations only to the packet pulled with this permit.
+    const received = socket.received[0];
+    if (received !== undefined && received.admissionRequestId !== undefined) {
+      const stats = counts.get(received.admissionRequestId);
+      stats.reservations += 1;
+      permit.releaseAfterInternalProcessing = () => {
+        stats.returns += 1;
+        release();
+      };
+      permit.markApplicationQueued = () => {
+        stats.posts += 1;
+        markQueued();
+        onQueued(received.admissionRequestId);
+      };
+    }
+    return permit;
+  };
+  queue.acquireOrResume = (resume, reject, signal, origin) => {
+    const permit = acquireOrResume((granted) => resume(instrument(granted)), reject, signal, origin);
+    return permit === undefined ? undefined : instrument(permit);
+  };
+}
+
+// The v1 fixture covers stage 1. Instance Spot, ticket and queue scenarios
+// belong to stage 2 and are outside this runtime driver.
+for (const { name, given, steps, expectedEffectiveLimit } of loginAdmission.serverScenarios) {
+  test(`login admission server fixture: ${name}`, async (t) => {
+    t.mock.method(processorCount, 'nodeEffectiveProcessorCount', () => BigInt(given.effectiveCpuCores));
+    const settings = normalizeStreamAuthenticationAdmission({
+      authenticationPacketName: given.authenticationPacketName ?? undefined,
+      maxConcurrentAuthentications: given.maxConcurrentAuthentications ?? undefined,
+      authenticationRetryDelayMs: given.authenticationRetryDelayMs
+    });
+    assert.equal(settings.maxConcurrentAuthentications, expectedEffectiveLimit);
+    const observations = admissionMetrics(given.authenticationPacketName !== null);
+    const admission = given.authenticationPacketName === null
+      ? undefined : new ZLinkAuthenticationAdmission(settings, observations.metrics);
+    const requests = new Map();
+    const counts = new Map();
+    const actorCreates = [];
+    const storeReads = [];
+    const storeWrites = [];
+    const handlerCalls = [];
+    const sessions = [];
+    const socket = new FakeStreamSocket();
+    const clock = new FakeLivenessClock();
+    const gate = new framework.ZLinkRuntimeAdmissionGate();
+    gate.register('authentication');
+    const enqueueRejected = steps.some(({ reason }) => reason === 'enqueueRejected');
+    if (enqueueRejected) gate.seal('authentication');
+    let rejectNext = enqueueRejected;
+    let beforeEnqueueRejected;
+    const listeners = [];
+    let shutdown;
+    let client;
+    let clientResult;
+    const timeoutRequest = steps.find(({ action }) => action === 'clientTimeout');
+    const applicationJobQueue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+    instrumentAdmissionPermits(applicationJobQueue, socket, counts, () => {
+      if (rejectNext) {
+        beforeEnqueueRejected = [observations.inFlight(), Number(applicationJobQueue.snapshot().queuedApplicationJobs)];
+      }
+    });
+    const startListener = () => {
+      const listener = createStreamRuntime({
+        socket,
+        readablePoller: { ...readyPoller(), wait: () => socket.received.length > 0 },
+        authenticationAdmission: admission,
+        applicationJobQueue,
+        livenessClock: clock,
+        claimApplicationWork() {
+          if (!rejectNext) return;
+          rejectNext = false;
+          return gate.claim('authentication', 'STREAM dispatch');
+        },
+        async sessionFactory(context) {
+          sessions.push(context.routingId);
+          const request = [...requests.values()].find(({ step }) => step.sessionId === context.routingId);
+          if (request === undefined) return { context };
+          await request.start.promise;
+          return {
+            context,
+            async onDispatch() {
+              const { requestId } = request.step;
+              handlerCalls.push(requestId);
+              actorCreates.push(requestId);
+              storeReads.push(requestId);
+              await request.startWork.promise;
+              storeWrites.push(requestId);
+              try {
+                const reason = await request.end.promise;
+                if (reason === 'handlerException') throw new Error('Login handler failed.');
+                if (reason === 'replySuccess') await context.client.reply('ok').submit();
+                if (reason === 'replyFailure') {
+                  context.claimReply(context.dispatchHeader);
+                  const result = await context.submitReply(
+                    context.dispatchHeader,
+                    connector.ZlinkStreamMessageKind.Error,
+                    new Map(), false, loginAdmission.contract.errorBody
+                  );
+                  assert.equal(result.status, 'submitted');
+                }
+                request.replied.resolve();
+                if (reason === 'replySuccess' || reason === 'replyFailure') {
+                  await request.releaseCallback.promise;
+                  if (reason === 'replySuccess') {
+                    await assert.rejects(context.client.reply('duplicate').submit(), /already has a reply submission/);
+                  }
+                }
+              } finally {
+                request.finished.resolve();
+              }
+            }
+          };
+        }
+      });
+      listeners.push(listener);
+      listener.start();
+      return listener;
+    };
+    let runtime = startListener();
+
+    try {
+      for (const step of steps) {
+        const { action, expect, requestId } = step;
+        const heldPermits = () => Number(applicationJobQueue.snapshot().queuedApplicationJobs);
+        if (action === 'receive') {
+          const request = {
+            step,
+            start: deferred(),
+            startWork: deferred(),
+            end: deferred(),
+            replied: deferred(),
+            releaseCallback: deferred(),
+            finished: deferred()
+          };
+          requests.set(requestId, request);
+          counts.set(requestId, { reservations: 0, returns: 0, posts: 0 });
+          if (timeoutRequest?.requestId === requestId) {
+            client = connector.zlinkStreamConnectorFactory.create({
+              endpoint: 'ws://127.0.0.1:19000',
+              heartbeat: { enabled: false },
+              transportFactory: {
+                async connect() {
+                  return {
+                    async write(frame) {
+                      socket.emitRaw(step.sessionId, [frame]);
+                      socket.received.at(-1).admissionRequestId = requestId;
+                    },
+                    async close() {}
+                  };
+                }
+              }
+            });
+            await client.connect();
+            clientResult = client.request({ requestId }).packetName(step.packetName)
+              .timeout(1).submitEncoded().catch((error) => error.error.code);
+          } else {
+            const heartbeat = step.kind === 'Heartbeat';
+            socket.emitPacket(step.sessionId, fakeHeader({
+              name: heartbeat ? '$zlink.heartbeat.ping' : step.packetName,
+              kind: connector.ZlinkStreamMessageKind[heartbeat ? 'Control' : step.kind],
+              codec: heartbeat ? connector.ZlinkStreamCodec.Raw : connector.ZlinkStreamCodec.Json,
+              requestSeq: step.requestSeq === null ? undefined : BigInt(step.requestSeq)
+            }), heartbeat ? fakeMessage('') : fakeJsonMessage(requestId));
+            socket.received.at(-1).admissionRequestId = requestId;
+          }
+          await waitForReceive(socket);
+
+          if (expect.decision === 'rejected') {
+            const expected = expect.error;
+            const sent = socket.sent.find(({ routingId }) => routingId === step.sessionId);
+            assert.ok(sent, 'ingress sends an Error frame');
+            const { header, payload } = decodeServerSentFrame(sent);
+            assert.equal(header.kind, connector.ZlinkStreamMessageKind[expected.kind]);
+            assert.equal(header.name, expected.packetName);
+            assert.equal(String(header.requestSeq), expected.requestSeq);
+            assert.deepEqual(Object.fromEntries(header.metadata), expected.metadata);
+            assert.deepEqual(JSON.parse(Buffer.from(payload).toString()), expected.body);
+            assert.equal(socket.disconnects.includes(step.sessionId), expected.connectionClosed);
+            assert.equal(sessions.includes(step.sessionId), false);
+            assert.deepEqual(counts.get(requestId), {
+              reservations: expect.permitReservations,
+              returns: expect.permitReturns,
+              posts: expect.applicationQueuedJobs
+            });
+            assert.equal(actorCreates.filter((id) => id === requestId).length, expect.actorCreates);
+            assert.equal(storeReads.filter((id) => id === requestId).length, 0);
+            assert.equal(storeWrites.filter((id) => id === requestId).length, expect.storeWrites);
+            assert.equal(handlerCalls.filter((id) => id === requestId).length, expect.handlerCallsForRequest);
+            assert.equal(observations.rejections(), 1);
+            admission.resetMetrics();
+            assert.equal(observations.rejections(), 0);
+            assert.equal(observations.inFlight(), expect.inFlight);
+          } else if (expect.decision === 'accepted') {
+            assert.equal(sessions.includes(step.sessionId), true);
+            assert.equal(counts.get(requestId).posts, 1);
+          }
+          if (enqueueRejected && requestId === 'a') {
+            // Posting fails synchronously in Node. The real permit records
+            // the accepted ingress state immediately before that failure.
+            assert.deepEqual(beforeEnqueueRejected, [expect.inFlight, expect.heldPermits]);
+            assert.equal(handlerCalls.length, expect.handlerCalls);
+            continue;
+          }
+        } else {
+          const request = requests.get(requestId);
+          if (action === 'handlerStart') {
+            request.start.resolve();
+            await waitForCondition(() => handlerCalls.includes(requestId), 'authentication handler start');
+          } else if (action === 'clientTimeout') {
+            assert.equal(await clientResult, connector.ZlinkStreamErrorCode.RequestTimeout);
+          } else if (action === 'await') {
+            request.startWork.resolve();
+            await clock.flush();
+          } else if (action === 'terminal') {
+            const { reason } = step;
+            if (reason === 'cancellation') {
+              runtime.markDisconnected(request.step.sessionId);
+            } else if (reason === 'shutdown') {
+              // Shut down the owning listener with its callback still blocked.
+              // The second registered listener uses the same node admission.
+              shutdown ??= runtime.dispose();
+            } else if (reason !== 'enqueueRejected') {
+              request.end.resolve(reason);
+              if (reason === 'replySuccess' || reason === 'replyFailure') {
+                await request.replied.promise;
+              } else {
+                await request.finished.promise;
+              }
+            }
+            await clock.flush();
+            assert.equal(expect.leaseReturns, 1);
+            assert.equal(observations.inFlight(), 0, 'the terminal returned exactly one slot');
+            if (reason === 'replySuccess' || reason === 'replyFailure') {
+              const sent = socket.sent.find(({ routingId }) => routingId === request.step.sessionId);
+              const { header } = decodeServerSentFrame(sent);
+              assert.equal(header.kind, connector.ZlinkStreamMessageKind[
+                reason === 'replySuccess' ? 'Response' : 'Error']);
+              assert.equal(header.metadata.has(loginAdmission.contract.retryMetadataKey), false);
+              assert.equal(runtime.findSession(request.step.sessionId).context.dispatchHeader.name,
+                request.step.packetName);
+            }
+          }
+        }
+        assert.equal(observations.inFlight(), expect.inFlight, `${action} ${requestId} in-flight`);
+        assert.equal(heldPermits(), expect.heldPermits, `${action} ${requestId} held permits`);
+        assert.equal(handlerCalls.length, expect.handlerCalls, `${action} ${requestId} handlers`);
+        if (action === 'terminal' && step.reason === 'shutdown' &&
+          steps[steps.indexOf(step) + 1]?.action === 'receive') {
+          runtime = startListener();
+        }
+      }
+    } finally {
+      for (const request of requests.values()) {
+        request.start.resolve();
+        request.startWork.resolve();
+        request.end.resolve();
+        request.releaseCallback.resolve();
+      }
+      await client?.close();
+      await Promise.all([shutdown, ...listeners.map((listener) => listener.dispose())]);
+      assert.equal(observations.inFlight(), 0, 'callback and cancellation overlap returns each slot once');
+      admission?.dispose();
+    }
+  });
+}
+
+test('login admission validates STREAM settings before startup', (t) => {
+  let effectiveProcessors = 2n;
+  t.mock.method(processorCount, 'nodeEffectiveProcessorCount', () => effectiveProcessors);
+  const options = { authenticationPacketName: 'Login' };
+  const network = { bindHost: '127.0.0.1' };
+  const registration = toStreamNodeMap({
+    a: options,
+    b: { ...options, maxConcurrentAuthentications: 16, authenticationRetryDelayMs: 500 }
+  }, network);
+  assert.equal(registration.get('a').maxConcurrentAuthentications, 16);
+  assert.equal(registration.get('a').authenticationRetryDelayMs, 500);
+  for (const key of ['maxConcurrentAuthentications', 'authenticationRetryDelayMs']) {
+    for (const value of [0, -1, 1.5, 2_147_483_648, Infinity, null]) {
+      assert.throws(() => toStreamNodeMap({ a: { ...options, [key]: value } }, network), /1\.\.2147483647/);
+    }
+    assert.throws(() => toStreamNodeMap({ a: options, b: { ...options, [key]: 1 } }, network), /must match/);
+    assert.equal(toStreamNodeMap({ a: { [key]: 2_147_483_647 } }, network).get('a')[key], 2_147_483_647);
+  }
+  assert.throws(() => toStreamNodeMap({ a: options, b: {} }, network), /must match/);
+  assert.throws(() => toStreamNodeMap({ a: options, b: { authenticationPacketName: 'Other' } }, network), /must match/);
+  assert.throws(() => toStreamNodeMap({ a: { maxConcurrentAuthentications: 0 } }, network), /1\.\.2147483647/);
+  effectiveProcessors = 2_147_483_647n;
+  assert.equal(normalizeStreamAuthenticationAdmission(options).maxConcurrentAuthentications, 2_147_483_647);
+});
+
+test('login admission default uses the runtime affinity and cgroup quota', (t) => {
+  t.mock.method(require('node:os'), 'availableParallelism', () => 4);
+  const fs = require('node:fs');
+  const original = fs.readFileSync.bind(fs);
+  let quota = '200000 100000';
+  t.mock.method(fs, 'readFileSync', (path, ...args) =>
+    path === '/sys/fs/cgroup/cpu.max' ? quota : original(path, ...args));
+  const options = { authenticationPacketName: 'Login' };
+  assert.equal(normalizeStreamAuthenticationAdmission(options).maxConcurrentAuthentications, 16);
+  quota = '800000 100000';
+  assert.equal(normalizeStreamAuthenticationAdmission(options).maxConcurrentAuthentications, 32);
+});
+
+test('login admission lease returns its slot once', () => {
+  const admission = new ZLinkAuthenticationAdmission(
+    normalizeStreamAuthenticationAdmission({
+      authenticationPacketName: 'Login',
+      maxConcurrentAuthentications: 1
+    })
+  );
+  const release = admission.tryAcquire();
+  assert.equal(typeof release, 'function');
+  release();
+  release();
+  assert.equal(typeof admission.tryAcquire(), 'function');
+  assert.equal(admission.tryAcquire(), undefined, 'a repeated release must not raise the limit');
 });

@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
 import systems.zlink.framework.locations.ZLinkLocationOptions;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 
 import java.util.Objects;
 import java.util.concurrent.CancellationException;
@@ -66,8 +67,10 @@ final class ZLinkAutoConnectLoop implements AutoCloseable {
                 return termination;
             }
             termination =
-                    stopping.orTimeout(
-                            options.ownerLeaseRenewTimeout().toNanos(), TimeUnit.NANOSECONDS);
+                    ZLinkExecutionSubmission.orTimeout(
+                            stopping,
+                            options.ownerLeaseRenewTimeout().toNanos(),
+                            TimeUnit.NANOSECONDS);
             running = false;
             if (task != null) {
                 task.cancel(false);

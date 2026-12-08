@@ -16,8 +16,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
-import java.nio.file.Path;
 import java.util.HexFormat;
 
 /**
@@ -30,12 +30,7 @@ class ZLinkSessionOwnerIdentityContractTest {
 
     @Test
     void commandsCarryTheDescriptorIdentityAndTheSessionOwnerComparesItExactly() throws Exception {
-        JsonNode fixture =
-                new ObjectMapper()
-                        .readTree(
-                                Path.of(
-                                                "../../../runtime/protocol/fixtures/session-owner-identity-v1.json")
-                                        .toFile());
+        JsonNode fixture = fixture();
         JsonNode owner = fixture.get("sessionOwner");
         JsonNode session = fixture.get("session");
         JsonNode actor = fixture.get("actor");
@@ -110,8 +105,7 @@ class ZLinkSessionOwnerIdentityContractTest {
     private static JsonNode fixture() throws Exception {
         return new ObjectMapper()
                 .readTree(
-                        Path.of("../../../runtime/protocol/fixtures/session-owner-identity-v1.json")
-                                .toFile());
+                        ZLinkWireFiles.protocolFixture("session-owner-identity-v1.json").toFile());
     }
 
     private static boolean identifies(

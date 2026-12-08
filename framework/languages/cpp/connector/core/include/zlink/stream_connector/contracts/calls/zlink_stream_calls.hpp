@@ -22,6 +22,11 @@
 #include <utility>
 #include <vector>
 
+namespace zlink::stream_e2e_client
+{
+class coroutine_request_call_t;
+}
+
 namespace zlink::stream_connector
 {
 
@@ -132,6 +137,14 @@ void submit_request_async (std::shared_ptr<void> state,
                            bool deliver_direct = false,
                            std::optional<actor_binding_ref_t> actor_binding = std::nullopt,
                            std::shared_ptr<std::vector<std::uint64_t>> reply_hook_ids = {});
+void submit_request_async (std::shared_ptr<void> state,
+                           packet_t packet,
+                           std::chrono::milliseconds timeout,
+                           std::function<void (result_t<request_reply_t>)> callback,
+                           bool deliver_direct,
+                           std::optional<actor_binding_ref_t> actor_binding,
+                           std::shared_ptr<std::vector<std::uint64_t>> reply_hook_ids,
+                           std::function<void ()> *cancel_operation);
 result_t<packet_t> submit_wait (std::shared_ptr<void> state,
                                 std::string packet_name,
                                 std::function<bool (const packet_t &)> predicate,
@@ -264,6 +277,18 @@ class request_call_t
     /// Sends the request and invokes the callback with the decoded reply result.
     template <typename TReply> void submit (std::function<void (result_t<TReply>)> callback)
     {
+        submit_with_cancellation<TReply> (std::move (callback), nullptr);
+    }
+
+  private:
+    friend class connector_t;
+    friend class actor_t;
+    friend class zlink::stream_e2e_client::coroutine_request_call_t;
+
+    template <typename TReply>
+    void submit_with_cancellation (std::function<void (result_t<TReply>)> callback,
+                                   std::function<void ()> *cancel_operation)
+    {
         if (!_packet) {
             auto result =
               result_t<TReply>::failure (_packet.error ()->code, _packet.error ()->message);
@@ -287,10 +312,9 @@ class request_call_t
         request_sending_context_t sending{request_name, actor_id, _packet.value ().metadata};
         detail::run_request_sending (state, sending);
         auto reply_hook_ids = std::make_shared<std::vector<std::uint64_t>> ();
-        auto packet = std::move (_packet.value ());
         const auto timeout = _timeout;
         detail::submit_request_async (
-          state, std::move (packet), timeout,
+          state, std::move (_packet.value ()), timeout,
           [state, request_name, actor_id, started, reply_hook_ids,
            callback = std::move (callback)] (result_t<detail::request_reply_t> reply) mutable {
               erased_result_t erased (state, reply);
@@ -305,12 +329,8 @@ class request_call_t
                   });
               }
           },
-          true, _actor_binding, reply_hook_ids);
+          true, _actor_binding, reply_hook_ids, cancel_operation);
     }
-
-  private:
-    friend class connector_t;
-    friend class actor_t;
 
     template <typename TReply>
     static reply_received_context_t reply_context (const std::string &request_name,
@@ -333,11 +353,15 @@ class request_call_t
         return context;
     }
 
+    // Borrows the reply instead of copying it: every caller builds it from a reply it owns and
+    // consumes it with as<T>() before that reply goes out of scope (a temporary in the sync path,
+    // a local inside the async completion callback). Never store or return it.
     class erased_result_t
     {
       public:
-        erased_result_t (std::shared_ptr<void> state, result_t<detail::request_reply_t> result) :
-            _state (std::move (state)), _result (std::move (result))
+        erased_result_t (std::shared_ptr<void> state,
+                         const result_t<detail::request_reply_t> &result) :
+            _state (std::move (state)), _result (result)
         {
         }
 
@@ -360,7 +384,7 @@ class request_call_t
 
       private:
         std::shared_ptr<void> _state;
-        result_t<detail::request_reply_t> _result;
+        const result_t<detail::request_reply_t> &_result;
     };
 
     request_call_t (std::shared_ptr<void> state,

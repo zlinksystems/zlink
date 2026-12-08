@@ -18,8 +18,12 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.calls.ZLinkRequestStages;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceCompletionDispatcher;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
@@ -33,8 +37,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
-import java.util.concurrent.ForkJoinPool;
-import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -102,7 +104,10 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                         executor.submit(
                                 () ->
                                         direct
-                                                ? directRequest(node.entrySpot(), target)
+                                                ? directRequest(
+                                                        node.entrySpot(),
+                                                        target,
+                                                        node.operationRegistry())
                                                 : actor
                                                         ? runtime.actorClient()
                                                                 .requestToActor(
@@ -123,12 +128,9 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                                 ExecutionException.class, () -> result.get(2, TimeUnit.SECONDS));
                 if (direct) {
                     assertEquals(
-                            systems.zlink.contracts.sockets.RequestResult.TIMED_OUT,
-                            assertInstanceOf(
-                                            systems.zlink.contracts.errors.ZlinkRequestException
-                                                    .class,
-                                            failure.getCause())
-                                    .getResult());
+                            ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
+                            assertInstanceOf(ZLinkFrameworkException.class, failure.getCause())
+                                    .kind());
                 } else {
                     assertEquals(
                             ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
@@ -427,7 +429,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                 var queue = options.registration().applicationJobQueue();
                 var ownerThread = new CompletableFuture<Thread>();
                 var continuationThread = new CompletableFuture<Thread>();
-                var continuationPool = new AtomicReference<ForkJoinPool>();
+                var dispatcherTurn = new AtomicReference<Boolean>();
                 ZLinkRequestStage<String> result;
                 CompletionStage<?> continuation;
                 try (var held =
@@ -448,7 +450,9 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                     continuation =
                             combined.whenComplete(
                                     (ignored, failure) -> {
-                                        continuationPool.set(ForkJoinTask.getPool());
+                                        dispatcherTurn.set(
+                                                ZLinkServiceCompletionDispatcher
+                                                        .isCurrentCompletion());
                                         continuationThread.complete(Thread.currentThread());
                                     });
                 }
@@ -456,7 +460,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                 // combinator's completion. The held permit fixes registration before admission.
                 assertNotSame(ownerThread.join(), continuationThread.join());
                 continuation.toCompletableFuture().join();
-                assertSame(ForkJoinPool.commonPool(), continuationPool.get());
+                assertTrue(dispatcherTurn.get());
                 assertFalse(result.toCompletableFuture().isDone());
                 heldReply.complete("reply");
                 assertEquals("reply", result.toCompletableFuture().join());
@@ -500,6 +504,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
     void pausedAcceptedRequestEndsOnDeadlineOrCancellation(boolean actor, boolean cancel)
             throws Exception {
         handled.set(0);
+        receivedValues.clear();
         heldReply = new CompletableFuture<>();
         heldEntered = new CompletableFuture<>();
         var options = admissionOptions();
@@ -507,9 +512,11 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                 ZLinkFrameworkRuntimeTestAccess.start(
                         options, new ZLinkJavaBackendAdapterFactory())) {
             createLocalTargets(runtime);
-            var active = submitLocal(runtime, actor, Duration.ofSeconds(5), true);
+            var active =
+                    submitLocal(runtime, actor, Duration.ofSeconds(5), new Probe(true, "active"));
             heldEntered.get(2, TimeUnit.SECONDS);
-            var pending = submitLocal(runtime, actor, Duration.ofSeconds(1), false);
+            var pending =
+                    submitLocal(runtime, actor, Duration.ofSeconds(1), new Probe(false, "pending"));
             pending.admitted().toCompletableFuture().get(2, TimeUnit.SECONDS);
             assertEquals(1, handled.get());
             var locations = ZLinkFrameworkRuntimeTestAccess.locationRuntime(runtime);
@@ -555,17 +562,50 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                         ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                         assertInstanceOf(ZLinkFrameworkException.class, expired.getCause()).kind());
             }
+            assertEquals(
+                    0,
+                    options.registration()
+                            .applicationJobQueue()
+                            .snapshot()
+                            .reservedSupplyPermits());
+            assertEquals(
+                    0,
+                    options.registration()
+                            .applicationJobQueue()
+                            .snapshot()
+                            .queuedApplicationJobs());
+            assertEquals(0, options.registration().applicationJobQueue().snapshot().permitsInUse());
+            assertEquals(
+                    0, options.registration().applicationJobQueue().snapshot().capacityWaiters());
             assertTrue(
                     locations.renewOwnerLeaseOnce().toCompletableFuture().get(2, TimeUnit.SECONDS));
             assertEquals(
                     "reply",
-                    submitLocal(runtime, actor, Duration.ofSeconds(1), false)
+                    submitLocal(runtime, actor, Duration.ofSeconds(1), new Probe(false, "fresh"))
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS));
             assertEquals(
-                    2,
+                    3,
                     handled.get(),
-                    "expired or cancelled work never enters the handler after resume");
+                    "accepted work executes after resume despite caller completion");
+            assertEquals(
+                    java.util.List.of("active", "pending", "fresh"),
+                    java.util.List.copyOf(receivedValues));
+            assertEquals(
+                    0,
+                    options.registration()
+                            .applicationJobQueue()
+                            .snapshot()
+                            .reservedSupplyPermits());
+            assertEquals(
+                    0,
+                    options.registration()
+                            .applicationJobQueue()
+                            .snapshot()
+                            .queuedApplicationJobs());
+            assertEquals(0, options.registration().applicationJobQueue().snapshot().permitsInUse());
+            assertEquals(
+                    0, options.registration().applicationJobQueue().snapshot().capacityWaiters());
             assertEquals(1, terminals.get());
         } finally {
             heldReply.complete("cleanup");
@@ -623,13 +663,21 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
             boolean actor,
             Duration timeout,
             boolean hold) {
+        return submitLocal(runtime, actor, timeout, new Probe(hold));
+    }
+
+    private ZLinkRequestStage<String> submitLocal(
+            systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime runtime,
+            boolean actor,
+            Duration timeout,
+            Probe probe) {
         return actor
                 ? runtime.actorClient()
-                        .requestToActor("actor-a", new Probe(hold))
+                        .requestToActor("actor-a", probe)
                         .timeout(timeout)
                         .submit(String.class)
                 : runtime.route()
-                        .requestToSpot("room-a", new Probe(hold))
+                        .requestToSpot("room-a", probe)
                         .timeout(timeout)
                         .submit(String.class);
     }
@@ -644,31 +692,51 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
 
     private CompletableFuture<String> directRequest(
             systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot source,
-            systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot target) {
-        try (var part = systems.zlink.contracts.messaging.Message.from("probe")) {
-            return source.requestToSpot(
-                            RoutingId.from("local-deadline"),
-                            target.spotId(),
-                            target.lifecycleGeneration(),
-                            0L,
-                            null,
-                            java.util.List.of(part),
-                            Duration.ofMillis(100),
-                            null)
-                    .thenApply(
-                            reply -> {
-                                try (reply) {
-                                    return reply.parts().getFirst().toUtf8String();
-                                }
-                            })
-                    .toCompletableFuture();
-        }
+            systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot target,
+            ZLinkServiceOperationRegistry operations) {
+        var operation =
+                ZLinkServiceOperationRegistry.<ZLinkBackendReceived>prepareOperation(
+                        ZLinkServiceOperationIds.next());
+        return operations
+                .submit(
+                        operation,
+                        Duration.ofMillis(100),
+                        () -> {
+                            try (var part =
+                                    systems.zlink.contracts.messaging.Message.from("probe")) {
+                                return source.requestToSpot(
+                                        RoutingId.from("local-deadline"),
+                                        target.spotId(),
+                                        target.lifecycleGeneration(),
+                                        0L,
+                                        null,
+                                        java.util.List.of(part),
+                                        operations,
+                                        operation,
+                                        null);
+                            }
+                        },
+                        ZLinkBackendReceived::close)
+                .thenApply(
+                        reply -> {
+                            try (reply) {
+                                return reply.parts().getFirst().toUtf8String();
+                            }
+                        })
+                .toCompletableFuture();
     }
 
     private static CompletableFuture<String> heldReply;
     private static CompletableFuture<Void> heldEntered;
 
-    public record Probe(boolean hold) {
+    private static final java.util.Queue<String> receivedValues =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    public record Probe(boolean hold, String value) {
+        public Probe(boolean hold) {
+            this(hold, "probe");
+        }
+
         public Probe() {
             this(false);
         }
@@ -745,6 +813,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
         public CompletionStage<String> handle(
                 Entry spot, Actor actor, ZLinkMessageContext context, Probe request) {
             handled.incrementAndGet();
+            receivedValues.add(request.value());
             if (request.hold() && heldEntered != null) heldEntered.complete(null);
             return request.hold() ? heldReply : CompletableFuture.completedFuture("reply");
         }
@@ -753,6 +822,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
     public static final class SpotHandler implements ZLinkSpotRequestHandler<Room, Probe, String> {
         public CompletionStage<String> handle(Room spot, Probe request) {
             handled.incrementAndGet();
+            receivedValues.add(request.value());
             if (request.hold() && heldEntered != null) heldEntered.complete(null);
             return request.hold() ? heldReply : CompletableFuture.completedFuture("reply");
         }

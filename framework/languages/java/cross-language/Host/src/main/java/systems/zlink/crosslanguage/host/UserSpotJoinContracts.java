@@ -20,6 +20,14 @@ public final class UserSpotJoinContracts {
     public record BeginUserSpotJoinReq(String targetSpotId, String marker) {
     }
 
+    /** User Spot Actor request that starts the deferred Entry Spot join. */
+    public record BeginEntrySpotJoinReq(String marker) {
+    }
+
+    /** Crosses the wire inside the Entry Spot join's application payload. */
+    public record EntrySpotJoinReq(String marker) {
+    }
+
     /** Crosses the wire inside canonical command 28's application payload. */
     public record UserSpotJoinReq(String marker) {
     }
@@ -28,6 +36,8 @@ public final class UserSpotJoinContracts {
     public record UserSpotJoinRes(
         boolean accepted, String actorId, String spotId, String nodeRid, String marker) {
     }
+
+    public record UserSpotLateSend(String marker) {}
 
     public record UserSpotProbeReq(String marker) {
     }

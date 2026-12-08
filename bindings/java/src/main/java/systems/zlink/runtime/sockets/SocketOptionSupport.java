@@ -18,6 +18,8 @@ import systems.zlink.runtime.nativeapi.NativeLayouts;
 
 final class SocketOptionSupport {
     private static final int OPT_RCVMORE = 13;
+    private static final int INITIAL_DYNAMIC_OPTION_LENGTH = 256;
+    private static final int MAX_DYNAMIC_OPTION_LENGTH = 64 * 1024;
 
     private final NativeSocketRuntime socket;
 
@@ -114,13 +116,28 @@ final class SocketOptionSupport {
         if (maxLen < 0) {
             throw new IllegalArgumentException("maxLen must be >= 0");
         }
+        int initialLength = maxLen == 0
+            && optionId == SocketOptions.XPUB_WELCOME_MSG.optionId()
+            ? INITIAL_DYNAMIC_OPTION_LENGTH : maxLen;
+        int bufferLength = initialLength;
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment buf = maxLen == 0 ? MemorySegment.NULL
-                : arena.allocate(maxLen);
+            MemorySegment buf = initialLength == 0 ? MemorySegment.NULL
+                : arena.allocate(initialLength);
             MemorySegment len = arena.allocate(ValueLayout.JAVA_LONG);
-            len.set(ValueLayout.JAVA_LONG, 0, maxLen);
+            len.set(ValueLayout.JAVA_LONG, 0, initialLength);
             var route = optionRoute(optionId);
             int rc = dispatchGet(route, buf, len);
+            if (rc != 0 && optionId == SocketOptions.XPUB_WELCOME_MSG.optionId()) {
+                long requiredLong = len.get(ValueLayout.JAVA_LONG, 0);
+                if (requiredLong > initialLength
+                    && requiredLong <= MAX_DYNAMIC_OPTION_LENGTH) {
+                    int required = (int) requiredLong;
+                    buf = arena.allocate(required);
+                    bufferLength = required;
+                    len.set(ValueLayout.JAVA_LONG, 0, required);
+                    rc = dispatchGet(route, buf, len);
+                }
+            }
             if (rc != 0) {
                 throw new ZlinkConfigException(ConfigResult.fromValue(rc), Native.errno());
             }
@@ -128,8 +145,8 @@ final class SocketOptionSupport {
             if (actualLong < 0) {
                 actualLong = 0;
             }
-            if (actualLong > maxLen) {
-                actualLong = maxLen;
+            if (actualLong > bufferLength) {
+                actualLong = bufferLength;
             }
             int actual = (int) actualLong;
             if (actual == 0) {

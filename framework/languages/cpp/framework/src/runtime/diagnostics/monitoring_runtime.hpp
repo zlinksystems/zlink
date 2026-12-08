@@ -68,7 +68,6 @@ enum class metric_temporality_t
 
 enum class drain_state_t
 {
-    serving,
     draining,
     stopped,
     force_stopping
@@ -107,11 +106,6 @@ struct metric_event_payload_t
     metric_instrument_kind_t instrument_kind = metric_instrument_kind_t::counter;
     metric_temporality_t temporality = metric_temporality_t::delta;
     std::map<std::string, std::string> tags;
-};
-
-struct drain_event_t
-{
-    drain_state_t state = drain_state_t::serving;
 };
 
 class metric_instrument_t;
@@ -168,7 +162,8 @@ class monitoring_runtime_t
                                 spot_id_t spot_id,
                                 timer_failure_event_t failure) const;
     void publish_metric (metric_event_payload_t event) const;
-    void publish_drain (drain_event_t event) const;
+    void publish_drain (drain_state_t state) const noexcept;
+    void publish_unfinished_join_deliveries (std::size_t count, std::string deliveries) const;
 
   private:
     void

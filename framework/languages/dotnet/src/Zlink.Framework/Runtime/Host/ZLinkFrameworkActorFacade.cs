@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 
 namespace Zlink.Framework.Runtime.Host;
@@ -12,8 +13,6 @@ internal sealed class ZLinkFrameworkActorFacade(
     Func<IZLinkBackendSpotNode?> getActorSpotNode
 )
 {
-    private long _nextEntrySpotSelection;
-
     private readonly ZLinkActorEntrySpotJoinCoordinator _entrySpotJoin = new(
         registration,
         spots,
@@ -68,6 +67,11 @@ internal sealed class ZLinkFrameworkActorFacade(
                     registration.TimeProvider
                 )
                 .ConfigureAwait(false);
+            if (target.Snapshot.ResolutionKind == ZLinkLocationResolutionKind.Closing)
+                throw new ZLinkFrameworkException(
+                    ZLinkAcceptedWorkAdmission.Closing.ErrorKind(),
+                    $"SPOT '{spotId}' incarnation is closing."
+                );
             if (target.Snapshot.NodeRid != actorRef.NodeRid)
                 return await _remoteJoiner
                     .JoinAsync(
@@ -204,50 +208,47 @@ internal sealed class ZLinkFrameworkActorFacade(
                 "Actor Entry Spot Join requires a Location Store."
             );
         var resolver =
-            services.GetService(typeof(IZLinkMeshNodeLocationResolver))
-                as IZLinkMeshNodeLocationResolver
-            ?? services.GetService(typeof(ZLinkStoreLocationResolvers))
-                as ZLinkStoreLocationResolvers
+            services.GetService(typeof(ZLinkStoreLocationResolvers)) as ZLinkStoreLocationResolvers
             ?? throw new ZLinkConfigurationException(
                 "Actor Entry Spot Join requires the live MeshNode resolver."
             );
+        var actorRef =
+            actorState.NativeActorRef
+            ?? throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.NotFound,
+                $"Actor '{actor.Context.ActorId}' does not have a current node identity."
+            );
+        var source = runtime.GetSpotNodeRuntime(actorRef.NodeRid).Node;
         var effectiveDeadline =
             absoluteDeadline
             ?? registration.TimeProvider.GetUtcNow() + registration.DefaultRequestTimeout;
         var deadline =
             registration.TimeProvider.GetElapsedTime(0)
             + (effectiveDeadline - registration.TimeProvider.GetUtcNow());
-        var descriptors = await ZLinkActorRemoteJoiner
-            .ExecuteWithDeadlineAsync(
-                token => resolver.ListLiveMeshNodesAsync(meshName, token),
-                _remoteJoiner.RemainingTimeout(deadline),
-                cancellationToken,
-                registration.TimeProvider
-            )
-            .ConfigureAwait(false);
-        var eligible = descriptors
-            .Where(candidate => ZLinkActorManagerService.IsEligibleCandidate(candidate, actorType))
-            .OrderBy(static candidate => candidate.Rid, ZLinkRoutingIdOrder.Instance)
-            .ToArray();
         var target =
-            ZLinkWeightedSelector.Select(
-                eligible,
-                static candidate => candidate.PlacementWeight,
-                ref _nextEntrySpotSelection
-            )
+            await ZLinkActorRemoteJoiner
+                .ExecuteWithDeadlineAsync(
+                    token =>
+                        resolver.SelectPlacementAsync(
+                            meshName,
+                            ZLinkPlacementObjectKind.Actor,
+                            actorType,
+                            source,
+                            FrozenSet<(RoutingId, ulong)>.Empty,
+                            token
+                        ),
+                    _remoteJoiner.RemainingTimeout(deadline),
+                    cancellationToken,
+                    registration.TimeProvider
+                )
+                .ConfigureAwait(false)
             ?? throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"No Ready Entry Spot target is available for '{actorType}'.",
                 ZLinkRetryAdvice.RetryAfterBackoff
             );
 
-        var sourceNodeRid =
-            actorState.NativeActorRef?.NodeRid
-            ?? throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.NotFound,
-                $"Actor '{actor.Context.ActorId}' does not have a current node identity."
-            );
-        if (target.Rid == sourceNodeRid)
+        if (target.Rid == actorRef.NodeRid)
         {
             if (absoluteDeadline is null)
                 return await _entrySpotJoin
@@ -263,12 +264,6 @@ internal sealed class ZLinkFrameworkActorFacade(
                 .ConfigureAwait(false);
         }
 
-        var actorRef =
-            actorState.NativeActorRef
-            ?? throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.NotFound,
-                $"Actor '{actor.Context.ActorId}' does not have a current native reference."
-            );
         return await _remoteJoiner
             .JoinEntrySpotAsync(
                 target,

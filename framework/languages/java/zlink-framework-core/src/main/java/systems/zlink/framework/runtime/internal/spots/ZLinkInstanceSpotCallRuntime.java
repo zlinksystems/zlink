@@ -2,13 +2,14 @@ package systems.zlink.framework.runtime.internal.spots;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 
 /** Internal bridge from the public fluent call to Instance Spot activation. */
 public interface ZLinkInstanceSpotCallRuntime {
@@ -29,7 +30,7 @@ public interface ZLinkInstanceSpotCallRuntime {
             long activationDeadline,
             SpotTransportAddress readyRoute);
 
-    CompletionStage<List<Message>> request(
+    <T> CompletionStage<T> request(
             String spotId,
             String stableType,
             String meshName,
@@ -37,7 +38,9 @@ public interface ZLinkInstanceSpotCallRuntime {
             Optional<String> packetName,
             String contentType,
             Map<String, String> metadata,
-            Duration timeout,
+            ZLinkServiceOperationRegistry operationOwner,
+            ZLinkServiceOperationRegistry.Operation<T> operation,
+            Function<List<Message>, T> replyDecoder,
             SpotTransportAddress readyRoute,
             SpotTransportAddressResolver resolver,
             CompletableFuture<Void> requestAdmission);

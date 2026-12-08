@@ -218,7 +218,18 @@ export interface ZLinkRouteChannelOptions extends ZLinkRouteMeshChannelOptions {
   readonly routerChannelId: string;
 }
 
-export interface ZLinkStreamNodeOptions {
+export interface ZLinkStreamNodeOptions extends Pick<
+  import('../../framework/dist/nest-integration').ZLinkStreamNodeOptions,
+  | 'connectTokenVerification'
+  | 'authenticationPacketName'
+  | 'maxConcurrentAuthentications'
+  | 'authenticationRetryDelayMs'
+  | 'admissionQueueEnabled'
+  | 'admissionQueueKey'
+  | 'admissionQueuePreviousKey'
+  | 'admissionQueueMeshName'
+  | 'admissionGlobalLimit'
+> {
   readonly heartbeatIntervalMs?: number;
   readonly heartbeatTimeoutMs?: number;
   readonly idleTimeoutMs?: number;

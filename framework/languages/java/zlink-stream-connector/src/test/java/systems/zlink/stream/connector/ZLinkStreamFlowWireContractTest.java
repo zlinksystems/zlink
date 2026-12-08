@@ -57,7 +57,7 @@ final class ZLinkStreamFlowWireContractTest {
                             return CompletableFuture.completedFuture(null);
                         });
                 ConnectorTestAwait.await(connector.connect());
-                var outbound = server.readFrameAsync();
+                var outbound = server.readApplicationFrameAsync();
                 server.sendAsync(
                                 new ZLinkStreamWireProtocol.Header(
                                         ZLinkStreamWireProtocol.KIND_SEND,

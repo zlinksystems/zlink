@@ -49,6 +49,9 @@ class dispatch_options_access_t
     {
         options._diagnostics_logger = std::move (logger);
         ensure_registration (options);
+        if (options._diagnostics_logger)
+            diagnostic_event_sink_t::bind_log_registration (*options._diagnostics_logger,
+                                                            options._telemetry_registration->id);
     }
 
     static void set_live_mode (dispatch_options_t &options,
@@ -141,10 +144,21 @@ class dispatch_options_access_t
                                             std::move (provider), std::move (meter));
     }
 
+    static void register_telemetry (dispatch_options_t &options)
+    {
+        if (!options._telemetry_registration)
+            options._telemetry_registration = register_process_telemetry ();
+    }
+
+    static std::uint64_t telemetry_registration (const dispatch_options_t &options) noexcept
+    {
+        return options._telemetry_registration ? options._telemetry_registration->id : 0;
+    }
+
     static void retire_telemetry (const dispatch_options_t &options) noexcept
     {
-        if (options._telemetry_registration)
-            retire_process_telemetry (options._telemetry_registration->id);
+        if (const auto registration = telemetry_registration (options))
+            retire_process_telemetry (registration);
     }
 
     template <typename Event>
@@ -153,7 +167,6 @@ class dispatch_options_access_t
     {
         try {
             telemetry_record_t record;
-            record.registration = options._telemetry_registration->id;
             record.mode = mode;
             record.include_sizes = options.diagnostics.include_message_sizes ();
             if constexpr (std::is_same_v<Event, message_flow_event_t>)
@@ -161,7 +174,13 @@ class dispatch_options_access_t
             else
                 record.observer = options._dispatch_error_observer;
             if (event.exception) {
-                auto summary = diagnostic_event_sink_t::exception_summary (event.exception);
+                auto exception = event.exception;
+                if constexpr (std::is_same_v<Event, message_dispatch_error_event_t>) {
+                    if (event.reason == dispatch_error_reason_t::encode_error)
+                        exception =
+                          diagnostic_event_sink_t::innermost_exception (std::move (exception));
+                }
+                auto summary = diagnostic_event_sink_t::exception_summary (exception);
                 if constexpr (std::is_same_v<Event, message_dispatch_error_event_t>) {
                     event.error_type = std::move (summary.type);
                     event.error_message = std::move (summary.message);
@@ -173,7 +192,7 @@ class dispatch_options_access_t
                 event.exception = nullptr;
             record.event = std::move (event);
             record.logger = options._diagnostics_logger;
-            submit_process_telemetry (std::move (record));
+            submit_process_telemetry (options._telemetry_registration->id, std::move (record));
         }
         catch (...) {
             telemetry_failure_count ().fetch_add (1, std::memory_order_relaxed);
@@ -183,9 +202,8 @@ class dispatch_options_access_t
   private:
     static void ensure_registration (dispatch_options_t &options)
     {
-        if (!options._telemetry_registration
-            && process_telemetry_has_provider (options, telemetry_event_kind_t::any))
-            options._telemetry_registration = register_process_telemetry ();
+        if (process_telemetry_has_provider (options, telemetry_event_kind_t::any))
+            register_telemetry (options);
     }
 };
 

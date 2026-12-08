@@ -42,9 +42,30 @@ public interface IZLinkSessionContext
  IZLinkSessionClient Client { get; }
  IZLinkSessionActors Actors { get; }
  IZLinkSessionHandlerRegistry Handlers { get; }
+ IZLinkConnectTokens ConnectTokens { get; }
  ValueTask CloseAsync();
 }
 
+public interface IZLinkConnectTokens
+{
+ bool TryVerify(ReadOnlySpan<byte> token, ulong clientId, out ZLinkConnectTokenClaims claims);
+}
+
+public readonly record struct ZLinkConnectTokenClaims(
+ ulong ClientId,
+ string SpotAddress,
+ DateTimeOffset IssuedAt,
+ ReadOnlyMemory<byte> ApplicationData);
+```
+
+`TryVerify`는 인증 dispatch에서 토큰을 검증하고 성공하면 claims를 돌려줍니다. 등록에서 검증을 켜지
+않았거나, 인증 dispatch 밖에서 부르거나, 연결이 이미 닫혔으면 항상 `false`입니다. `ConnectTokens`는
+default interface 구현에서 비활성 검증기를 반환합니다. 검증을 설정하지 않은 기존 구현체의
+`TryVerify`는 항상 `false`를 돌려주므로 호환성이 유지됩니다. 검증 결과 5종은 응답에 나타나지
+않고 로그와 지표로만 남습니다. 확정과 해제는 Framework가 수행합니다.
+같은 토큰의 중복 사용 판정 키는 토큰의 AEAD 인증 영역(nonce와 봉인된 private 블록)에서만 계산합니다. create_timestamp·timeout 등 인증되지 않은 공개 바이트가 달라도 같은 토큰으로 봅니다. 모든 언어 Framework가 같은 기준을 따릅니다.
+
+```csharp
 public interface IZLinkSessionHandlerRegistry
 {
  void AddHandler<THandler>() where THandler : class;
@@ -112,9 +133,18 @@ public enum ZLinkStreamSessionError
  HandshakeFailed = 2
 }
 
+public enum ZLinkDisconnectReason
+{
+ Unknown = 0,
+ HandshakeFailed = 3,
+ TransportError = 4,
+ ContextTerminated = 5
+}
+
 public readonly record struct ZLinkStreamError(
  ZLinkStreamSessionError Error,
- string? Message);
+ string? Message,
+ ZLinkDisconnectReason? DisconnectReason = null);
 
 public sealed class ZLinkSessionDispatchContext
 {

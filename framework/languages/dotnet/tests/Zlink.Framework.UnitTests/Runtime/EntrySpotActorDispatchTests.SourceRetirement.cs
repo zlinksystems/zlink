@@ -1,31 +1,570 @@
+using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Systems.Zlink;
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
+    private static ZLinkActorSessionRegistry.SourceMembershipNotice SourceNotice() =>
+        new(
+            new(new("source-retirement"), new(1)),
+            new(new(new("source-spot"), new(1))),
+            1,
+            RoutingId.From("target-node"),
+            2,
+            null!,
+            null,
+            null
+        );
+
+    private static ServiceWireCodec.ActorLeft29 SourceCommand(
+        ZLinkActorSessionRegistry.SourceMembershipNotice notice,
+        ulong currentGeneration = 2
+    ) => new(0, notice.ActorRef, notice.PreviousMembership, new(currentGeneration));
+
+    private static ZLinkFrameworkRuntime CreateSourceNoticeRuntime(
+        IServiceProvider services,
+        TimeProvider? timeProvider = null
+    )
+    {
+        var registration = new ZLinkFrameworkRegistration
+        {
+            TimeProvider = timeProvider ?? TimeProvider.System,
+        };
+        return new ZLinkFrameworkRuntime(
+            services,
+            new CapturingBackendAdapterFactory(new CapturingSpotNode()),
+            registration,
+            new ZLinkHandlerRegistry([]),
+            new ZLinkHandlerDispatcher(
+                services.GetRequiredService<IServiceScopeFactory>(),
+                registration
+            )
+        );
+    }
+
     [Theory]
-    [InlineData(false, false, false, false)]
-    [InlineData(true, false, false, false)]
-    [InlineData(false, true, false, false)]
-    [InlineData(true, true, false, false)]
-    [InlineData(false, false, true, false)]
-    [InlineData(true, false, true, false)]
-    [InlineData(false, true, true, false)]
-    [InlineData(true, true, true, false)]
-    [InlineData(false, false, false, true)]
-    [InlineData(true, false, false, true)]
+    [InlineData(2UL)]
+    [InlineData(3UL)]
+    public async Task ActorLeftDistinguishesAnUnmatchedCommandFromMissingSpotActivation(
+        ulong currentGeneration
+    )
+    {
+        var log = new SourceLeaveLogger();
+        await using var services = new ServiceCollection()
+            .AddLogging(builder => builder.AddProvider(log))
+            .BuildServiceProvider();
+        var sessions = CreateSourceNoticeRuntime(services)._actorSessionManager;
+        var notice = SourceNotice();
+        await sessions.RegisterSourceMembershipNoticeAsync(notice);
+        await sessions.ConfirmSourceMembershipCommitAsync(notice);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        _ = sessions.SubmitSourceMembershipLeaveAsync(
+            notice.TargetNodeRid,
+            notice.TargetNodeGeneration + 1,
+            SourceCommand(notice)
+        );
+        Assert.StartsWith(
+            "source_leave_unmatched ",
+            (await log.Messages.Reader.ReadAsync(timeout.Token)).Message
+        );
+
+        var command = SourceCommand(notice);
+        foreach (
+            var mismatch in new ServiceWireCodec.ActorLeft29[]
+            {
+                command with
+                {
+                    Actor = new(new("other-actor"), new(1)),
+                },
+                command with
+                {
+                    Actor = new(command.Actor.ActorId, new(2)),
+                },
+                command with
+                {
+                    PreviousMembership = new(new(new("other-spot"), new(1))),
+                },
+                command with
+                {
+                    PreviousMembership = new(new(command.PreviousMembership.Spot.SpotId, new(2))),
+                },
+                command with
+                {
+                    CurrentAuthorityOwnerGeneration = new(1),
+                },
+                command with
+                {
+                    CurrentAuthorityOwnerGeneration = new(0),
+                },
+            }
+        )
+        {
+            _ = sessions.SubmitSourceMembershipLeaveAsync(
+                notice.TargetNodeRid,
+                notice.TargetNodeGeneration,
+                mismatch
+            );
+            Assert.StartsWith(
+                "source_leave_unmatched ",
+                (await log.Messages.Reader.ReadAsync(timeout.Token)).Message
+            );
+        }
+
+        _ = sessions.SubmitSourceMembershipLeaveAsync(
+            notice.TargetNodeRid,
+            notice.TargetNodeGeneration,
+            command with
+            {
+                CurrentAuthorityOwnerGeneration = new(currentGeneration),
+            }
+        );
+        var missingSpot = (await log.Messages.Reader.ReadAsync(timeout.Token)).Message;
+        Assert.StartsWith("source_leave_spot_missing ", missingSpot);
+    }
+
+    [Fact]
+    public async Task SourceMembershipNoticeIsReleasedAfterPeerDisconnectAndRestart()
+    {
+        var log = new SourceLeaveLogger();
+        await using var services = new ServiceCollection()
+            .AddLogging(builder => builder.AddProvider(log))
+            .BuildServiceProvider();
+        var sessions = CreateSourceNoticeRuntime(services)._actorSessionManager;
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = new ZLinkManagedMeshNode(context, "mesh");
+        var suffix = Guid.NewGuid().ToString("N");
+        var sourceRid = RoutingId.From("notice-source");
+        var targetRid = RoutingId.From("notice-target");
+        source.SetRoutingId(sourceRid);
+        source.SetBind($"inproc://notice-source-{suffix}");
+        source.Start();
+        source.SetCanonicalRelocationTarget(
+            new ZLinkCanonicalRelocationTargetOwner(
+                sourceRid,
+                source.Status().LifecycleGeneration,
+                new ZLinkDrainAdmissionGate(),
+                submitSourceMembershipLeave: sessions.SubmitSourceMembershipLeaveAsync,
+                retireSourceMembershipNotices: sessions._actorSessions.RetireSourceMembershipNotices
+            )
+        );
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        async Task WaitForAdmissionAsync(Func<bool> admitted)
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
+            while (!admitted())
+                await timer.WaitForNextTickAsync(timeout.Token);
+        }
+
+        var notice = SourceNotice() with { TargetNodeRid = targetRid };
+        await using (var target = new ZLinkManagedMeshNode(context, "mesh"))
+        {
+            target.SetRoutingId(targetRid);
+            var endpoint = $"inproc://notice-target-{suffix}";
+            target.SetBind(endpoint);
+            target.Start();
+            source.ConnectPeer(endpoint, targetRid);
+            await WaitForAdmissionAsync(() =>
+                source.Status().AdmittedPeerCount == 1 && target.Status().AdmittedPeerCount == 1
+            );
+            notice = notice with { TargetNodeGeneration = target.Status().LifecycleGeneration };
+            await sessions.RegisterSourceMembershipNoticeAsync(notice);
+            await sessions.ConfirmSourceMembershipCommitAsync(notice);
+            target.DisconnectPeer(sourceRid);
+            var error = await Assert.ThrowsAsync<ZlinkSubmitException>(() =>
+                target
+                    .SendCanonicalActorLeftAsync(
+                        sourceRid,
+                        SourceCommand(notice),
+                        CancellationToken.None
+                    )
+                    .AsTask()
+            );
+            Assert.Equal(ZlinkSubmitException.ErrorCode.NotConnected, error.Result);
+            await WaitForAdmissionAsync(() => source.Status().AdmittedPeerCount == 0);
+        }
+
+        await using var restarted = new ZLinkManagedMeshNode(context, "mesh");
+        restarted.SetRoutingId(targetRid);
+        var restartedEndpoint = $"inproc://notice-restarted-{suffix}";
+        restarted.SetBind(restartedEndpoint);
+        restarted.Start();
+        Assert.NotEqual(notice.TargetNodeGeneration, restarted.Status().LifecycleGeneration);
+        source.ConnectPeer(restartedEndpoint, targetRid);
+        await WaitForAdmissionAsync(() => source.Status().AdmittedPeerCount == 1);
+
+        _ = sessions.SubmitSourceMembershipLeaveAsync(
+            targetRid,
+            notice.TargetNodeGeneration,
+            SourceCommand(notice)
+        );
+        Assert.StartsWith(
+            "source_leave_unmatched ",
+            (await log.Messages.Reader.ReadAsync(timeout.Token)).Message
+        );
+    }
+
+    private sealed class SourceLeaveLogger : ILoggerProvider, ILogger
+    {
+        internal Channel<(LogLevel Level, string Message)> Messages { get; } =
+            Channel.CreateUnbounded<(LogLevel, string)>();
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter
+        )
+        {
+            var message = formatter(state, exception);
+            if (message.StartsWith("source_leave_", StringComparison.Ordinal))
+                Messages.Writer.TryWrite((logLevel, message));
+        }
+
+        public void Dispose() => Messages.Writer.TryComplete();
+    }
+
+    [Fact]
+    public async Task SourceMembershipNoticeOutlivesMessageFollow()
+    {
+        var registry = new ZLinkActorSessionRegistry();
+        var notice = SourceNotice();
+        var release = await registry.RegisterSourceMembershipNoticeAsync(notice);
+        var removedFollow = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releasedNotice = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var handoff = new ZLinkActorHandoffState(
+            "source-retirement",
+            TimeProvider.System,
+            message =>
+            {
+                if (message == "message_follow_route_removed entries=0")
+                    removedFollow.TrySetResult();
+            }
+        );
+        handoff.BeginCapture();
+        handoff.SealCapture(
+            new SourceRetirementReservation(),
+            () =>
+            {
+                release();
+                releasedNotice.TrySetResult();
+            }
+        );
+        _ = handoff.FreezeCaptureCommitBoundary();
+        Assert.Null(await registry.ConfirmSourceMembershipCommitAsync(notice));
+        _ = handoff.CutoverCaptureToMessageFollow(
+            0,
+            new(RoutingId.From("source-node"), "source-retirement", 1),
+            new(notice.TargetNodeRid, "source-retirement", 1),
+            "mesh",
+            1,
+            2,
+            1,
+            2,
+            1,
+            2,
+            TimeSpan.FromMilliseconds(10)
+        );
+        handoff.CompleteSourceMigration();
+
+        await removedFollow.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(releasedNotice.Task.IsCompleted);
+        Assert.Same(
+            notice,
+            (
+                await registry.ReceiveSourceMembershipNoticeAsync(
+                    notice.TargetNodeRid,
+                    notice.TargetNodeGeneration,
+                    SourceCommand(notice)
+                )
+            ).Ready
+        );
+        Assert.Equal(
+            (false, null),
+            await registry.ReceiveSourceMembershipNoticeAsync(
+                notice.TargetNodeRid,
+                notice.TargetNodeGeneration,
+                SourceCommand(notice)
+            )
+        );
+    }
+
+    [Fact]
+    public async Task RegistryResetReturnsWithoutBlockingOnPendingLaneTurn()
+    {
+        var lane = new ZLinkStateLane();
+        var registry = new ZLinkActorSessionRegistry(lane: lane);
+        var notice = SourceNotice();
+        await registry.RegisterSourceMembershipNoticeAsync(notice);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var busy = lane.RunAsync(
+                (Func<ValueTask>)(
+                    async () =>
+                    {
+                        entered.SetResult();
+                        await release.Task;
+                    }
+                )
+            )
+            .AsTask();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var reset = Task.Run(async () =>
+        {
+            var operation = registry.ResetGenerationAsync();
+            called.SetResult();
+            await operation;
+        });
+        try
+        {
+            await called.Task.WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.False(reset.IsCompleted);
+        }
+        finally
+        {
+            release.SetResult();
+            await busy;
+            await reset;
+        }
+        Assert.Equal(
+            (false, null),
+            await registry.ReceiveSourceMembershipNoticeAsync(
+                notice.TargetNodeRid,
+                notice.TargetNodeGeneration,
+                SourceCommand(notice)
+            )
+        );
+    }
+
+    [Fact]
+    public async Task SameMembershipNoticeCanBeReplacedWithoutStaleReleaseRemovingIt()
+    {
+        var registry = new ZLinkActorSessionRegistry();
+        var first = SourceNotice();
+        var second = first with { };
+        var releaseFirst = await registry.RegisterSourceMembershipNoticeAsync(first);
+        await registry.RegisterSourceMembershipNoticeAsync(second);
+        Assert.Null(await registry.ConfirmSourceMembershipCommitAsync(second));
+
+        releaseFirst();
+        Assert.Equal(
+            (false, null),
+            await registry.ReceiveSourceMembershipNoticeAsync(
+                second.TargetNodeRid,
+                second.TargetNodeGeneration + 1,
+                SourceCommand(second)
+            )
+        );
+        Assert.Same(
+            second,
+            (
+                await registry.ReceiveSourceMembershipNoticeAsync(
+                    second.TargetNodeRid,
+                    second.TargetNodeGeneration,
+                    SourceCommand(second)
+                )
+            ).Ready
+        );
+    }
+
+    [Fact]
+    public async Task CommandBeforeSettlementDoesNotConsumeSourceMembershipNotice()
+    {
+        var registry = new ZLinkActorSessionRegistry();
+        var notice = SourceNotice();
+        await registry.RegisterSourceMembershipNoticeAsync(notice);
+        var command = SourceCommand(notice);
+
+        Assert.Equal(
+            (true, null),
+            await registry.ReceiveSourceMembershipNoticeAsync(
+                notice.TargetNodeRid,
+                notice.TargetNodeGeneration,
+                command
+            )
+        );
+        Assert.Equal(
+            (false, null),
+            await registry.ReceiveSourceMembershipNoticeAsync(
+                notice.TargetNodeRid,
+                notice.TargetNodeGeneration,
+                command
+            )
+        );
+        Assert.Same(notice, await registry.ConfirmSourceMembershipCommitAsync(notice));
+        Assert.Equal(
+            (false, null),
+            await registry.ReceiveSourceMembershipNoticeAsync(
+                notice.TargetNodeRid,
+                notice.TargetNodeGeneration,
+                command
+            )
+        );
+        Assert.Null(await registry.ConfirmSourceMembershipCommitAsync(notice));
+    }
+
+    [Fact]
+    public async Task PreviousMoveCommandCannotConsumeCurrentAttempt()
+    {
+        var registry = new ZLinkActorSessionRegistry();
+        var previous = SourceNotice();
+        var current = previous with { PreviousAuthorityOwnerGeneration = 3 };
+        await registry.RegisterSourceMembershipNoticeAsync(previous);
+        await registry.RegisterSourceMembershipNoticeAsync(current);
+
+        Assert.Null(await registry.ConfirmSourceMembershipCommitAsync(previous));
+        Assert.Null(await registry.ConfirmSourceMembershipCommitAsync(current));
+        Assert.Equal(
+            (false, null),
+            await registry.ReceiveSourceMembershipNoticeAsync(
+                current.TargetNodeRid,
+                current.TargetNodeGeneration,
+                SourceCommand(previous)
+            )
+        );
+        Assert.Equal(
+            (true, current),
+            await registry.ReceiveSourceMembershipNoticeAsync(
+                current.TargetNodeRid,
+                current.TargetNodeGeneration,
+                SourceCommand(current, currentGeneration: 4)
+            )
+        );
+    }
+
+    [Fact]
+    public async Task UncommittedSourceExpiryReleasesNoticeWithoutMessageFollow()
+    {
+        var registry = new ZLinkActorSessionRegistry();
+        var notice = SourceNotice();
+        var release = await registry.RegisterSourceMembershipNoticeAsync(notice);
+        var handoff = new ZLinkActorHandoffState("source-retirement", TimeProvider.System);
+        handoff.BeginCapture();
+        handoff.SealCapture(new SourceRetirementReservation(), release);
+        handoff.ExpireSourceCapture(new(RoutingId.From("source-node"), "source-retirement", 1));
+        Assert.Equal(
+            (false, null),
+            await registry.ReceiveSourceMembershipNoticeAsync(
+                notice.TargetNodeRid,
+                notice.TargetNodeGeneration,
+                SourceCommand(notice)
+            )
+        );
+    }
+
+    [Fact]
+    public async Task ExpiredSourceReleasesNoticeAndRejectsLateCommand()
+    {
+        var log = new SourceLeaveLogger();
+        await using var services = new ServiceCollection()
+            .AddLogging(builder => builder.AddProvider(log))
+            .BuildServiceProvider();
+        var runtime = CreateSourceNoticeRuntime(services);
+        var sourceRef = new ZLinkBackendActorRef(
+            RoutingId.From("source-node"),
+            "source-retirement",
+            1
+        );
+        var actor = RegisterProbeActor(runtime, sourceRef);
+        var state = runtime.GetOrCreateActorState(sourceRef.ActorId);
+        await using var activation = new ZLinkUserSpotActivation(
+            runtime,
+            services.CreateAsyncScope(),
+            new CapturingSpot(),
+            "source-spot",
+            sourceRef.NodeRid,
+            "source-node",
+            "channel",
+            TimeSpan.FromSeconds(1),
+            ZLinkUserSpotExecutionMode.PerActor
+        );
+        var spot = new SourceLeaveProbeSpot(activation);
+        activation.AttachSpot(spot);
+        await activation.BindDescriptorsAsync(CancellationToken.None);
+        activation.StageRelocatedPerActorMember(actor, state);
+        activation.PublishRelocatedPerActorMember(actor, state);
+        var notice = SourceNotice() with { Actor = actor, UserSpot = activation };
+        var sessions = runtime._actorSessionManager;
+        var release = await sessions.RegisterSourceMembershipNoticeAsync(notice);
+        state.Handoff.BeginCapture();
+        state.Handoff.SealCapture(new SourceRetirementReservation(), release);
+        _ = state.Handoff.FreezeCaptureCommitBoundary();
+
+        var command = SourceCommand(notice);
+        await sessions.SubmitSourceMembershipLeaveAsync(
+            notice.TargetNodeRid,
+            notice.TargetNodeGeneration,
+            command
+        );
+        Assert.False(log.Messages.Reader.TryRead(out _));
+        state.Handoff.ExpireSourceCapture(sourceRef);
+        state.Handoff.Reset();
+
+        await sessions.ConfirmSourceMembershipCommitAsync(notice);
+        await sessions.SubmitSourceMembershipLeaveAsync(
+            notice.TargetNodeRid,
+            notice.TargetNodeGeneration,
+            command
+        );
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.StartsWith(
+            "source_leave_unmatched ",
+            (await log.Messages.Reader.ReadAsync(timeout.Token)).Message
+        );
+        var lifecycleDrained = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        Assert.True(
+            activation._serial.QueueLifecycle(
+                (_, _) =>
+                {
+                    lifecycleDrained.SetResult();
+                    return ValueTask.CompletedTask;
+                }
+            )
+        );
+        await lifecycleDrained.Task.WaitAsync(timeout.Token);
+        Assert.Equal(0, spot.LeaveCount);
+        Assert.Equal(1, activation.JoinedActorCount);
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
     public async Task CommittedSource_DisposalFailure_RetiresOnceAndReportsOnce(
         bool deferred,
         bool preparationFails,
-        bool leaveFails,
         bool standaloneCancelled
     )
     {
@@ -81,11 +620,6 @@ public sealed partial class EntrySpotActorDispatchTests
         void CommitSource()
         {
             state.Handoff.BeginCapture();
-            if (leaveFails)
-            {
-                state.Handoff.SealCapture(new SourceRetirementReservation(), "source-retirement");
-                _ = state.Handoff.FreezeCaptureCommitBoundary();
-            }
             _ = state.Handoff.CutoverCaptureToMessageFollow(
                 0,
                 source,
@@ -99,10 +633,6 @@ public sealed partial class EntrySpotActorDispatchTests
                 2,
                 TimeSpan.FromSeconds(1)
             );
-            if (leaveFails)
-                state
-                    .Handoff.TryBeginSourceMembershipLeave("source-retirement")!
-                    .TrySetException(new InvalidOperationException("source leave failed"));
         }
         var handler = state.HandlerInstances.Resolve<SourceRetirementFailingHandler>();
         var diagnosed = new TaskCompletionSource<Exception>(
@@ -153,11 +683,8 @@ public sealed partial class EntrySpotActorDispatchTests
         }
 
         var failure = await diagnosed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        if (preparationFails || leaveFails)
-            Assert.Equal(
-                1 + (preparationFails ? 1 : 0) + (leaveFails ? 1 : 0),
-                Assert.IsType<AggregateException>(failure).InnerExceptions.Count
-            );
+        if (preparationFails)
+            Assert.Equal(2, Assert.IsType<AggregateException>(failure).InnerExceptions.Count);
         else
             Assert.IsType<InvalidOperationException>(failure);
         Assert.Null(state.Actor);
@@ -376,7 +903,7 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task CommittedSource_UnfinishedLeave_StopsWaitingAtCleanupDeadline()
+    public async Task CommittedSource_UnfinishedLeave_RetiresWithoutWaiting()
     {
         using var services = new ServiceCollection()
             .AddScoped<ProbeActorFactory>()
@@ -428,8 +955,11 @@ public sealed partial class EntrySpotActorDispatchTests
             source.Generation
         );
         state.Handoff.BeginCapture();
-        state.Handoff.SealCapture(new SourceRetirementReservation(), "source-unfinished-leave");
+        var notice = SourceNotice();
+        var release = await sessions.RegisterSourceMembershipNoticeAsync(notice);
+        state.Handoff.SealCapture(new SourceRetirementReservation(), release);
         _ = state.Handoff.FreezeCaptureCommitBoundary();
+        Assert.Null(await sessions._actorSessions.ConfirmSourceMembershipCommitAsync(notice));
         _ = state.Handoff.CutoverCaptureToMessageFollow(
             0,
             source,
@@ -443,21 +973,21 @@ public sealed partial class EntrySpotActorDispatchTests
             2,
             TimeSpan.FromSeconds(1)
         );
-        Assert.NotNull(state.Handoff.TryBeginSourceMembershipLeave("source-unfinished-leave"));
-        var diagnosed = new TaskCompletionSource<Exception>(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        runtime.ErrorSink.UnhandledCallbackException += exception =>
-            diagnosed.TrySetResult(exception);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-
         await sessions
-            .FinalizeMigratedSourceAsync(state, source, deadline.Token)
+            .FinalizeMigratedSourceAsync(state, source)
             .AsTask()
             .WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.IsAssignableFrom<OperationCanceledException>(
-            await diagnosed.Task.WaitAsync(TimeSpan.FromSeconds(5))
+        // The real notice is still pending in the registry after the Actor retires.
+        Assert.Same(
+            notice,
+            (
+                await sessions._actorSessions.ReceiveSourceMembershipNoticeAsync(
+                    notice.TargetNodeRid,
+                    notice.TargetNodeGeneration,
+                    SourceCommand(notice)
+                )
+            ).Ready
         );
         Assert.Null(state.Actor);
         Assert.Null(await sessions.FindActorAsync(source.ActorId));

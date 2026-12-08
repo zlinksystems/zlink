@@ -15,21 +15,30 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
 )
 {
     internal const string DirectTransferReference = "pending";
+    internal const string ActiveHandoffPublicationMessage =
+        "Actor authority still has an active handoff publication.";
     private const int MaxConflictRetries = 8;
 
     internal static bool IsDirectTransferReference(string reference, uint checksumCrc32c) =>
         checksumCrc32c == 0 && StringComparer.Ordinal.Equals(reference, DirectTransferReference);
 
-    internal async ValueTask<ZLinkAuthoritySnapshot> BeginPreparingAsync(
+    internal ValueTask<ZLinkAuthoritySnapshot> BeginPreparingAsync(
         ZLinkAuthoritySnapshot source,
         ZLinkActorAuthorityPayload sourceAuthority,
         Guid relocationId,
         long applicationVersion,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CancellationToken forceStopToken = default
     )
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(sourceAuthority);
+        if (source.Relocation is not null)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                ActiveHandoffPublicationMessage,
+                ZLinkRetryAdvice.RetryAfterBackoff
+            );
         var (high, low) = RelocationParts(relocationId);
         var state = new ZLinkCanonicalRelocationAuthorityState(
             high,
@@ -54,53 +63,59 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             CoordinatorExpectedAuthorityStoreVersion = source.StoreVersion,
             RelocationReference = DirectTransferReference,
         };
-        var payload = ZLinkCanonicalRelocationAuthorityStateCodec.ReplaceRelocationState(
-            source.Payload.Span,
-            state,
-            root: null
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(sourceAuthority.ActorId);
+        var digest = ZLinkDirectRelocationInventory.Digest(
+            key,
+            source.StoreVersion,
+            source.Payload
         );
-        return await StoreAsync(
-                ZLinkActorAuthorityPayloadCodec.AuthorityKey(sourceAuthority.ActorId),
-                source,
-                new ZLinkAuthorityMutation.Put(
-                    payload,
-                    ZLinkAuthorityGenerationTransition.Preserve,
-                    null,
-                    null
-                ),
-                current =>
-                    Matches(current, relocationId, phase: 1, source, target: null, attempt: 0),
-                cancellationToken
+        var relocation = ZLinkAuthorityRelocation.FromState(relocationId, state, digest);
+        return StoreAsync(
+            key,
+            source,
+            new ZLinkAuthorityMutation.Put(
+                source.Payload,
+                ZLinkAuthorityGenerationTransition.Preserve,
+                null,
+                null
             )
-            .ConfigureAwait(false);
+            {
+                Relocation = relocation,
+            },
+            current => Matches(current, relocationId, phase: 1, source, target: null, attempt: 0),
+            cancellationToken,
+            forceStopToken
+        );
     }
 
     internal async ValueTask<ZLinkAuthoritySnapshot> CaptureAsync(
         ZLinkAuthoritySnapshot preparing,
         ZLinkRelocationEnvelope root,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CancellationToken forceStopToken = default
     )
     {
         var projection = RequirePhase(preparing, root.AggregateId, 1);
-        var state = projection.State with
-        {
-            Phase = (byte)ServiceWireCodec.RelocationPhase.Captured,
-            AggregateGeneration = root.AggregateGeneration,
-        };
-        var payload = ZLinkCanonicalRelocationAuthorityStateCodec.ReplaceRelocationState(
-            preparing.Payload.Span,
-            state,
-            root
-        );
+        var participant = root.Participants.Single();
+        if (
+            preparing.Relocation is not { } record
+            || record.SourceInventorySha256
+                != Convert.ToHexString(root.InventoryDigest.Span).ToLowerInvariant()
+        )
+            throw DataLost("Standalone Actor capture changed its sealed inventory digest.");
+        var relocation = record with { Phase = ServiceWireCodec.RelocationPhase.Captured };
         return await StoreAsync(
-                root.Participants.Single().AuthorityKey,
+                participant.AuthorityKey,
                 preparing,
                 new ZLinkAuthorityMutation.Put(
-                    payload,
+                    projection.SteadyAuthorityPayload,
                     ZLinkAuthorityGenerationTransition.Preserve,
                     null,
                     null
-                ),
+                )
+                {
+                    Relocation = relocation,
+                },
                 current =>
                     Matches(
                         current,
@@ -110,10 +125,81 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                         target: null,
                         attempt: 0
                     ),
-                cancellationToken
+                cancellationToken,
+                forceStopToken
             )
             .ConfigureAwait(false);
     }
+
+    internal static void VerifyCapturedInventory(
+        ZLinkAuthoritySnapshot captured,
+        ZLinkAuthorityKey key,
+        string expectedStoreVersion
+    )
+    {
+        if (captured.Relocation is not { } relocation)
+            throw DataLost("Standalone Actor relocation has no captured inventory.");
+
+        var digest = ZLinkDirectRelocationInventory.Digest(
+            key,
+            expectedStoreVersion,
+            captured.Payload
+        );
+        if (digest != relocation.SourceInventorySha256)
+            throw DataLost("Standalone Actor relocation differs from its captured inventory.");
+    }
+
+    internal ValueTask<ZLinkAuthoritySnapshot> PrepareTargetAsync(
+        ZLinkAuthoritySnapshot source,
+        ZLinkRelocationEnvelope envelope,
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        CancellationToken cancellationToken,
+        CancellationToken forceStopToken = default
+    )
+    {
+        var target = Attempt(prepare);
+        if (
+            source.Relocation is not { } relocation
+            || !HoldsTargetCommitFence(source, envelope, prepare, acceptReplacement: true)
+        )
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.AlreadyExists,
+                "The Actor representative authority has a different target attempt."
+            );
+        if (relocation.Target == target)
+            return ValueTask.FromResult(source);
+
+        var prepared = relocation with
+        {
+            Phase = ServiceWireCodec.RelocationPhase.Prepared,
+            Target = target,
+        };
+        return StoreAsync(
+            envelope.Participants.Single().AuthorityKey,
+            source,
+            new ZLinkAuthorityMutation.Restore(
+                source.Payload,
+                new(source.OwnerId, source.OwnerLeaseGeneration)
+            )
+            {
+                Relocation = prepared,
+            },
+            current => current.Relocation == prepared,
+            cancellationToken,
+            forceStopToken
+        );
+    }
+
+    private static ZLinkAuthorityRelocation.TargetFence Attempt(
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare
+    ) =>
+        new(
+            prepare.Target.NodeRid.ToHex(),
+            prepare.Target.NodeGeneration,
+            prepare.Target.OwnerId,
+            prepare.Target.OwnerLeaseGeneration,
+            prepare.TargetAttemptGeneration
+        );
 
     internal ValueTask<ZLinkAuthoritySnapshot> CommitTargetAsync(
         ZLinkAuthoritySnapshot captured,
@@ -150,7 +236,8 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         ZLinkActorAuthorityPayload targetAuthority,
         Func<bool> isTargetLeaseValid,
         TimeSpan resubmitInterval,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlyList<ZLinkRelocationCompletionEntry>? acceptedReplies = null
     )
     {
         // A .NET source persists phases 1/2 while it captures its in-memory
@@ -186,12 +273,18 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             TargetOwnerId = targetOwner.OwnerId,
             TargetOwnerLeaseGeneration = checked((ulong)targetOwner.LeaseGeneration),
         };
-        var payload = ZLinkCanonicalRelocationAuthorityStateCodec.ReplaceRelocationState(
-            ZLinkActorAuthorityPayloadCodec.Encode(targetAuthority),
-            state,
-            root
-        );
         var key = root.Participants.Single().AuthorityKey;
+        var payload = ZLinkActorAuthorityPayloadCodec.Encode(targetAuthority);
+        var relocation = ZLinkAuthorityRelocation.FromState(
+            root.AggregateId,
+            state,
+            captured.Relocation?.SourceInventorySha256
+                ?? ZLinkDirectRelocationInventory.Digest(
+                    key,
+                    state.CoordinatorExpectedAuthorityStoreVersion,
+                    captured.Payload
+                )
+        );
         var mutation = new ZLinkAuthorityMutation.Put(
             payload,
             ZLinkAuthorityGenerationTransition.NewOwner,
@@ -205,7 +298,11 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                 ),
                 DescriptorLifecycleGeneration = prepare.Target.NodeGeneration,
             }
-        );
+        )
+        {
+            Relocation = relocation,
+            AcceptedReplies = acceptedReplies ?? [],
+        };
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -315,10 +412,8 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
     )
     {
         if (
-            !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
-                captured.Payload.Span,
-                out var projection
-            ) || !SameRelocation(projection, relocationId)
+            !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(captured, out var projection)
+            || !SameRelocation(projection, relocationId)
         )
             throw DataLost("Standalone Actor source Preserve lost its captured source attempt.");
         return await TryPreserveSourceCoreAsync(
@@ -337,27 +432,36 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         CancellationToken cancellationToken
     )
     {
+        var prepared = captured.Relocation is { Phase: ServiceWireCodec.RelocationPhase.Prepared };
         var result = await store
             .CompareExchangeAuthorityAsync(
                 key,
                 captured.StoreVersion,
                 new ZLinkAuthorityMutation.Put(
-                    steadyAuthorityPayload,
+                    prepared ? captured.Payload : steadyAuthorityPayload,
                     ZLinkAuthorityGenerationTransition.Preserve,
                     null,
                     null
-                ),
+                )
+                {
+                    ClearRelocation = !prepared,
+                    Relocation = prepared
+                        ? captured.Relocation! with
+                        {
+                            Phase = ServiceWireCodec.RelocationPhase.Aborted,
+                        }
+                        : null,
+                },
                 cancellationToken
             )
             .ConfigureAwait(false);
-        return result switch
-        {
-            ZLinkAuthorityCompareExchangeResult.Stored stored => stored.Snapshot,
-            ZLinkAuthorityCompareExchangeResult.Conflict => null,
-            _ => throw new InvalidOperationException(
-                "Authority Store rejected the standalone Actor source Preserve."
-            ),
-        };
+        if (result is ZLinkAuthorityCompareExchangeResult.Stored stored)
+            return stored.Snapshot;
+        if (result is ZLinkAuthorityCompareExchangeResult.Conflict)
+            return null;
+        throw new InvalidOperationException(
+            "Authority Store rejected the standalone Actor source Preserve."
+        );
     }
 
     internal async ValueTask<ZLinkAuthoritySnapshot> AbortSourceAsync(
@@ -376,26 +480,12 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                 );
             if (
                 !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
-                    found.Snapshot.Payload.Span,
+                    found.Snapshot,
                     out var projection
                 )
             )
                 return found.Snapshot;
-            if (
-                !SameRelocation(projection, relocationId)
-                || projection.Phase
-                    is not (
-                        (byte)ServiceWireCodec.RelocationPhase.Preparing
-                        or (byte)ServiceWireCodec.RelocationPhase.Captured
-                        or (byte)ServiceWireCodec.RelocationPhase.Aborted
-                    )
-                || !StringComparer.Ordinal.Equals(
-                    found.Snapshot.OwnerId,
-                    projection.State.SourceOwnerId
-                )
-                || found.Snapshot.OwnerLeaseGeneration
-                    != checked((long)projection.State.SourceOwnerLeaseGeneration)
-            )
+            if (!IsSourcePrecommit(found.Snapshot, relocationId, projection))
                 throw DataLost("Standalone Actor precommit abort lost its exact source fence.");
             var preserved = await TryPreserveSourceCoreAsync(
                     key,
@@ -432,7 +522,10 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                             found.Snapshot.OwnerId,
                             found.Snapshot.OwnerLeaseGeneration
                         )
-                    ),
+                    )
+                    {
+                        ClearRelocation = true,
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -465,7 +558,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                 );
             if (
                 !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
-                    found.Snapshot.Payload.Span,
+                    found.Snapshot,
                     out var projection
                 )
                 || !SameRelocation(projection, relocationId)
@@ -490,7 +583,10 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                         ZLinkAuthorityGenerationTransition.Preserve,
                         null,
                         null
-                    ),
+                    )
+                    {
+                        ClearRelocation = true,
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);
@@ -505,7 +601,10 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                                 found.Snapshot.OwnerId,
                                 found.Snapshot.OwnerLeaseGeneration
                             )
-                        ),
+                        )
+                        {
+                            ClearRelocation = true,
+                        },
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -539,33 +638,32 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             && payload == expectedPayload;
     }
 
-    internal static bool IsSourcePrecommit(ZLinkAuthoritySnapshot snapshot, Guid relocationId)
-    {
-        if (
-            !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
-                snapshot.Payload.Span,
-                out var projection
-            )
-            || !SameRelocation(projection, relocationId)
-            || projection.Phase
-                is not (
-                    (byte)ServiceWireCodec.RelocationPhase.Preparing
-                    or (byte)ServiceWireCodec.RelocationPhase.Captured
-                    or (byte)ServiceWireCodec.RelocationPhase.Aborted
-                )
-        )
-            return false;
-        return StringComparer.Ordinal.Equals(snapshot.OwnerId, projection.State.SourceOwnerId)
-            && snapshot.OwnerLeaseGeneration
-                == checked((long)projection.State.SourceOwnerLeaseGeneration);
-    }
+    internal static bool IsSourcePrecommit(ZLinkAuthoritySnapshot snapshot, Guid relocationId) =>
+        ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(snapshot, out var projection)
+        && IsSourcePrecommit(snapshot, relocationId, projection);
+
+    private static bool IsSourcePrecommit(
+        ZLinkAuthoritySnapshot snapshot,
+        Guid relocationId,
+        ZLinkCanonicalRelocationAuthorityProjection projection
+    ) =>
+        SameRelocation(projection, relocationId)
+        && projection.Phase
+            is (byte)ServiceWireCodec.RelocationPhase.Preparing
+                or (byte)ServiceWireCodec.RelocationPhase.Captured
+                or (byte)ServiceWireCodec.RelocationPhase.Prepared
+                or (byte)ServiceWireCodec.RelocationPhase.Aborted
+        && StringComparer.Ordinal.Equals(snapshot.OwnerId, projection.State.SourceOwnerId)
+        && snapshot.OwnerLeaseGeneration > 0
+        && (ulong)snapshot.OwnerLeaseGeneration == projection.State.SourceOwnerLeaseGeneration;
 
     private async ValueTask<ZLinkAuthoritySnapshot> StoreAsync(
         ZLinkAuthorityKey key,
         ZLinkAuthoritySnapshot expected,
-        ZLinkAuthorityMutation.Put mutation,
+        ZLinkAuthorityMutation mutation,
         Func<ZLinkAuthoritySnapshot, bool> reconcile,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        CancellationToken forceStopToken
     )
     {
         for (var attempt = 0; attempt < MaxConflictRetries; attempt++)
@@ -585,8 +683,9 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             catch (Exception error)
                 when (ZLinkLocationStoreFailure.IsIndeterminate(error, cancellationToken))
             {
+                // Once the CAS outcome is uncertain, only forced teardown can cancel read-back.
                 var readBack = await store
-                    .ReadAuthorityAsync(key, CancellationToken.None)
+                    .ReadAuthorityAsync(key, forceStopToken)
                     .ConfigureAwait(false);
                 if (readBack is ZLinkAuthorityReadResult.Found found && reconcile(found.Snapshot))
                     return found.Snapshot;
@@ -634,10 +733,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
     )
     {
         if (
-            !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
-                snapshot.Payload.Span,
-                out var projection
-            )
+            !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(snapshot, out var projection)
             || !SameRelocation(projection, relocationId)
             || projection.Phase != phase
         )
@@ -646,23 +742,88 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
     }
 
     /// <summary>
-    /// Location runtime §10: whether <paramref name="current"/> still is the
-    /// source fence the target's NewOwner CAS expects — the captured source
-    /// attempt of this relocation, or the exact Command 40 StoreVersion of a
-    /// foreign steady source.
+    /// Relocation flow §3: binds PREPARE to the current source authority.
+    /// A captured record retains the original coordinator baseline separately
+    /// from the snapshot version used by the target's NewOwner CAS.
     /// </summary>
     internal static bool HoldsTargetCommitFence(
         ZLinkAuthoritySnapshot current,
         ZLinkRelocationEnvelope root,
-        ZLinkServiceWireCodec.RelocationPrepareRecord prepare
-    ) =>
-        ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(current.Payload.Span, out var canonical)
-            ? SameRelocation(canonical, root.AggregateId)
-                && canonical.Phase == (byte)ServiceWireCodec.RelocationPhase.Captured
-            : StringComparer.Ordinal.Equals(
-                current.StoreVersion,
-                prepare.Coordinator.ExpectedAuthorityStoreVersion
+        ZLinkServiceWireCodec.RelocationPrepareRecord prepare,
+        bool acceptReplacement = false
+    )
+    {
+        var participant = root.Participants.Single();
+        var (high, low) = RelocationParts(root.AggregateId);
+        if (
+            participant.AuthorityKey
+                != ZLinkActorAuthorityPayloadCodec.AuthorityKey(prepare.Object.ObjectId)
+            || current.Allocation.State != ZLinkPlacementAllocationState.Active
+            || current.Allocation.ObjectKind != participant.ObjectKind
+            || current.OwnerLeaseGeneration <= 0
+            || participant.ObjectGeneration != current.ObjectGeneration
+            || participant.AuthorityOwnerGeneration != current.AuthorityOwnerGeneration
+            || prepare.Object.ObjectGeneration != current.ObjectGeneration
+            || prepare.Object.ExpectedAuthorityOwnerGeneration != current.AuthorityOwnerGeneration
+            || prepare.RelocationId.High != high
+            || prepare.RelocationId.Low != low
+            || !StringComparer.Ordinal.Equals(current.OwnerId, prepare.Coordinator.OwnerId)
+            || checked((ulong)current.OwnerLeaseGeneration) != prepare.Coordinator.LeaseGeneration
+            || prepare.SourceNodeRid != prepare.Coordinator.NodeRid
+            || prepare.SourceNodeGeneration != prepare.Coordinator.NodeGeneration
+            || prepare.SourceNodeRid != current.Allocation.Descriptor.Rid
+            || prepare.SourceNodeGeneration != current.Allocation.DescriptorLifecycleGeneration
+        )
+            return false;
+
+        if (current.Relocation is { } relocation)
+            return relocation.HoldsRestoreSource(
+                    root.AggregateId,
+                    current,
+                    new(
+                        prepare.Coordinator.NodeRid.ToHex(),
+                        prepare.Coordinator.NodeGeneration,
+                        prepare.Coordinator.OwnerId,
+                        prepare.Coordinator.LeaseGeneration
+                    ),
+                    prepare.Coordinator.ExpectedAuthorityStoreVersion
+                )
+                && (
+                    acceptReplacement
+                    || relocation.Phase == ServiceWireCodec.RelocationPhase.Captured
+                        ? relocation.AcceptsAttempt(Attempt(prepare))
+                        : relocation.Target == Attempt(prepare)
+                );
+
+        var expected = new ZLinkServiceWireCodec.RelocationCoordinatorFence(
+            current.OwnerId,
+            checked((ulong)current.OwnerLeaseGeneration),
+            current.Allocation.Descriptor.Rid,
+            current.Allocation.DescriptorLifecycleGeneration,
+            current.StoreVersion
+        );
+        if (ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(current, out var canonical))
+        {
+            if (
+                !SameRelocation(canonical, root.AggregateId)
+                || canonical.Phase != (byte)ServiceWireCodec.RelocationPhase.Captured
+                || canonical.State.SourceOwnerId != current.OwnerId
+                || canonical.State.SourceOwnerLeaseGeneration != prepare.Coordinator.LeaseGeneration
+                || canonical.State.SourceNodeRid != prepare.SourceNodeRid.ToHex()
+                || canonical.State.SourceNodeGeneration != prepare.SourceNodeGeneration
+                || canonical.AggregateGeneration != root.AggregateGeneration
+            )
+                return false;
+            expected = new ZLinkServiceWireCodec.RelocationCoordinatorFence(
+                canonical.State.CoordinatorOwnerId,
+                canonical.State.CoordinatorLeaseGeneration,
+                RoutingId.FromHex(canonical.State.CoordinatorNodeRid),
+                canonical.State.CoordinatorNodeGeneration,
+                canonical.State.CoordinatorExpectedAuthorityStoreVersion
             );
+        }
+        return prepare.Coordinator == expected;
+    }
 
     private static ZLinkCanonicalRelocationAuthorityProjection RequireTargetCommitPrecondition(
         ZLinkAuthoritySnapshot captured,
@@ -679,35 +840,14 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
             );
         if (
             ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
-                captured.Payload.Span,
-                out var canonical
+                captured,
+                out var canonical,
+                root.AggregateGeneration
             )
         )
             return canonical;
 
-        var participant = root.Participants.Single();
-        if (
-            participant.AuthorityKey
-                != ZLinkActorAuthorityPayloadCodec.AuthorityKey(prepare.Object.ObjectId)
-            || participant.ObjectGeneration != captured.ObjectGeneration
-            || participant.AuthorityOwnerGeneration != captured.AuthorityOwnerGeneration
-            || prepare.Object.ObjectGeneration != captured.ObjectGeneration
-            || prepare.Object.ExpectedAuthorityOwnerGeneration != captured.AuthorityOwnerGeneration
-            || !StringComparer.Ordinal.Equals(captured.OwnerId, prepare.Coordinator.OwnerId)
-            || captured.OwnerLeaseGeneration != checked((long)prepare.Coordinator.LeaseGeneration)
-            || captured.Allocation.Descriptor.Rid != prepare.Coordinator.NodeRid
-            || captured.Allocation.DescriptorLifecycleGeneration
-                != prepare.Coordinator.NodeGeneration
-            || prepare.SourceNodeRid != prepare.Coordinator.NodeRid
-            || prepare.SourceNodeGeneration != prepare.Coordinator.NodeGeneration
-        )
-            throw DataLost("Standalone Actor target cutover changed its foreign source fence.");
-
         var (high, low) = RelocationParts(root.AggregateId);
-        if (prepare.RelocationId.High != high || prepare.RelocationId.Low != low)
-            throw DataLost(
-                "Standalone Actor target cutover changed its foreign relocation identity."
-            );
         var state = new ZLinkCanonicalRelocationAuthorityState(
             high,
             low,
@@ -762,10 +902,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
     )
     {
         if (
-            !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
-                current.Payload.Span,
-                out var projection
-            )
+            !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(current, out var projection)
             || !SameRelocation(projection, relocationId)
             || projection.Phase != phase
             || projection.TargetAttemptGeneration != attempt
@@ -793,10 +930,21 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
                 source,
                 targetOwner,
                 prepare.TargetAttemptGeneration
-            )
-            || !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(
-                current.Payload.Span,
-                out var projection
+            ) || !ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(current, out var projection)
+        )
+            return false;
+        if (
+            current.Relocation is { } relocation
+            && (
+                relocation.Coordinator.ExpectedStoreVersion
+                    != prepare.Coordinator.ExpectedAuthorityStoreVersion
+                || relocation.Coordinator.NodeRid != prepare.Coordinator.NodeRid.ToHex()
+                || relocation.Coordinator.NodeGeneration != prepare.Coordinator.NodeGeneration
+                || relocation.Coordinator.OwnerId != prepare.Coordinator.OwnerId
+                || relocation.Coordinator.OwnerLeaseGeneration
+                    != prepare.Coordinator.LeaseGeneration
+                || current.Allocation.Descriptor.Rid != prepare.Target.NodeRid
+                || current.Allocation.DescriptorLifecycleGeneration != prepare.Target.NodeGeneration
             )
         )
             return false;
@@ -818,7 +966,7 @@ internal sealed class ZLinkStandaloneActorRelocationPrecommitCoordinator(
         return projection.RelocationHigh == high && projection.RelocationLow == low;
     }
 
-    private static (ulong High, ulong Low) RelocationParts(Guid relocationId)
+    internal static (ulong High, ulong Low) RelocationParts(Guid relocationId)
     {
         if (relocationId == Guid.Empty)
             throw new ArgumentOutOfRangeException(nameof(relocationId));

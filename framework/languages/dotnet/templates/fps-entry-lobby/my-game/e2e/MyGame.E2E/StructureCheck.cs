@@ -129,6 +129,14 @@ internal static class StructureCheck
             if (role == "location-store")
                 continue;
             var loaded = NodeSettings.Load(new[] { "--config", config });
+            Require(
+                role != "session"
+                    || (
+                        Uri.TryCreate(loaded.StreamEndpoint, UriKind.Absolute, out var stream)
+                        && stream.Scheme == "ws"
+                    ),
+                "Session requires a ws:// StreamEndpoint."
+            );
             Require(loaded.Id == id, "Configuration ID differs from structure ID.");
             settings.Add(id, loaded);
         }
@@ -145,10 +153,13 @@ internal static class StructureCheck
             var owner = Text(spot, "owner");
             Require(
                 settings.ContainsKey(owner) && roles[owner] == "match",
-                "Spot owner must reference a match node."
+                "Spot owner must reference a play node (match)."
             );
             if (spot!["mesh"] is not null)
-                Require(Text(spot, "mesh") == GameNames.WorldMesh, "Spot mesh differs from server registration.");
+                Require(
+                    Text(spot, "mesh") == GameNames.WorldMesh,
+                    "Spot mesh differs from server registration."
+                );
             var kind = Text(spot, "kind");
             if (kind == "entry")
             {
@@ -198,7 +209,7 @@ internal static class StructureCheck
             .ToHashSet(StringComparer.Ordinal);
         Require(
             matchOwners.Count > 0 && entryOwners.SetEquals(matchOwners),
-            "Match nodes must each declare one Entry."
+            "play nodes (match) must each declare one Entry."
         );
         Require(hasRoom, "Missing dynamic Room family.");
         Require(

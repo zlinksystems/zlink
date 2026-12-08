@@ -1,7 +1,4 @@
-#include "perf_common.hpp"
-#include "perf_common_multi.hpp"
-#include "perf_multi_client_helpers.hpp"
-#include "bench_multi_resource.hpp"
+#include "bench_zlink_multi.hpp"
 
 #include <atomic>
 #include <cerrno>
@@ -45,44 +42,6 @@ emit_requested_queue_probe (const std::string &lib_name, const std::string &tran
 
     const server_queue_stats_t queue_stats = sample_server_queue_stats (server, server);
     print_server_queue_metrics (lib_name, k_pattern, transport, msg_size, queue_stats);
-}
-
-inline bool relay_router_once (void *server)
-{
-    zlink_routing_id_t source_rid;
-    source_rid.size = 0;
-    zlink_msg_t *parts = NULL;
-    size_t part_count = 0;
-    const zlink_recv_result_t rc =
-      ::zlink_std_compat_recv (server, &source_rid, &parts, &part_count, 0);
-    if (rc != ZLINK_RECV_OK) {
-        const int err = zlink_errno ();
-        return err == EAGAIN || err == EINTR;
-    }
-
-    if (part_count == 0 || !parts) {
-        zlink_msg_t empty_part;
-        if (zlink_msg_init_size (&empty_part, 0) != 0)
-            return false;
-
-        const zlink_submit_result_t send_rc =
-          ::zlink_std_compat_send_rid (server, &source_rid, &empty_part, 1, 0);
-        if (send_rc == ZLINK_SUBMIT_OK)
-            return true;
-
-        const int err = zlink_errno ();
-        zlink_msg_close (&empty_part);
-        return err == EAGAIN || err == EINTR;
-    }
-
-    const zlink_submit_result_t send_rc =
-      ::zlink_std_compat_send_rid (server, &source_rid, parts, part_count, 0);
-    if (send_rc == ZLINK_SUBMIT_OK)
-        return true;
-
-    const int err = zlink_errno ();
-    zlink_multipart_close (parts, part_count);
-    return err == EAGAIN || err == EINTR;
 }
 
 inline void print_server_metrics (const std::string &lib_name,
@@ -141,6 +100,10 @@ int main (int argc, char **argv)
     const int linger_ms = 0;
     set_sockopt_int (server, ZLINK_OPT_LINGER, linger_ms, "ZLINK_OPT_LINGER");
     apply_benchmark_hwm (server, settings.hwm);
+    if (!set_comparison_recv_timeout (server)) {
+        zlink_close (server);
+        return 1;
+    }
     if (k_server_has_routing_id && k_server_routing_id) {
         zlink_set_routing_id (server, k_server_routing_id, std::strlen (k_server_routing_id));
     }

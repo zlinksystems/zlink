@@ -189,6 +189,8 @@ final class PerfMultiSocketReqRep {
         AtomicLong timeouts = new AtomicLong();
         AtomicIntegerArray backpressured = new AtomicIntegerArray(
             clients.size());
+        RequestPayloadTemplates payloadTemplates =
+            new RequestPayloadTemplates(config.size(), clients.size());
         long activeEnd = System.nanoTime()
             + config.durationSeconds() * 1_000_000_000L;
         int requestTimeoutMs = resolveRequestTimeoutMs();
@@ -232,8 +234,7 @@ final class PerfMultiSocketReqRep {
         // completions through the public poller before the next turn. An OK
         // socket remains eligible; only BACKPRESSURED parks that socket until
         // its exact admitted() stage completes.
-        try (RequestPayloadTemplates payloadTemplates =
-                 new RequestPayloadTemplates(config.size(), clients.size());
+        try (payloadTemplates;
              PerfSocketPollSet completionPoller = PerfSocketPollSet.fromSockets(clients, PollEventFlags.POLLCOMPLETION)) {
             while (System.nanoTime() < activeEnd && failure.get() == null) {
                 boolean submitted = false;
@@ -244,8 +245,8 @@ final class PerfMultiSocketReqRep {
                     if (backpressured.get(i) != 0) {
                         continue;
                     }
-                    payloadTemplates.prepare(i, (byte) PerfUtil.PHASE_ACTIVE,
-                        System.nanoTime());
+                    payloadTemplates.prepare(i,
+                        (byte) PerfUtil.PHASE_ACTIVE, System.nanoTime());
                     RequestSubmission submission = submit(clients.get(i),
                         routedClients,
                         payloadTemplates.copyForSubmit(i), timeout,

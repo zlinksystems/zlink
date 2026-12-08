@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.spots;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator.TargetIngressAuthority;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
 
 import java.io.ByteArrayInputStream;
@@ -18,16 +19,20 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -56,8 +61,9 @@ final class ZLinkSpotRetireControl {
         return new Client(node);
     }
 
-    static Target install(ZLinkInternalMeshNode node, TargetEndpoint endpoint) {
-        Target target = new Target(endpoint);
+    static Target install(
+            ZLinkInternalMeshNode node, TargetEndpoint endpoint, Consumer<Runnable> resubmit) {
+        Target target = new Target(endpoint, resubmit);
         node.setRelocationControlHandler(target::handle);
         return target;
     }
@@ -91,13 +97,15 @@ final class ZLinkSpotRetireControl {
 
     static final class Target {
         private final TargetEndpoint endpoint;
+        private final Consumer<Runnable> resubmit;
         // A slot's staged/published/aborted fields and this index are one C2
         // aggregate. A concurrent map would not preserve their transition.
         private final ZLinkStateLane stateLane = new ZLinkStateLane();
         private final Map<Fence, Slot> slots = new HashMap<>();
 
-        private Target(TargetEndpoint endpoint) {
+        private Target(TargetEndpoint endpoint, Consumer<Runnable> resubmit) {
             this.endpoint = Objects.requireNonNull(endpoint, "endpoint");
+            this.resubmit = Objects.requireNonNull(resubmit, "resubmit");
         }
 
         CompletionStage<byte[]> handle(RoutingId transportSource, byte[] encoded) {
@@ -188,7 +196,13 @@ final class ZLinkSpotRetireControl {
             //  endpoint.publish inline and reenters relocation control.
             state.start
                     .staged
-                    .thenCompose(ignored -> endpoint.publish(state.start.request))
+                    .thenCompose(
+                            ignored -> {
+                                var request = state.start.request;
+                                return endpoint.publish(
+                                        request,
+                                        endpoint.prepareCompletions(request, List.of(), resubmit));
+                            })
                     .thenApply(ignored -> encodeAck(state.start.request.fence()))
                     .whenComplete(
                             (ack, failure) -> {
@@ -257,18 +271,7 @@ final class ZLinkSpotRetireControl {
         }
 
         private <T> T inStateLane(Supplier<T> work) {
-            try {
-                return stateLane.runAsync(work).toCompletableFuture().join();
-            } catch (CompletionException failure) {
-                Throwable cause = failure.getCause();
-                if (cause instanceof RuntimeException runtimeFailure) {
-                    throw runtimeFailure;
-                }
-                if (cause instanceof Error error) {
-                    throw error;
-                }
-                throw failure;
-            }
+            return stateLane.awaitResult(work);
         }
 
         private record StageState(Slot slot, boolean start, RuntimeException failure) {}
@@ -280,25 +283,41 @@ final class ZLinkSpotRetireControl {
     }
 
     interface TargetEndpoint {
-        /** Transfers admission lifetime to the accepted canonical target attempt. */
-        default CompletionStage<Void> beginPrepare(
-                UUID relocationId, CompletionStage<Void> terminal, Runnable superseded) {
-            return CompletableFuture.completedFuture(null);
+        default ZLinkActorJoinCanonicalAdapter actorJoin() {
+            return null;
         }
 
-        default CompletionStage<Void> endPrepare(UUID relocationId) {
+        /** Reports whether PREPARE took ownership of an Actor Join preparation. */
+        default CompletionStage<Boolean> beginPrepare(
+                UUID relocationId,
+                Instant arrivedAt,
+                CompletionStage<Void> terminal,
+                Runnable superseded) {
+            return CompletableFuture.completedFuture(false);
+        }
+
+        default CompletionStage<Void> endPrepare(UUID relocationId, CompletionStage<Void> terminal) {
             return CompletableFuture.completedFuture(null);
         }
 
         /** Applies an admitted target-only profile before authority prepare. */
-        default TargetProfile applyTargetProfile(
-                StageRequest request, long defaultActorSpotGeneration) {
-            return new TargetProfile(request, defaultActorSpotGeneration, 1);
+        default CompletionStage<TargetProfile> applyTargetProfile(
+                TargetProfile profile, Supplier<CompletionStage<Void>> awaitShellPublication) {
+            return CompletableFuture.completedFuture(profile);
         }
 
         CompletionStage<Void> stage(StageRequest request);
 
-        CompletionStage<Void> publish(StageRequest request);
+        default CompletionStage<Void> stage(
+                StageRequest request, TargetIngressAuthority authority) {
+            return stage(request);
+        }
+
+        ZLinkTargetRelocationReplies prepareCompletions(
+                StageRequest request, List<byte[]> verifiedBatch, Consumer<Runnable> resubmit);
+
+        CompletionStage<Void> publish(
+                StageRequest request, ZLinkTargetRelocationReplies completions);
 
         /** Stages one command 31 frozen application record in arrival order. */
         default CompletionStage<Void> stageRelayedRecord(
@@ -471,10 +490,10 @@ final class ZLinkSpotRetireControl {
                 }
                 previous = participant.authorityKey();
             }
-            previous = null;
+            Set<String> routedActorIds = new HashSet<>();
             for (SessionRouteFence route : sessionRoutes) {
-                if (previous != null && compareUtf8(previous, route.actorId()) >= 0) {
-                    throw new IllegalArgumentException("Session routes are not canonical");
+                if (!routedActorIds.add(route.actorId())) {
+                    throw new IllegalArgumentException("Session route ActorId is duplicated");
                 }
                 boolean actorMatches =
                         participants.stream()
@@ -493,7 +512,6 @@ final class ZLinkSpotRetireControl {
                 if (!actorMatches) {
                     throw new IllegalArgumentException("Session route is outside Actor inventory");
                 }
-                previous = route.actorId();
             }
         }
 
@@ -608,9 +626,9 @@ final class ZLinkSpotRetireControl {
             long sourceAuthorityOwnerGeneration) {
         ParticipantFence {
             requireText(authorityKey, "authorityKey");
-            if (objectKind != 1 && objectKind != 2) {
+            if (objectKind < 1 || objectKind > 3) {
                 throw new IllegalArgumentException(
-                        "participant objectKind must be Actor or User Spot");
+                        "participant objectKind must be Actor, User Spot or Instance Spot");
             }
             requireText(objectId, "objectId");
             requireText(stableType, "stableType");

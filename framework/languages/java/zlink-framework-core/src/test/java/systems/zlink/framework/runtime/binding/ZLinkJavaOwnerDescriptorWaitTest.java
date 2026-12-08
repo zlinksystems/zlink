@@ -31,6 +31,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -297,17 +298,23 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                     fixture.target.lifecycleGeneration())
                                             .toCompletableFuture();
                             case "spot" ->
-                                    fixture.source
-                                            .requestSpot(
-                                                    "source-spot",
-                                                    fixture.target.routingId(),
-                                                    "target-spot",
-                                                    5,
-                                                    fixture.target.lifecycleGeneration(),
-                                                    null,
-                                                    List.of(payload),
+                                    ZLinkJavaRawSpotNodeM6BTest.submitSpotRequest(
+                                                    fixture.source.operationRegistry(),
                                                     timeout,
-                                                    null)
+                                                    operation ->
+                                                            fixture.source.requestSpot(
+                                                                    "source-spot",
+                                                                    fixture.target.routingId(),
+                                                                    "target-spot",
+                                                                    5,
+                                                                    fixture.target
+                                                                            .lifecycleGeneration(),
+                                                                    null,
+                                                                    List.of(payload),
+                                                                    fixture.source
+                                                                            .operationRegistry(),
+                                                                    operation,
+                                                                    null))
                                             .toCompletableFuture();
                             case "actor" ->
                                     fixture.source
@@ -365,8 +372,8 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                     timeout)
                                             .toCompletableFuture();
                             case "instance-spot" ->
-                                    fixture.source
-                                            .requestInstanceSpot(
+                                    ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(
+                                                    fixture.source,
                                                     new ZLinkServiceM6BWireCodec.InstanceRouteFence(
                                                             fixture.target.routingId(),
                                                             fixture.target.lifecycleGeneration(),
@@ -417,19 +424,13 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
     }
 
     private static byte[] prepareCommand() throws Exception {
-        for (Path current = Path.of("").toAbsolutePath();
-                current != null;
-                current = current.getParent()) {
-            var file =
-                    current.resolve("framework/runtime/protocol/golden/relocation-control-v1.json");
-            if (!java.nio.file.Files.isRegularFile(file)) continue;
-            for (var entry :
-                    new com.fasterxml.jackson.databind.ObjectMapper()
-                            .readTree(java.nio.file.Files.readString(file))
-                            .path("canonical")) {
-                if (entry.path("command").asInt() == 40)
-                    return java.util.HexFormat.of().parseHex(entry.path("hex").asText());
-            }
+        var file = ZLinkWireFiles.golden("relocation-control-v1.json");
+        for (var entry :
+                new com.fasterxml.jackson.databind.ObjectMapper()
+                        .readTree(java.nio.file.Files.readString(file))
+                        .path("canonical")) {
+            if (entry.path("command").asInt() == 40)
+                return java.util.HexFormat.of().parseHex(entry.path("hex").asText());
         }
         throw new IllegalStateException("PREPARE golden missing");
     }
@@ -449,6 +450,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                     fixture.target.routingId(),
                                     "target-spot",
                                     5,
+                                    fixture.target.lifecycleGeneration(),
                                     null,
                                     List.of(payload))
                             .toCompletableFuture();
@@ -484,16 +486,90 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
         }
     }
 
+    /**
+     * Spec 01-submit-and-completion §5 (:201, :205): a one-way send takes the owner generation G
+     * from the Location authority. When the admitted peer runs another lifecycle generation the
+     * send is NotConnected and nothing reaches the router.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"spot", "bound-actor", "exact-actor"})
+    void sendToAdmittedPeerOfAnotherGenerationIsNotConnectedWithoutSubmit(String path)
+            throws Exception {
+        var clock = new AtomicLong(System.nanoTime());
+        try (var fixture = new Fixture(clock::get);
+                var payload = Message.from(new byte[] {1})) {
+            long authorityGeneration = fixture.target.lifecycleGeneration();
+            var admitted = fixture.admitOtherGeneration();
+            assertNotEquals(authorityGeneration, admitted.lifecycleGeneration());
+            // The admitted route is ready, so only the generation fence can reject the send.
+            assertTrue(
+                    fixture.topology()
+                            .isReady(
+                                    fixture.topology()
+                                            .peerFromOwner(fixture.target.routingId())
+                                            .orElseThrow()));
+            var spots = (ZLinkJavaRawSpotNode) fixture.source.spotNode();
+            var actor = new ZLinkBackendActorRef(fixture.target.routingId(), "actor", 3);
+            fixture.source
+                    .sourceTransportLane()
+                    .runNowOrQueue(() -> null)
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+            int sendsBefore = fixture.targetSends.get();
+            var send =
+                    switch (path) {
+                        case "spot" -> {
+                            spots.rememberSpotAuthority(
+                                    fixture.target.routingId(), "target-spot", 5, 9, 11);
+                            yield fixture.source.sendSpot(
+                                    "source-spot",
+                                    fixture.target.routingId(),
+                                    "target-spot",
+                                    5,
+                                    authorityGeneration,
+                                    null,
+                                    List.of(payload));
+                        }
+                        case "bound-actor" -> {
+                            spots.observeActorAuthority(actor, 9, 11, authorityGeneration);
+                            yield fixture.source.sendBoundActor(
+                                    actor, fixture.source.routingId(), 7, 1, List.of(payload));
+                        }
+                        case "exact-actor" ->
+                                fixture.source.sendActor(
+                                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                                actor, authorityGeneration, 9, 11),
+                                        List.of(payload));
+                        default -> throw new AssertionError(path);
+                    };
+            var failure =
+                    assertThrows(
+                            ExecutionException.class,
+                            () -> send.toCompletableFuture().get(3, TimeUnit.SECONDS));
+            assertEquals(
+                    SubmitResult.NOT_CONNECTED,
+                    assertInstanceOf(ZlinkSubmitException.class, failure.getCause()).getResult());
+            fixture.source
+                    .sourceTransportLane()
+                    .runNowOrQueue(() -> null)
+                    .toCompletableFuture()
+                    .get(3, TimeUnit.SECONDS);
+            assertEquals(sendsBefore, fixture.targetSends.get());
+            assertEquals(admitted, fixture.admittedDescriptor());
+        }
+    }
+
     private static void assertFailure(CompletableFuture<?> result, ZLinkFrameworkErrorKind kind) {
         var failure = assertThrows(ExecutionException.class, () -> result.get(3, TimeUnit.SECONDS));
         assertEquals(
                 kind, assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
     }
 
-    private static final class Fixture implements AutoCloseable {
+    static final class Fixture implements AutoCloseable {
         final Context context = Zlink.createContext();
         final AtomicInteger received = new AtomicInteger();
         final AtomicInteger bindingRequests = new AtomicInteger();
+        final AtomicInteger targetSends = new AtomicInteger();
         final ZLinkJavaRawMeshNode source;
         final ZLinkJavaRawMeshNode target = new ZLinkJavaRawMeshNode(context, "descriptor-wait");
 
@@ -537,6 +613,20 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                                             .getName()
                                                                             .equals("request"))
                                                                         bindingRequests
+                                                                                .incrementAndGet();
+                                                                    if (socketMethod
+                                                                                    .getName()
+                                                                                    .equals("send")
+                                                                            && socketArguments
+                                                                                    != null
+                                                                            && socketArguments
+                                                                                            .length
+                                                                                    == 1
+                                                                            && target.routingId()
+                                                                                    .equals(
+                                                                                            socketArguments[
+                                                                                                    0]))
+                                                                        targetSends
                                                                                 .incrementAndGet();
                                                                     return invoke(
                                                                             nativeSocket,

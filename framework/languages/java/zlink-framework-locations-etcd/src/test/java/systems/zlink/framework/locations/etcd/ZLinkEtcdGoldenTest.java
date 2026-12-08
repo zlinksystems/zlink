@@ -15,7 +15,9 @@ class ZLinkEtcdGoldenTest {
     static JsonNode vectors() throws Exception {
         return new ObjectMapper()
                 .readTree(
-                        Path.of("../../../runtime/protocol/golden/location-store-etcd-v1.json")
+                        Path.of(
+                                        System.getProperty("zlink.wire.dir"),
+                                        "golden/location-store-etcd-v1.json")
                                 .toFile());
     }
 

@@ -166,7 +166,7 @@ internal sealed class ZLinkActorCreationCoordinator(
                             objectGeneration,
                             authorityOwnerGeneration,
                             claimMode,
-                            CancellationToken.None,
+                            runtime.ForceStopToken,
                             publishActorRef
                         )
                         .AsTask(),
@@ -304,7 +304,8 @@ internal sealed class ZLinkActorCreationCoordinator(
         }
         catch (Exception activationFailure)
         {
-            await DestroyStagedNativeActorAsync(state, activationFailure).ConfigureAwait(false);
+            await DestroyStagedNativeActorAsync(state, activationFailure, runtime.ForceStopToken)
+                .ConfigureAwait(false);
             throw;
         }
     }
@@ -528,7 +529,8 @@ internal sealed class ZLinkActorCreationCoordinator(
 
     private async ValueTask DestroyStagedNativeActorAsync(
         ZLinkActorRuntimeState state,
-        Exception activationFailure
+        Exception activationFailure,
+        CancellationToken cancellationToken = default
     )
     {
         if (state.NativeActorRef is not { } nativeActor)
@@ -543,7 +545,7 @@ internal sealed class ZLinkActorCreationCoordinator(
             await node.DestroyActorAsync(
                     nativeActor,
                     runtime.Registration.DefaultRequestTimeout,
-                    CancellationToken.None
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
         }

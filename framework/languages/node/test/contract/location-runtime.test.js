@@ -1,13 +1,20 @@
+const { goldenPath } = require('../../scripts/wire-paths');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const { liveUserSpotAuthority } = require('../helpers/live-user-spot-authority');
+const { ownerLeaseClaimMutation } = require('./helpers/owner-lease-claim-mutation');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { startupClaim } = require('./fixtures/startup-claim');
+const deferred = require('./helpers/deferred.cjs');
 const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist');
 const internal = require('../../packages/framework/dist/internal');
+const {
+  DEFAULT_HOST_CONTROL_TIMEOUT_MS
+} = require('../../packages/framework/dist/contracts/Configuration/InternalDefaults');
 const {
   ZLinkActorLocationClaims
 } = require('../../packages/framework/dist/runtime/locations/actor-location-claims');
@@ -32,7 +39,7 @@ const encodeObjectEntry = (entry) => ({
 test('store record golden fixture: key derivation and value byte vectors decode as pinned', async () => {
   const fixture = JSON.parse(
     fs.readFileSync(
-      path.resolve(__dirname, '../../../../runtime/protocol/golden/store-record-v1.json'),
+      goldenPath('store-record-v1.json'),
       'utf8'
     )
   );
@@ -120,7 +127,7 @@ test('store record golden fixture: key derivation and value byte vectors decode 
 test('store record golden fixture: creation content references accept and reject as pinned', () => {
   const fixture = JSON.parse(
     fs.readFileSync(
-      path.resolve(__dirname, '../../../../runtime/protocol/golden/store-record-v1.json'),
+      goldenPath('store-record-v1.json'),
       'utf8'
     )
   );
@@ -156,7 +163,7 @@ test('store record golden fixture: creation content references accept and reject
 test('authority key codec consumes the shared fixture and rejects non-canonical input', () => {
   const fixture = JSON.parse(
     fs.readFileSync(
-      path.resolve(__dirname, '../../../../runtime/protocol/golden/authority-key-v1.json'),
+      goldenPath('authority-key-v1.json'),
       'utf8'
     )
   );
@@ -442,6 +449,99 @@ test('location runtime preserves claim conflict when confirmation fails', async 
   }
 });
 
+test('direct startup cancellation releases a claim committed after the renew timeout', async (t) => {
+  const store = testInMemoryLocationStore();
+  const claim = startupClaim(t, store);
+  const cancellation = new AbortController();
+  const stop = new AbortController();
+  const timers = [];
+  const runtime = runtimeFor(store, { ownerLeaseStore: claim.leaseStore, timers });
+  const starting = assert.rejects(runtime.start(rid('late-direct-claim'), cancellation.signal), {
+    name: 'AbortError'
+  });
+  await claim.started;
+  cancellation.abort();
+  await claim.cancelled;
+  const stopping = runtime.stop(stop.signal);
+  const stopped = Promise.allSettled([stopping]);
+  claim.commitAfterRenewTimeout();
+  await starting;
+
+  assert.deepEqual(claim.calls, ['read', 'release']);
+  assert.deepEqual(await stopped, [{ status: 'fulfilled', value: undefined }]);
+  assert.equal(timers.length, 0);
+  assert.equal((await store.readOwnerLease(runtime.ownerId)).kind, 'missing');
+});
+
+test('direct startup claim cleanup abandons a pending claim when the Stop deadline expires', async (t) => {
+  const store = testInMemoryLocationStore();
+  const claim = startupClaim(t, store);
+  const cancellation = new AbortController();
+  const stop = new AbortController();
+  const sweep = t.mock.method(store, 'removeAllByOwner');
+  const runtime = runtimeFor(store, { ownerLeaseStore: claim.leaseStore });
+  const starting = assert.rejects(runtime.start(rid('expired-direct-claim'), cancellation.signal), {
+    name: 'AbortError'
+  });
+  await claim.started;
+  cancellation.abort();
+  await claim.cancelled;
+  const deadline = new Error('Stop deadline exceeded');
+  const stopping = assert.rejects(runtime.stop(stop.signal), {
+    name: 'ZLinkOwnerCleanupError',
+    cause: deadline
+  });
+  stop.abort(deadline);
+  await starting;
+  await stopping;
+  await claim.commitAfterRenewTimeout();
+
+  assert.deepEqual(claim.calls, []);
+  assert.equal(sweep.mock.callCount(), 0);
+  assert.equal((await store.readOwnerLease(runtime.ownerId)).kind, 'found');
+});
+
+test(
+  'direct stop without a signal uses the default deadline for startup claim cleanup',
+  { timeout: 1_000 },
+  async (t) => {
+    const store = testInMemoryLocationStore();
+    const claim = startupClaim(t, store);
+    const cancellation = new AbortController();
+    const timers = [];
+    const clearedTimers = [];
+    const sweep = t.mock.method(store, 'removeAllByOwner');
+    const runtime = runtimeFor(store, {
+      ownerLeaseStore: claim.leaseStore,
+      timers,
+      clearTimer: (handle) => clearedTimers.push(handle)
+    });
+    const starting = assert.rejects(
+      runtime.start(rid('expired-default-direct-claim'), cancellation.signal),
+      { name: 'AbortError' }
+    );
+    await claim.started;
+    cancellation.abort();
+    await claim.cancelled;
+
+    const testTimeoutGuard = setTimeout(() => {}, 2_000);
+    t.after(() => clearTimeout(testTimeoutGuard));
+    const stopping = runtime.stop();
+    timers.find(({ delayMs }) => delayMs === DEFAULT_HOST_CONTROL_TIMEOUT_MS)?.callback();
+    await starting;
+    const [stopped] = await Promise.allSettled([stopping]);
+
+    assert.equal(stopped.status, 'rejected');
+    assert.equal(stopped.reason.name, 'ZLinkOwnerCleanupError');
+    assert.equal(stopped.reason.cause?.name, 'DeadlineExceededError');
+    assert.deepEqual(claim.calls, []);
+    assert.equal(sweep.mock.callCount(), 0);
+    assert.deepEqual(timers.map(({ delayMs }) => delayMs), [DEFAULT_HOST_CONTROL_TIMEOUT_MS]);
+    assert.deepEqual(clearedTimers, [0]);
+    assert.equal((await store.readOwnerLease(runtime.ownerId)).kind, 'missing');
+  }
+);
+
 test('location runtime releases a claim confirmed after startup cancellation without starting heartbeat', async () => {
   const store = testInMemoryLocationStore();
   const timers = [];
@@ -492,13 +592,15 @@ test('location runtime releases a claim confirmed after startup cancellation wit
   assert.deepEqual(await store.readOwnerLease('owner-startup-cancel'), { kind: 'missing' });
 });
 
-test('location runtime preserves cancellation when confirmed-claim release does not respond', async () => {
+test('location runtime preserves startup cancellation when Stop expires during release', async () => {
   const store = testInMemoryLocationStore();
-  const controller = new AbortController();
-  let claimStarted;
+  const cancellation = new AbortController();
+  const stop = new AbortController();
+  const started = deferred();
+  const releasing = deferred();
   const leaseStore = {
     async claimOwnerLease(ownerId, leaseTtlMs, signal) {
-      claimStarted?.();
+      started.resolve();
       await new Promise((_resolve, reject) => {
         signal.addEventListener(
           'abort',
@@ -513,26 +615,29 @@ test('location runtime preserves cancellation when confirmed-claim release does 
     readOwnerLease: store.readOwnerLease.bind(store),
     renewOwnerLease: store.renewOwnerLease.bind(store),
     async releaseOwnerLease() {
+      releasing.resolve();
       return await new Promise(() => {});
     }
   };
   const runtime = runtimeFor(store, {
     ownerId: 'owner-cancel-release-failure',
-    ownerLeaseStore: leaseStore,
-    locationOptions: { ownerLeaseRenewTimeoutMs: 20 }
+    ownerLeaseStore: leaseStore
   });
-  const started = new Promise((resolve) => {
-    claimStarted = resolve;
-  });
-  const keepAlive = setTimeout(() => {}, 100);
-  const starting = runtime.start(rid('node-cancel-release-failure'), controller.signal);
-  await started;
-  controller.abort();
+  const starting = assert.rejects(
+    runtime.start(rid('node-cancel-release-failure'), cancellation.signal),
+    { name: 'AbortError' }
+  );
+  await started.promise;
+  cancellation.abort();
+  await releasing.promise;
+  const deadline = new Error('Stop deadline exceeded');
+  const stopping = assert.rejects(runtime.stop(stop.signal), { cause: deadline });
+  stop.abort(deadline);
 
-  await assert.rejects(starting, (error) => error?.name === 'AbortError');
-  assert.match(runtime.lastError, /Owner lease renewal exceeded/u);
+  await starting;
+  await stopping;
+  assert.equal(runtime.lastError, deadline.message);
   assert.equal(runtime.currentOwnerToken, undefined);
-  clearTimeout(keepAlive);
 });
 
 test('location runtime records a stop-race claim release failure', async () => {
@@ -1452,6 +1557,32 @@ test('location runtime does not install a reclaimed lease after stop races with 
   assert.equal(runtime.currentOwnerToken, undefined);
   assert.deepEqual(await store.readOwnerLease('owner-a'), { kind: 'missing' });
   assert.deepEqual(released, [{ ownerId: 'owner-a', leaseGeneration: 2n }]);
+});
+
+test('owner cleanup ends the heartbeat so stop leaves no owner lease (#4902)', async () => {
+  // Host shutdown runs owner cleanup, then disposes transports, then stops the runtime.
+  // A 10 ms heartbeat fires several times in that window.
+  const store = testInMemoryLocationStore();
+  const runtime = new internal.ZLinkLocationRuntime({
+    stores: {
+      locationStore: store,
+      authorityStore: store,
+      peerStore: store,
+      spotStore: store,
+      actorStore: store,
+      routeStore: store,
+      ownerLeaseStore: store
+    },
+    ownerId: 'owner-4902',
+    options: { ownerLeaseRenewIntervalMs: 10 }
+  });
+
+  await runtime.start(rid('node-4902'));
+  await runtime.cleanupOwner();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await runtime.stop();
+
+  assert.deepEqual(await store.readOwnerLease('owner-4902'), { kind: 'missing' });
 });
 
 test('location runtime stamps owner id, reports stale ownership, and removes rows on stop', async () => {
@@ -2843,8 +2974,12 @@ test('production repository persists owner lease and MeshNode records through on
   assert.equal(envelope.payload, '3q2+7w==');
   assert.equal(envelope.objectGeneration, '1');
   assert.equal(envelope.authorityOwnerGeneration, '1');
-  const objectCounter = await provider.read({ value: 'zlink:v11:object-counter' });
-  const authorityOwnerCounter = await provider.read({ value: 'zlink:v11:authority-owner-counter' });
+  const objectCounter = await provider.read({
+    value: 'zlink:v12:object-counter\0actor\0canonical-actor'
+  });
+  const authorityOwnerCounter = await provider.read({
+    value: 'zlink:v12:authority-owner-counter\0actor\0canonical-actor'
+  });
   assert.equal(objectCounter.kind, 'found');
   assert.equal(authorityOwnerCounter.kind, 'found');
   assert.deepEqual(Buffer.from(objectCounter.value.bytes), Buffer.from('2'));
@@ -3348,12 +3483,23 @@ test('production repository leaves authority record and next-to-issue counters u
   const ceiling = Buffer.from('9223372036854775807');
   const seeded = await provider.write({
     conditions: [
-      { kind: 'missing', key: { value: 'zlink:v11:object-counter' } },
-      { kind: 'missing', key: { value: 'zlink:v11:authority-owner-counter' } }
+      { kind: 'missing', key: { value: 'zlink:v12:object-counter\0actor\0generation-ceiling' } },
+      {
+        kind: 'missing',
+        key: { value: 'zlink:v12:authority-owner-counter\0actor\0generation-ceiling' }
+      }
     ],
     mutations: [
-      { kind: 'put', key: { value: 'zlink:v11:object-counter' }, bytes: ceiling },
-      { kind: 'put', key: { value: 'zlink:v11:authority-owner-counter' }, bytes: Buffer.from('1') }
+      {
+        kind: 'put',
+        key: { value: 'zlink:v12:object-counter\0actor\0generation-ceiling' },
+        bytes: ceiling
+      },
+      {
+        kind: 'put',
+        key: { value: 'zlink:v12:authority-owner-counter\0actor\0generation-ceiling' },
+        bytes: Buffer.from('1')
+      }
     ]
   });
   assert.equal(seeded.kind, 'applied');
@@ -3371,8 +3517,12 @@ test('production repository leaves authority record and next-to-issue counters u
     creatingPayload: Buffer.from('creating')
   });
   assert.deepEqual(exhausted, { kind: 'generationExhausted' });
-  const objectCounter = await provider.read({ value: 'zlink:v11:object-counter' });
-  const authorityOwnerCounter = await provider.read({ value: 'zlink:v11:authority-owner-counter' });
+  const objectCounter = await provider.read({
+    value: 'zlink:v12:object-counter\0actor\0generation-ceiling'
+  });
+  const authorityOwnerCounter = await provider.read({
+    value: 'zlink:v12:authority-owner-counter\0actor\0generation-ceiling'
+  });
   assert.equal(objectCounter.kind, 'found');
   assert.equal(authorityOwnerCounter.kind, 'found');
   assert.deepEqual(Buffer.from(objectCounter.value.bytes), ceiling);
@@ -3416,13 +3566,15 @@ test('production repository leaves authority record and next-to-issue counters u
 
 test('production repository rejects non-canonical decimal bytes for every counter row', async () => {
   for (const malformed of ['0', '01', '+1', ' 1', '1 ']) {
-    for (const counterKey of ['zlink:v11:object-counter', 'zlink:v11:authority-owner-counter']) {
+    for (const counter of ['object-counter', 'authority-owner-counter']) {
+      const globalId = `counter-${counter}-${malformed}`;
+      const counterKey = `zlink:v12:${counter}\0actor\0${globalId}`;
       const provider = new internal.ZLinkInMemoryProviderLocationStore();
       const repository = testLocationStoreRepository(provider);
-      const owner = await repository.claimOwnerLease(`counter-${counterKey}-${malformed}`, 30_000);
+      const owner = await repository.claimOwnerLease(globalId, 30_000);
       assert.equal(owner.kind, 'claimed');
       if (owner.kind !== 'claimed') throw new Error('owner lease claim failed');
-      const nodeRid = `counter-node-${counterKey}-${malformed}`;
+      const nodeRid = `counter-node-${counter}-${malformed}`;
       assert.equal(
         (
           await repository.updateMeshNode(
@@ -3447,7 +3599,7 @@ test('production repository rejects non-canonical decimal bytes for every counte
       );
       await assert.rejects(
         repository.reserve({
-          key: { kind: 'actor', globalId: `counter-${counterKey}-${malformed}` },
+          key: { kind: 'actor', globalId: globalId },
           intent: {
             stableType: 'Player',
             requestContentReference: 'counter',
@@ -3463,7 +3615,7 @@ test('production repository rejects non-canonical decimal bytes for every counte
           capacity: { actors: 1, spots: 0 },
           creatingPayload: Buffer.from('counter')
         }),
-        /counter is not canonical decimal/
+        { kind: internal.ZLinkFrameworkErrorKind.DataLost }
       );
     }
 
@@ -3485,7 +3637,7 @@ test('production repository rejects non-canonical decimal bytes for every counte
     );
     await assert.rejects(
       testLocationStoreRepository(provider).claimOwnerLease(`owner-${malformed}`, 30_000),
-      /counter is not canonical decimal/
+      { kind: internal.ZLinkFrameworkErrorKind.DataLost }
     );
   }
 });
@@ -3614,6 +3766,36 @@ test('production repository restarts an expired owner cleanup scan from its firs
   assert.equal(await repository.removeAllByOwner(claimed.token), 1n);
   assert.equal(scanCalls >= 2, true);
   assert.equal((await repository.listMeshNodes('play')).items.length, 1);
+});
+
+test('production repository release retries after a renewal of the same token lands first (#4902)', async () => {
+  const now = new Date(Date.UTC(2026, 6, 3, 0, 0, 0));
+  const inner = new internal.ZLinkInMemoryProviderLocationStore(() => now);
+  const leaseRepository = testLocationStoreRepository(inner, () => now);
+  const claimed = await leaseRepository.claimOwnerLease('owner-renewed', 30_000);
+  assert.equal(claimed.kind, 'claimed');
+  let renewed = false;
+  const provider = {
+    read: inner.read.bind(inner),
+    scan: inner.scan.bind(inner),
+    async write(request, signal) {
+      if (!renewed && request.mutations.some((mutation) => mutation.kind === 'delete')) {
+        renewed = true;
+        assert.equal(
+          (await leaseRepository.renewOwnerLease(claimed.token, 30_000)).kind,
+          'renewed'
+        );
+      }
+      return await inner.write(request, signal);
+    }
+  };
+  const repository = testLocationStoreRepository(provider, () => now);
+
+  assert.equal(await repository.releaseOwnerLease(claimed.token), 'released');
+  assert.equal(renewed, true);
+  assert.deepEqual(await repository.readOwnerLease('owner-renewed'), { kind: 'missing' });
+  // A token that no longer holds the lease is still reported as stale.
+  assert.equal(await repository.releaseOwnerLease(claimed.token), 'stale');
 });
 
 test('production repository does not delete a row after its owner lease is replaced', async () => {
@@ -3834,13 +4016,14 @@ class ReplyLossLocationStore {
   }
 
   async write(request, signal) {
+    const mutation = ownerLeaseClaimMutation(request);
+    if (mutation === undefined) return await this.inner.write(request, signal);
     this.observedWrites += 1;
     const result = await this.inner.write(request, signal);
     if (!this.loseNextResponse || result.kind !== 'applied') return result;
 
     this.loseNextResponse = false;
     if (this.replaceFirstMutationBeforeFailure) {
-      const mutation = request.mutations[0];
       assert.equal(mutation.kind, 'put');
       const version = result.putVersions.find(
         (candidate) => candidate.key.value === mutation.key.value
@@ -4017,8 +4200,8 @@ async function cachedFollowRoutes(spotRow, actorRow, route) {
       async isOwnerTokenLive() {
         return true;
       },
-      async remainingOwnerTokenLeaseMs() {
-        return 60_000;
+      async ownerTokenLeaseDeadlineMs() {
+        return performance.now() + 60_000;
       }
     },
     spotMeshNames: ['play']
@@ -4232,7 +4415,9 @@ test('creation Store calculations follow authority and owner qualification', asy
             await arrived;
             await new Promise((resolve) => setImmediate(resolve));
             assert.equal(
-              reads.some((key) => key.includes('capacity:') || key.includes('counter')),
+              reads.some(
+                (key) => key.startsWith('zlink:v12:capacity\0') || key.includes('counter')
+              ),
               false,
               'Unqualified creation must not read shared calculation records.'
             );
@@ -4453,7 +4638,13 @@ for (const objectKind of ['actor', 'user_spot']) {
       const descriptor = await fixture.inner.read(fixture.descriptorKey);
       await applyCreationTransition(fixture, transition);
       const conditions = fixture.writes[0].conditions;
-      assert.equal(conditions.length, transition === 'Reserve' ? 6 : 4);
+      const expectedLimits = objectKind === 'actor' ? 1 : 2;
+      assert.equal(conditions.length, transition === 'Reserve' ? 5 + expectedLimits : 3);
+      assert.equal(
+        conditions.filter((condition) => condition.kind === 'sumAtMost').length,
+        transition === 'Reserve' ? expectedLimits : 0
+      );
+      assert.ok(fixture.writes[0].mutations.some((mutation) => mutation.kind === 'add'));
       assert.ok(
         conditions.some((c) => c.kind === 'value' && c.key.value === 'owner-lease\0creation-owner')
       );
@@ -4472,7 +4663,13 @@ for (const objectKind of ['actor', 'user_spot']) {
       fixture.writes.length = 0;
       fixture.beforeWrite(() => fixture.republish());
       await applyCreationTransition(fixture, transition);
-      assert.equal(fixture.writes.length, 2);
+      assert.equal(fixture.writes.length, transition === 'Reserve' ? 3 : 2);
+      if (transition === 'Reserve') {
+        assert.deepEqual(fixture.writes[1].mutations, []);
+        assert.ok(
+          fixture.writes[1].conditions.every((condition) => condition.kind === 'sumAtMost')
+        );
+      }
     });
   }
 }
