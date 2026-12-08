@@ -25,7 +25,7 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
         get => _context is { } context ? runtime.SnapshotSessionActors(context) : [];
     }
 
-    public ValueTask<IZLinkSessionActor> BindAsync(
+    public async ValueTask<IZLinkSessionActor> BindAsync(
         ZLinkSessionContext context,
         ActorRef actor,
         string bindingToken,
@@ -71,6 +71,7 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
             throw new InvalidOperationException(
                 "A session Actor registry cannot be shared by different sessions."
             );
+        ValueTask announcement = default;
         _ = runtime.BindSessionActor(
             actorId,
             context,
@@ -83,7 +84,7 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
             sessionOwnerId,
             sessionOwnerLeaseGeneration,
             _ => actorRef.AssignSlot(ReserveSlot()),
-            replaced =>
+            (bound, replaced) =>
             {
                 foreach (var previous in replaced)
                     ZLinkUnawaitedSubmit.Observe(
@@ -91,11 +92,12 @@ internal sealed class ZLinkSessionActorBindingRegistry(ZLinkFrameworkRuntime run
                         "retired actor unbound",
                         runtime.ErrorSink
                     );
-                context.SendActorBound(actorRef);
+                announcement = bound.EgressLane.RunAsync(() => context.SendActorBoundAsync(bound));
             }
         );
 
-        return ValueTask.FromResult<IZLinkSessionActor>(actorRef);
+        await announcement.ConfigureAwait(false);
+        return actorRef;
     }
 
     public IZLinkSessionActor? FindActor(string actorId)

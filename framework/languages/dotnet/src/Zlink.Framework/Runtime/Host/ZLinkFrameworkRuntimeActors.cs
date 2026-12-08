@@ -3922,7 +3922,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<IReadOnlyList<ZLinkSessionBindingEntry>>? preparePublish = null,
-        Action<IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
+        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
     )
     {
         return _actorBoundSessionCoordinator.BindSessionActor(

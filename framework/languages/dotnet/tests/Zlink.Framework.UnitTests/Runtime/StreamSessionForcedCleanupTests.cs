@@ -1,10 +1,13 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Net;
 using System.Net.Sockets;
+using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Systems.Zlink.Stream.Connector.Runtime;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -178,7 +181,7 @@ public sealed partial class StreamSessionForcedCleanupTests
 
         Assert.Equal(ZLinkOneWaySubmitStatus.Submitted, result.Status);
         var packet = Assert.Single(udp.Pending).Value;
-        Assert.Equal((14, (ushort)19, (ushort?)8), packet);
+        Assert.Equal((14, (ushort)1, (ushort?)8), packet);
         Assert.Empty(socket.SentFrames);
     }
 
@@ -227,7 +230,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             ));
             var context = await observed.Connected.Task.WaitAsync(TimeSpan.FromSeconds(5));
             const string actorId = "udp-actor";
-            const ushort bindingGeneration = 19;
+            const ulong bindingGeneration = 19;
             var actor = new ZLinkSessionActor(context, actorId, rid, "binding", slot: 4);
             var route = ZLinkSessionBindingRoute.Create(
                 new ActorRef(actorId, 1, "actors", RoutingId.From("actor-owner")),
@@ -245,12 +248,13 @@ public sealed partial class StreamSessionForcedCleanupTests
                 sessionOwnerId: "session-owner",
                 sessionOwnerLeaseGeneration: 1
             );
-            EmitUnreliable(3, bindingGeneration);       // Slot was never bound.
-            EmitUnreliable(actor.Slot, 18);             // Prior binding generation.
-            EmitUnreliable(actor.Slot, bindingGeneration);
+            EmitUnreliable(3, 1);
+            EmitUnreliable(actor.Slot, 19);
+            EmitUnreliable(actor.Slot, 1);
 
-            await observed.Delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            Assert.Equal([actorId], observed.Actors);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            Assert.Equal((actorId, "UdpUpdate1"), await observed.Packets.Reader.ReadAsync(deadline.Token));
+            Assert.False(observed.Packets.Reader.TryRead(out _));
             Assert.Equal(2, Volatile.Read(ref drops));
             Assert.Equal(0, socket.DisconnectCount);
             Assert.Equal(1, node.SessionCount);
@@ -259,7 +263,7 @@ public sealed partial class StreamSessionForcedCleanupTests
             {
                 var header = new ZlinkStreamHeader(
                     ZlinkStreamMessageKind.Send, ZlinkStreamCodec.Raw,
-                    ZlinkStreamHeaderFlags.HasActorSlot, null, "UdpUpdate", ZlinkStreamMetadata.Empty,
+                    ZlinkStreamHeaderFlags.HasActorSlot, null, $"UdpUpdate{generation}", ZlinkStreamMetadata.Empty,
                     ActorSlot: slot
                 );
                 socket.EnqueuePacket(
@@ -272,6 +276,149 @@ public sealed partial class StreamSessionForcedCleanupTests
         {
             await node.DisposeAsync();
             await runner.StopAsync();
+        }
+    }
+
+    [NativeUdpRoundTripFact]
+    [Trait("native", "true")]
+    [Trait("native-udp", "true")]
+    public async Task Udp_native_round_trip_carries_the_bound_actor_generation()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var cancellation = deadline.Token;
+        var registration = new ZLinkFrameworkRegistration();
+        registration.DispatchOptions.Diagnostics.SetLevel(ZLinkDiagnosticsLevel.Normal);
+        var observed = new UdpReceiveObservation();
+        using var flowLog = new StreamFlowLoggerFactory();
+        ZLinkFrameworkRuntime runtime = null!;
+        await using var provider = new ServiceCollection()
+            .AddSingleton(registration)
+            .AddSingleton(observed)
+            .AddSingleton<ILoggerFactory>(flowLog)
+            .AddSingleton(_ => runtime)
+            .BuildServiceProvider();
+        runtime = CreateRuntime(provider, registration, new ZLinkDotNetBackendAdapterFactory());
+
+        await using var native = Systems.Zlink.Zlink.CreateContext();
+        var socket = native.CreateStreamSocket();
+        var backend = new ZLinkBackendStreamSocketWrapper(
+            socket, null!, new ZLinkMeshCompletionTable(), ownsNode: false
+        );
+        var runner = new ZLinkRuntimeTaskRunner(runtime.ErrorSink, cancellation, runtime.ExecutionOwner);
+        var node = new ZLinkStreamNodeRuntime(
+            "native-udp", provider, backend, new ZLinkBackendSocketMonitorWrapper(socket.MonitorOpen()),
+            typeof(UdpReceiveSession), runner, "udp", actorDispatchEnabled: true
+        );
+
+        try
+        {
+            await runtime.StartAsync(cancellation);
+            const ulong protocolId = 42;
+            const ulong clientId = 7;
+            var key = new byte[32];
+            int port;
+            using (var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+                port = ((IPEndPoint)probe.Client.LocalEndPoint!).Port;
+            var bindAddress = $"udp://0.0.0.0:{port}";
+            var spotAddress = new IPEndPoint(IPAddress.Loopback, port).ToString();
+            using (var unconfigured = native.CreateStreamSocket())
+            {
+                unconfigured.Options.ReceiveMode = StreamReceiveMode.Packet;
+                unconfigured.Options.ConfigureUdp(key, [], protocolId);
+                var error = Assert.Throws<ZlinkBindException>(() => unconfigured.Bind(bindAddress));
+                Assert.Equal(ZlinkBindException.ErrorCode.InvalidArgument, error.Result);
+            }
+
+            backend.ConfigureUdp(new ZLinkConnectTokenVerificationOptions(
+                true, key, null, protocolId, spotAddress
+            ));
+            backend.Bind(bindAddress);
+            var endpoint = new Uri($"udp://{spotAddress}");
+            node.Start();
+            var token = ZLinkUdpConnectTokenIssuer.Issue(
+                new ZLinkUdpConnectTokenKeys(key), protocolId, clientId, endpoint.Authority, [], 10
+            );
+            await using var connector = ZlinkStreamConnectorFactory.Create(new ZlinkStreamConnectorOptions
+            {
+                Endpoint = endpoint,
+                DispatchMode = ZlinkStreamDispatchMode.Immediate,
+                Heartbeat = new ZlinkStreamHeartbeatOptions { Enabled = false },
+                Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
+                Udp = new ZlinkStreamUdpOptions
+                {
+                    ProtocolId = protocolId,
+                    ClientId = clientId,
+                    FallbackEndpoint = new Uri("tls://127.0.0.1:1"),
+                    ConnectTokenProvider = _ => ValueTask.FromResult<ReadOnlyMemory<byte>>(token),
+                },
+            });
+
+            await connector.Connect.Async(cancellation);
+            var session = await observed.Connected.Task.WaitAsync(cancellation);
+            var actor = new ActorRef("udp-native-actor", 1, "actors", RoutingId.From("actor-owner"));
+            var bound = Assert.IsType<ZLinkSessionActor>(
+                await SessionActorCoordinatorTests.BindWithDescriptorFixtureAsync(
+                    session, actor, cancellation
+                )
+            );
+            await session.Client.Send(new UdpUpdate(1)).Async().AsTask().WaitAsync(cancellation);
+            var reliable = await connector.WaitFor(nameof(UdpUpdate)).Async(cancellation);
+            Assert.Equal(new UdpUpdate(1), DecodeUdpUpdate(reliable.Payload.Payload.Span));
+            var connectorActor = Assert.IsType<ZlinkStreamActor>(connector.Actor(actor.ActorId));
+            Assert.Equal((ushort)1, connectorActor.BindingGeneration);
+
+            await connectorActor.Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, new byte[] { 1 }))
+                .PacketName("udp-native-reliable")
+                .Async(cancellation);
+            Assert.Equal((actor.ActorId, "udp-native-reliable"), await observed.Packets.Reader.ReadAsync(cancellation));
+
+            await connectorActor.Send(new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Raw, new byte[] { 7 }))
+                .PacketName("udp-native-unreliable")
+                .Unreliable(7)
+                .Async(cancellation);
+            Assert.Equal((actor.ActorId, "udp-native-unreliable"), await observed.Packets.Reader.ReadAsync(cancellation));
+            Assert.False(observed.Packets.Reader.TryRead(out _));
+
+            var boundSession = new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+            await boundSession.Send(new UdpUpdate(14)).Unreliable(26).Async()
+                .AsTask().WaitAsync(cancellation);
+            var reply = await connector.WaitFor(nameof(UdpUpdate)).Async(cancellation);
+            Assert.Equal(actor.ActorId, reply.ActorId);
+            Assert.Equal(new UdpUpdate(14), DecodeUdpUpdate(reply.Payload.Payload.Span));
+            Assert.Equal(default, Assert.IsType<ZlinkStreamConnector>(connector).GetUnreliableDropCounts());
+
+            var unbound = new TaskCompletionSource<string>(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var unboundRegistration = connector.OnActorUnbound((removed, _) =>
+            {
+                unbound.TrySetResult(removed.ActorId);
+                return ValueTask.CompletedTask;
+            });
+            runtime.UnbindSessionActor(actor.ActorId, session, bound.BindingToken);
+            Assert.Equal(actor.ActorId, await unbound.Task.WaitAsync(cancellation));
+        }
+        finally
+        {
+            await node.DisposeAsync();
+            await runner.StopAsync();
+            await runtime.StopAsync(CancellationToken.None);
+            if (Environment.GetEnvironmentVariable("ZLINK_TEST_FLOW_DIRECTORY") is { } traceDirectory)
+            {
+                await File.WriteAllLinesAsync(
+                    Path.Combine(traceDirectory, nameof(Udp_native_round_trip_carries_the_bound_actor_generation) + ".flow"),
+                    flowLog.Messages
+                );
+            }
+        }
+    }
+
+    public sealed class NativeUdpRoundTripFactAttribute : FactAttribute
+    {
+        public NativeUdpRoundTripFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("ZLINK_TEST_NATIVE_UDP") != "1")
+                Skip = "Set ZLINK_TEST_NATIVE_UDP=1 with UDP-enabled Core, client and issuer libraries.";
         }
     }
 
@@ -319,9 +466,8 @@ public sealed partial class StreamSessionForcedCleanupTests
     {
         internal TaskCompletionSource<ZLinkSessionContext> Connected { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal TaskCompletionSource Delivered { get; } =
-            new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal ConcurrentQueue<string?> Actors { get; } = new();
+        internal Channel<(string? ActorId, string PacketName)> Packets { get; } =
+            Channel.CreateUnbounded<(string? ActorId, string PacketName)>();
     }
 
     private sealed class UdpReceiveSession(IZLinkSessionContext context, UdpReceiveObservation observation)
@@ -345,9 +491,9 @@ public sealed partial class StreamSessionForcedCleanupTests
             ZLinkSessionDispatchContext dispatch, ZLinkMessage payload, CancellationToken cancellationToken
         )
         {
-            observation.Actors.Enqueue(dispatch.Actor?.ActorId);
-            observation.Delivered.TrySetResult();
-            return ValueTask.CompletedTask;
+            return observation.Packets.Writer.WriteAsync(
+                (dispatch.Actor?.ActorId, dispatch.PacketName), cancellationToken
+            );
         }
     }
 
@@ -3225,12 +3371,13 @@ public sealed partial class StreamSessionForcedCleanupTests
 
     private static ZLinkFrameworkRuntime CreateRuntime(
         IServiceProvider provider,
-        ZLinkFrameworkRegistration registration
+        ZLinkFrameworkRegistration registration,
+        IZLinkBackendAdapterFactory? backend = null
     )
     {
         var runtime = new ZLinkFrameworkRuntime(
             provider,
-            null!,
+            backend!,
             registration,
             new ZLinkHandlerRegistry([]),
             new ZLinkHandlerDispatcher(

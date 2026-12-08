@@ -2,12 +2,7 @@ using Zlink.Framework.Runtime.Execution;
 
 namespace Zlink.Framework.Runtime.Streams;
 
-internal readonly record struct ZLinkStreamUnreliableMetadata(byte Channel, ushort BindingGeneration)
-{
-    // The UDP field carries the low 16 bits. Slots are never reused within a session.
-    internal static ushort WireGeneration(ulong bindingGeneration) =>
-        unchecked((ushort)bindingGeneration);
-}
+internal readonly record struct ZLinkStreamUnreliableMetadata(byte Channel, ushort BindingGeneration);
 
 internal sealed class ZLinkStreamInboundFrame(
     Message header,

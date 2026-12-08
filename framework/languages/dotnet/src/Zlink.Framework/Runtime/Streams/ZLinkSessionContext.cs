@@ -8,6 +8,7 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
     private readonly Func<ValueTask> _closeAsync;
     private readonly Func<CancellationToken, ValueTask> _closeByProxyAsync;
     private readonly IZLinkStream _stream;
+    private readonly Dictionary<ushort, ushort> _actorSlotGenerations = [];
     private ZLinkSessionDispatchContext? _currentDispatch;
     private ZLinkSessionStreamTransport? _transport;
 
@@ -187,8 +188,20 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         return Transport.Write(payload);
     }
 
-    internal void SendActorBound(ZLinkSessionActor actor) =>
-        ZLinkStreamControlFrames.SendActorBound(_stream, actor.Slot, actor.ActorId);
+    // Called from the session binding table's publication turn. Retain the last
+    // generation after unbind so no retired binding changes the next value.
+    internal ushort NextActorSlotGeneration(ushort slot)
+    {
+        var previous = _actorSlotGenerations.GetValueOrDefault(slot);
+        var next = previous == ushort.MaxValue ? (ushort)1 : (ushort)(previous + 1);
+        _actorSlotGenerations[slot] = next;
+        return next;
+    }
+
+    internal ValueTask SendActorBoundAsync(ZLinkSessionBindingEntry binding) =>
+        ZLinkStreamControlFrames.SendActorBoundAsync(
+            _stream, binding.ActorRef.Slot, binding.ActorRef.ActorId, binding.WireBindingGeneration
+        );
 
     internal ValueTask SendActorUnboundAsync(ushort slot) =>
         ZLinkStreamControlFrames.SendActorUnboundAsync(_stream, slot, CancellationToken.None);

@@ -183,7 +183,21 @@ public sealed class StreamWireInteropTests
         );
 
         if (bound)
-            ZLinkStreamControlFrames.SendActorBound(stream, 0x1234, "actor-한");
+        {
+            var firstWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            capture.FirstWriteCompletion = firstWrite.Task;
+            var sending = ZLinkStreamControlFrames.SendActorBoundAsync(stream, 0x1234, "actor-한", 0xabcd);
+            try
+            {
+                Assert.Single(capture.Frames);
+                Assert.False(sending.IsCompleted);
+            }
+            finally
+            {
+                firstWrite.TrySetResult();
+                await sending;
+            }
+        }
         else
             await ZLinkStreamControlFrames.SendActorUnboundAsync(
                 stream,
@@ -191,11 +205,16 @@ public sealed class StreamWireInteropTests
                 CancellationToken.None
             );
 
-        VerifyFrame();
+        var expected = bound
+            ? new byte[] { 1, 0x12, 0x34, 9, 97, 99, 116, 111, 114, 45, 237, 149, 156 }
+            : new byte[] { 1, 0x12, 0x34 };
+        Assert.Equal(bound ? 2 : 1, capture.Frames.Count);
+        VerifyFrame(capture.Frames[0], name, expected);
+        if (bound)
+            VerifyFrame(capture.Frames[1], "$zlink.actor.generation", [1, 0x12, 0x34, 0xab, 0xcd]);
 
-        void VerifyFrame()
+        static void VerifyFrame(byte[] frame, string name, byte[] expected)
         {
-            var frame = Assert.Single(capture.Frames);
             Assert.True(CoreFrameCodec.TryDecode(frame, out var headerBytes, out var payload));
             var header = new ConnectorHeaderCodec().Decode(headerBytes.ToArray());
             Assert.Equal(ZlinkStreamMessageKind.Control, header.Kind);
@@ -203,9 +222,6 @@ public sealed class StreamWireInteropTests
             Assert.Equal(ZlinkStreamHeaderFlags.None, header.Flags);
             Assert.Equal(name, header.Name);
             Assert.Null(header.ActorSlot);
-            var expected = bound
-                ? new byte[] { 1, 0x12, 0x34, 9, 97, 99, 116, 111, 114, 45, 237, 149, 156 }
-                : new byte[] { 1, 0x12, 0x34 };
             Assert.Equal(expected, payload.ToArray());
         }
     }
@@ -213,13 +229,14 @@ public sealed class StreamWireInteropTests
     private class CapturingStreamSocketProxy : DispatchProxy
     {
         public List<byte[]> Frames { get; } = [];
+        public Task FirstWriteCompletion { get; set; } = Task.CompletedTask;
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             if (targetMethod?.Name == "SendAsync")
             {
                 Frames.Add(((Message)args![1]!).ToArray());
-                return Task.CompletedTask;
+                return Frames.Count == 1 ? FirstWriteCompletion : Task.CompletedTask;
             }
 
             throw new NotSupportedException(targetMethod?.Name);

@@ -26,6 +26,7 @@ internal sealed record ZLinkSessionBindingEntry(
 )
 {
     internal ZLinkStateLane EgressLane { get; } = new();
+    internal ushort WireBindingGeneration { get; init; }
 
     internal ulong ObjectGeneration => Route.Ref.ObjectGeneration;
     internal ulong AuthorityOwnerGeneration => Route.AuthorityOwnerGeneration;
@@ -647,7 +648,7 @@ internal sealed class ZLinkSessionActorBindingTable
                                 entry.Context,
                                 frameWithActorSlot,
                                 unreliableChannel,
-                                ZLinkStreamUnreliableMetadata.WireGeneration(entry.BindingGeneration)
+                                entry.WireBindingGeneration
                             )
                             .ConfigureAwait(false);
                         result = new ZLinkSessionOutboundAdmission(
@@ -745,7 +746,7 @@ internal sealed class ZLinkSessionActorBindingTable
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<IReadOnlyList<ZLinkSessionBindingEntry>>? preparePublish = null,
-        Action<IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
+        Action<ZLinkSessionBindingEntry, IReadOnlyList<ZLinkSessionBindingEntry>>? afterPublish = null
     )
     {
         if (string.IsNullOrWhiteSpace(sessionOwnerId) || sessionOwnerLeaseGeneration == 0)
@@ -804,14 +805,17 @@ internal sealed class ZLinkSessionActorBindingTable
                 SessionOwnerNodeRid: sessionOwnerNodeRid,
                 SessionOwnerId: sessionOwnerId,
                 SessionOwnerLeaseGeneration: sessionOwnerLeaseGeneration
-            );
+            )
+            {
+                WireBindingGeneration = context.NextActorSlotGeneration(actorRef.Slot),
+            };
             if (!_entries.TryGetValue(actorId, out var bindings))
                 _entries.Add(actorId, bindings = new ActorBindings());
             if (bindings.Current is { } retired && !SamePhysicalBinding(retired, boundEntry))
                 bindings.Retired.Add(retired);
             bindings.Retired.RemoveAll(entry => SamePhysicalBinding(entry, boundEntry));
             bindings.Current = boundEntry;
-            afterPublish?.Invoke(replaced);
+            afterPublish?.Invoke(boundEntry, replaced);
             return replaced;
         });
     }
@@ -2049,8 +2053,7 @@ internal sealed class ZLinkSessionActorBindingTable
                     bindings.Current is { } entry
                     && ReferenceEquals(entry.Context, context)
                     && entry.ActorRef.Slot == slot
-                    && ZLinkStreamUnreliableMetadata.WireGeneration(entry.BindingGeneration)
-                        == wireGeneration
+                    && entry.WireBindingGeneration == wireGeneration
                 )
                     return entry.ActorRef;
             }
