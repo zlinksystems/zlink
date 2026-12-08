@@ -667,6 +667,10 @@ void manual_channel_server_test_access_t::run ()
 {
     _loop->run ();
 }
+void manual_channel_server_test_access_t::stop ()
+{
+    _loop->stop ();
+}
 void manual_channel_server_test_access_t::signal_activity ()
 {
     _loop->signal_activity ();
