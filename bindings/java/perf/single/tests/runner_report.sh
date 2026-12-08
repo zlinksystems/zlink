@@ -220,27 +220,30 @@ case "${runtime_path}" in
 esac
 touch "${workspace_runtime}"
 printf '%s\n' 'CMAKE_BUILD_TYPE:STRING=Debug' > "${core_build}/CMakeCache.txt"
+git init -q "${workspace}"
+printf '/core/build/\n' >> "${workspace}/.git/info/exclude"
 export PERF_TEST_REAL_GIT="$(command -v git)" PERF_TEST_WORKSPACE="${workspace}"
 export PERF_TEST_CORE_REVISION=1234567890abcdef1234567890abcdef12345678
 cat > "${scratch}/bin/git" <<'GIT'
 #!/usr/bin/env bash
-if [[ "${1:-}" == -C && "${2:-}" == "${PERF_TEST_WORKSPACE}" ]]; then
-  case "${3:-}" in
-    rev-parse) printf '%s\n' "${PERF_TEST_CORE_REVISION}"; exit 0 ;;
-    status) printf '%s' "${PERF_TEST_GIT_STATUS:-}"; exit 0 ;;
-  esac
+if [[ "${*}" == "--no-optional-locks -C ${PERF_TEST_WORKSPACE} rev-parse HEAD" ]]; then
+  printf '%s\n' "${PERF_TEST_CORE_REVISION}"
+  exit 0
 fi
 exec "${PERF_TEST_REAL_GIT}" "$@"
 GIT
 chmod +x "${scratch}/bin/git"
+# Changes outside core do not mark the selected Core revision dirty.
+touch "${workspace}/outside-core.txt"
 ZLINK_CORE_SOURCE=local PERF_TEST_RUNNER="${workspace}/bindings/java/perf/single/run_benchmarks.sh" \
   run_report workspace_core 0 --pattern PAIR --transports tcp --msg-sizes 64
 assert_line 'META,core_source,local'
+assert_line "META,core_runtime,${workspace_runtime}"
 assert_line "META,core_revision,${PERF_TEST_CORE_REVISION}"
 assert_line 'META,build,Debug'
-printf '%s\n' 'CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release' >> "${core_build}/CMakeCache.txt"
+printf '%s\n' 'CMAKE_BUILD_TYPE:STRING=' > "${core_build}/CMakeCache.txt"
+touch -t 200001010000 "${workspace}/core/src/example.cpp"
 ZLINK_CORE_SOURCE=local PERF_TEST_RUNNER="${workspace}/bindings/java/perf/single/run_benchmarks.sh" \
-  PERF_TEST_GIT_STATUS=' M core/src/example.cpp' \
   run_report dirty_workspace_core 0 --pattern PAIR --transports tcp --msg-sizes 64
 assert_line "META,core_revision,${PERF_TEST_CORE_REVISION}-dirty"
 assert_line 'META,build,unknown'
@@ -270,15 +273,26 @@ assert_line '| PAIR | ws | 64 | 1 | sender | 0 | 0 | 17 |' "${scratch}/sockets"
 diff -u <(printf 'PAIR,ws,64,,,,\n') "${PERF_TEST_CASES}"
 diff -u /dev/null "${PERF_TEST_SLEEPS}"
 
-PERF_TEST_SKIP=1 run_report skipped 0 --pattern PAIR --transports tcp --msg-sizes 64
+PERF_TEST_SKIP=1 run_report skipped 1 --pattern PAIR --transports tcp --msg-sizes 64
 assert_line '      | 64B | SKIP | SKIP | SKIP | SKIP | SKIP |'
 assert_line '- expected_result_lines: 0'
+assert_line 'No single benchmark cases produced valid RESULT metrics.' "${scratch}/stderr"
 
-PERF_TEST_PLATFORM=windows run_report windows_ipc 0 --pattern PAIR --transports ipc --msg-sizes 64
+PERF_TEST_PLATFORM=windows run_report windows_ipc 1 --pattern PAIR --transports ipc --msg-sizes 64
 assert_line '      SKIP PAIR ipc 64B (Windows IPC)' "${scratch}/stdout"
 assert_line '      | 64B | SKIP | SKIP | SKIP | SKIP | SKIP |'
 assert_line '- expected_result_lines: 0'
+assert_line 'No single benchmark cases produced valid RESULT metrics.' "${scratch}/stderr"
 diff -u /dev/null "${PERF_TEST_CASES}"
+
+PERF_TEST_PLATFORM=windows PERF_TRANSPORT_TRANSITION_MS=0 \
+  run_report windows_tcp_and_ipc 0 --pattern PAIR --transports tcp,ipc --msg-sizes 64
+assert_line '      | 64B | SKIP | SKIP | SKIP | SKIP | SKIP |'
+assert_line '- actual_result_lines: 5'
+
+run_report unsupported_only 1 --pattern PAIR --transports wss --msg-sizes 65536
+assert_line 'No single benchmark cases produced valid RESULT metrics.' "${scratch}/stderr"
+assert_line '- actual_result_lines: 0'
 
 PERF_TEST_MISSING_RECEIVER=1 run_report missing_role 1 --pattern PAIR --transports tcp --msg-sizes 64
 assert_line '- PAIR current tcp 64B: missing SOCKET_OPTIONS for run 1, receiver'
@@ -286,7 +300,7 @@ assert_line '- status: partial'
 assert_line '- actual_result_lines: 0'
 
 PERF_TEST_SNDHWM=7 run_report invalid_hwm 1 --pattern PAIR --transports wss --msg-sizes 65536
-assert_line '- PAIR current wss 65536B: run 1, sender: nonzero HWM (SNDHWM=7, RCVHWM=0)'
+assert_line '- PAIR current wss 65536B: run 1, sender: nonzero HWM (SNDHWM=7, RCVHWM=0); missing_result_lines'
 assert_line '- status: partial'
 
 PERF_TEST_SNDHWM=invalid run_report malformed_hwm 2 --pattern PAIR --transports tcp --msg-sizes 64

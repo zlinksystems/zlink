@@ -3,6 +3,7 @@
 package systems.zlink.perf.single;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -124,9 +125,17 @@ final class PerfSocketReqRep {
     private static void finish(Poller poller, PollEvents events, PerfSingleBatch batch,
                                ArrayDeque<CompletableFuture<List<Message>>> replies) {
         while (!replies.isEmpty()) {
-            if (poller.wait(events, batch.receiveWaitTimeout()) == 0) {
-                throw new IllegalStateException("batch reply completion timed out");
+            Duration timeout = batch.receiveWaitTimeout();
+            boolean expired = timeout.isZero();
+            int ready = poller.wait(events,
+                timeout == PerfSingleBatch.WAIT_FOREVER ? timeout : Duration.ZERO);
+            if (ready == 0 && timeout != PerfSingleBatch.WAIT_FOREVER && !expired) {
+                timeout = batch.receiveWaitTimeout();
+                if (!timeout.isZero()) {
+                    ready = poller.wait(events, timeout);
+                }
             }
+            int pending = replies.size();
             // A poll can settle several replies inline. Timestamp them at the
             // first point where their completion is observable by the runner.
             long receivedAt = PerfUtil.nowNs();
@@ -149,6 +158,9 @@ final class PerfSocketReqRep {
                 } finally {
                     Message.closeAll(parts);
                 }
+            }
+            if (replies.size() == pending && (ready == 0 || expired)) {
+                throw new IllegalStateException("batch reply completion timed out");
             }
         }
     }

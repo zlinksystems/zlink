@@ -155,6 +155,9 @@ batch size for each case and run in the report's `Socket Options` section.
 
 ## Smoke
 
+A single run must report at least one measured case. A plan that only skips
+cases or encounters unsupported combinations saves its report and exits with an error.
+
 ```bash
 ./perf/run_benchmarks.sh --pattern ALL --transports tcp,inproc --msg-sizes 64,65536 --duration 1 --runs 1
 ./perf/run_benchmarks_multi.sh --pattern ALL --msg-sizes 64 --clients 4 --duration 1

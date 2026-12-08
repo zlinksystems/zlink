@@ -291,84 +291,7 @@ ensure_single_runner() {
   fi
 }
 
-read_core_metadata() {
-  local prefix="" build_dir="" manifest=""
-  if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 1 ]]; then
-    prefix="${ZLINK_CORE_PACKAGE_PREFIX}"
-    manifest="${core_manifest}"
-  else
-    build_dir="${REPO_DIR}/core/build"
-    if [[ "${ZLINK_IS_WINDOWS_NATIVE}" -eq 1 ]]; then
-      build_dir="${build_dir}/windows-x64"
-      prefix="${build_dir}/install"
-    fi
-  fi
-  python3 - "${CORE_RUNTIME}" "${prefix}" "${build_dir}" "${manifest}" <<'PY'
-import json
-import re
-import sys
-from pathlib import Path
-
-runtime = Path(sys.argv[1]).resolve()
-prefix, build_dir, manifest = sys.argv[2:]
-
-def build_type():
-    if prefix:
-        # An installed CMake export records the configuration of its runtime.
-        package = Path(prefix)
-        configurations = set()
-        for export_dir in (package / "lib/cmake/zlink", package / "CMake"):
-            for target in export_dir.glob("zlinkTargets-*.cmake"):
-                content = target.read_text(encoding="utf-8")
-                config = re.search(r'^# Generated CMake target import file for configuration "([^"]+)"', content, re.M)
-                if not config:
-                    continue
-                locations = re.findall(r'^\s+IMPORTED_LOCATION_\w+ "\$\{_IMPORT_PREFIX\}/([^"]+)"', content, re.M)
-                if any((package / location).resolve() == runtime for location in locations):
-                    configurations.add(config.group(1))
-        if configurations:
-            return configurations.pop() if len(configurations) == 1 else "unknown"
-    if build_dir and Path(build_dir).resolve() in runtime.parents:
-        cache = Path(build_dir) / "CMakeCache.txt"
-        if cache.is_file():
-            values = dict(re.findall(r'^(CMAKE_BUILD_TYPE|CMAKE_CONFIGURATION_TYPES):[^=]+=(.*)$',
-                                     cache.read_text(encoding="utf-8"), re.M))
-            if not values.get("CMAKE_CONFIGURATION_TYPES"):
-                return values.get("CMAKE_BUILD_TYPE", "").strip() or "unknown"
-    return "unknown"
-
-def release_revision():
-    if manifest:
-        try:
-            with open(manifest, encoding="utf-8") as metadata:
-                revision = json.load(metadata).get("source", {}).get("revision")
-            if isinstance(revision, str) and revision.strip():
-                return revision.strip()
-        except (AttributeError, OSError, ValueError):
-            pass
-    return "unknown"
-
-try:
-    configuration = build_type()
-except (OSError, ValueError):
-    configuration = "unknown"
-print(configuration, release_revision(), sep="\t")
-PY
-}
-
 require_java25
-
-core_metadata="$(read_core_metadata)"
-IFS=$'\t' read -r core_build_type core_revision <<< "${core_metadata}"
-if [[ "${ZLINK_CORE_RELEASE_MODE}" -eq 0 ]]; then
-  if core_revision="$(git -C "${REPO_DIR}" rev-parse HEAD 2>/dev/null)"; then
-    if [[ -n "$(git -C "${REPO_DIR}" status --porcelain --untracked-files=normal)" ]]; then
-      core_revision+="-dirty"
-    fi
-  else
-    core_revision=unknown
-  fi
-fi
 
 mkdir -p "${RESULTS_ROOT}/single/report"
 cd "${ROOT_DIR}"
@@ -557,7 +480,7 @@ report_args=(
   --msg-sizes "${MSG_SIZES}" --runs "${RUNS}" --duration "${DURATION}"
   --sndtimeo-ms "${SNDTIMEO_MS}" --rcvtimeo-ms "${RCVTIMEO_MS}" --pubsub-rcvtimeo-ms "${PUBSUB_RCVTIMEO_MS}"
   --warmup-ms "${SINGLE_WARMUP_MS}" --timeout-seconds "${TIMEOUT_SECONDS}"
-  --build-type "${core_build_type}" --core-revision "${core_revision}"
+  --core-runtime "${CORE_RUNTIME}"
   --output "${OUTPUT_PATH}" --results-tag "${RESULTS_TAG}" --fail-fast "${fail_fast}"
   --pin-cpu "${PIN_CPU}" --io-threads "${IO_THREADS}" --batch "${BATCH_OPTION:-${PERF_SINGLE_BATCH:-}}"
   "--hwm=${PERF_SINGLE_HWM:-}" "--send-hwm=${PERF_SINGLE_SNDHWM:-}" "--recv-hwm=${PERF_SINGLE_RCVHWM:-}"
@@ -576,5 +499,9 @@ PERF_CORE_SOURCE="${ZLINK_CORE_SOURCE}" PERF_CORE_VERSION="${ZLINK_CORE_VERSION}
   python3 "${REPO_DIR}/bindings/python/perf/perf_report.py" render-single "${report_args[@]}" || report_status=$?
 if (( report_status <= 1 )); then
   prune_reports "${RESULTS_ROOT}/single/report"
+fi
+if (( report_status == 0 )) && [[ ! -s "${tmp_metrics}" ]]; then
+  echo "No single benchmark cases produced valid RESULT metrics." >&2
+  exit 1
 fi
 exit "${report_status}"

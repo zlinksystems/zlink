@@ -160,10 +160,15 @@ final class PerfSingleBatch {
     }
 
     void receiveBatchMessage(Socket receiver, Receive receive, boolean first) {
-        if (!first && receive.receive(RecvFlags.DONT_WAIT)) {
+        boolean blockFirst = first
+            && (phase != PerfUtil.PHASE_ACTIVE || PerfUtil.nowNs() - deadline < 0);
+        if (!blockFirst && receive.receive(RecvFlags.DONT_WAIT)) {
             return;
         }
-        Duration timeout = receiveWaitTimeout();
+        Duration timeout = blockFirst ? WAIT_FOREVER : receiveWaitTimeout();
+        if (timeout.isZero()) {
+            throw new IllegalStateException("batch receive timed out");
+        }
         if (timeout != WAIT_FOREVER) {
             receiver.options().recvTimeout(timeout);
         }
